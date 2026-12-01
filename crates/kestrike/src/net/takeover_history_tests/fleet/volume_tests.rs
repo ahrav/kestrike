@@ -1767,18 +1767,38 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
 /// and its record names the boot checkpoint (`warm`) or none. s3's boot restart refuses `ForeignFormat` at its root
 /// probes and parks as `Retire` with no write; the operator's exit B names a spare on s3's named standby's host, flips
 /// the shard to it and retires the refused volume; and the standby's fresh activation formats the spare and serves s3
-/// cold. The scenario's outcome and both witnesses hold, no oracle fails, and the one flip moves s3 alone.
+/// cold. The scenario's outcome and both witnesses hold, every verdict the scenario judges passes, the run earns
+/// credit and replays to an equal report, and the one flip moves s3 alone.
 #[test]
 fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_on_the_spare() {
     for warm in [true, false] {
-        let report = run_shared(&Config::earlier_format(1, warm)).expect("a run that ends");
+        let config = Config::earlier_format(1, warm);
+        let report = run_shared(&config).expect("a run that ends");
         let summary = report.summary();
         assert_eq!(
             hosts::expected(&report),
             Verdict::Pass,
             "warm {warm}: {summary}"
         );
-        assert_eq!(report.credit().rule(), None, "warm {warm}: {summary}");
+        assert_eq!(report.credit(), Verdict::Pass, "warm {warm}: {summary}");
+        // The script crashes no host and the refused tenure serves nothing, so three verdicts read unrun and the
+        // credit leaves them out; it leaves out the census cap as every scenario without a reservation does.
+        let unjudged: Vec<(&str, Verdict)> = (report.verdicts.named().into_iter())
+            .filter(|(name, _)| !config.scenario.judges(name))
+            .map(|(name, verdict)| (name, verdict.clone()))
+            .collect();
+        let unreached = [
+            ("volume kept", Verdict::Unrun(oracles::NO_CRASH)),
+            ("retained set", Verdict::Unrun(oracles::UNSWEPT)),
+            ("untouched shards", Verdict::Unrun(oracles::NO_NEIGHBOUR)),
+            ("census cap", Verdict::Pass),
+        ];
+        assert_eq!(unjudged, unreached, "warm {warm}: {summary}");
+        assert_eq!(
+            replay(&config, &report.recording()).as_ref(),
+            Ok(&report),
+            "warm {warm}"
+        );
         let shard = FAULTED as u32 + 1;
         let refused = &report.shards[FAULTED].blockers;
         assert_eq!(
@@ -1791,11 +1811,99 @@ fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_
             [(shard, 1, true)],
             "warm {warm}"
         );
+        // The operator acted on the request the host raised: the zone loop named no blocker for s3, since the fleet
+        // publishes no entry for a bring-up that parked with `Retire`. A fleet that publishes one fails here, and
+        // the operator's trigger then reads the loop's status, as `Scenario::EarlierFormat` states.
+        let named = (report.recon.blockers.iter()).filter(|entry| entry.1 == shard);
+        assert_eq!(named.count(), 0, "warm {warm}");
+        // The log of created volumes names the spare by its volume ID, the one the flipped record names active.
+        let spare = history(&report, shard).last().expect("s3's record").active;
+        assert_eq!(
+            report.volumes.created,
+            [(shard, spare.as_str().to_owned())],
+            "warm {warm}"
+        );
         for other in (1..=report.shards.len() as u32).filter(|&other| other != shard) {
             assert_eq!(flips(&report, other), 0, "warm {warm}: shard {other}");
         }
         assert_eq!(flips(&report, shard), 1, "warm {warm}");
     }
+}
+
+/// The spare's fresh start is witnessed by the served request, the spare's cold start and the shard's first recovery,
+/// on the named standby's host under a tenure the activation log names on that host. The activation log alone does
+/// not witness it: a bring-up logs its activation as it starts, before its load, so a fresh attach that refused its
+/// load leaves an activation with no cold start and no recovery. The three readings are of one tenure: the earlier
+/// volume serves no tenure, so the shard's first recovery is the recovery of the first tenure that served the spare,
+/// the tenure the cold start counts. The passing report of the warm arm, altered to lack the cold start, the
+/// recovery, or both with the activation kept, to name another host in the recovery, to name in it a tenure no
+/// activation names, to move that tenure's activation to another host, or to hold a recovery on another host ahead
+/// of the standby's, reads the witness missing; altered to lack the served request, it reads both witnesses missing.
+#[test]
+fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_recovery() {
+    let report = passing(&Config::earlier_format(1, true));
+    let (retired, served) = (hosts::RETIREMENT, hosts::SPARE_SERVED);
+    assert_eq!(
+        hosts::situations(&report),
+        [(true, retired), (true, served)]
+    );
+    let standby = report.shards[FAULTED].standby;
+    let activated = &report.shards[FAULTED].activated;
+    assert!(activated.iter().any(|&(_, host)| host == standby));
+    let uncold = |r: &mut Report| r.volumes.cold.clear();
+    let unrecovered = |r: &mut Report| r.shards[FAULTED].recoveries.clear();
+    let seeded = history(&report, S3)[0].owner;
+    assert_ne!(seeded, standby);
+    let elsewhere = |r: &mut Report| r.shards[FAULTED].recoveries[0].host = seeded;
+    let refused = |r: &mut Report| {
+        uncold(r);
+        unrecovered(r);
+    };
+    // The legal run's one recovery of the shard is the spare's: on the standby's host, under the tenure the
+    // activation log names there.
+    let first = report.shards[FAULTED].recoveries[0];
+    assert_eq!(report.shards[FAULTED].recoveries.len(), 1);
+    assert!(activated.contains(&(first.tenure, standby)));
+    // A recovery whose tenure no activation names: the cold start and the recovery are of two tenures.
+    let unnamed = |r: &mut Report| r.shards[FAULTED].recoveries[0].tenure.a += 2;
+    let named = |a: u64| activated.iter().any(|&(tenure, _)| tenure.a == a);
+    assert!(named(first.tenure.a) && !named(first.tenure.a + 2));
+    // The standby's recovery behind one on the seeded owner's host: another tenure served the spare first.
+    let behind = |r: &mut Report| {
+        let mut other = r.shards[FAULTED].recoveries[0];
+        other.host = seeded;
+        r.shards[FAULTED].recoveries.insert(0, other);
+    };
+    type Edit<'a> = (&'a str, &'a dyn Fn(&mut Report));
+    let edits: [Edit<'_>; 6] = [
+        ("no cold start", &uncold),
+        ("no recovery", &unrecovered),
+        ("a recovery on another host", &elsewhere),
+        ("an activation whose load refused", &refused),
+        ("a recovery of a tenure no activation names", &unnamed),
+        ("a recovery on another host ahead of the standby's", &behind),
+    ];
+    for (name, edit) in edits {
+        let mut altered = report.clone();
+        edit(&mut altered);
+        assert_eq!(altered.shards[FAULTED].activated, *activated, "{name}");
+        let situations = hosts::situations(&altered);
+        assert_eq!(situations, [(true, retired), (false, served)], "{name}");
+        assert_eq!(hosts::expected(&altered), Verdict::Unrun(served), "{name}");
+    }
+    // The recovering tenure's activation logged on another host: the recovery on the standby's host is of a tenure
+    // that activated elsewhere.
+    let mut moved = report.clone();
+    let entries = moved.shards[FAULTED].activated.iter_mut();
+    (entries.filter(|(tenure, _)| *tenure == first.tenure)).for_each(|entry| entry.1 = seeded);
+    assert_ne!(moved.shards[FAULTED].activated, *activated);
+    let situations = hosts::situations(&moved);
+    assert_eq!(situations, [(true, retired), (false, served)]);
+    assert_eq!(hosts::expected(&moved), Verdict::Unrun(served));
+    let mut unserved = report.clone();
+    unserved.volumes.served_retirements.clear();
+    let situations = hosts::situations(&unserved);
+    assert_eq!(situations, [(false, retired), (false, served)]);
 }
 
 /// The generation changes of `shard`'s record history.
@@ -1809,16 +1917,36 @@ fn flips(report: &Report, shard: u32) -> usize {
 /// The control of the earlier-format scenario: under `DamagedRoot` (code 89) s3's volume keeps this build's format
 /// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
 /// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
-/// operator serves none and s3's record never flips. The warm run earns no credit for want of the scenario's
-/// retirement witness.
+/// operator retires no volume and s3's record never flips, so each run misses the scenario's retirement witness.
+/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up
+/// publishes no entry, so the loop names no blocker for s3 and the settle verdict fails unsettled. Its record names
+/// no checkpoint over a volume whose capture the plant leaves in place, so the history oracle fails the held
+/// tenure's activation as a cold start over a retained cut, which the credit reads first. Each run's report reads
+/// planted.
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
     assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
+    let cold_start = "host loss replaced a retained cut with a cold start";
     for warm in [true, false] {
         let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
         let report = run_shared(&config).expect("a run that ends");
         let summary = report.summary();
+        assert!(report.planted, "warm {warm}: {summary}");
+        // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
+        assert!(report.volumes.lost.is_empty(), "warm {warm}: {summary}");
+        assert_eq!(
+            report.evidence.volumes.flip_requests, 0,
+            "warm {warm}: {summary}"
+        );
+        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
+        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Unrun(hosts::RETIREMENT),
+            "warm {warm}: {summary}"
+        );
         let blockers = &report.shards[FAULTED].blockers;
+        let at = format!("shard {}", FAULTED + 1);
         match warm {
             true => {
                 assert!(blockers.is_empty(), "{blockers:?}");
@@ -1828,15 +1956,29 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
                     "{summary}"
                 );
             }
-            false => assert!(
-                !blockers.is_empty()
-                    && (blockers.iter()).all(|b| b == "Unsupported { slot: A, version: 32771 }"),
-                "{blockers:?}"
-            ),
+            false => {
+                assert!(
+                    !blockers.is_empty()
+                        && (blockers.iter())
+                            .all(|b| b == "Unsupported { slot: A, version: 32771 }"),
+                    "{blockers:?}"
+                );
+                let unsettled = Verdict::Fail(oracles::UNSETTLED, at.clone());
+                assert_eq!(report.verdicts.settles, unsettled, "{summary}");
+                assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
+            }
         }
-        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
-        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
     }
+}
+
+/// `DamagedRoot` at a cell whose seed holds no earlier format rewrites no seed: the run is the legal run of the
+/// earlier-format scenario, which meets its outcome and both witnesses, and its report reads unplanted.
+#[test]
+fn a_damaged_root_plant_at_a_cell_that_holds_no_earlier_format_plants_nothing() {
+    let config = Config::earlier_format(1, true).hostile(Plant::DamagedRoot, BESIDE as u32);
+    let report = run_shared(&config).expect("a run that ends");
+    assert!(!report.planted, "{}", report.summary());
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
 /// A replacement volume starts its cell's attempt counts again. In the lone-loss run H0, s3's standby, takes s3

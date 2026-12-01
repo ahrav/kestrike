@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
-| Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads neither `withdrawn` nor `closed`, whether or not its `entries.ended` `retire` is published yet, or a shard row whose state reads `RetirementRequested`. |
+| Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, whether or not its `entries.ended` `retire` is published yet, or a shard row whose state reads `RetirementRequested`. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. |
 | Decision authority | `{oncall}` requests and `{approver}` approves steps 4, 5, 6 and 7; `{oncall}` decides the rest. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 4, 5, 6 and 7. |
 | Verification | Exit A: the owner entry reads `serving` on the same volume and `entries.flip` reads false. Exit B: the shard record names the spare active and the displaced volume reads retired. A stale request (step 1): the shard record names a later tenure than the request's, and the shard row does not read `RetirementRequested`. A request that stands, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry still reads the request, and the escalation is acknowledged. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone's diagnosis of a lost active volume (step 3) and for a detach the listing keeps (step 7). |
-| Entry points | `retirement-requested` (page); the blocker `RetirementRequested`; an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads neither `withdrawn` nor `closed`, which no alarm row reads and which opens [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) first, since its steps M1 and M2 come ahead of exit B (step 2); `entries.recovery.next` `flip` with `entries.ended` `retire`, which the ticket row `shard-blocked` counts only at `E > 0`, while the owner's report is fresh and while the entry carries the shard record's tenure, `entries.tenure` `(g, 2E)` ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)). An entry with a null tenure or another tenure joins no shard: the shard reads class `silent`, the ticket row `shard-silent` counts it, and only the report entry shows the request. No production code builds the entry of a parked restart or fresh acquisition on this tree, so which tenure it carries is not settled. A fresh acquisition that parked at `E = 0` reads class `fresh`, no row alarms on it, and only its report entry shows it; an alarm row or a monitor for that state is a condition of activation ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)). |
+| Entry points | `retirement-requested` (page); the blocker `RetirementRequested`; an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, which no alarm row reads and which opens [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) first, since its steps M1 and M2 come ahead of exit B (step 2); `entries.recovery.next` `flip` with `entries.ended` `retire`, which the ticket row `shard-blocked` counts only at `E > 0`, while the owner's report is fresh and while the entry carries the shard record's tenure, `entries.tenure` `(g, 2E)` ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)). An entry with a null tenure or another tenure joins no shard: the shard reads class `silent`, the ticket row `shard-silent` counts it, and only the report entry shows the request. No production code builds the entry of a parked restart or fresh acquisition on this tree, so which tenure it carries is not settled. A fresh acquisition that parked at `E = 0` reads class `fresh`, no row alarms on it, and only its report entry shows it; an alarm row or a monitor for that state is a condition of activation ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)). |
 | Evidence | The report entry, the shard and volume records, the approvals, in `{evidence_store}`. |
 
 ## What the code does
@@ -76,11 +76,12 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     then the request stands.
   - `entries.withdrawal` `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`: the cause the
     label names.
-  - `entries.metadata` `foreign-format` while `entries.serving` reads neither `withdrawn` nor `closed`: the
+  - `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`: the
     bring-up refused a volume another build formatted, after the checks of its restart, takeover or fresh
     acquisition passed, so `entries.recovery.check` names no check. The zone loop reads the request from those two
     fields (`assess` in `failover/zone_loop/plan.rs`) and not from `entries.ended`, which reads `retire` once the
-    incarnation's end is published. The volume itself cannot serve under this build, and step 3 takes exit B only
+    incarnation's end is published; an entry that carries no `entries.serving` state reads no request by the label.
+    The volume itself cannot serve under this build, and step 3 takes exit B only
     after [RB-unsupported-volume step M1](RB-blocker.md#step-m1-recognise-the-refusal) and
     [step M2](RB-blocker.md#step-m2-list-the-reach) ran for the shard, under the bounds of
     [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the check this procedure lacks: it

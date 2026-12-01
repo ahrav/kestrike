@@ -3199,9 +3199,10 @@ fn away_and_back(fleet: &Fleet<'_>, at: usize, record: ShardRecord) {
 
 /// A held fresh activation's ownership boundary is the count of record versions at its hold, and a later mark of
 /// the same activation keeps it. With the record naming another owner and then the first owner again before the
-/// device returns, the rerun of the hold is no retry; with those two versions committed between the device's return
-/// and the owner's crash, the crash's mark is no retry either. A crash with no owner change between keeps the
-/// retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
+/// device returns, the rerun of the hold marks no retry and queues the hold's next incarnation as a restart; with
+/// those two versions committed between the device's return and the owner's crash, the crash's mark is no retry
+/// either, and the cell stays among those the host's return restarts. A crash with no owner change between keeps
+/// the retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
 /// The hold sets the boundary, and a mark keeps it, by the hold's mark that it is an activation's: each case holds
 /// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
@@ -3238,16 +3239,19 @@ fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::R
         fleet.round += 1;
     };
 
-    let (mut fleet, record, _) = held();
+    let (mut fleet, record, owner) = held();
     away_and_back(&fleet, record);
     fleet.rerun_held(at);
     fleet.round = 6;
     let now = fleet.record_now(at);
     assert_eq!((now.active, now.owner), (record.active, record.owner));
-    assert!(fleet.cells[at].fresh_unread.is_some(), "the rerun's mark");
     assert!(
-        !fleet.fresh_retries(at, &now),
-        "the shard left its owner and came back before the device returned"
+        fleet.cells[at].fresh_unread.is_none(),
+        "the shard left its owner and came back before the device returned: the rerun marks no retry"
+    );
+    assert!(
+        fleet.refused.contains_key(&(at, owner)),
+        "the hold's next incarnation is queued as a restart"
     );
 
     let (mut fleet, record, owner) = held();
@@ -3260,6 +3264,10 @@ fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::R
     assert!(
         !fleet.fresh_retries(at, &fleet.record_now(at)),
         "the shard left its owner and came back before the owner's crash"
+    );
+    assert!(
+        fleet.held_at_stop.contains(&(at, owner)),
+        "the crashed host's return restarts the cell"
     );
 
     let (mut fleet, _, owner) = held();

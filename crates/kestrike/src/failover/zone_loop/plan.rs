@@ -302,14 +302,15 @@ enum Work<'a> {
 }
 
 /// Whether the owner entry requests the active volume's retirement: the serving machine holds a flip request, or the
-/// attach refused a volume another build formatted (`foreign-format`) while the entry's serving machine stands
-/// (STORED-FORMAT-RETIRES in `host::serve`). An entry whose machine withdrew with no flip request, or closed, held its
-/// bring-up over such a volume and requests nothing. Neither request plans a step: an operator serves it.
+/// attach refused a volume another build formatted (`foreign-format`) while the entry carries a serving state other
+/// than `Withdrawn` or `Closed` (STORED-FORMAT-RETIRES in `host::serve`). An entry whose machine withdrew with no
+/// flip request, or closed, held its bring-up over such a volume and requests nothing. An entry with no serving
+/// state requests nothing by that label: no serving machine stands behind it. Neither request plans a step: an
+/// operator serves it.
 fn requests_retirement(entry: &VolumeEntry) -> bool {
-    let stands = !matches!(
-        entry.serving,
-        Some(ServingState::Withdrawn | ServingState::Closed)
-    );
+    let stands = entry
+        .serving
+        .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed));
     entry.flip || (stands && entry.metadata == Some(Metadata::ForeignFormat))
 }
 
