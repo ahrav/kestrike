@@ -13,8 +13,8 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, drain_s, ended,
-    jobs_words, list_words, live_units, named, queued_units, ran, run_words, stop_exit,
+    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, census, drain_s,
+    ended, jobs_words, list_words, live_units, named, queued_units, ran, run_words, stop_exit,
     stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
@@ -436,6 +436,46 @@ fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limi
         assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
     }
     assert_eq!((drain_s(60), stop_timeout_ms(60)), (15, 30_000));
+}
+
+#[test]
+fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
+    let unit = "made-run-1-4-3";
+    let before = (
+        format!("7 {unit}.service start waiting\n"),
+        format!("{unit}.service loaded inactive dead three\n"),
+    );
+    let after = (
+        String::new(),
+        format!("{unit}.service loaded active running three\n"),
+    );
+    let mut asked = Vec::new();
+    let mut listed = |name: &str, words: &[String]| {
+        let state = if asked.is_empty() { &before } else { &after };
+        asked.push(name.to_owned());
+        Ok(match words[0].as_str() {
+            "list-jobs" => state.0.clone(),
+            _ => state.1.clone(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0].unit, unit);
+    assert_eq!(asked, ["systemctl list-jobs", "systemctl list-units"]);
+
+    let mut listed = |_: &str, words: &[String]| {
+        Ok(match words[0].as_str() {
+            "list-jobs" => {
+                format!("7 {unit}.service start waiting\n8 made-run-1-4-1.service stop running\n")
+            }
+            _ => "made-run-1-4-1.service loaded deactivating stop-sigterm one\n".to_owned(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    let units: Vec<&str> = live.iter().map(|live| live.unit.as_str()).collect();
+    assert_eq!(units, ["made-run-1-4-1", unit]);
+    let mut refused = |name: &str, _: &[String]| Err(format!("{name}: exit status: 1"));
+    assert!(census("made-run-1-4-", &mut refused).is_err());
 }
 
 fn shell(script: &str) -> std::process::Command {

@@ -102,6 +102,23 @@ pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
     jobs.lines().filter_map(queued).collect()
 }
 
+/// `census` reads the cycle's jobs ahead of its units: a unit whose queued start job completes between the two
+/// readings shows in the unit listing if it remains live.
+pub(crate) fn census(
+    prefix: &str,
+    mut listed: impl FnMut(&str, &[String]) -> Result<String, String>,
+) -> Result<Vec<Live>, String> {
+    let jobs = listed("systemctl list-jobs", &jobs_words(prefix))?;
+    let units = listed("systemctl list-units", &list_words(prefix))?;
+    let mut live = live_units(&units, prefix);
+    for job in queued_units(&jobs, prefix) {
+        if !live.iter().any(|unit| unit.unit == job.unit) {
+            live.push(job);
+        }
+    }
+    Ok(live)
+}
+
 pub(crate) fn list_words(prefix: &str) -> Vec<String> {
     let words = [
         "list-units",
@@ -308,20 +325,12 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
 
 impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
     fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
-        let mut live = match self.ran("systemctl", &list_words(prefix), true)? {
-            (status, listing) if status.success() => live_units(&listing, prefix),
-            (status, _) => return Err(format!("systemctl list-units: {status}")),
-        };
-        let queued = match self.ran("systemctl", &jobs_words(prefix), true)? {
-            (status, jobs) if status.success() => queued_units(&jobs, prefix),
-            (status, _) => return Err(format!("systemctl list-jobs: {status}")),
-        };
-        for job in queued {
-            if !live.iter().any(|unit| unit.unit == job.unit) {
-                live.push(job);
+        census(prefix, |name: &str, words: &[String]| {
+            match self.ran("systemctl", words, true)? {
+                (status, text) if status.success() => Ok(text),
+                (status, _) => Err(format!("{name}: {status}")),
             }
-        }
-        Ok(live)
+        })
     }
 
     fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
