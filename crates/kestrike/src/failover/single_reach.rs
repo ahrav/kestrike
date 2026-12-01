@@ -41,6 +41,10 @@
 //!   shard record, if any
 //!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
 //!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
+//! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
+//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
+//!   the refusal before any write or device call
+//!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
 //!   checkpoint whose session belongs to another generation, whose epoch is zero, odd, or greater than `2E`, or
 //!   whose unit count is zero
@@ -195,6 +199,7 @@ impl Restart<'_> {
         if !possible(&record) {
             return Err(refuse(SingleReachCheck::Named));
         }
+        page_cap(&record).map_err(refuse)?;
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
         connect(device, own, record.reach).map_err(refuse)?;
@@ -237,6 +242,13 @@ fn possible(record: &ShardRecord) -> bool {
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)
     })
+}
+
+/// A page-cap refusal stops the record step before the bump.
+fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
+    Fencing::page_bytes(record)
+        .map(drop)
+        .map_err(|refusal| SingleReachCheck::Coverage(FenceRefused::Fencing(refusal)))
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
@@ -384,6 +396,7 @@ impl Fresh {
             };
             return Err(refuse(SingleReachCheck::EnrollRefused(refusal)));
         };
+        page_cap(&record).map_err(refuse)?;
         let persisted = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| refuse(SingleReachCheck::Persist(error)))?;

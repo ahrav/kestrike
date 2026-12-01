@@ -2467,6 +2467,79 @@ fn each_record_check_of_the_fresh_sequence_refuses_before_the_local_record_and_a
 }
 
 #[test]
+fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call() {
+    use crate::host::{Exit, Role};
+    use crate::storage::page_coverage::{FencingRefusal, page_len};
+    let empty = u32::try_from(page_len(0)).unwrap();
+    let capped = |record: ShardRecord, cap: u32| ShardRecord {
+        page_cap: std::num::NonZeroU32::new(cap).unwrap(),
+        ..record
+    };
+    let refusal = SingleReachCheck::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let parks = |check: &SingleReachCheck, role, attempts| {
+        let record = capped(restart_fixture::shard_record(attempts), empty - 1);
+        let refused = Refused {
+            check: check.clone(),
+            recovery: Some(Target::of(&record)),
+        };
+        crate::host::recover::single_exit(&refused, role).0
+            == Exit::Refused(crate::host::Refusal::SingleReach(check.clone()))
+    };
+
+    let fresh = single(fresh_fixture::shard_record(0), instance());
+    let (check, local) = fresh_refused_with_no_write(
+        capped(fresh, empty - 1),
+        fresh_fixture::volume_record(),
+        Locals::default(),
+    );
+    assert_eq!(check, refusal, "fresh, one byte below the empty page");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert!(parks(&check, Role::Fresh, 0));
+    let failing = Locals {
+        fail_persist: true,
+        ..Locals::default()
+    };
+    let (check, local) = fresh_refused_with_no_write(
+        capped(fresh, empty),
+        fresh_fixture::volume_record(),
+        failing,
+    );
+    assert_eq!(
+        check,
+        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        "fresh, at the empty page: the record step passes and the local record is next"
+    );
+    assert_eq!(local.persists, 1);
+
+    let restart = single(restart_fixture::shard_record(3), instance());
+    let below = capped(restart, empty - 1);
+    let store = restart_store(below);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check, refusal,
+        "restart, one byte below the empty page"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(shard_now(&store), below, "no bump");
+    assert!(parks(&refused.check, Role::Restart, 3));
+    let at = capped(restart, empty);
+    let store = restart_store(at);
+    let mut script = Script {
+        stop: Some("start"),
+        ..restart_script()
+    };
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Driver(Driver::LiveQueues),
+        "restart, at the empty page: the record step passes and the connect is next"
+    );
+    assert_eq!(script.calls(), ["start"]);
+    assert_eq!(shard_now(&store), at, "no bump");
+}
+
+#[test]
 fn a_host_local_record_bound_to_another_instance_refuses_the_fresh_sequence_before_its_enrollment()
 {
     let record = single(fresh_fixture::shard_record(0), instance());
