@@ -1,7 +1,7 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -26,10 +26,10 @@ const NODE_POLL: Duration = Duration::from_millis(50);
 /// The number of opens in one measure.
 const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
-const ATTRIBUTE_BYTES: u64 = 4096;
+const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
-const LOAD_BYTES: u64 = 256;
+const LOAD_BYTES: usize = 256;
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -37,20 +37,31 @@ pub(crate) fn clock_us() -> Option<u64> {
 
 pub(crate) fn load_figures(text: &str) -> Option<String> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let decimal = |figure: &&str| {
-        (figure.split_once('.')).is_some_and(|(whole, part)| digits(whole) && digits(part))
+    let pair = |text: &str, by: char| {
+        (text.split_once(by)).is_some_and(|(whole, part)| digits(whole) && digits(part))
     };
-    let figures: Vec<&str> = text.split(' ').take(3).collect();
-    (figures.len() == 3 && figures.iter().all(decimal)).then(|| figures.join(" "))
+    let fields: Vec<&str> = text.strip_suffix('\n')?.split(' ').collect();
+    let [one, five, fifteen, tasks, last] = fields.as_slice() else {
+        return None;
+    };
+    let figures = [*one, *five, *fifteen];
+    (figures.iter().all(|figure| pair(figure, '.')) && pair(tasks, '/') && digits(last))
+        .then(|| figures.join(" "))
+}
+
+fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let name = path.file_name()?.to_str()?;
+    let bytes = state::read_bounded(path.parent()?, name, limit).ok()??;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+pub(crate) fn load_of(source: &Path) -> Option<String> {
+    let bytes = bounded(source, LOAD_BYTES)?;
+    load_figures(std::str::from_utf8(&bytes).ok()?)
 }
 
 fn load() -> Option<String> {
-    let mut text = String::new();
-    let file = File::open(super::record::LOAD_SOURCE).ok()?;
-    let read = file.take(LOAD_BYTES + 1).read_to_string(&mut text).ok()?;
-    (read as u64 <= LOAD_BYTES)
-        .then(|| load_figures(&text))
-        .flatten()
+    load_of(Path::new(super::record::LOAD_SOURCE))
 }
 
 fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
@@ -68,7 +79,11 @@ fn regular(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn attribute(path: &Path) -> Option<String> {
-    let bytes = binding::read_bytes(path, ATTRIBUTE_BYTES, |_| true).ok()?;
+    attribute_within(path, ATTRIBUTE_BYTES)
+}
+
+pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
+    let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
 }
 

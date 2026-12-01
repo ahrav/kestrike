@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use super::binding::{Host, OwnerLock, Record};
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, admitted, admitted_by, advanced, awaited, checked, claimed, cleared,
-    concluded, custody_begun, custody_ended, device as probed, finished, mark, marked, node_entry,
-    node_serial, outside_run, persisted, pinned, placed, published, read_label, redrawn, retired,
-    sealed, sealed_by, settled, staged, stale_step, unchanged,
+    Device, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited, checked,
+    claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
+    mark, marked, node_entry, node_serial, outside_run, persisted, pinned, placed, published,
+    read_label, redrawn, retired, sealed, sealed_by, settled, staged, stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner::Refused;
@@ -1105,4 +1105,56 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         };
         assert_eq!(out.taken, all[..printed]);
     }
+}
+
+#[test]
+fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_none() {
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let reported = std::fs::metadata(online).unwrap().len();
+    let text = std::fs::read_to_string(online).unwrap();
+    assert!((text.len() as u64) < 64 && reported > 64, "{reported}");
+    assert_eq!(attribute_within(online, 64).as_deref(), Some(text.trim()));
+    assert_eq!(attribute_within(online, text.len() - 1), None);
+
+    let scratch = Scratch::new();
+    let serial = scratch.path().join("serial");
+    std::fs::write(&serial, format!("vol0abc{}\n", " ".repeat(4088))).unwrap();
+    assert_eq!(attribute_within(&serial, 4096).as_deref(), Some("vol0abc"));
+    std::fs::write(&serial, format!("vol0abc{}\n", " ".repeat(4089))).unwrap();
+    assert_eq!(attribute_within(&serial, 4096), None);
+    std::fs::write(&serial, [b'v', 0xff, b'\n']).unwrap();
+    assert_eq!(attribute_within(&serial, 4096), None);
+    let link = scratch.path().join("link");
+    symlink(online, &link).unwrap();
+    assert_eq!(attribute_within(&link, 4096), None);
+    assert_eq!(attribute_within(scratch.path(), 4096), None);
+    let pipe = scratch.path().join("pipe");
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    let made = crate::bind::fixture::output_quiet(mkfifo.arg(&pipe)).unwrap();
+    assert!(made.status.success());
+    assert_eq!(attribute_within(&pipe, 4096), None);
+
+    let figures = load_of(Path::new("/proc/loadavg")).unwrap();
+    assert_eq!(figures.split(' ').count(), 3, "{figures}");
+    assert_eq!(load_of(&pipe), None);
+    assert_eq!(load_of(&link), None);
+    assert_eq!(load_of(scratch.path()), None);
+    let source = scratch.path().join("loadavg");
+    std::fs::write(&source, "0.10 12.50 3.07 2/345 6789\n").unwrap();
+    assert_eq!(load_of(&source).as_deref(), Some("0.10 12.50 3.07"));
+    for partial in [
+        "0.10 12.50 3.07",
+        "0.10 12.50 3.07\n",
+        "0.10 12.50 3.07 2/345\n",
+        "0.10 12.50 3.07 2/345 6789",
+        "0.10 12.50 3.07 2-345 6789\n",
+        "0.10 12.50 3.07 2/345 6789 7\n",
+        "0.10 12.50 3.07 2/345 pid\n",
+    ] {
+        std::fs::write(&source, partial).unwrap();
+        assert_eq!(load_of(&source), None, "{partial:?}");
+    }
+    let long = format!("0.10 12.50 3.07 2/345 {}\n", "6".repeat(240));
+    std::fs::write(&source, long).unwrap();
+    assert_eq!(load_of(&source), None);
 }
