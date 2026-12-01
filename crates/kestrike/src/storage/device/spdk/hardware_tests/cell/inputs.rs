@@ -275,6 +275,8 @@ impl Workload {
             "raw_flush",
         ])?;
         let concurrency_read = concurrency.integer(1, u64::from(CONCURRENCY_MAX))?;
+        let slots = u32::try_from(concurrency_read)
+            .expect("`integer` returns a value of at most `CONCURRENCY_MAX`");
         let requests_per_second = rate.integer(1, RATE_MAX)?;
         let digits = match miss_share.value() {
             Value::Integer(0) => Some(""),
@@ -337,7 +339,7 @@ impl Workload {
         let largest = (records
             .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata)))
         .max()
-        .unwrap_or(0);
+        .expect("the weights sum above zero, so one class has a weight");
         let staged = u128::from(concurrency_read) * largest;
         if staged > STAGED_LIMIT as u128 {
             return Err(format!(
@@ -352,7 +354,7 @@ impl Workload {
             weights: weights_read,
             volume_gib,
             population_objects,
-            concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
+            concurrency: slots,
             requests_per_second,
             misses,
             steady_s,
@@ -362,13 +364,15 @@ impl Workload {
         })
     }
 
+    fn open_rows(&self) -> u64 {
+        (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s))
+    }
+
     pub(crate) fn tape_bytes(&self) -> u64 {
-        let open =
-            (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s));
         let rows = self
             .population_objects
             .saturating_mul(2)
-            .saturating_add(open);
+            .saturating_add(self.open_rows());
         rows.saturating_mul(TAPE_ROW_BYTES)
             .saturating_add(TAPE_HEAD_BYTES)
     }
@@ -426,9 +430,7 @@ impl Workload {
     pub(crate) fn sized(&self, plan: &Plan, tape: &Tape) -> Result<Plan, String> {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
-        let rows = (self.requests_per_second)
-            .checked_mul(self.steady_s.max(self.restart_span_s))
-            .ok_or("the tape: the open section's rows")?;
+        let rows = self.open_rows();
         let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
         if counts != [population, rows, population] || tape.rate != self.requests_per_second {
             return Err(format!(
@@ -454,11 +456,11 @@ impl Workload {
                 .and_then(|at| tape.load.get(at));
             row.is_some_and(|row| row.request.class == request.class)
         };
-        let mut misses = 0u64;
+        let mut keys = population;
         for (at, row) in tape.open.iter().enumerate() {
-            let new = population.checked_add(misses) == Some(row.request.key);
+            let new = row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
-                misses += 1;
+                keys = keys.saturating_add(1);
             } else if !filled(&row.request) {
                 return Err(format!(
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
@@ -471,9 +473,6 @@ impl Workload {
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
         }
-        let keys = population
-            .checked_add(misses)
-            .ok_or("the tape: the key count")?;
         let shape = Shape {
             keys,
             ..plan.shape.clone()
