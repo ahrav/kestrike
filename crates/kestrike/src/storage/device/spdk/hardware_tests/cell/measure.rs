@@ -15,6 +15,7 @@ use super::inputs::{Inputs, USAGE, Workload};
 use super::owner::{Refused, keep_store, settle_store, store_absent};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, ended, identity};
+use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
@@ -768,6 +769,14 @@ pub(crate) fn published(
     (lock, digest)
 }
 
+/// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
+pub(crate) fn shed(mut ran: Ran) -> Ran {
+    if ran.samples.whole() {
+        ran.samples = Samples::bounded(0);
+    }
+    ran
+}
+
 pub(crate) fn guarded(
     kept: bool,
     judge: impl FnOnce() -> Result<Vec<String>, String>,
@@ -1070,6 +1079,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         ),
     };
     provenance.samples_sha256 = digest;
+    let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
     let kept = provenance.samples_sha256.is_some();

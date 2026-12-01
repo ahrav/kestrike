@@ -12,7 +12,7 @@ use super::measure::{
     Device, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited, checked,
     claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
     mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
-    published, read_label, redrawn, retired, sealed, sealed_by, settled, staged, stale_step,
+    published, read_label, redrawn, retired, sealed, sealed_by, settled, shed, staged, stale_step,
     unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
@@ -1286,4 +1286,55 @@ fn the_directories_behind_a_linked_state_path_are_synced_and_a_failed_sync_is_re
     symlink("again", root.join("again")).unwrap();
     let looped = persisted_by(&root.join("again/state"), &mut |_| Ok(()));
     assert!(looped.is_err());
+}
+
+#[test]
+fn a_whole_runs_samples_are_freed_behind_their_digest_and_the_end_reads_the_same() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let lines = vec![
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
+    ];
+    let ran = whole(&scratch);
+    assert!(ran.samples.whole() && !ran.samples.text().is_empty());
+    let judge = || Ok(lines.clone());
+    let held = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((held.exit, held.measures.len()), (0, 1));
+    let freed = shed(ran);
+    assert!(freed.samples.whole() && freed.samples.text().is_empty());
+    assert_eq!(freed.samples.staged_bytes(), 0);
+    let judge = || Ok(lines.clone());
+    let after = ended(
+        (&inputs, "made"),
+        Ok(&freed),
+        released(),
+        judge,
+        provenance(),
+    );
+    assert_eq!(after, held);
+
+    let mut bounded = super::phases_tests::plan();
+    bounded.samples_limit = 2000;
+    let cut = super::phases_tests::ran(&bounded, &scratch).0;
+    let text = cut.samples.text().to_owned();
+    assert!(!cut.samples.whole() && !text.is_empty());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let held = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    let kept = shed(cut);
+    assert!(!kept.samples.whole());
+    assert_eq!(kept.samples.text(), text);
+    let after = ended(
+        (&inputs, "made"),
+        Ok(&kept),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((after.exit, &after), (1, &held));
 }
