@@ -949,6 +949,47 @@ fn each_standby_state_counts_under_its_name() {
     );
 }
 
+#[test]
+fn a_single_reach_record_past_its_target_reads_unneeded_and_its_shared_twin_reads_past() {
+    use crate::failover::records::Reach;
+    let hosts = [host_view(11, HostEvidence::Live, None)];
+    let states = [
+        ShardState::VolumeImpaired,
+        ShardState::StandbyUnknown,
+        ShardState::NoCandidate,
+    ];
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let overdue = |number: u32, state: ShardState| {
+            let mut status = row(number, state, Some(9));
+            status.overdue = true;
+            let mut records = records(number, v3(), vec![]);
+            records.record.reach = reach;
+            (status, Some(records))
+        };
+        let shards = [1, 2, 3].map(|number| overdue(number, states[number as usize - 1]));
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        let standbys: Vec<Standby> = (1..=3)
+            .map(|number| {
+                let row = part.rows.iter().find(|row| row.shard.get() == number);
+                row.expect("an overdue shard outside the served class takes a row")
+                    .standby
+            })
+            .collect();
+        let past = part.standby[at_code(STANDBYS, Standby::Past)];
+        match reach {
+            Reach::Shared => {
+                let expected = [Standby::Past, Standby::Unknown, Standby::Past];
+                assert_eq!(standbys, expected);
+                assert_eq!(past, 2);
+            }
+            Reach::Instance | Reach::Attached => {
+                assert_eq!(standbys, [Standby::Unneeded; 3], "{reach:?}");
+                assert_eq!(part.standby, [0; 5], "{reach:?}");
+            }
+        }
+    }
+}
+
 /// A served shard with no standby past its target takes an exception row that reads `served` and `past`, aged from
 /// the first tick that observed it past; its control, the same shard within its target, counts as served with no
 /// row, and a shard that falls back within its target and past it again starts a new age. The survey's blocker of
@@ -1245,6 +1286,8 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.enrollment_refused(&refusal));
         assert_eq!(counted(ENROLLMENTS, &events.enrollments), variant(&refusal));
     }
+    let single = fed(&|e| e.enrollment_refused(&StandbyRefusal::SingleReach));
+    assert_eq!(counted(ENROLLMENTS, &single.enrollments), "Tenure");
     let request = crate::failover::loss::tests::receipt().request;
     for (decision, label) in [
         (Decision::Provision(request), "Provision"),
@@ -1270,6 +1313,8 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));
     }
+    let single = fed(&|e| e.failed(ReconcileError::SingleReach));
+    assert_eq!(counted(STEP_ERRORS, &single.errors), "Conflict");
     for error in [CreateError::Unknown, CreateError::Failed] {
         let events = fed(&|e| e.created(&Err::<(), _>(error)));
         assert_eq!(counted(CREATES, &events.creates), variant(&error));
