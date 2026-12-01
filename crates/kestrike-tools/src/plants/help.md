@@ -152,7 +152,8 @@ A plant's result, in this order:
   and did not pass (`sim run` exits 1 or 4 with a worker result), or its seed
   check did not run: its manifest differs from the confirmed job's, or `sim
   run` exits another code or prints no result; a confirmed panic in a test
-  source passes both replay tests and its seed passes on the unpatched head
+  source, where the sweep's replay of the suspect's run does not differ, no
+  differing replay of it may be unlisted and its seed passes on the unpatched head
   (the reason names the first such suspect); the root holds `alarm`,
   `no_pass`, `unreached` or `no_window` (the record names
   the key); `confirm` makes no finding of a suspect; the root holds any other
