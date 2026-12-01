@@ -507,25 +507,34 @@ fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
             "{label}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
         ))
     };
-    let late = |ran: &mut Ran| {
-        for act in &mut ran.acts {
-            if act.kind == ActionKind::PutOutcome {
-                act.turn = issued;
+    let collected_at = |at: usize| {
+        move |ran: &mut Ran| {
+            for act in &mut ran.acts {
+                if act.kind == ActionKind::PutOutcome {
+                    act.turn = at;
+                }
             }
         }
     };
-    assert_eq!(judged(&late), order(Some(issued), Some(issued)));
+    assert_eq!(judged(&collected_at(issued - 1)), Ok(()));
+    assert_eq!(
+        judged(&collected_at(issued)),
+        order(Some(issued), Some(issued))
+    );
     let uncollected = |ran: &mut Ran| ran.acts.retain(|act| act.kind != ActionKind::PutOutcome);
     assert_eq!(judged(&uncollected), order(None, Some(issued)));
     let unissued = |ran: &mut Ran| ran.acts.retain(|act| act.kind != ActionKind::Get);
     assert_eq!(judged(&unissued), order(Some(collected), None));
-    let early = |ran: &mut Ran| {
-        for seen in &mut ran.seen[issued - 1..] {
-            seen.false_positives = 1;
+    let counted_from = |from: usize| {
+        move |ran: &mut Ran| {
+            for seen in &mut ran.seen[from..] {
+                seen.false_positives = 1;
+            }
         }
     };
+    assert_eq!(judged(&counted_from(issued)), Ok(()));
     assert_eq!(
-        judged(&early),
+        judged(&counted_from(issued - 1)),
         Err(format!(
             "{label}: the false positive was counted at turn {}, the read issued at turn {:?}",
             issued - 1,
