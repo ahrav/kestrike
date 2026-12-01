@@ -193,6 +193,33 @@ fn landing(fault: u64, old: &[u8], new: &[u8]) -> (Vec<u8>, Vec<bool>) {
     (bytes, changed)
 }
 
+fn cut_image(
+    draw: &Draw,
+    qualified: bool,
+    old: &[u8],
+    new: &[u8],
+    exposed: &[bool],
+) -> (Vec<u8>, Vec<usize>) {
+    let mut bytes = new.to_vec();
+    let mut changed = Vec::new();
+    for (index, sector) in bytes.chunks_mut(SECTOR).enumerate() {
+        let at = index * SECTOR..(index + 1) * SECTOR;
+        let (class, garbage) = draw.sector(index, qualified);
+        if !exposed[index] || class == NEW {
+            continue;
+        }
+        sector.copy_from_slice(if class == OLD {
+            &old[at.clone()]
+        } else {
+            &garbage
+        });
+        if *sector != new[at] {
+            changed.push(index);
+        }
+    }
+    (bytes, changed)
+}
+
 fn runs(changed: &[bool]) -> usize {
     usize::from(changed[0])
         + (changed.windows(2))
@@ -2014,13 +2041,16 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
             "the landing holds each sector its fault seed draws"
         );
         let cut = run.control.cut(seed);
-        for at in &cut.sectors {
-            let at = *at as usize;
-            assert!(
-                block_one.contains(&at) && changed[(at - block_one.start) / SECTOR],
-                "seed {seed}: the cut changes sector {at}, which the landing left"
-            );
-        }
+        let draw = Draw::of(seed, run.writes[0].ordinal);
+        let (after, lost) = cut_image(&draw, false, &seeded[block_one.clone()], &landed, &changed);
+        assert!(
+            run.control.device(LEN as usize, LEN as usize) == after,
+            "seed {seed}: each changed sector takes the cut's draw"
+        );
+        let lost: Vec<u64> = (lost.iter())
+            .map(|index| (block_one.start + index * SECTOR) as u64)
+            .collect();
+        assert_eq!(cut.sectors, lost, "seed {seed}");
         journaled += cut.sectors.len();
     }
     assert!(journaled > 0);
@@ -2088,29 +2118,42 @@ fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
     let arena = arena();
     let seeded = seeded();
     let old = &seeded[LEN as usize..2 * LEN as usize];
-    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-    run.write(2, block(1));
-    run.control
-        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
-    run.control.execute(token(2));
     let (landed, changed) = landing(9, old, &pattern(2));
-    assert!(
-        run.control.device(LEN as usize, LEN as usize) == landed,
-        "the landing holds each sector its fault seed draws"
-    );
     let runs = runs(&changed);
     assert!(runs > 1, "the landing changes {runs} runs of sectors");
-    run.control.set_quiesce(QuiesceMode::Reset);
-    assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
-    let written_back: Vec<Event> = (run.control.events().into_iter())
-        .filter(|event| matches!(event, Event::WrittenBack(_)))
-        .collect();
-    assert_eq!(
-        written_back,
-        [Event::WrittenBack(token(2))],
-        "the stop writes the landing back once\n{}",
-        run.control.describe()
-    );
+    let mut image = seeded.clone();
+    image[LEN as usize..2 * LEN as usize].copy_from_slice(&landed);
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(2, block(1));
+        run.control
+            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.control.execute(token(2));
+        assert!(
+            run.control.device(0, CAPACITY as usize) == image,
+            "the landing holds each sector its fault seed draws"
+        );
+        let written_back = |run: &Run<'_>| -> Vec<Event> {
+            (run.control.events().into_iter())
+                .filter(|event| matches!(event, Event::WrittenBack(_)))
+                .collect()
+        };
+        assert_eq!(written_back(&run), [], "the landing fits the journal");
+        run.control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(
+            written_back(&run),
+            [Event::WrittenBack(token(2))],
+            "the stop writes the landing back once\n{}",
+            run.control.describe()
+        );
+        let cut = run.control.cut(seed);
+        assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
+        assert!(
+            run.control.device(0, CAPACITY as usize) == image,
+            "seed {seed}: a cut behind the stop keeps every run of the landing"
+        );
+    }
 }
 
 #[test]
@@ -2154,10 +2197,25 @@ fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
             .filter(|event| **event == Event::WrittenBack(token(2)))
             .count();
         let described = run.control.describe();
+        let later = 3 * LEN as usize..3 * LEN as usize + 8192;
+        let qualified =
+            (run.control.profile()).is_some_and(|profile| profile.qualifies(run.writes[1].range));
+        let draw = Draw::of(seed, run.writes[1].ordinal);
+        let (expected, _) = cut_image(
+            &draw,
+            qualified,
+            &seeded[later.clone()],
+            &pattern(3)[..8192],
+            &[true; 8192 / SECTOR],
+        );
         let cut = run.control.cut(seed);
         assert!(
             run.control.device(LEN as usize, LEN as usize) == landed,
             "seed {seed}: the cut keeps every run of the written-back landing: {cut:?}"
+        );
+        assert!(
+            run.control.device(later.start, later.len()) == expected,
+            "seed {seed}: the later write takes the cut over its own preimage\n{described}"
         );
         assert_eq!(
             written_back, 1,
@@ -2716,7 +2774,12 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
         let mut run = Run::new(&arena, Kind::Hiding, 0, 4096);
         run.write(1, DeviceRange::new(0, 4096).unwrap());
         run.control.post(token(1));
-        let before = run.control.device(0, LEN as usize);
+        let mut before = seeded[..LEN as usize].to_vec();
+        before[..4096].copy_from_slice(&pattern(1)[..4096]);
+        assert!(
+            run.control.device(0, LEN as usize) == before,
+            "the older write holds its bytes before the landing"
+        );
         run.write(2, block(0));
         run.control
             .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
@@ -2730,23 +2793,28 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
             run.control.device(0, LEN as usize) == landed,
             "the landing holds each sector its fault seed draws"
         );
-        run.control.cut(seed);
+        let older = run.writes[0].range;
+        let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(older));
+        let left: Vec<bool> = changed[..4096 / SECTOR]
+            .iter()
+            .map(|&changed| !changed)
+            .collect();
+        let draw = Draw::of(seed, run.writes[0].ordinal);
+        let (expected, lost) = cut_image(&draw, qualified, &seeded[..4096], &landed[..4096], &left);
+        let cut = run.control.cut(seed);
         let after = run.control.device(0, LEN as usize);
         assert!(
             after[4096..] == landed[4096..],
             "seed {seed}: the landing is written back"
         );
-        for (index, &changed) in changed.iter().enumerate().take(4096 / SECTOR) {
-            let at = index * SECTOR..(index + 1) * SECTOR;
-            if changed {
-                assert!(
-                    after[at.clone()] == landed[at],
-                    "seed {seed}: sector {index} keeps the landing's bytes"
-                );
-            } else {
-                restored |= after[at.clone()] == seeded[at];
-            }
-        }
+        assert!(
+            after[..4096] == expected,
+            "seed {seed}: each sector the landing left takes the older write's draw, and each it changed keeps the landing's bytes\n{}",
+            run.control.describe()
+        );
+        let lost: Vec<u64> = lost.iter().map(|index| (index * SECTOR) as u64).collect();
+        assert_eq!(cut.sectors, lost, "seed {seed}");
+        restored |= !lost.is_empty();
     }
     assert!(
         restored,
@@ -2765,25 +2833,113 @@ fn the_changed_sectors_of_a_landing_decide_its_fit_in_the_journal() {
         "the landing changes {total} of the command's {LEN} bytes"
     );
     for (journal, fits) in [(total, true), (total - SECTOR, false)] {
-        let mut run = Run::new(&arena, Kind::Hiding, 0, journal);
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, Kind::Hiding, 0, journal);
+            run.write(2, block(1));
+            run.control
+                .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+            run.control.execute(token(2));
+            assert!(run.control.device(LEN as usize, LEN as usize) == landed);
+            assert_eq!(
+                run.control.events().contains(&Event::WrittenBack(token(2))),
+                !fits,
+                "a journal of {journal} bytes under a landing that changes {total}\n{}",
+                run.control.describe()
+            );
+            let draw = Draw::of(seed, run.writes[0].ordinal);
+            let old = &seeded[LEN as usize..2 * LEN as usize];
+            let (after, lost) = match fits {
+                true => cut_image(&draw, false, old, &landed, &changed),
+                false => (landed.clone(), Vec::new()),
+            };
+            let mut image = seeded.clone();
+            image[LEN as usize..2 * LEN as usize].copy_from_slice(&after);
+            let lost: Vec<u64> = (lost.iter())
+                .map(|index| u64::from(LEN) + (index * SECTOR) as u64)
+                .collect();
+            let cut = run.control.cut(seed);
+            assert!(
+                run.control.device(0, CAPACITY as usize) == image,
+                "seed {seed}, journal {journal}: a journaled landing takes the cut's draw on each changed sector and a written-back one keeps its bytes"
+            );
+            assert_eq!(cut.sectors, lost, "seed {seed}, journal {journal}");
+        }
+    }
+}
+
+#[test]
+fn a_cut_after_a_flush_step_retired_a_landing_of_several_runs_changes_no_sector() {
+    let arena = arena();
+    let seeded = seeded();
+    let (landed, changed) = landing(9, &seeded[LEN as usize..2 * LEN as usize], &pattern(2));
+    assert!(runs(&changed) > 1, "the landing changes {changed:?}");
+    let mut image = seeded.clone();
+    image[LEN as usize..2 * LEN as usize].copy_from_slice(&landed);
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
         run.write(2, block(1));
         run.control
             .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
-        assert!(run.control.device(LEN as usize, LEN as usize) == landed);
-        assert_eq!(
-            run.control.events().contains(&Event::WrittenBack(token(2))),
-            !fits,
-            "a journal of {journal} bytes under a landing that changes {total}\n{}",
-            run.control.describe()
-        );
-        let cut = run.control.cut(3);
-        assert_eq!(
+        assert!(run.control.device(0, CAPACITY as usize) == image);
+        assert!(!(run.control.events()).contains(&Event::WrittenBack(token(2))));
+        assert_eq!(steps_begun(&run.control), 1);
+        assert_eq!(run.control.next_due(), Some(5));
+        run.control.advance_to(5);
+        assert!(run.control.events().contains(&Event::Flushed));
+        assert_eq!(run.control.next_due(), None);
+        let cut = run.control.cut(seed);
+        assert!(
             cut.sectors.is_empty(),
-            !fits,
-            "a journaled landing takes the cut and a written-back one keeps its bytes: {cut:?}"
+            "seed {seed}: the step retired every run of the landing: {cut:?}"
+        );
+        assert!(
+            run.control.device(0, CAPACITY as usize) == image,
+            "seed {seed}"
         );
     }
+}
+
+#[test]
+fn a_cut_holds_a_journaled_landing_of_each_fault_seed_to_its_draws() {
+    let arena = arena();
+    let seeded = seeded();
+    let old = &seeded[LEN as usize..2 * LEN as usize];
+    let (mut first, mut last, mut lost) = (false, false, 0);
+    for fault in 0..SEEDS {
+        let (landed, changed) = landing(fault, old, &pattern(2));
+        first |= changed[0];
+        last |= changed[changed.len() - 1];
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(2, block(1));
+        run.control
+            .fault(token(2), Fault::UnqualifiedLanding { seed: fault });
+        run.control.execute(token(2));
+        assert!(
+            run.control.device(LEN as usize, LEN as usize) == landed,
+            "fault seed {fault}: the landing holds each sector its seed draws"
+        );
+        let seed = fault.wrapping_mul(7) + 1;
+        let draw = Draw::of(seed, run.writes[0].ordinal);
+        let (after, sectors) = cut_image(&draw, false, old, &landed, &changed);
+        let mut image = seeded.clone();
+        image[LEN as usize..2 * LEN as usize].copy_from_slice(&after);
+        let sectors: Vec<u64> = (sectors.iter())
+            .map(|index| u64::from(LEN) + (index * SECTOR) as u64)
+            .collect();
+        let cut = run.control.cut(seed);
+        assert!(
+            run.control.device(0, CAPACITY as usize) == image,
+            "fault seed {fault}: each changed sector takes the cut's draw\n{}",
+            run.control.describe()
+        );
+        assert_eq!(cut.sectors, sectors, "fault seed {fault}");
+        lost += sectors.len();
+    }
+    assert!(
+        first && last && lost > 0,
+        "a fault seed changes the write's first sector, one its last, and a cut loses a sector"
+    );
 }
 
 fn steps_begun(control: &SimControl) -> usize {
