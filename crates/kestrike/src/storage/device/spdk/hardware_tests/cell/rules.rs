@@ -329,6 +329,12 @@ impl Case<'_> {
         }
         let activated =
             |ledger: &Ledger| (ledger.lines.iter()).all(|line| Session::is_activated(line.session));
+        let sequenced = |ledger: &Ledger| {
+            (ledger.lines.iter().enumerate()).all(|(at, line)| line.seq == at as u64)
+        };
+        if !sequenced(self.ledger) || self.peer.is_some_and(|(_, theirs)| !sequenced(theirs)) {
+            return Err("a ledger line's seq is not its index".to_owned());
+        }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
         }

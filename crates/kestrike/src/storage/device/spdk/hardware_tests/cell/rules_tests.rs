@@ -1575,3 +1575,78 @@ fn a_peer_ledger_with_an_invalidation_off_the_pattern_is_refused() {
         assert_eq!(scene.judged(&misses()).is_ok(), admitted, "{theirs:?}");
     }
 }
+
+#[test]
+fn a_hand_built_record_with_a_contradicting_generation_or_seq_is_refused() {
+    fn judged(
+        pattern: &Pattern,
+        (ledger, open): (&Ledger, &Opening),
+        event: Event,
+        peer: Option<(&Opening, &Ledger)>,
+    ) -> Result<Option<&'static str>, String> {
+        let answers = misses();
+        let case = Case {
+            pattern,
+            ledger,
+            open,
+            clean: false,
+            answers: &answers,
+            event,
+            peer,
+            boundary: None,
+        };
+        assert_eq!(case.history().is_ok(), case.verdict().is_ok());
+        case.verdict()
+    }
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let cold = |session, generation| Opening {
+        generation: Some(generation),
+        ..opening(Opened::Cold, session)
+    };
+    let same = cold(session(3, 8), 3);
+    let raised = cold(session(4, 2), 4);
+    assert_eq!(
+        judged(&pattern, (&first, &same), Event::Cut, None),
+        Ok(None)
+    );
+    assert_eq!(
+        judged(&pattern, (&first, &raised), Event::Replace, None),
+        Ok(None)
+    );
+    let concealed = cold(session(4, 2), 3);
+    assert!(
+        judged(&pattern, (&first, &concealed), Event::Cut, None).is_err(),
+        "a concealed increase"
+    );
+    let fabricated = cold(session(3, 8), 4);
+    assert!(
+        judged(&pattern, (&first, &fabricated), Event::Replace, None).is_err(),
+        "a fabricated increase"
+    );
+
+    let mut shifted = first.clone();
+    (shifted.lines.iter_mut()).for_each(|line| line.seq += 1);
+    assert!(
+        judged(&pattern, (&shifted, &same), Event::Cut, None).is_err(),
+        "an own seq off its index"
+    );
+    let peer = opening(Opened::Cold, session(3, 2));
+    let mut theirs = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let (own, warm) = (ledger_of(Vec::new()), opening(Opened::Warm, session(3, 6)));
+    let peered = Some((&peer, &theirs));
+    assert!(judged(&pattern, (&own, &warm), Event::Successor, peered).is_ok());
+    theirs.lines[3].seq = 7;
+    let peered = Some((&peer, &theirs));
+    assert!(
+        judged(&pattern, (&own, &warm), Event::Successor, peered).is_err(),
+        "a peer seq off its index"
+    );
+}
