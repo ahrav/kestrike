@@ -885,16 +885,16 @@ fn blocks(entry: &Object) -> [u64; 3] {
 
 #[test]
 fn a_degraded_block_gives_a_timed_member_no_contrast_and_an_untimed_member_its_contrast() {
-    let (degraded, trusted) = (
+    let (degraded, steady) = (
         section("a degraded block"),
         section("blocks on a trusted second host"),
     );
     let full = [u64::from(HORIZON), 3, u64::from(HORIZON)];
     let timed = "warm-takeover/idle/rto";
-    assert_eq!(blocks(entry(&trusted, timed)), full);
+    assert_eq!(blocks(entry(&steady, timed)), full);
     assert_eq!(blocks(entry(&degraded, timed)), [0; 3]);
     let untimed = "warm-takeover/idle/origin_demand";
-    assert_eq!(blocks(entry(&trusted, untimed)), full);
+    assert_eq!(blocks(entry(&steady, untimed)), full);
     assert_eq!(blocks(entry(&degraded, untimed)), full);
 }
 
@@ -1030,9 +1030,9 @@ fn a_null_block_of_the_cold_class_in_a_class_contrast_is_taken() {
 #[test]
 fn a_block_degrades_where_any_one_of_its_hosts_has_an_untrusted_clock() {
     let full = [u64::from(HORIZON), 3, u64::from(HORIZON)];
-    let trusted = section("blocks on two trusted hosts");
+    let steady = section("blocks on two trusted hosts");
     let untrusted = section("blocks on two hosts, one untrusted");
-    assert_eq!(blocks(entry(&trusted, "warm-takeover/idle/rto")), full);
+    assert_eq!(blocks(entry(&steady, "warm-takeover/idle/rto")), full);
     assert_eq!(blocks(entry(&untrusted, "warm-takeover/idle/rto")), [0; 3]);
     assert_eq!(
         blocks(entry(&untrusted, "warm-takeover/idle/origin_demand")),
@@ -1387,9 +1387,9 @@ fn a_block_added_behind_an_edit_of_the_contrast_takes_the_outcomes_of_the_edited
 fn a_block_whose_second_host_fails_admission_gives_no_member_a_contrast() {
     let full = [u64::from(HORIZON), 3, u64::from(HORIZON)];
     let refused = section("blocks on two hosts, the second not admitted");
-    let trusted = section("blocks on two trusted hosts");
+    let steady = section("blocks on two trusted hosts");
     for key in ["warm-takeover/idle/rto", "warm-takeover/idle/origin_demand"] {
-        assert_eq!(blocks(entry(&trusted, key)), full, "{key}");
+        assert_eq!(blocks(entry(&steady, key)), full, "{key}");
         assert_eq!(blocks(entry(&refused, key)), [0; 3], "{key}");
     }
     let found = reasons(member(&refused, "reasons"));
