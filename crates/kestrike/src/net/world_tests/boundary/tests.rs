@@ -198,6 +198,10 @@ fn collision_turn(counts: &[u64]) -> Option<usize> {
     (rise > 0 && counts[rise..].iter().all(|&count| count == 1)).then_some(rise)
 }
 
+fn uncounted(ran: &Ran) -> bool {
+    !ran.seen.is_empty() && ran.seen.iter().all(|seen| seen.false_positives == 0)
+}
+
 /// Whether the GET client's read of a key nothing was published under met
 /// a fingerprint collision: the owner's false-positive count rose once from
 /// zero to one and stayed there ([`collision_turn`]), and the read ended
@@ -335,6 +339,7 @@ fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
     let apart = run_as("boundary-collision", collision_plan(false));
     assert_eq!(apart.report.end, End::Done);
     assert_eq!(apart.get, Some((Some(Outcome::Missing), true)));
+    assert!(uncounted(&apart), "{:?}", false_positives(&apart));
     assert!(
         !collided(&apart),
         "a run with no collision fails the witness"
@@ -357,6 +362,7 @@ fn the_collision_witness_refuses_a_run_with_the_keys_apart() {
     let ran = collision_run(ROOT, None, &label).unwrap();
     assert_eq!(witnessed(&ran, ROOT), Ok(()));
     let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
+    assert!(uncounted(&apart), "{:?}", false_positives(&apart));
     let refused = witnessed(&apart, ROOT).unwrap_err();
     assert!(
         refused.starts_with(&format!("root {ROOT}: no collision formed")),
@@ -402,10 +408,11 @@ fn a_root_outside_the_collision_table_earns_no_line() {
             Some((Some(Outcome::Complete), true))
         ))
     );
-    let apart = root_line(ROOT, Some(collision_plan(false))).unwrap_err();
-    assert!(
-        apart.starts_with(&format!("root {ROOT}: no collision formed")),
-        "{apart}"
+    assert_eq!(
+        root_line(ROOT, Some(collision_plan(false))),
+        Err(format!(
+            "root {ROOT}: no collision formed: false positives Some(0) to Some(0), at most Some(0)"
+        ))
     );
     let unordered = super::super::Plan {
         read_after_publish: false,
