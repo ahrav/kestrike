@@ -2210,10 +2210,12 @@ pub(super) const WARM_LOADS: [History; 17] = [
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::oracle::Obligation;
+    use crate::sim::trace::{Terminal, load};
 
+    use super::super::super::bundle::{admit, run_settled};
     use super::super::super::replay::{Replayed, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
-    use super::super::tests::{ends_as_declared_at, first_failure, recorded};
+    use super::super::tests::{ends_as_declared_at, first_failure, manifest};
     use super::super::{Failure, History, named};
     use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED, WARM_LOADS, pairs};
 
@@ -2248,8 +2250,17 @@ pub(crate) mod tests {
     }
 
     fn fault(history: &History, root: u64) -> Option<String> {
-        let (bytes, loaded) = recorded(history.name, root);
-        let first = first_failure(history.name, root);
+        let mut manifest = manifest(history.name);
+        manifest.root = root;
+        let admitted = admit(&manifest).expect("admitted");
+        let chooser = admitted.recorder();
+        let (closed, .., settled) = run_settled(admitted, Vec::new(), chooser, ());
+        let bytes = closed.sink;
+        let loaded = load(&bytes, manifest.capacity().records()).expect("a loadable bundle");
+        if !matches!(loaded.terminal, Terminal::Complete { .. }) {
+            return Some(format!("recorded the terminal {:?}", loaded.terminal));
+        }
+        let first = settled.and_then(|settled| settled.first);
         if first != history.expect.failure() {
             let ended = match &first {
                 Some(Failure::Violation(obligation, rule)) => {
