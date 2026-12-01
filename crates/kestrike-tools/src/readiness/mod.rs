@@ -2,6 +2,7 @@
 
 mod constants;
 mod decode;
+mod gamedays;
 mod reads;
 mod record;
 #[cfg(test)]
@@ -9,6 +10,7 @@ pub(crate) mod record_support;
 
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
+pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,

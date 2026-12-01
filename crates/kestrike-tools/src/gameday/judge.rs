@@ -605,7 +605,7 @@ impl std::error::Error for Unfound {}
 /// When [`truthy`] accepts the `profiles` row named by `injection.profile`, `profile` holds that row,
 /// the `eligible_types` of its action, and the profiles' `production_timeout_io_us` and `bounds`;
 /// otherwise `profile` holds the row, or null for a name the table lacks. Callers must pass an `entry`
-/// that [`gd2_entry`](super::gd2_entry) admitted.
+/// that [`gd2_entry`](super::gd2_entry) or `crate::readiness::check_gameday_catalog` admitted.
 ///
 /// # Errors
 ///
