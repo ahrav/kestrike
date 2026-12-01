@@ -228,7 +228,7 @@ fn single_reach_check(
         C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) => (R::Driver, None),
         C::Ready(_) | C::Mint => (R::Ready, None),
         C::Bump(error) => (R::Bump, Some(error)),
-        C::Confirm(error) => (R::Confirm, Some(error)),
+        C::Confirm(error) | C::Reread(error) => (R::Confirm, Some(error)),
         C::Named => (R::Named, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
     }

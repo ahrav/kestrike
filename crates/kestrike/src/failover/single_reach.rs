@@ -33,6 +33,13 @@
 //!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). That refusal parks the incarnation under the
 //!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
 //!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//! - RereadJudges: the fresh sequence rereads the shard record after a confirming write that loses its version
+//!   condition or returns `StoreError::Unknown`. A later tenure yields `Superseded`, a named checkpoint yields
+//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
+//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`. A restart loads the checkpoint named by the
+//!   shard record, if any
+//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
+//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
 //!   checkpoint whose session belongs to another generation, whose epoch is zero, odd, or greater than `2E`, or
 //!   whose unit count is zero
@@ -122,6 +129,8 @@ pub enum SingleReachCheck {
     Bump(StoreError),
     Mint,
     Confirm(StoreError),
+    /// The fresh sequence failed to reread the shard record during confirmation.
+    Reread(StoreError),
     Superseded,
     Named,
     Coverage(FenceRefused),
@@ -452,6 +461,11 @@ impl Fresh {
         Ok((Acquired::new(activated), confirmed.value().label))
     }
 
+    /// Confirms the bumped record by an exact-version write of its own value and returns the read that write
+    /// acknowledged. After a confirming write that loses its version condition or returns `StoreError::Unknown`,
+    /// `reread` judges the record: a later tenure, a named checkpoint or journal ancestry ends the sequence with the
+    /// reread's check. After `StoreError::Unknown` on either write or a version-condition refusal on the final write,
+    /// `confirm` returns `SingleReachCheck::Confirm(error)` if `reread` succeeds.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -461,12 +475,16 @@ impl Fresh {
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
                 Err(StoreError::Refused(Refusal::Condition)) => {}
+                Err(error @ StoreError::Unknown) => {
+                    self.reread(client, own, bumped)?;
+                    return Err(SingleReachCheck::Confirm(error));
+                }
                 result => return result.map_err(SingleReachCheck::Confirm),
             }
         }
         let read = self.reread(client, own, bumped)?;
         match client.replace(&read, *read.value()) {
-            Err(error @ StoreError::Refused(Refusal::Condition)) => {
+            Err(error @ (StoreError::Refused(Refusal::Condition) | StoreError::Unknown)) => {
                 self.reread(client, own, bumped)?;
                 Err(SingleReachCheck::Confirm(error))
             }
@@ -475,7 +493,8 @@ impl Fresh {
     }
 
     /// Reads the shard record again and judges it against the bumped record: a record that moved the tenure ends
-    /// `Superseded`, one that names a checkpoint `Named` and one that names journal ancestry `SuffixOnly`.
+    /// `Superseded`, one that names a checkpoint `Named` and one that names journal ancestry `SuffixOnly`. If the
+    /// store read fails, `reread` returns `SingleReachCheck::Reread` with the store error.
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -484,7 +503,7 @@ impl Fresh {
     ) -> Result<Read<ShardRecord>, SingleReachCheck> {
         let read = client
             .read::<ShardRecord>(Key::Shard(self.shard))
-            .map_err(SingleReachCheck::Confirm)?;
+            .map_err(SingleReachCheck::Reread)?;
         let record = *read.value();
         let succeeds = record == *bumped.value() || record.succeeds(bumped.value()).is_ok();
         if Target::of(&record) != own || record.active != self.holder.volume || !succeeds {

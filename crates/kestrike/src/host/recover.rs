@@ -1012,7 +1012,8 @@ pub(crate) fn single_exit(
         | C::SuffixOnly
         | C::Origin
         | C::Local(_)
-        | C::EnrollRefused(_) => parked(),
+        | C::EnrollRefused(_)
+        | C::Reread(_) => parked(),
         C::Named if bumped => parked(),
         C::AttachPending
         | C::Persist(_)

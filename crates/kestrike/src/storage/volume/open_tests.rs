@@ -359,6 +359,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Bump", "single_reach_check_bump_on_a_moved_record"),
     ("SingleReachCheck::Mint", "single_reach_check_mint_when_the_statement_ends_after_the_bump"),
     ("SingleReachCheck::Confirm", "single_reach_check_confirm_on_an_unavailable_store"),
+    ("SingleReachCheck::Reread", "single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails"),
     ("SingleReachCheck::Superseded", "single_reach_check_superseded_when_another_tenure_moves_the_record"),
     ("SingleReachCheck::Named", "single_reach_check_named_when_a_checkpoint_appears"),
     ("SingleReachCheck::Coverage", "single_reach_check_coverage_on_a_newer_fence"),
@@ -678,6 +679,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Mapped(Reach::Attached), "SingleReachCheck::Mapped reach=Attached"),
         single(Check::Bump(StoreError::Unknown), "SingleReachCheck::Bump error=Unknown"),
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
+        single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];

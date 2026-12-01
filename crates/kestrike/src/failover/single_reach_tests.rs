@@ -1396,8 +1396,9 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
     assert_eq!(shard_now(&store).attempts, 1);
 }
 
-/// A store over `0` that runs `2` before its `1`th write of the shard record, counting from 1.
-struct BeforeShardWrite(Shared, usize, Option<Box<dyn FnOnce()>>);
+/// `BeforeShardWrite` runs callback `2` before forwarding the shard-record write selected by the one-based count in
+/// field `1`. When field `3` is set, the store receives that write and the caller reads `Outcome::Unknown`.
+struct BeforeShardWrite(Shared, usize, Option<Box<dyn FnOnce()>>, bool);
 
 impl Store for BeforeShardWrite {
     fn read(
@@ -1418,6 +1419,11 @@ impl Store for BeforeShardWrite {
                 && let Some(then) = self.2.take()
             {
                 then();
+                let outcome = self.0.write(key, write);
+                return match self.3 {
+                    true => crate::storage::store::Outcome::Unknown,
+                    false => outcome,
+                };
             }
         }
         self.0.write(key, write)
@@ -1450,7 +1456,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         other.replace(&read, named).unwrap();
     });
     let mut racing = Client::open(
-        BeforeShardWrite(store.clone(), 3, Some(publish)),
+        BeforeShardWrite(store.clone(), 3, Some(publish), false),
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
@@ -1465,6 +1471,136 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
     );
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(shard_now(&store).checkpoint.is_some());
+}
+
+/// The write another client commits on the shard record after the fresh bump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raced {
+    Checkpoint,
+    Suffix,
+    Tenure,
+}
+
+fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
+    move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let next = match raced {
+            Raced::Checkpoint => ShardRecord {
+                checkpoint: Some(named_checkpoint()),
+                cut: 5,
+                ..*read.value()
+            },
+            Raced::Suffix => ShardRecord {
+                ancestry: crate::failover::records::Ancestry::new(&[
+                    crate::failover::records::Suffix {
+                        session: crate::net::ownership::session_of(
+                            read.value().generation.get() as u32,
+                            2,
+                        ),
+                        start: 0,
+                        certified: 3,
+                        end: 3,
+                    },
+                ])
+                .unwrap(),
+                ..*read.value()
+            },
+            Raced::Tenure => {
+                other.bump(&read).unwrap();
+                return;
+            }
+        };
+        other.replace(&read, next).unwrap();
+    }
+}
+
+fn fresh_with_a_raced_confirm(
+    store: &Shared,
+    write: usize,
+    lost: bool,
+    before: impl FnOnce() + 'static,
+) -> Refused {
+    let mut script = match write {
+        2 => fresh_script(),
+        _ => fresh_script().on("mint", rewrites_the_same_value(store.clone())),
+    };
+    let mut racing = Client::open(
+        BeforeShardWrite(store.clone(), write, Some(Box::new(before)), lost),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap();
+    fresh_for(instance())
+        .run(&mut racing, &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err()
+}
+
+/// The sequence rereads the shard record when a confirming write returns `StoreError::Unknown`. A reread that names
+/// a checkpoint or journal ancestry parks the incarnation, and a reread of a moved tenure ends it `Deposed`.
+#[test]
+fn a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check() {
+    use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
+    use crate::host::{Exit, Role};
+    for (raced, check) in [
+        (Raced::Checkpoint, SingleReachCheck::Named),
+        (Raced::Suffix, SingleReachCheck::SuffixOnly),
+        (Raced::Tenure, SingleReachCheck::Superseded),
+    ] {
+        for write in [2, 3] {
+            let at = format!("{raced:?} before shard write {write}");
+            let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let fenced = fences(&store);
+            let refused =
+                fresh_with_a_raced_confirm(&store, write, true, races(store.clone(), raced));
+            assert_eq!(refused.check, check, "{at}");
+            assert_eq!(
+                refused.recovery.map(|target| target.attempts),
+                Some(1),
+                "{at}: the refusal names the bumped tenure"
+            );
+            assert_eq!(fences(&store), fenced, "{at}: no page fenced");
+            let (exit, refusal) = crate::host::recover::single_exit(&refused, Role::Fresh);
+            match raced {
+                Raced::Tenure => assert_eq!(exit, Exit::Deposed, "{at}"),
+                Raced::Checkpoint | Raced::Suffix => assert_eq!(
+                    exit,
+                    Exit::Refused(crate::host::Refusal::SingleReach(check.clone())),
+                    "{at}: the incarnation parks"
+                ),
+            }
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            status.start(RecoveryKind::Fresh, 0);
+            status.refuse(refusal.expect("the refusal's class"));
+            assert_eq!(status.recovery(0).next, Some(RecoveryNext::Stop), "{at}");
+        }
+    }
+}
+
+#[test]
+fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails() {
+    use crate::host::{Exit, Role};
+    for (write, lost) in [(2, true), (3, true), (2, false), (3, false)] {
+        let at = format!("shard write {write}, reply lost: {lost}");
+        let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+        let fenced = fences(&store);
+        let (publisher, armed) = (store.clone(), store.clone());
+        let before = move || {
+            races(publisher, Raced::Checkpoint)();
+            armed.schedule(Arm::Pass);
+            armed.schedule(Arm::Unavailable);
+        };
+        let refused = fresh_with_a_raced_confirm(&store, write, lost, before);
+        let check = SingleReachCheck::Reread(StoreError::Unavailable);
+        assert_eq!(refused.check, check, "{at}");
+        assert_eq!(
+            crate::host::recover::single_exit(&refused, Role::Fresh).0,
+            Exit::Refused(crate::host::Refusal::SingleReach(check)),
+            "{at}: the incarnation parks"
+        );
+        assert_eq!(fences(&store), fenced, "{at}: no page fenced");
+        assert!(shard_now(&store).checkpoint.is_some(), "{at}");
+    }
 }
 
 #[test]
@@ -1720,11 +1856,12 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Superseded => 22,
         C::Named => 23,
         C::Coverage(_) => 24,
+        C::Reread(_) => 25,
     }
 }
 
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
-pub(crate) const VARIANTS: usize = 25;
+pub(crate) const VARIANTS: usize = 26;
 
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
@@ -1766,6 +1903,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
+        (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),
         (
@@ -2407,7 +2545,7 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     let mut script = fresh_script().on("mint", rewrites_the_same_value(store.clone()));
     let again: Box<dyn FnOnce()> = Box::new(rewrites_the_same_value(store.clone()));
     let mut racing = Client::open(
-        BeforeShardWrite(store.clone(), 3, Some(again)),
+        BeforeShardWrite(store.clone(), 3, Some(again), false),
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
