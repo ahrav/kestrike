@@ -726,6 +726,11 @@ impl World {
     /// header's chunk checksum.
     fn tear(&mut self, unit: u32, n: u8) {
         const VERSION_AT: usize = 48;
+        let captured = (self.a.entries.iter()).find(|entry| entry.key == object_key(n));
+        let version = captured.expect("a captured entry").version;
+        let version_of = |bytes: &[u8], at: usize| {
+            u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+        };
         let intact = self.unit(unit);
         let (header, chunk_crc) = checked_unit(unit, &intact);
         assert_eq!(
@@ -746,8 +751,15 @@ impl World {
                 opens.len()
             );
         };
-        let mut bytes = intact;
-        bytes[header + row + VERSION_AT] ^= 1;
+        let at = header + row + VERSION_AT;
+        assert_eq!(
+            version_of(&intact, at),
+            version,
+            "row unit {unit} at payload byte {} against object {n}'s captured cache version",
+            row + VERSION_AT
+        );
+        let mut bytes = intact.clone();
+        bytes[at] ^= 1;
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
@@ -755,6 +767,14 @@ impl World {
             torn == bytes,
             "the torn unit {unit} differs from its intact bytes beyond bit 0 of payload byte {}",
             row + VERSION_AT
+        );
+        let changed = (intact.iter().zip(&torn))
+            .filter(|(before, after)| before != after)
+            .count();
+        assert_eq!(
+            (changed, version_of(&torn, at)),
+            (1, version ^ 1),
+            "the bytes the tear changed in unit {unit} and object {n}'s cache version in its row"
         );
         let (header, chunk_crc) = checked_unit(unit, &torn);
         assert_ne!(
@@ -4319,4 +4339,24 @@ fn a_key_opens_only_the_counted_rows_whose_key_field_holds_it() {
     assert!(row_openings(&with(&[8 + 2 * 96]), 2, &key).is_empty());
     assert!(row_openings(&with(&[IO_UNIT - 32]), 2, &key).is_empty());
     assert!(row_openings(&with(&[8 + 96])[..8 + 96 + 16], 2, &key).is_empty());
+}
+
+#[test]
+fn a_tear_flips_bit_0_of_the_rows_cache_version_and_no_other_byte_of_the_unit() {
+    let n = 4;
+    let mut world = World::new(6, false);
+    let keys = world.a.entries.iter().map(|entry| entry.key);
+    let index = (keys.into_iter().position(|key| key == object_key(n))).expect("a captured entry");
+    let version = world.a.entries[index].version;
+    let (unit, _) = world.units(n);
+    let intact = world.unit(unit);
+    let (header, _) = checked_unit(unit, &intact);
+    let row = index % crate::failover::records::UNIT_ENTRIES as usize;
+    let field = header + 8 + row * 96 + 48..header + 8 + row * 96 + 56;
+    world.tear(unit, n);
+    let torn = world.unit(unit);
+    let read = |bytes: &[u8]| u64::from_le_bytes(bytes[field.clone()].try_into().unwrap());
+    assert_eq!((read(&intact), read(&torn)), (version, version ^ 1));
+    assert!(intact[..field.start] == torn[..field.start]);
+    assert!(intact[field.end..] == torn[field.end..]);
 }

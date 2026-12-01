@@ -613,7 +613,13 @@ fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
     assert_eq!(flipped.composed.torn, 0);
     assert_eq!(report.composed.torn, 1);
     let torn = one_tear(&report).expect("seed 1 tears one row unit");
-    assert_eq!(report.torn, [torn]);
+    let pinned = Torn {
+        unit: 10,
+        object: 40,
+        before: 1,
+        entries: 41,
+    };
+    assert_eq!((torn, &report.torn[..]), (pinned, &[pinned][..]));
     let Torn {
         unit,
         object,
