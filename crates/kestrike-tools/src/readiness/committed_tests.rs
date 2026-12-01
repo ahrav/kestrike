@@ -239,6 +239,11 @@ fn holds(row: &Value) -> Result<Committed, Refusal> {
                 "{name}: the root"
             );
             assert!(committed.context.packages.is_none(), "{name}: the packages");
+            assert_eq!(
+                format!("{:?}", committed.acceptance_ctx),
+                format!("{:?}", judged(members(row))),
+                "{name}: the acceptance context"
+            );
         }
         (Err(refusal), ("refusal", sentence)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
@@ -426,6 +431,26 @@ const LIBRARY: &[(&str, &str)] = &[
         "expected a key at byte 1",
     ),
     ("the Quint manifest is no JSON", "expected a key at byte 1"),
+    (
+        "the game-day catalog is no JSON and END holds no tests",
+        "the record preserve-p4-retention-proposed holds no tests",
+    ),
+    (
+        "the game-day catalog is no JSON and the Quint manifest holds no blocked",
+        "the Quint manifest holds no blocked",
+    ),
+    (
+        "the fault-injection profiles and the acceptance record are no JSON",
+        "expected a key at byte 1",
+    ),
+    (
+        "the acceptance record and the hardware manifest are no JSON",
+        "expected a key at byte 1",
+    ),
+    (
+        "no hardware_profiles_sha256 and an acceptance record that is no JSON",
+        "expected a key at byte 1",
+    ),
 ];
 
 fn case(case: &str) -> Vec<&'static Value> {
@@ -443,6 +468,14 @@ fn calls(row: &Value) -> &[Value] {
 
 fn called(row: &Value, name: &str) -> bool {
     calls(row).iter().any(|call| items(call)[0] == text(name))
+}
+
+fn call<'r>(row: &'r Value, name: &str) -> &'r [Value] {
+    calls(row)
+        .iter()
+        .map(items)
+        .find(|call| call[0] == text(name))
+        .unwrap_or_else(|| panic!("row {} calls {name}", named(row)))
 }
 
 /// `beside_its_control` asserts the row and the control it names, and that their recorded outcomes
@@ -498,12 +531,12 @@ fn the_context_carries_the_evidence_of_the_bytes_it_pins() {
     let acceptance = file(&recorded.files, "acceptance_sha256");
     assert_eq!(committed.context.acceptance, acceptance);
     assert_ne!(committed.context.acceptance, base.context.acceptance);
-    let checked = items(&calls(row)[3]);
+    let checked = call(row, "checked");
     assert_eq!(checked[..2], [text("checked"), digest(&acceptance)]);
     assert_eq!(checked[2], judged_value(&committed.acceptance_ctx));
     let judged = object([("judged", Value::Bool(true))]);
     let ids = Value::Array(vec![text(super::END)]);
-    assert_eq!(items(&calls(row)[4]), [text("open"), judged.clone(), ids]);
+    assert_eq!(call(row, "open"), [text("open"), judged.clone(), ids]);
     assert_eq!(
         committed.hit_gate_open,
         lists(&texts_of(["item-a", "item-b"]))
@@ -528,6 +561,7 @@ fn texts_of<const N: usize>(items: [&str; N]) -> Value {
     Value::Array(items.into_iter().map(text).collect())
 }
 
+/// The case asserts `end_cases` and `quint_blocked`, the two members the end-contract gate reads.
 #[test]
 fn a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift() {
     let committed = holds(row("a blocked control of the END obligation"))
@@ -541,8 +575,9 @@ fn a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift() {
 #[test]
 fn evidence_other_than_the_judged_bytes_is_refused() {
     for row in case("evidence_other_than_the_judged_bytes_is_refused") {
-        let (found, _) = beside_its_control(row);
+        let (found, control) = beside_its_control(row);
         assert!(found.is_err(), "{}", named(row));
+        assert!(called(control, "accepted"), "{}", named(row));
     }
     for name in [
         "the acceptance record repeats a key",
@@ -597,6 +632,18 @@ fn the_game_day_catalog_is_parsed_behind_the_hit_gate_s_check() {
     holds(self::row("open refuses")).expect_err("open refuses alone");
 }
 
+/// Each row pairs two broken inputs ahead of the acceptance context; the outcome is the earlier
+/// step's, and its control, which breaks the later input alone, gives the later step's.
+#[test]
+fn the_steps_ahead_of_the_acceptance_context_come_in_order() {
+    for row in case("the_steps_ahead_of_the_acceptance_context_come_in_order") {
+        let (found, control) = beside_its_control(row);
+        found.expect_err(named(row));
+        assert_eq!(calls(row).len(), 1, "{}", named(row));
+        assert_eq!(calls(control).len(), 1, "{}", named(row));
+    }
+}
+
 #[test]
 fn each_fault_comes_at_its_step() {
     for row in case("each_fault_comes_at_its_step") {
@@ -610,10 +657,12 @@ fn each_fault_comes_at_its_step() {
         "an acceptance record that is no object",
     ];
     for name in unopened {
+        let control = row_of(members(row(name)).get("control").map(text_of), name);
         assert!(
             called(row(name), "checked") && !called(row(name), "open"),
             "{name}"
         );
+        assert!(called(control, "open"), "{name}");
     }
     for name in [
         "the record of END holds no tests",
@@ -634,7 +683,7 @@ fn the_end_cases_are_the_tests_then_each_control_s_test() {
     let characters = ["a", "b", "control-a", "control-b"];
     assert_eq!(Value::Array(text_tests.end_cases), texts_of(characters));
     let object_tests = holds(row("the tests of END are an object")).expect("an object of tests");
-    let keys = ["case-a", "case-b", "control-a", "control-b"];
+    let keys = ["case-b", "case-a", "control-a", "control-b"];
     assert_eq!(Value::Array(object_tests.end_cases), texts_of(keys));
 }
 
@@ -715,4 +764,86 @@ fn the_rows_file_names_the_recorded_context_and_its_commit() {
     assert!(ROWS.contains(&release));
     let other = ROWS.replacen(&release, "\"python\": \"3.9.24\"", 1);
     assert!(admitted(&other, CONTEXT).is_err());
+    let commit = "\"commit\": \"fb5eb21674ef48188a8ad726825696081420d71c\"";
+    assert!(ROWS.contains(commit));
+    let moved = ROWS.replacen(
+        commit,
+        "\"commit\": \"0000000000000000000000000000000000000000\"",
+        1,
+    );
+    assert!(admitted(&moved, CONTEXT).is_err());
+}
+
+fn base_files() -> Vec<(&'static str, Option<Vec<u8>>)> {
+    record_support::edited(row("the base context"), PathBuf::from(TOP))
+        .1
+        .files
+}
+
+fn run_with(
+    files: Vec<(&'static str, Option<Vec<u8>>)>,
+    accepted: Option<Refusal>,
+) -> (Result<Committed, Refusal>, Vec<&'static str>) {
+    let base = members(row("the base context"));
+    let calls = RefCell::new(Vec::new());
+    let quint = text_of(head("quint")).as_bytes().to_vec();
+    let found = context(
+        Path::new(TOP),
+        || {
+            calls.borrow_mut().push("files");
+            Ok(files)
+        },
+        || {
+            calls.borrow_mut().push("accepted");
+            accepted.map_or_else(|| Ok((judged(base), Value::Null)), Err)
+        },
+        || {
+            calls.borrow_mut().push("quint");
+            Ok(quint)
+        },
+        |_, _| {
+            calls.borrow_mut().push("checked");
+            Ok((Vec::new(), Vec::new()))
+        },
+        |_, _| {
+            calls.borrow_mut().push("open");
+            Ok(Vec::new())
+        },
+    );
+    (found, calls.into_inner())
+}
+
+#[test]
+fn pinned_files_that_hold_a_read_key_twice_are_a_fault() {
+    let (found, calls) = run_with(base_files(), None);
+    assert!(found.is_ok(), "{found:?}");
+    assert!(calls.contains(&"accepted"));
+    let mut twice = base_files();
+    let acceptance = twice
+        .iter()
+        .find(|(key, _)| *key == "acceptance_sha256")
+        .cloned()
+        .expect("the base files hold the acceptance record");
+    twice.push(acceptance);
+    let (found, calls) = run_with(twice, None);
+    let fault = found.expect_err("a key held twice");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_str(),
+        Some("the pinned files hold the member acceptance_sha256 twice")
+    );
+    assert_eq!(calls, ["files"]);
+}
+
+#[test]
+fn a_fault_of_a_function_the_context_calls_passes_on_as_a_fault() {
+    let sentence = Text::from("the acceptance context faults");
+    for given in [
+        Refusal::fault(sentence.clone()),
+        Refusal::refused(sentence.clone()),
+    ] {
+        let (found, calls) = run_with(base_files(), Some(given.clone()));
+        assert_eq!(found.expect_err("accepted ends the call"), given);
+        assert_eq!(calls, ["files", "accepted"]);
+    }
 }

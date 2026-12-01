@@ -17,6 +17,8 @@ use crate::text::{Text, text};
 
 type Files = Vec<(&'static str, Option<Vec<u8>>)>;
 
+/// `context` fills `document` and `context.catalog` with copies of `acceptance_ctx.document` and
+/// `acceptance_ctx.catalog`.
 #[derive(Clone, Debug)]
 pub struct Committed {
     /// `context.catalog` is the acceptance context's catalog; `context.packages` is `None` until the
@@ -33,6 +35,7 @@ pub struct Committed {
     /// The members of the `tests` of the catalog's record of [`END`], then the `test` of each of its
     /// `controls`, in order.
     pub end_cases: Vec<Value>,
+    /// The acceptance context `accepted` returns.
     pub acceptance_ctx: acceptance::Context,
     /// The second value `accepted` returns beside the acceptance context.
     pub log: Value,
@@ -43,9 +46,10 @@ pub struct Committed {
 /// the Quint manifest's bytes, `checked` for the acceptance check over the parsed acceptance record
 /// and the acceptance context, and `open` for the hit gate's check over the acceptance context's
 /// manifest and the ids of its catalog. A refusal of any of the five ends the call with that refusal.
+/// `root` becomes `context.root`; the caller's `files` reads the pinned files under that root.
 pub fn context(
     root: &Path,
-    files: impl FnOnce() -> Result<Files, Refusal>,
+    files: impl FnOnce() -> Result<Vec<(&'static str, Option<Vec<u8>>)>, Refusal>,
     accepted: impl FnOnce() -> Result<(acceptance::Context, Value), Refusal>,
     quint: impl FnOnce() -> Result<Vec<u8>, Refusal>,
     checked: impl FnOnce(&Value, &acceptance::Context) -> Result<(Vec<Text>, Vec<Text>), Refusal>,
@@ -91,7 +95,7 @@ pub fn context(
     let quint_blocked = blocked(quint)?;
     let end_cases = end_cases(end)?;
     let gamedays = gamedays
-        .map(|data| parsed(Some(data), "game-day catalog"))
+        .map(|data| recovery_packages::parse(data, &Text::from("game-day catalog")))
         .transpose()?;
     Ok(Committed {
         context: Context {
