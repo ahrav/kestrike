@@ -69,18 +69,31 @@ impl Store for Timed {
 
 struct World {
     store: Shared,
+    media: Option<crate::storage::device::sim::Media>,
     timed: Timed,
     clock: Rc<Cell<u64>>,
     faults: Rc<Cell<u32>>,
+    samples: Rc<Cell<u64>>,
+    jump: Rc<Cell<Option<(u64, u64)>>>,
 }
 
+/// `samples` counts `now_us` calls, including calls that return `None`. When `jump` holds `(reading, by)`, the call
+/// numbered `reading` first advances the shared clock cell by `by` microseconds and then clears `jump`.
 struct Faulting {
     inner: OwnerClock,
     faults: Rc<Cell<u32>>,
+    samples: Rc<Cell<u64>>,
+    jump: Rc<Cell<Option<(u64, u64)>>>,
 }
 
 impl crate::storage::ServingClock for Faulting {
     fn now_us(&self) -> Option<u64> {
+        let reading = self.samples.get() + 1;
+        self.samples.set(reading);
+        if let Some((_, by)) = self.jump.get().filter(|(at, _)| *at == reading) {
+            self.inner.now.set(self.inner.now.get() + by);
+            self.jump.set(None);
+        }
         match self.faults.get() {
             0 => self.inner.now_us(),
             left => {
@@ -93,7 +106,13 @@ impl crate::storage::ServingClock for Faulting {
 
 impl World {
     fn new() -> Self {
-        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        Self::over(fresh_tests::store(
+            fresh_tests::shard_record(0),
+            fresh_tests::volume_record(),
+        ))
+    }
+
+    fn over(store: Shared) -> Self {
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
@@ -104,9 +123,12 @@ impl World {
         };
         Self {
             store,
+            media: None,
             timed,
             clock,
             faults: Rc::default(),
+            samples: Rc::default(),
+            jump: Rc::default(),
         }
     }
 
@@ -157,6 +179,24 @@ fn tenure<'a>(
     world: &World,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Tenure<'a, TestPlatform, SimDisk>, SimControl) {
+    let (disk, control) = device_with(7, BUFFER);
+    (
+        tenure_over(world, arena, disk, &control, own(), false),
+        control,
+    )
+}
+
+/// `tenure_over` activates the session from the bumped shard record and configures single reach for `own` through
+/// `control`. With `warm`, the authority carries a `WarmSource` built from the bumped record, the layout of the
+/// volume record it names and the fencing's coverage.
+fn tenure_over<'a>(
+    world: &World,
+    arena: &'a BufferArena<TestPlatform>,
+    disk: SimDisk,
+    control: &SimControl,
+    own: Pair,
+    warm: bool,
+) -> Tenure<'a, TestPlatform, SimDisk> {
     let mut client = crate::storage::store_tests::client(&world.store);
     let read = client.read::<ShardRecord>(key()).expect("the shard record");
     let session = Session::activate(client.bump(&read).expect("the bump")).expect("a session");
@@ -165,8 +205,7 @@ fn tenure<'a>(
     for page in 0..record.pages.get() {
         assert_eq!(fencing.fence(&mut client, page), Ok(Progress::Done));
     }
-    let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(own());
+    control.state_single_reach(own);
     let bounds = Bounds::new(8, 1, DELTA, DEADLINE, PERIOD, 0).expect("bounds");
     let serving = OwnerClock {
         strategy: Strategy::Honest {
@@ -175,26 +214,42 @@ fn tenure<'a>(
         },
         now: Rc::clone(&world.clock),
     };
-    let machine = Machine::gated(bounds, &session, own());
+    let machine = Machine::gated(bounds, &session, own);
     let serving = Faulting {
         inner: serving,
         faults: Rc::clone(&world.faults),
+        samples: Rc::clone(&world.samples),
+        jump: Rc::clone(&world.jump),
     };
+    let source = warm.then(|| {
+        let volume = client
+            .read::<crate::failover::records::VolumeRecord>(Key::Volume(record.active))
+            .expect("the volume record");
+        let coverage = fencing.coverage().expect("a complete fencing");
+        crate::storage::WarmSource::new(&record, volume.value().layout, &session, coverage)
+            .expect("the record names a checkpoint")
+    });
     let authority = ServingAuthority::new(bounds, machine, Box::new(serving), session);
-    let tenure = Tenure {
+    let authority = match source {
+        Some(source) => crate::storage::warm_sim::carrying(authority, source),
+        None => authority,
+    };
+    Tenure {
         authority,
         fencing,
         disk,
         arena,
         lineage: false,
-    };
-    (tenure, control)
+    }
 }
 
 macro_rules! started {
     ($world:expr, $owner:ident, $control:ident, $gate:ident) => {
+        started!($world, $owner, $control, $gate, tenure);
+    };
+    ($world:expr, $owner:ident, $control:ident, $gate:ident, $tenure:ident) => {
         let arena = arena_with(16, 9);
-        let (tenure, $control) = tenure(&$world, &arena);
+        let (tenure, $control) = $tenure(&$world, &arena);
         let storage = storage(1);
         let wire = Wire::new();
         let receive = wire.pool();
@@ -308,9 +363,10 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
             "{reads:?}"
         );
         for pair in reads.windows(2) {
-            assert!(
-                (PERIOD..=PERIOD + STEP).contains(&(pair[1].0 - pair[0].0)),
-                "a retry is the first turn at the next period: {reads:?}"
+            assert_eq!(
+                pair[1].0 - pair[0].0,
+                PERIOD,
+                "a retry is sent on the turn whose serving sample reaches the last sent_at plus the period: {reads:?}"
             );
         }
         while world
@@ -1314,6 +1370,21 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
             "a read that names the tenure shows no successor"
         );
         assert!(!owner.has_successor());
+        let target = owner.tenure().target();
+        assert_eq!(
+            owner.authority_flip(),
+            Some(target),
+            "the mismatch requests the flip of the tenure's own (g, owner, E)"
+        );
+        assert!(
+            !owner.record_window_open(world.now()),
+            "the withdrawn tenure admits nothing"
+        );
+        assert_eq!(
+            super::ended(&owner),
+            Some(Exit::Retire(target)),
+            "the serving loop's exit rule parks the tenure at its flip request"
+        );
     });
 }
 
@@ -1575,4 +1646,296 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
             "admission stays denied after a later naming read"
         );
     });
+}
+
+const VIEW: u64 = 200;
+
+type ViewDuties<'l> = crate::host::Duties<'l, Timed, MemLog, TestPlatform>;
+
+fn serve_turn(
+    owner: &mut Serving<'_, '_, '_>,
+    duties: &mut ViewDuties<'_>,
+    control: &SimControl,
+    world: &World,
+) -> Option<Exit> {
+    world.clock.set(world.now() + STEP);
+    control.tick(64);
+    owner.poll(world.now());
+    let duty = duties.turn(owner, world.now());
+    super::ended(owner).or(duty)
+}
+
+fn next_view(
+    owner: &mut Serving<'_, '_, '_>,
+    duties: &mut ViewDuties<'_>,
+    control: &SimControl,
+    world: &World,
+) -> (u64, Option<Exit>) {
+    let sent = world.timed.reads.borrow().len();
+    for _ in 0..=2 * VIEW / STEP {
+        let exit = serve_turn(owner, duties, control, world);
+        if world.timed.reads.borrow().len() > sent {
+            assert_eq!(exit, None, "the turn that sends the view");
+            let sent_at = world.serving();
+            return (sent_at, serve_turn(owner, duties, control, world));
+        }
+        assert_eq!(exit, None, "a turn between two views");
+    }
+    panic!("no view within two view periods");
+}
+
+fn live_with_duties(
+    run: impl FnOnce(&World, &mut Serving<'_, '_, '_>, &mut ViewDuties<'_>, &SimControl, u64),
+) {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let risen = renewal.sent_at().expect("the bring-up's naming read");
+        let bounds = Bounds::new(8, 1, DELTA, DEADLINE, PERIOD, 0).expect("bounds");
+        let periods = crate::host::duties::Periods::new(&bounds, VIEW, 2 * VIEW, (20, 30));
+        let records = crate::host::duties::Records {
+            holder: crate::failover::poll::Holder {
+                volume: owner.tenure().active(),
+                ..fresh_tests::holder()
+            },
+            instance: &no_instance,
+        };
+        let lane = crate::host::Lane::inline(world.client(), owner.storage());
+        let mut duties = crate::host::Duties::new(
+            (&gate, crate::failover::reconcile::StandbyGate::qualified()),
+            lane,
+            records,
+            None,
+            crate::host::lane::tests::bounds(),
+            periods.expect("a view period the window admits"),
+        );
+        run(&world, &mut owner, &mut duties, &control, risen);
+    });
+}
+
+/// In `State::Serving` after `Readiness::Live`, each view whose shard read names the tenure renews the record window
+/// to `[sent_at, sent_at + DELTA)`, where `sent_at` is the view's send sample, so `authority_report().refusal`
+/// stays `None` for three windows after the bring-up's last read. A view whose reads return no value closes the
+/// window at the view's send sample and the owner remains in `State::Serving`. The first answered view reopens
+/// the window at its send sample.
+#[test]
+fn from_live_the_view_reads_renew_the_record_window_and_a_failed_view_closes_it_at_its_send_sample()
+{
+    live_with_duties(|world, owner, duties, control, risen| {
+        world.timed.reads.borrow_mut().clear();
+        let mut views = Vec::new();
+        while world.serving() < risen + 3 * DELTA {
+            let sent = world.timed.reads.borrow().len();
+            assert_eq!(serve_turn(owner, duties, control, world), None);
+            assert_eq!(
+                owner.authority_report().refusal,
+                None,
+                "the view's naming reads keep the tenure admitting at {}",
+                world.serving()
+            );
+            if world.timed.reads.borrow().len() > sent {
+                views.push(world.serving());
+            }
+        }
+        assert_eq!(owner.authority_state(), State::Serving);
+        let reads = world.timed.reads.borrow().clone();
+        assert_eq!(reads.len(), 2 * views.len(), "two reads a view: {reads:?}");
+        assert!(reads.iter().all(|(_, answered)| *answered), "{reads:?}");
+        for pair in views.windows(2) {
+            assert!(
+                (VIEW..=VIEW + STEP).contains(&(pair[1] - pair[0])),
+                "one view a view period: {views:?}"
+            );
+        }
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert!(sent_at > risen + 3 * DELTA, "premise: past three windows");
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(sent_at + DELTA), None),
+            "a naming view read renews from its own send sample"
+        );
+        world.timed.outage.set((world.now(), u64::MAX));
+        let (failed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "a failed view keeps the tenure");
+        assert!(failed < sent_at + DELTA, "premise: sent inside the window");
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(failed), Some(failed)),
+            "a failed view read closes the window at its own send sample"
+        );
+        assert_eq!(owner.withhold().failed_at(), Some(failed));
+        assert_eq!(owner.authority_report().refusal, expired());
+        assert_eq!(owner.authority_state(), State::Serving, "the state stays");
+        let mut last = failed;
+        while world.serving() < failed + DELTA + VIEW {
+            let (sent_at, exit) = next_view(owner, duties, control, world);
+            assert_eq!(exit, None);
+            assert_eq!(owner.authority_report().refusal, expired());
+            last = sent_at;
+        }
+        world.timed.outage.set((0, 0));
+        let (resumed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window(),
+            (Some(resumed), Some(resumed + DELTA), Some(last)),
+            "the first answered view reopens the window at its own send sample"
+        );
+        assert_eq!(owner.authority_report().refusal, None, "admission resumes");
+    });
+}
+
+/// A view read whose shard record names attempt `E + 1` of the tenure's own host withdraws the owner to
+/// `State::Withdrawn` with `Cause::Flipped` and `authority_flip() == None`. `record_window_open` returns `false`
+/// from that view on, and `ended` returns `Exit::Deposed`.
+#[test]
+fn from_live_a_view_read_of_a_later_tenure_withdraws_the_record_basis_tenure_and_ends_it_deposed() {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(sent_at + DELTA), None),
+            "premise: the view renewed the window"
+        );
+        rewrite(&world.store, |record| record.attempts += 1);
+        let (later, exit) = next_view(owner, duties, control, world);
+        assert!(later < sent_at + DELTA, "premise: sent inside the window");
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Flipped)),
+            "a later attempt of the own host is another tenure"
+        );
+        assert_eq!(owner.authority_flip(), None, "no flip request");
+        assert!(owner.has_successor());
+        assert!(
+            !owner.record_window_open(world.now()),
+            "the tenure admits nothing after the view that shows its successor"
+        );
+        assert_eq!(exit, Some(Exit::Deposed));
+    });
+}
+
+fn warm_tenure<'a>(
+    world: &World,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Tenure<'a, TestPlatform, SimDisk>, SimControl) {
+    use crate::storage::volume_fixture::{config_for, facts};
+    let media = world.media.as_ref().expect("a warm world");
+    let (disk, control) =
+        crate::storage::device::sim::sim_attached(config_for(7), Rc::clone(media), facts(BUFFER));
+    let own =
+        crate::host::recover_tests::role_pair(crate::host::recover::Role::Restart, &world.store);
+    (
+        tenure_over(world, arena, disk, &control, own, true),
+        control,
+    )
+}
+
+/// `warm_bring_up` drives a warm record-basis bring-up until a turn returns a result other than
+/// `Rising::Initializing` or consumes `jump`. `then` receives that turn's result and the values of `World::samples`
+/// before and after the turn.
+fn warm_bring_up<R>(
+    jump: Option<(u64, u64)>,
+    then: impl FnOnce(
+        &World,
+        &mut Serving<'_, '_, '_>,
+        &SimControl,
+        (&HostGate, &mut Renewal<'_>),
+        (Rising, u64, u64),
+    ) -> R,
+) -> R {
+    let (store, media) = super::tests::warm_volume();
+    let world = World {
+        media: Some(media),
+        ..World::over(store)
+    };
+    world.jump.set(jump);
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate, warm_tenure);
+    inline(|| {
+        for _ in 0..4_000 {
+            let before = world.samples.get();
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+            let jumped = jump.is_some() && world.jump.get().is_none();
+            if rising != Rising::Initializing || jumped {
+                let turned = (rising, before, world.samples.get());
+                return then(&world, &mut owner, &control, (&gate, &mut renewal), turned);
+            }
+        }
+        panic!("the warm bring-up never ended");
+    })
+}
+
+/// A warm record-basis bring-up reaches `Readiness::Live` with zero accepted device writes. For each serving-clock
+/// reading `r` of the turn that reaches `Live`, a second bring-up advances the clock by `2 * DELTA` at `r`. Exactly
+/// one `r` ends its turn at `Rising::Initializing` in `Readiness::Replaying` with `record_window_open` false. During
+/// a store outage that owner stays in `Readiness::Replaying` and `turn_up` keeps sending reads. After the outage, a
+/// naming read opens the window at its `sent_at` and the owner reaches `Readiness::Live`.
+#[test]
+fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_waits_in_replaying_for_a_naming_read()
+ {
+    use crate::storage::Operation;
+    let (first, last) = warm_bring_up(None, |world, owner, control, _, (rising, before, after)| {
+        assert_eq!(rising, Rising::Live, "the sibling with no jump");
+        assert_eq!(
+            control.accepted(Operation::Write),
+            0,
+            "a warm attach writes nothing"
+        );
+        assert!(
+            owner.record_window_open(world.now()),
+            "Live inside the window"
+        );
+        (before + 1, after)
+    });
+    let mut waited = 0;
+    for reading in first..=last {
+        let jump = Some((reading, 2 * DELTA));
+        warm_bring_up(
+            jump,
+            |world, owner, control, (gate, renewal), (rising, ..)| {
+                if (rising, owner.readiness()) != (Rising::Initializing, Readiness::Replaying) {
+                    return;
+                }
+                waited += 1;
+                assert!(
+                    !owner.record_window_open(world.now()),
+                    "the window closed before the replay completed"
+                );
+                world.timed.outage.set((world.now(), u64::MAX));
+                let sent = world.timed.reads.borrow().len();
+                for _ in 0..2 * PERIOD / STEP {
+                    let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+                    assert_eq!(
+                        (rising, owner.readiness()),
+                        (Rising::Initializing, Readiness::Replaying),
+                        "a replay waits while the record window is closed"
+                    );
+                }
+                assert!(
+                    world.timed.reads.borrow().len() > sent,
+                    "the waiting bring-up keeps reading"
+                );
+                world.timed.outage.set((0, 0));
+                rise(owner, control, gate, renewal, world);
+                let sent_at = renewal.sent_at().expect("the naming read");
+                assert_eq!(
+                    window_start(owner, world),
+                    Some(sent_at),
+                    "Live follows a naming read that opened the window at its own sent_at"
+                );
+                assert_eq!(control.accepted(Operation::Write), 0, "the load stays warm");
+            },
+        );
+    }
+    assert_eq!(
+        waited, 1,
+        "one reading of the last turn lies between the replay's begin and its completion"
+    );
 }
