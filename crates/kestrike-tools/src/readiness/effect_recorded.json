@@ -86,6 +86,8 @@
 {"pattern": "RISKY", "name": "a closed anchor with a dotless i", "use": "risky", "input": "high <a \u0131d=\"x\"></a>blast radius", "pair": "a closed anchor with an i with a tilde", "result": true},
 {"pattern": "RISKY", "name": "a closed anchor with an i with a tilde", "use": "risky", "input": "high <a \u0129d=\"x\"></a>blast radius", "result": false},
 {"pattern": "RISKY", "name": "a closed anchor in lower case", "use": "risky", "input": "high <a name=\"x\"></a>blast radius", "result": true},
+{"pattern": "RISKY", "name": "a closed anchor whose value is a capital", "use": "risky", "input": "high <a id=\"X\"></a>blast radius", "result": true},
+{"pattern": "RISKY", "name": "a closed anchor whose value holds a long s", "use": "risky", "input": "high <a id=\"\u017f\"></a>blast radius", "result": true},
 {"pattern": "RISKY", "name": "a link mark between two words", "use": "risky", "input": "high [blast](x) radius", "result": true},
 {"pattern": "HEADER_ROW", "name": "a row", "use": "header_row", "input": "| Owner | x |", "pair": "a row that holds an angle bracket", "result": "Owner"},
 {"pattern": "HEADER_ROW", "name": "a row that holds an angle bracket", "use": "header_row", "input": "| Owner | x< |", "result": null},
