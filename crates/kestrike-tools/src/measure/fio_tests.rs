@@ -2253,3 +2253,45 @@ fn a_missing_or_mistyped_member_that_the_judge_reads_is_refused_with_its_path() 
         }
     }
 }
+
+#[test]
+fn a_splits_step_is_the_greatest_common_divisor_of_its_sizes_distances_from_the_least() {
+    let apart = weights("8192, 20480", "1, 1");
+    assert_eq!(fit(&apart), Ok(()));
+    let three = weights("4096, 8192, 16384", "1, 1, 1");
+    assert_eq!(fit(&three), Ok(()));
+    for (workload, least, held, off, large) in [
+        (&apart, 8192u128, 12_288u128, 8192u128, 4u128),
+        (&three, 4096, 4096, 2048, 2),
+    ] {
+        let mut output = output_of(workload);
+        for (job, side, requests) in [
+            ("read", "read", 6u128),
+            ("read-large", "read", large),
+            ("write", "write", 2),
+            ("read-rate", "read", 1001),
+            ("write-rate", "write", 628),
+        ] {
+            let block = match job {
+                "read-large" => admitted(workload)[2]
+                    .options()
+                    .iter()
+                    .find(|(key, _)| *key == "bs")
+                    .map(|(_, value)| value.parse::<u128>().expect("a block"))
+                    .expect("bs"),
+                _ => least,
+            };
+            output = moved(&output, job, side, requests, requests * block);
+        }
+        let judged = judge(workload, output.as_bytes());
+        assert!(judged.is_ok(), "{least}: {judged:?}");
+        let stepped = moved(&output, "read", "read", 6, 6 * least + held);
+        let judged = judge(workload, stepped.as_bytes());
+        assert!(judged.is_ok(), "one step above: {judged:?}");
+        let between = moved(&output, "read", "read", 6, 6 * least + off);
+        assert_eq!(
+            judge(workload, between.as_bytes()),
+            Err(Refusal::Counts("read", 6 * least + off, 6))
+        );
+    }
+}
