@@ -512,6 +512,21 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1107,6 +1122,21 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1293,6 +1323,21 @@
     {
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
      "sha256": null
     }
    ],
@@ -1506,6 +1551,11 @@
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "fn short_of_live",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1578,6 +1628,16 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "pub fn survey",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/status.rs",
+     "symbol": "pub fn of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "fn read_directory",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1627,6 +1687,36 @@
      "path": "crates/kestrike/src/host/duties_capture.rs",
      "symbol": "pub fn captures",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn start",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn unknown_build",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn intake",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn candidates",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
+     "symbol": "fn gate_view",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn owner_ready",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1652,6 +1742,36 @@
     {
      "path": "crates/kestrike/src/failover/report/observed.rs",
      "symbol": "pub fn read_defects",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "pub fn shard",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn replacements",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub fn plan",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn health",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn volume_health",
      "sha256": null
     }
    ],
@@ -1713,6 +1833,36 @@
     {
      "path": "crates/kestrike/src/failover/report/status/build.rs",
      "symbol": "fn stale",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "pub fn owner_listing",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "pub fn owner_poll",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/serving.rs",
+     "symbol": "pub fn flip_open",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub(crate) fn ended_pairs",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "pub fn owner_reclaim",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "pub(crate) fn droppable",
      "sha256": null
     }
    ],
@@ -1791,6 +1941,21 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "pub fn rolling",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn need",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub(super) fn stage_warm",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1840,6 +2005,21 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn zone_host_hold",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "pub fn shard",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn need",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1885,6 +2065,16 @@
      "path": "crates/kestrike-reconciler/src/status.rs",
      "symbol": "pub fn publish",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn shard_records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn unknown",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1926,6 +2116,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
      "symbol": "pub(crate) fn held_entry",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "fn advance",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn host",
      "sha256": null
     }
    ],
@@ -2196,6 +2396,21 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2383,6 +2598,21 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2569,6 +2799,21 @@
     {
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn warm_rooting",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/config.rs",
+     "symbol": "pub enum AttachError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+     "symbol": "fn records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
      "sha256": null
     }
    ],
