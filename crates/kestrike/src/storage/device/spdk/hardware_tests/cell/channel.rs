@@ -377,8 +377,6 @@ fn dial(path: &Path) -> std::io::Result<UnixStream> {
 }
 
 /// The client side of the owner's socket, with one operation pending at a time.
-///
-/// `connect` retries until `limit_us` on `clock`, in microseconds, and keeps the time it was given as `span_us`. Each later operation may wait `span_us`, counted from that operation's start, across its send and its reply. A reply is accepted as one line within `2 * largest + 1024` bytes, of the request's id and of the expected session; a reply that names another run or cycle is an identity error. A failed send or receive ends the `Remote`: every later operation fails before it writes. Through `Ops`, `step` waits on the socket for the pending reply, a reply of a kind the request cannot take reads `Error`, and a hit is the owner's wire answer, whose bytes `Call::call` returns for the caller to judge.
 pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     stream: UnixStream,
     run: String,

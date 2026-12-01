@@ -195,7 +195,6 @@ struct Reading {
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
-    /// The read's bytes, kept where `keep_hits` is set.
     kept: Vec<u8>,
 }
 

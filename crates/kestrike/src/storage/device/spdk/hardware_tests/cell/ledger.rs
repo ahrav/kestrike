@@ -302,7 +302,7 @@ impl Book {
 
 #[cfg(test)]
 thread_local! {
-    /// The number of `append` data syncs a test fails ahead of their call.
+    /// `FAILED_SYNCS` counts the remaining `append` data syncs that return an injected error before the sync call.
     pub(crate) static FAILED_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 

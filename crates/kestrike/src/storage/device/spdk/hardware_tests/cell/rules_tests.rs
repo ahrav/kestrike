@@ -1448,3 +1448,29 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
         "a plain case reads its own fills"
     );
 }
+
+#[test]
+fn a_former_acknowledgment_behind_the_mark_fails_rule_6_and_one_ahead_of_it_passes() {
+    let pattern = pattern();
+    let based = pattern.clone().starting_at(2).unwrap();
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(&pattern.acts()[..6], &[session(3, 2); 6]));
+    let own = ledger_of(Vec::new());
+    let warm = opening(Opened::Warm, session(3, 6));
+    let answers = misses();
+    let marked = |last_seq| Case {
+        pattern: &based,
+        ledger: &own,
+        open: &warm,
+        clean: false,
+        answers: &answers,
+        event: Event::Successor,
+        peer: Some((&peer, &former)),
+        boundary: Some(Boundary {
+            last_seq: Some(last_seq),
+            replies: &[],
+        }),
+    };
+    assert_eq!(marked(4).successor(), Ok(Err(Six::Late)));
+    assert_eq!(marked(5).successor(), Ok(Ok(())));
+}

@@ -171,7 +171,6 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-/// `ordinals` returns the ordinals of the canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order. A name under the reserved prefix `cell-<kind>.` is a positive decimal ordinal with no leading zero, or such an ordinal with the publisher's `.tmp` suffix, which `ordinals` passes over; any other name under the prefix, and a directory, symlink or special file at a canonical name, returns `InvalidData`.
 fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
@@ -491,6 +490,17 @@ pub(crate) fn check(
     if !follows(pattern, &ledger) {
         return Err("the ledger's lines are not the pattern's".to_owned());
     }
+    let history = Case {
+        pattern,
+        ledger: &ledger,
+        open,
+        clean: scene.clean,
+        answers: &[],
+        event: scene.event,
+        peer: scene.peer,
+        boundary: None,
+    };
+    history.history()?;
     let admitted = admitted(open, scene.clean, scene.event);
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];

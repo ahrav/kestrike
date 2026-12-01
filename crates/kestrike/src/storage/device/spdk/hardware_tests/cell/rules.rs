@@ -244,7 +244,7 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     own: Vec<Vec<&'j Line>>,
-    /// The former's lines by key where the case is a successor's, so rule 1 credits a version the former issued.
+    /// For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
     inherited: Option<Vec<Vec<&'j Line>>>,
 }
 
@@ -266,13 +266,7 @@ impl Case<'_> {
     }
 
     fn admissible(&self, acts: &[Act]) -> Result<(), String> {
-        let header = &self.ledger.header;
-        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
-            return Err("the ledger is of another seed or key count than the pattern".to_owned());
-        }
-        if !follows_acts(acts, self.ledger) {
-            return Err("the ledger's lines are not the pattern's".to_owned());
-        }
+        self.histories(acts)?;
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
             Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
@@ -287,6 +281,17 @@ impl Case<'_> {
         });
         if !slotted {
             return Err("a hit stands in the slot of another key".to_owned());
+        }
+        Ok(())
+    }
+
+    fn histories(&self, acts: &[Act]) -> Result<(), String> {
+        let header = &self.ledger.header;
+        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
+            return Err("the ledger is of another seed or key count than the pattern".to_owned());
+        }
+        if !follows_acts(acts, self.ledger) {
+            return Err("the ledger's lines are not the pattern's".to_owned());
         }
         let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
         if !opens.into_iter().all(Opening::consistent) {
@@ -324,6 +329,15 @@ impl Case<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `history` lets callers validate ledgers and open records before their first request using the checks `verdict` runs before evaluating answers.
+    ///
+    /// # Errors
+    ///
+    /// `history` returns `verdict`'s error message for the first failing check.
+    pub(crate) fn history(&self) -> Result<(), String> {
+        self.histories(&self.pattern.acts())
     }
 
     fn judged(&self) -> Result<Judged<'_>, String> {
