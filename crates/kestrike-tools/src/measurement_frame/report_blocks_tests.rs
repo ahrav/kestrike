@@ -821,7 +821,7 @@ fn the_tolerance_follows_the_member_direction_and_refuses_no_finite_value() {
     let (mut campaign, records, log) = scored_default(&number(noise));
     let control = run_report(&mut campaign, &records, &log, None);
     let sized = at(entry(section(&control), "goodput", WARM, IDLE), "tolerance");
-    assert!(matches!(sized, Value::Float(_)), "{sized:?}");
+    assert!(float(sized).is_finite() && float(sized) > 0.0, "{sized:?}");
     assert!(
         strings(at(goodput, "reasons"))
             .iter()
@@ -1203,9 +1203,10 @@ fn the_calibration_drift_control_and_its_independence_from_scored_runs() {
     let scored = at(position_mut(block_mut(&mut campaign, 0), 0), "evidence").clone();
     phase_mut(&mut campaign, "start").insert("evidence", scored);
     let receipt = run_report(&mut campaign, &records, &log, None);
-    let unreserved_reasons = calibration_reasons(&receipt);
-    holds(&unreserved_reasons, RESERVATION);
-    holds(&unreserved_reasons, &reasons[1]);
+    assert_eq!(
+        calibration_reasons(&receipt),
+        [reasons[0].as_str(), reasons[1].as_str(), RESERVATION]
+    );
     let ticket_reasons = strings(at(ticket(&receipt), "reasons"));
     let count = |sentence: &str| ticket_reasons.iter().filter(|r| *r == sentence).count();
     assert_eq!((count(RESERVATION), count(&reasons[1])), (1, 0));
