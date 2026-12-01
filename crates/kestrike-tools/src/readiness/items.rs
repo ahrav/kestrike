@@ -66,7 +66,7 @@ fn object(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
 
 /// Python's `in` for a text `member`: a key of an object, an array member by [`python::same`], or a
 /// substring of a text. Any other container is a fault.
-fn holds(container: &Value, member: &Text, what: impl Piece) -> Result<bool, Refusal> {
+fn holds(container: &Value, member: &Text, what: impl FnOnce() -> Text) -> Result<bool, Refusal> {
     match container {
         Value::Object(object) => Ok(object.get_text(member).is_some()),
         Value::Array(items) => {
@@ -75,7 +75,7 @@ fn holds(container: &Value, member: &Text, what: impl Piece) -> Result<bool, Ref
         }
         Value::String(text) => Ok(text.contains(member)),
         other => Err(fault(text!(
-            what,
+            what(),
             " is no object, array or text but ",
             python::type_name(other)
         ))),
@@ -132,7 +132,9 @@ fn acceptance_class<'a>(ctx: &'a Context, class: &Text) -> Result<&'a Object, Re
 fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
     let fis = object(&ctx.fis, "the fault-injection profiles")?;
     let profiles = member(fis, "profiles", "the fault-injection profiles")?;
-    holds(profiles, profile, "the fault-injection profiles' profiles")
+    holds(profiles, profile, || {
+        text!("the fault-injection profiles' profiles")
+    })
 }
 
 /// Refuses an item whose `source` is outside the grammar or names evidence of another kind than the
@@ -307,7 +309,9 @@ pub fn item_source(
             _ => None,
         };
         let cites = match cell {
-            Some(cell) => holds(cell, &column, text!("an evidence cell of ", &cited_class))?,
+            Some(cell) => holds(cell, &column, || {
+                text!("an evidence cell of ", &cited_class)
+            })?,
             None => false,
         };
         need(
@@ -452,9 +456,10 @@ pub fn item_source(
     }
 }
 
-/// Checks the criterion and domain, then the class, the requirement against the class row, the kind,
-/// the applicability, the exclusions, the invalidators, the age, the floor and the gap owner, then the
-/// source through [`item_source`]. A null class reads an empty class row.
+/// Checks the criterion and domain, then the class, the requirement's form, the requirement against
+/// the class row, the kind, the applicability, the floor of an item that reads not applicable, the
+/// exclusions, the invalidators, the age, the floor and the gap owner, then the source through
+/// [`item_source`]. A null class reads an empty class row.
 pub fn check_item(
     item: &Object,
     record: &Object,
@@ -485,15 +490,14 @@ pub fn check_item(
         SUBJECT,
     )?;
     let named = match class {
-        Value::Null => true,
-        Value::String(class) => holds(classes(record)?, class, "the readiness record's classes")?,
-        _ => false,
+        Value::Null => Some(None),
+        Value::String(class) => holds(classes(record)?, class, || {
+            text!("the readiness record's classes")
+        })?
+        .then_some(Some(class)),
+        _ => None,
     };
-    need(
-        named,
-        || text!("item ", &name, " names no class row"),
-        SUBJECT,
-    )?;
+    let named = needed(named, || text!("item ", &name, " names no class row"))?;
     let requirement = member(item, "requirement", "the item")?;
     need(
         matches!(requirement, Value::String(requirement) if is_requirement(requirement)),
@@ -501,16 +505,15 @@ pub fn check_item(
         SUBJECT,
     )?;
     let empty = Object::new();
-    let row = match class {
-        Value::Null => &empty,
-        Value::String(class) => {
+    let row = match named {
+        None => &empty,
+        Some(class) => {
             let rows = object(classes(record)?, "the readiness record's classes")?;
             let row = rows
                 .get_text(class)
-                .ok_or_else(|| fault(text!("the readiness record holds no class row ", class)))?;
+                .expect("a class the record's classes hold names a row");
             object(row, text!("class row ", class))?
         }
-        other => panic!("a class that names a row is null or a text, not {other:?}"),
     };
     let required = row.get("requirement").unwrap_or(&Value::Null);
     need(
@@ -573,11 +576,9 @@ pub fn check_item(
     )?;
     let excluded = match (waived, kind) {
         (false, Value::String(kind)) => match row.get("excluded") {
-            Some(excluded) => holds(
-                excluded,
-                kind,
-                text!("the exclusions of class row ", python::str_of(class)),
-            )?,
+            Some(excluded) => holds(excluded, kind, || {
+                text!("the exclusions of class row ", python::str_of(class))
+            })?,
             None => false,
         },
         _ => false,
@@ -738,10 +739,7 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
         let missing: Vec<Text> = required
             .iter()
             .filter(|(name, kind)| {
-                let found = held
-                    .iter()
-                    .rev()
-                    .find(|item| among(field(item, "id"), &[name]));
+                let found = held.iter().find(|item| among(field(item, "id"), &[name]));
                 !found.is_some_and(|item| among(field(item, "kind"), &[kind]))
             })
             .map(|(name, kind)| text!(*name, " (", *kind, ")"))
@@ -852,11 +850,9 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             )?;
         }
         let simulated = !matches!(delegated, Value::Null)
-            || holds(
-                excluded,
-                &Text::from("simulation"),
-                text!("the exclusions of class row ", name),
-            )?
+            || holds(excluded, &Text::from("simulation"), || {
+                text!("the exclusions of class row ", name)
+            })?
             || of_class("safety")
                 .iter()
                 .any(|item| among(field(item, "kind"), &["simulation"]));

@@ -138,12 +138,20 @@ fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
         (Some(value), None, None, Ok(found)) => assert_eq!(found, value, "{name}"),
         (None, Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-            assert_eq!(refusal.sentence(), sentence, "{name}");
+            assert_eq!(refusal.sentence(), &unescaped(row, sentence), "{name}");
         }
         (None, None, Some(Value::String(_)), Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
         }
         (_, _, _, found) => panic!("{name}: {found:?} against the recorded {expected:?}"),
+    }
+}
+
+fn unescaped(row: &Value, sentence: &Text) -> Text {
+    match member(row, "escaped").map(items) {
+        None => sentence.clone(),
+        Some([escape, code]) => sentence.replace(string(escape), string(code)),
+        Some(other) => panic!("{}: an escape is a pair, not {other:?}", name(row)),
     }
 }
 
@@ -155,7 +163,12 @@ fn checked(row: &Value) -> Result<Value, Refusal> {
         let refusal = found
             .as_ref()
             .expect_err("a row with an asserted sentence refuses");
-        assert!(refusal.sentence().contains(string(asserted)), "{name}");
+        assert!(
+            refusal
+                .sentence()
+                .contains(&unescaped(row, string(asserted))),
+            "{name}"
+        );
     }
     for (key, wanted) in [
         ("part", None),
@@ -228,14 +241,14 @@ fn beside_its_control(edited: &Value) -> Refusal {
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 225);
+    assert_eq!(rows().len(), 379);
     for row in rows() {
         let _outcome = checked(row);
     }
 }
 
 #[test]
-fn each_rule_site_fires_alone_beside_a_control_that_passes() {
+fn each_rule_site_fires_beside_a_control_that_passes() {
     let mut lines = BTreeSet::new();
     for row in rows().iter().filter(|row| line(row).is_some()) {
         let refusal = beside_its_control(row);
@@ -263,10 +276,15 @@ fn of_two_broken_rules_the_earlier_refuses() {
         .iter()
         .filter(|row| member(row, "order").is_some())
         .collect();
-    assert_eq!(ordered.len(), 28);
-    for row in ordered {
-        let refusal = checked(row).expect_err("a row of two broken rules refuses");
-        assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
+    assert_eq!(ordered.len(), 32);
+    for both in ordered {
+        let refusal = checked(both).expect_err("a row of two broken rules refuses");
+        assert_eq!(refusal.kind(), Kind::Refused, "{}", name(both));
+        let later =
+            row(&string(member(both, "later").expect("the row names its twin")).to_string());
+        let alone = checked(later).expect_err("the later rule alone refuses");
+        assert_eq!(alone.kind(), Kind::Refused, "{}", name(later));
+        assert_ne!(alone.sentence(), refusal.sentence(), "{}", name(both));
     }
 }
 
@@ -501,4 +519,59 @@ fn a_floor_item_carries_no_budget_and_a_staging_safety_item_keeps_its_simulation
         "a_floor_item_carries_no_budget_and_a_staging_safety_item_keeps_its_simulation_twin",
         2,
     );
+}
+
+#[test]
+fn each_item_member_of_each_json_type_reads_as_the_script_reads_it() {
+    let swept: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| member(row, "swept").is_some())
+        .collect();
+    assert_eq!(swept.len(), ITEM_KEYS.len() * 8);
+    for row in swept {
+        let _outcome = checked(row);
+    }
+}
+
+#[test]
+fn the_class_rows_domains_floors_and_items_are_walked_in_the_scripts_order() {
+    for named in [
+        "census-full and attach-slots-exhausted without safety items",
+        "host-loss and same-host-restart retention items waived",
+        "host-loss-multi-shard without safety and retention items",
+        "no security and no performance item",
+        "the wave-halt and safety-alarms floors empty",
+        "both safety-alarms items moved to the halt floor beside operator-training",
+        "the floors in another order",
+        "the roles in another order",
+        "power-loss excludes every kind and the kind canary",
+        "support-model cites a blank source",
+        "census-full-safety and host-loss-safety off the floors",
+        "host-loss-safety and host-loss-retention off the floors",
+    ] {
+        let refusal = checked(row(named)).expect_err("each row refuses");
+        assert_eq!(refusal.kind(), Kind::Refused, "{named}");
+    }
+    beside_its_control(row(
+        "an isolated-live-owner safety item citing the acceptance record, by itself",
+    ));
+    let _kept = checked(row("host-loss keeps a rehearsal safety item alone"))
+        .expect("a delegated class keeps a safety item of a kind outside the acceptance record");
+}
+
+#[test]
+fn a_text_with_an_unassigned_code_point_is_written_as_it_stands() {
+    let escaped: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| member(row, "escaped").is_some())
+        .collect();
+    assert_eq!(escaped.len(), 7);
+    for row in escaped {
+        let refusal = checked(row).expect_err("each row refuses");
+        assert!(
+            refusal.sentence().contains(&Text::from("\u{378}")),
+            "{}",
+            name(row)
+        );
+    }
 }
