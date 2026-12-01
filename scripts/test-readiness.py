@@ -5930,6 +5930,231 @@ class Runbooks(unittest.TestCase):
             self.assertIn("; or a later report holds no entry for the volume, and the last report that held it",
                           rerun)
 
+    def test_a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards(self):
+        # `Reconciler::retire` and the third case of `retire_spare` judge the record of the one shard they are
+        # given, so under a shard whose record does not name the volume they retire it, also where another shard's
+        # record names it active. RB-activation holds the change that gives either step a production caller, the
+        # standby gate's opening or an operator's retire command, until the steps prove the pairing from the
+        # records. `add_spare` and `create_shard` take the pair on their caller's word and no gate either, so the
+        # step holds a change that gives any of the four a caller outside the zone loop's actuation. The step is
+        # held to the code it is written from and to every runbook act that drives one of the four. The names
+        # `retire` and `create_shard` are also methods of the store client and of other types, so no count of a
+        # name holds their callers: the inventory below holds `add_spare` and `retire_spare` alone.
+        proof = self.step("RB-activation.md", 8)
+
+        def field(name, then=None):
+            rest = proof.partition(f"**{name}:**")[2]
+            return rest.partition(f"- **{then}:**")[0] if then else rest
+
+        with self.subTest("the step's name"):
+            self.assertEqual(proof.partition(" - **Effect:** ")[0],
+                             "### Step 8: A retirement proves that its volume is its shard's")
+        with self.subTest("the step reads and changes nothing"):
+            self.assertEqual(field("Effect", "Precondition").strip(), "READ-ONLY")
+        marks = {
+            ("Precondition", "Target proof"): (
+                "the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or "
+                "`Reconciler::create_shard` a production caller",
+                "None of the four takes a gate (`failover/reconcile.rs`), and each pairs a volume with a shard on "
+                "its caller's word, so two changes do",
+                "the one that opens the standby gate, under which the zone loop's actuation calls the first three",
+                "one that gives any of the four a caller outside that actuation, whether or not it opens a gate",
+                "An operator's retire command is such a caller, and so is a path of the service or a command that "
+                "creates a shard.",
+                "On this tree, outside the tests, the actuation is the one caller of the first three, and "
+                "`create_shard` has none."),
+            ("Target proof", "Action"): (
+                "`retire` and `retire_spare` and the tests of their refusals in the change's tree",
+                "`Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`)",
+                "each caller of `create_shard` that the change adds"),
+            ("Action", "Expected invariant"): (
+                "confirm that the proof of the pairing that #2588 asks for has landed",
+                "`retire` and `retire_spare` refuse, before their first write, a volume that the store's records "
+                "do not show to be the given shard's",
+                f"On this tree neither does: `{rd.TBD}`",
+                "takes the shard and the volume it acts on as separate inputs, and the caller supplies a volume "
+                "the shard owns, since the volume record names no shard (the doc of `Reconciler`)",
+                "`retire` reads the volume record and the record of the shard it is given, and no other shard's",
+                "For a volume short of retired it refuses `Named` where that record names the volume active or "
+                "spare",
+                "writes the volume's retired state where that record names it in no role",
+                "`retire_spare` writes the same state in that case (its third case)",
+                "a call that carries a shard whose record does not name the volume retires it, also where another "
+                "shard's record names it active",
+                "the test `retire_judges_only_the_shard_it_is_given` holds `retire` to that outcome",
+                "A retired record stays retired (RETIRED-IS-FINAL)",
+                "`Reconciler::add_spare` takes its volume on the same word of its caller",
+                "the flip activates the spare that `add_spare` named",
+                "they name and activate no volume that the records show under another shard",
+                f"Three runbook acts drive `retire` for an operator, and each reads `{rd.TBD}`",
+                "[RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names "
+                "the same issue"),
+            ("Expected invariant", "Timeout"): (
+                "`retire` and `retire_spare` each refuse a volume under a shard that the records do not pair it "
+                "with, and write nothing",
+                "`add_spare` and the flip refuse a volume that the records show under another shard",
+                "a test that fails without its refusal holds each of those four refusals",
+                "no test holds a retirement under another shard as its expected outcome"),
+            ("Deviation", "Retry or reconcile"): (
+                "`retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard, or "
+                "a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, "
+                "and no caller of an ungated pairing write outside the zone loop's actuation ships",),
+            ("Evidence", None): (
+                "the commit of the proof, the names of the tests that hold the refusals, what became of "
+                "`retire_judges_only_the_shard_it_is_given`",
+                "for a caller of `create_shard` the lines that provision the volume it names"),
+        }
+        for (name, then), clauses in marks.items():
+            for mark in clauses:
+                with self.subTest(name, mark=mark):
+                    self.assertIn(mark, field(name, then))
+        acts = []
+        drives = re.compile(r"`Reconciler::(?:retire(?:_spare)?|add_spare|create_shard)[`(]")
+        for path in sorted({e["file"] for e in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}):
+            if path.endswith("/RB-activation.md"):
+                continue
+            for found in re.finditer(r"^### Step (\w+)[^\n]*\n.*?(?=^#|\Z)", committed(path), re.M | re.S):
+                action = found.group().partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+                if drives.search(action):
+                    acts.append((Path(path).name, found.group(1), rd.TBD in action))
+        for spelling in ("`Reconciler::retire`", "`Reconciler::retire(shard, volume)`", "`Reconciler::retire_spare`",
+                         "`Reconciler::retire_spare(shard, request)`", "`Reconciler::add_spare`",
+                         "`Reconciler::add_spare(shard, target, &attached)`", "`Reconciler::create_shard`",
+                         "`Reconciler::create_shard(record)`"):
+            with self.subTest("the sweep reads an act of each of the four steps", spelling=spelling):
+                self.assertRegex(spelling, drives)
+        with self.subTest("the runbook acts that drive one of the four steps: three drive `retire`, each blocked"):
+            self.assertEqual(acts, [("RB-orphan-cleanup.md", "4", True), ("RB-retirement.md", "6", True),
+                                    ("RB-volume-unnamed.md", "3", True)])
+        for name, number, _ in acts:
+            with self.subTest("the step names the act", act=(name, number)):
+                self.assertIn(f"[{name.removesuffix('.md')} step {number}]({name}#step-{number}-",
+                              field("Action", "Expected invariant"))
+        with self.subTest("no runbook act drives `add_spare` or `create_shard`"):
+            self.assertIn("No runbook act drives `add_spare` or `create_shard`.", field("Action", "Expected invariant"))
+        for mark in ("`Reconciler::create_shard` takes the active volume of the shard record it creates on its "
+                     "caller's word as well, and reads no volume record",
+                     "its caller runs it under the shard-provisioning principal, which cannot read one, so no proof "
+                     "from the records can stand inside it",
+                     "it relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME)",
+                     "Where the change gives it a caller, confirm in the change that the caller names active only a "
+                     "volume that its own flow provisioned.",
+                     "`provision` and `record_attach`, the other two writes that take no gate, write a volume's own "
+                     "record and name no shard."):
+            with self.subTest("the step on a shard's creation", mark=mark):
+                self.assertIn(mark, field("Action", "Expected invariant"))
+        with self.subTest("the invariant of a shard's creation"):
+            self.assertIn("a caller of `create_shard` that the change adds names active only a volume that its own "
+                          "flow provisioned", field("Expected invariant", "Timeout"))
+        with self.subTest("the stranded volume's act names the issue the step names"):
+            self.assertIn("#2588 asks the product for a proof of that pairing inside `retire`",
+                          self.step("RB-volume-unnamed.md", 3).partition("**Action:**")[2])
+        reach = " ".join(committed(f"{rd.RUNBOOKS}README.md").partition("\n## Production reach on this tree\n")[2]
+                         .partition("\n## ")[0].split())
+        for mark in ("Four of the six writes that take no gate pair a volume with a shard on their caller's word: "
+                     "`retire`, `retire_spare`, `add_spare` and `create_shard`.",
+                     "For a step that drives one of them it is any change that gives that write a caller outside "
+                     "the zone loop's actuation, an operator's retire command among them, whether or not it opens "
+                     "a gate.",
+                     "[RB-activation](RB-activation.md) lists the conditions each of those changes must meet",
+                     "[step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards) holds "
+                     "each such caller.",
+                     "No step here drives `add_spare` or `create_shard`."):
+            with self.subTest("the README sends a caller of an ungated pairing write to the step", mark=mark):
+                self.assertIn(mark, reach)
+        text = committed(f"{rd.RUNBOOKS}RB-activation.md")
+        rows = {
+            "Outcome": "before the change that opens the production gate, or that gives an ungated pairing write "
+                       "a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no "
+                       "such caller ships",
+            "Applies to / excludes": "and a change that gives an ungated pairing write a caller outside the zone "
+                                     "loop's actuation, an operator's retire command among them. The ungated "
+                                     "pairing writes are the four that take no gate and pair a volume with a shard "
+                                     "on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, "
+                                     "`Reconciler::add_spare` and `Reconciler::create_shard` (step 8)",
+            "Entry conditions": "A change that opens one of the gates, or that gives an ungated pairing write a "
+                                "caller outside the zone loop's actuation, is proposed.",
+            "Global abort": "the gate stays closed, and no caller of an ungated pairing write outside the zone "
+                            "loop's actuation ships",
+            "Highest effect and overlays": "(step 9, the decision to open the gate)",
+            "Entry points": "A proposed gate-opening change, or a proposed caller of an ungated pairing write "
+                            "outside the zone loop's actuation, an operator's retire command among them.",
+            "Evidence": "The record of steps 1 to 9",
+        }
+        for name, mark in rows.items():
+            row = re.search(rf"^\| {re.escape(name)} \|.*$", text, re.M)
+            assert row is not None, name
+            with self.subTest("the header", row=name):
+                self.assertIn(mark, row.group())
+        with self.subTest("the steps that read and change nothing"):
+            self.assertIn("Steps 1 to 8 are READ-ONLY", " ".join(text.split()))
+        with self.subTest("the steps, the decision last"):
+            self.assertEqual(re.findall(r"^### Step (\w+): ", text, re.M), [str(n) for n in range(1, 10)])
+        with self.subTest("the decision waits for the step"):
+            decision = self.step("RB-activation.md", 9)
+            self.assertTrue(decision.startswith("### Step 9: Decide "), decision[:40])
+            self.assertIn("**Precondition:** steps 1 to 8 hold with evidence.", decision)
+
+        def flat(path):
+            return " ".join(committed(path).replace("///", " ").split())
+
+        reconcile = flat("crates/kestrike/src/failover/reconcile.rs")
+        for code in ("Each step takes the shard and the volume it acts on as separate inputs; the caller supplies a "
+                     "volume the shard owns, since the volume record names no shard.",
+                     "pub fn retire(&mut self, shard: Shard, volume: VolumeId) -> Result<Retired, ReconcileError> {",
+                     "pub fn retire_spare( &mut self, shard: Shard, request: &Retirement, ) -> "
+                     "Result<Retired, ReconcileError> {",
+                     "if named(record.value(), volume) { return Err(ReconcileError::Named); } "
+                     "self.write_retired(&read)?; self.settle_on(&record, volume) }",
+                     "} else { record }; self.write_retired(&read)?; self.settle_on(&record, volume) }"):
+            with self.subTest("the reconciler's code the step is written from", code=code):
+                self.assertEqual(reconcile.count(code), 1)
+        with self.subTest("`add_spare` takes no gate and its shard from its caller"):
+            self.assertEqual(reconcile.count("pub fn add_spare( &mut self, shard: Shard, target: Target, attached: "
+                                             "&AttachRecorded, ) -> Result<Read<ShardRecord>, ReconcileError> {"), 1)
+            self.assertEqual(reconcile.count("pub struct AttachRecorded { volume: VolumeId, host: Host, }"), 1)
+        with self.subTest("`create_shard` takes no gate and names its caller's volume"):
+            self.assertEqual(reconcile.count("pub fn create_shard( &mut self, record: ShardRecord, ) -> "
+                                             "Result<Read<ShardRecord>, ReconcileError> {"), 1)
+            for code in ("The caller runs it under the shard-provisioning principal;",
+                         "The caller names a newly provisioned volume active, whose record the provisioning "
+                         "principal cannot read.",
+                         "[`Reconciler::create_shard`] //! relies on its caller to name a newly provisioned volume "
+                         "active."):
+                self.assertEqual(reconcile.count(code), 1, code)
+
+        def uses(name):
+            # Each use of the name `name` in the code outside the tests, by file: a method call, a path such as
+            # `Reconciler::add_spare(...)` and a use as a function value all count, and a comment line does not.
+            found = {}
+            for path in sorted((ROOT / "crates").rglob("*.rs")):
+                if any("tests" in part for part in path.relative_to(ROOT).parts):
+                    continue
+                code = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
+                                 if not line.lstrip().startswith("//"))
+                count = len(re.findall(rf"\b{name}\b", code))
+                if count:
+                    found[path.relative_to(ROOT).as_posix()] = count
+            return found
+
+        replace = flat("crates/kestrike/src/failover/zone_loop/replace.rs")
+        with self.subTest("the zone loop's naming step is the one use of `add_spare` beside its definition"):
+            self.assertEqual(uses("add_spare"), {"crates/kestrike/src/failover/reconcile.rs": 1,
+                                                 "crates/kestrike/src/failover/zone_loop/replace.rs": 1})
+            self.assertEqual(replace.count("let named = (self.reconciler.record_attach(volume, host, era)) "
+                                           ".and_then(|attached| self.reconciler.add_spare(shard, target, "
+                                           "&attached));"), 1)
+        with self.subTest("the zone loop holds the two uses of `retire_spare` beside its definition"):
+            self.assertEqual(uses("retire_spare"), {"crates/kestrike/src/failover/reconcile.rs": 1,
+                                                    "crates/kestrike/src/failover/zone_loop/replace.rs": 2})
+            self.assertEqual(replace.count("self.reconciler.retire_spare(shard, &request)"), 2)
+        pinned = flat("crates/kestrike/src/failover/reconcile_tests.rs")
+        for code in ("fn retire_judges_only_the_shard_it_is_given() {",
+                     'reconciler .retire(other, active) .expect("the given shard\'s record does not name the '
+                     'volume"); assert_eq!(stored_volume(&store, active).state, VolumeState::Retired);'):
+            with self.subTest("the test the step names", code=code):
+                self.assertEqual(pinned.count(code), 1)
+
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG
         record = edited(lambda r: item(r, "runbook-coverage").update(source=f"runbook:{slug}"))
