@@ -9,6 +9,7 @@ use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::poll::Holder;
 use crate::failover::records::ShardRecord;
+use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext};
 use crate::failover::restart::{self, Check};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
@@ -614,6 +615,21 @@ fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_bou
 
 /// Runs `role`'s reservation sequence through `recover` with a selector built from `selector`, over `store`, whose
 /// shard record is `stored`, and returns how it ended with the fencer's release and the device's medium count.
+fn reported(
+    kind: RecoveryKind,
+    refusal: Option<crate::failover::report::RecoveryRefusal>,
+) -> (
+    Option<RecoveryCheck>,
+    Option<RecoveryNext>,
+    Option<crate::failover::report::StoreClass>,
+) {
+    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    status.start(kind, 0);
+    status.refuse(refusal.expect("the refusal's class"));
+    let read = status.recovery(0);
+    (read.check, read.next, read.store)
+}
+
 fn shared_dispatch_over(
     role: Role,
     store: &Shared,
@@ -724,15 +740,10 @@ fn a_restart_dispatched_as_shared_over_a_record_of_single_reach_refuses_its_reac
             shared_dispatch_over(Role::Restart, &store, (stored, selector));
         assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
         assert_eq!(refused_reach(Role::Restart, &store), Some(reach));
-        let class = crate::failover::report::RecoveryRefusal::from(&restart::Refused {
-            check: Check::Reach(reach),
-            flip: None,
-            recovery: None,
-        });
         assert_eq!(
-            refusal,
-            Some(class),
-            "{reach:?}: the typed refusal, no flip"
+            reported(RecoveryKind::Restart, refusal),
+            (Some(RecoveryCheck::Records), Some(RecoveryNext::Stop), None),
+            "{reach:?}: the report reads the records label, next stop and no store class"
         );
         assert!(unconnected, "{reach:?}: no device call");
         assert_eq!(medium, 0, "{reach:?}");
@@ -753,15 +764,10 @@ fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_i
             shared_dispatch_over(Role::Fresh, &store, (stored, selector));
         assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
         assert_eq!(refused_reach(Role::Fresh, &store), Some(reach));
-        let class =
-            crate::failover::report::RecoveryRefusal::from(&crate::failover::fresh::Refused {
-                check: crate::failover::fresh::Check::Reach(reach),
-                flip: None,
-            });
         assert_eq!(
-            refusal,
-            Some(class),
-            "{reach:?}: the typed refusal, no flip"
+            reported(RecoveryKind::Fresh, refusal),
+            (Some(RecoveryCheck::Records), Some(RecoveryNext::Stop), None),
+            "{reach:?}: the report reads the records label, next stop and no store class"
         );
         let after = client(&store).read::<VolumeRecord>(volume).unwrap();
         assert_eq!(after, before, "{reach:?}: no enrollment");
