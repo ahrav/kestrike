@@ -462,18 +462,21 @@ line in the root gives no catch, since its seed does not determine its run;
 it leaves the plant with no verdict unless another suspect's seed catches.
 A confirmed `panic` in a test source catches no plant, whether its seed
 passes on the unpatched head or not. The runner reads a test source from the
-path in the panic's key alone: a directory `tests` or one that ends `_tests`,
-or a file `tests.rs` or one that ends `_tests.rs`, anywhere in the whole
-path, a directory above the checkout included. Where such a panic's seed
+path in the panic's key alone: the text behind `panic: ` up to its first
+`:`, split at `/`, is a test source where a directory is `tests` or ends
+`_tests`, or where the file is `tests.rs` or ends `_tests.rs`, a directory
+above the checkout included. Where such a panic's seed
 passes on the head, the plant has no verdict unless a `violation` or a panic
 whose key names no test source catches; a key that holds no path, such as
 `panic: an unknown location` or `other`, names no test source. With no
-differing replay, failing seed or unchecked seed of any listed suspect,
+differing or possibly unlisted replay, failing seed or unchecked seed of any
+confirmed suspect,
 whatever its place in the list, the reason names the first such panic in
 `suspects.jsonl`. A panic inside an
 inline test module of a production file stands at a production path and
-catches, as does one in a file compiled for tests alone whose name is no
-test name, such as `crates/kestrike/src/storage/owner_fixture.rs`, and a
+catches, as does one in a file compiled for tests alone when no directory or
+file in the path its key records is a test name, such as
+`panic: crates/kestrike/src/storage/owner_fixture.rs:482:10`, and a
 check of a history, an oracle or the harness that fires as a
 panic in a test-named source catches nothing.
 The sweep lists the first eight suspects of a key and counts the rest. When

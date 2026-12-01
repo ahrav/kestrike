@@ -126,8 +126,9 @@ A plant's result, in this order:
   ends `_tests`, or where the file is `tests.rs` or ends `_tests.rs`, and the
   whole path counts, a directory above the checkout included. So a panic
   inside an inline test module of a production file stands at a production
-  path and catches, as does one in a file compiled for tests alone whose name
-  is no test name, such as `crates/kestrike/src/storage/owner_fixture.rs`,
+  path and catches, as does one in a file compiled for tests alone when no
+  directory or file in the path its key records is a test name, such as
+  `panic: crates/kestrike/src/storage/owner_fixture.rs:482:10`,
   and a check of a history, an oracle or the harness that
   fires as a panic in a test-named source catches nothing, and with no other
   catch its plant reads `no verdict`. A `violation` catches whatever its key holds. A catch
@@ -143,7 +144,8 @@ A plant's result, in this order:
   differing replay of any of its runs: no suspect of that profile gives a
   catch;
 - `no verdict`: a cause of step 2 or a failed apply check; the sweep's
-  replay of a confirmed suspect's run differs; the planted tree or the unpatched head does not build
+  replay of a confirmed suspect's run differs, or a differing replay of it
+  may be unlisted; the planted tree or the unpatched head does not build
   (`sim archive` exits 3) or `sim archive` exits another nonzero code; a
   `campaign` command exits with another code than 0 (or 1 for a sweep), or
   `confirm` leaves jobs queued; the suspect's seed ran on the unpatched head
