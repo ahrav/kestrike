@@ -316,9 +316,12 @@ fn a_kind_reads_as_1_to_32_bytes_of_lower_case_letters_digits_and_hyphens() {
     let text = changed("\"kind\":\"ebs\"", &format!("\"kind\":\"{longest}\""));
     let workload = Workload::read(text.as_bytes()).expect("a kind of 32 bytes reads");
     assert_eq!(workload.kind(), longest);
-    let text = changed("\"kind\":\"ebs\"", "\"kind\":\"a\"");
-    let workload = Workload::read(text.as_bytes()).expect("a kind of one byte reads");
-    assert_eq!(workload.kind(), "a");
+    for kind in ["a", "7", "-", "1-ebs", "-ebs"] {
+        let text = changed("\"kind\":\"ebs\"", &format!("\"kind\":\"{kind}\""));
+        let workload = Workload::read(text.as_bytes())
+            .unwrap_or_else(|refusal| panic!("the kind {kind:?} reads: {refusal}"));
+        assert_eq!(workload.kind(), kind);
+    }
     for kind in [
         format!("{longest}b"),
         "eBs".to_owned(),
