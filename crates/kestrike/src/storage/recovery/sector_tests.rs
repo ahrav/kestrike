@@ -908,6 +908,49 @@ fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_read
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn a_row_with_a_nonzero_last_word_stops_the_sealed_encode_and_reads_unit_content_under_the_atomic_reader()
+ {
+    use super::checkpoint::ROW_TAIL;
+    struct Armed;
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            ROW_TAIL.set(false);
+        }
+    }
+    let entries = single(13, 3);
+    let mut fed = Fed::new(2, 4);
+    for (at, unit) in slot(5, &entries, BlockWrite::Atomic).iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    assert_eq!(fed.finish().load(), GuardedLoad::Warm(entries.clone()));
+    ROW_TAIL.set(true);
+    let _armed = Armed;
+    let sealed = std::panic::catch_unwind(|| slot(5, &entries, SEALED));
+    let message = *sealed
+        .expect_err("the sealed encode stops at the dropped word")
+        .downcast::<&str>()
+        .expect("the assertion formats its message");
+    assert!(message.contains("row[stride..]"), "{message}");
+    let units = slot(5, &entries, BlockWrite::Atomic);
+    assert_eq!(units.len(), 2);
+    let mut fed = Fed::new(2, 4);
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    let slot = fed.finish();
+    let damage = slot
+        .damage
+        .clone()
+        .expect("the unit fails its content check");
+    assert_eq!(
+        (damage.first, damage.failed),
+        (UnitDamage::Content { unit: 1 }, vec![1])
+    );
+    assert_eq!(slot.load(), GuardedLoad::Warm(vec![]));
+}
+
+#[test]
 fn a_slice_that_is_no_whole_unit_never_reads_as_stamped() {
     let id = WriteId {
         session: 9,
