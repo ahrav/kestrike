@@ -12,6 +12,7 @@ mod inputs;
 mod inputs_tests;
 mod json;
 mod ledger;
+mod ledger_tests;
 mod measure;
 mod measure_steps_tests;
 mod measure_tests;

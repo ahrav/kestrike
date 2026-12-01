@@ -316,13 +316,14 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("socket {:?}", error.kind())));
         }
     };
-    let drained = match Local::new(rig, dir, &mut tenure, seed, &shape.classes) {
+    let drained = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
             let _ = stop(rig, tenure);
             return Err(Cut::new("reader"));
         }
         Some(mut ops) => {
+            ops.keep_hits = true;
             let mut ended = Vec::with_capacity(1);
             let mut turn = |ops: &mut Local<'_, '_, 'a, R>, server: &mut Server| {
                 ops.step(&mut ended);
@@ -347,7 +348,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         let _ = stop(rig, tenure);
         return Err(Cut::new("an operation stayed in flight"));
     }
-    clean_stop(rig, dir, shape, tenure)
+    clean_stop(rig, tenure)
 }
 
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
@@ -418,11 +419,7 @@ pub(crate) fn check(
                     version,
                     bytes,
                     at_us,
-                } => Answer::Hit {
-                    version,
-                    bytes,
-                    at_us,
-                },
+                } => Answer::hit(pattern, key, version, &bytes, at_us),
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
@@ -465,7 +462,7 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
     };
-    let failed = case.verdict();
+    let failed = case.verdict()?;
     let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || matches!(answer, Answer::Hit { .. }));

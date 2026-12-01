@@ -136,7 +136,8 @@ impl Cycle {
             return (noted, body(None));
         };
         let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume.session());
-        let mut ops = Local::new(rig, dir, &mut tenure, SEED, &shape.classes).unwrap();
+        let mut ops = Local::new(rig, &mut tenure, SEED, &shape.classes).unwrap();
+        ops.keep_hits = true;
         let mut direct = Direct {
             desk,
             ops: &mut ops,
@@ -148,7 +149,7 @@ impl Cycle {
         drop(ops);
         match end {
             End::Clean => {
-                clean_stop(rig, dir, &shape, tenure).unwrap();
+                clean_stop(rig, tenure).unwrap();
                 self.publish("end", ordinal, &end_record(ordinal, Ended::Clean));
             }
             End::Dropped => stop(rig, tenure).unwrap(),
@@ -883,7 +884,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         open,
         reason_code: "Open".to_owned(),
         generation: Some(3),
-        session: Some(7),
+        session: Some((3 << 32) + 2),
         owner_file,
         fallback: false,
         unproven: false,
@@ -1071,8 +1072,9 @@ fn a_refused_refill_or_a_ledger_off_the_pattern_ends_check_with_no_result() {
     );
 
     let key = key_of(Fate::Invalidated);
-    let (_, mut book) = cycle.ledger();
-    book.append(Op::Invalidate, key, 1, 1).unwrap();
+    let (ledger, mut book) = cycle.ledger();
+    let session = ledger.lines.last().unwrap().session;
+    book.append(Op::Invalidate, key, 1, session).unwrap();
     drop(book);
     let (_, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
     assert_eq!(

@@ -15,6 +15,15 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 
+const TEXT_LIMIT: usize = 256;
+
+fn clipped(text: &str) -> &str {
+    let end = (0..=text.len().min(TEXT_LIMIT))
+        .rev()
+        .find(|&end| text.is_char_boundary(end));
+    &text[..end.unwrap_or(0)]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binding {
     Bind,
@@ -97,6 +106,7 @@ pub(crate) fn ended(
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
+    let judged = verdict.and_then(Result::err);
     let record = json!({
         "form": FORM,
         "run": inputs.run,
@@ -115,12 +125,12 @@ pub(crate) fn ended(
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
         "opens": opens,
-        "cut": cut,
-        "teardown": provenance.teardown,
+        "cut": cut.as_deref().map(clipped),
+        "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
-        "release": released.as_ref().err(),
-        "kernel_read": released.as_ref().ok(),
-        "judge": verdict.and_then(Result::err),
+        "release": released.as_deref().err().map(|refused| clipped(refused)),
+        "kernel_read": released.as_deref().ok().map(clipped),
+        "judge": judged.as_deref().map(clipped),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
         "limit": if provenance.limit_reached { Some(LIMIT_NOTE) } else { None },

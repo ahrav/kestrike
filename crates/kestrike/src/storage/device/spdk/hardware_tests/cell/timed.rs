@@ -72,7 +72,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
 
 const BARREN_US: u64 = 1_000_000;
 
-/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut.
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare` and `end_us` between `Ops::poll` and `Ops::settle`.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -148,18 +148,26 @@ pub(crate) fn run(
                     .checked_add(row.offset_us?)
                     .filter(|&due| due <= at),
             };
-            let (intended_us, request) = if let Some(answer) = answers.pop_front() {
-                answer
+            let (intended_us, request, tied) = if let Some((due, fill)) = answers.pop_front() {
+                (due, fill, false)
             } else if let Some((due, row)) = row.and_then(|row| Some((due(&row)?, row))) {
                 next += 1;
-                (due, row.request)
+                (due, row.request, !matches!(mode, Mode::Open { .. }))
             } else {
                 break;
             };
-            let (id, start_us) = (ids, at);
+            ops.prepare(request);
+            let (id, start_us) = (ids, now()?);
+            at = start_us;
+            if start_us >= bounds.cut_us {
+                return Err(Cut::new(bounds.cut));
+            }
+            if until_us.is_some_and(|until| start_us >= until) {
+                break;
+            }
             let flight = Flight {
                 id,
-                intended_us,
+                intended_us: if tied { start_us } else { intended_us },
                 start_us,
                 request,
             };
@@ -194,8 +202,9 @@ pub(crate) fn run(
         if at >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
         }
-        ops.step(&mut ended);
+        ops.poll();
         let end_us = now()?;
+        ops.settle(&mut ended);
         let mut unfilled = None;
         for (id, outcome) in ended.drain(..) {
             let Some(at) = flights.iter().position(|flight| flight.id == id) else {
