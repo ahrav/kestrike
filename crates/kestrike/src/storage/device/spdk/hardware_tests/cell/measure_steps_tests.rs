@@ -173,12 +173,14 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
     assert_eq!(next.get(), 11);
 }
 
-/// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
+/// If another test forks while a lock file is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on a refusal by the owner lock or by a lock the product's binder takes.
 pub(crate) fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let taken =
+        |refused: &str| refused.contains("the owner lock") || refused.contains("WouldBlock");
     let mut tries = 0;
     loop {
         match step() {
-            Err(refused) if refused.contains("the owner lock") && tries < 400 => {
+            Err(refused) if taken(&refused) && tries < 400 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
