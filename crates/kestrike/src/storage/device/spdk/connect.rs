@@ -143,6 +143,9 @@ pub fn admit_fresh(
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
     }
+    if reach == crate::failover::records::Reach::Shared {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
     let authority = lock
         .prepare_authority(host, metadata)
         .map_err(SpdkAttachError::Authority)?;

@@ -493,6 +493,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
+        if reach == crate::failover::records::Reach::Shared {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         let held = (record, Some(reach));
         Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
     }
