@@ -2178,3 +2178,78 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
         "job read: job_runtime is above its seconds by more than its longest request and 1 percent of its seconds"
     );
 }
+
+const MARK: u128 = 987_654_321_987_654_321;
+
+fn unshaped(marked: &str, key: &str) -> [String; 2] {
+    let value = format!("\"{key}\" : {MARK}");
+    assert_eq!(marked.matches(&value).count(), 1, "{key} is marked once");
+    [
+        marked.replacen(&value, &format!("\"{key}\" : \"7\""), 1),
+        marked.replacen(&value, &format!("\"no {key}\" : 7"), 1),
+    ]
+}
+
+#[test]
+fn a_missing_or_mistyped_member_that_the_judge_reads_is_refused_with_its_path() {
+    let names = [
+        "prefill",
+        "read",
+        "read-large",
+        "write",
+        "read-rate",
+        "write-rate",
+    ];
+    let mut cases = Vec::new();
+    for (at, job) in names.into_iter().enumerate() {
+        let path = format!("output.jobs[{at}]");
+        for side in ["read", "write", "trim"] {
+            for key in ["short_ios", "drop_ios", "total_ios", "io_bytes"] {
+                let marked = member(OUTPUT, job, side, key, MARK);
+                cases.push((false, marked, format!("{path}.{side}.{key}"), key));
+            }
+        }
+        let marked = member(OUTPUT, job, "sync", "total_ios", MARK);
+        cases.push((false, marked, format!("{path}.sync.total_ios"), "total_ios"));
+        let side = match job {
+            "prefill" | "write" | "write-rate" => "write",
+            _ => "read",
+        };
+        let marked = latency(OUTPUT, job, side, "N", MARK);
+        cases.push((false, marked, format!("{path}.{side}.lat_ns.N"), "N"));
+        if at > 0 {
+            let marked = member(OUTPUT, job, side, "runtime", MARK);
+            cases.push((false, marked, format!("{path}.{side}.runtime"), "runtime"));
+            let marked = whole(OUTPUT, job, "job_runtime", MARK);
+            cases.push((false, marked, format!("{path}.job_runtime"), "job_runtime"));
+            let marked = latency(OUTPUT, job, side, "max", MARK);
+            cases.push((false, marked, format!("{path}.{side}.lat_ns.max"), "max"));
+        }
+        if at > 3 {
+            let marked = member(OUTPUT, job, side, "bw_samples", MARK);
+            let path = format!("{path}.{side}.bw_samples");
+            cases.push((false, marked, path, "bw_samples"));
+        }
+    }
+    for (at, job) in [(3, "write"), (5, "write-rate")] {
+        for key in ["max", "N"] {
+            let marked = latency(FLUSHED, job, "sync", key, MARK);
+            let path = format!("output.jobs[{at}].sync.lat_ns.{key}");
+            cases.push((true, marked, path, key));
+        }
+    }
+    assert_eq!(cases.len(), 6 * 14 + 5 * 3 + 2 + 4);
+    for (flushed, marked, path, key) in cases {
+        let workload = match flushed {
+            true => flushed_mixed(),
+            false => made(),
+        };
+        for output in unshaped(&marked, key) {
+            assert_eq!(
+                judge(&workload, output.as_bytes()),
+                Err(Refusal::Shape(path.clone())),
+                "{path}"
+            );
+        }
+    }
+}
