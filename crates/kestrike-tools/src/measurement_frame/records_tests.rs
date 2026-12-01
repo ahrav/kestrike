@@ -15,10 +15,8 @@ use crate::measurement_frame::records_support::{
 };
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{FIXED, RECORDS_PATH};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{MAIN_THREAD_STACK, Scratch};
 use crate::python::equal;
-
-const MAIN_THREAD_STACK: usize = 8 << 20;
 
 fn string(value: &Value) -> &Text {
     match value {
