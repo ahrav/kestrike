@@ -209,6 +209,7 @@ fn collided(ran: &Ran) -> bool {
 /// false-positive count from 0 to 1 and hold it there, issue the read after
 /// the publication's collection, and pass its audit; root 1 with the keys
 /// apart must reach `Done` and read `Missing` at a false-positive count of 0.
+#[allow(dead_code, reason = "the simulation worker's long-run case calls it")]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
     const NAME: &str = "boundary-collision";
     const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
