@@ -6,8 +6,8 @@
 //!
 //! The functions read only decoded values. A missing member or a value of the wrong kind gives a
 //! refusal of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault), and a called reader's refusal
-//! passes through. A quantitative member, and a frame class or package that a citation reads as a
-//! key, must be a text, or the read faults.
+//! passes through. A quantitative member, a package that a citation reads, and a frame class that
+//! a citation, a member row or the budget row reads, must each be a text, or the read faults.
 
 use super::{
     COLUMNS, Context, LaneEntry, combine, comparison_read, demoted, lane_verdict, package_verdict,
@@ -259,27 +259,27 @@ fn judged(verdict: &str, key: &str, value: Value) -> Value {
 /// [`lane_verdict`] for `obligation`, [`package_verdict`] over the class's package entry for
 /// `package` and [`comparison_read`] of the hardware row over the class's comparison entry for
 /// `comparison`. A judge that is none of the three faults.
-fn citation(cite: &Value, held: &Judging) -> Result<Value, Refusal> {
-    let (class, revision) = (held.class, held.revision);
+fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
+    let (class, revision) = (judging.class, judging.revision);
     let (source, item) = key_text(cite, "a citation")?.partition(b':');
-    let sources = field(held.record, "sources", "the record")?;
+    let sources = field(judging.record, "sources", "the record")?;
     let cited = lookup(sources, &source, "the record's sources")?;
     let judge = at(cited, "judge", "the cited source")?;
     let (verdict, reasons, identity) = if equal(judge, &string("obligation")) {
-        lane_verdict(&item, held.lanes, held.catalog)?
+        lane_verdict(&item, judging.lanes, judging.catalog)?
     } else if equal(judge, &string("package")) {
         let package = key_text(field(class, "package", "the class")?, "the class's package")?;
         let (verdict, reasons) =
-            package_verdict(held.package, &item, revision, package, held.name)?;
-        (verdict, reasons, held.package_identity.clone())
+            package_verdict(judging.package, &item, revision, package, judging.name)?;
+        (verdict, reasons, judging.package_identity.clone())
     } else if equal(judge, &string("comparison")) {
         let frame = key_text(
             field(class, "frame", "the class")?,
             "the class's frame class",
         )?;
         let (verdict, reasons) =
-            comparison_read(held.comparison, revision, frame, &item, true, &[])?;
-        (verdict, reasons, held.comparison_identity.clone())
+            comparison_read(judging.comparison, revision, frame, &item, true, &[])?;
+        (verdict, reasons, judging.comparison_identity.clone())
     } else {
         return Err(Refusal::fault(text!(
             "the source ",
@@ -327,7 +327,7 @@ pub fn judge_class(
     let policy = ctx.records.get(RecordKind::Policy).document();
     let package = field(class, "package", "the class")?;
     let identities = |key: &str| object(field(ids, key, "the identities")?, "the identities");
-    let held = Judging {
+    let judging = Judging {
         name,
         class,
         record,
@@ -378,7 +378,7 @@ pub fn judge_class(
             };
             let mut cited = Vec::new();
             for cite in &listed {
-                cited.push(citation(cite, &held)?);
+                cited.push(citation(cite, &judging)?);
             }
             let entry = if cited.is_empty() {
                 let reason = text!("no ", kind, " citation for this column");
@@ -417,7 +417,7 @@ pub fn judge_class(
                 continue;
             }
             let listed = key_text(listed, "a quantitative member")?;
-            let row = member_row(listed, class, held.comparison, policy, frame, revision)?;
+            let row = member_row(listed, class, judging.comparison, policy, frame, revision)?;
             members.insert(listed.clone(), Value::Object(row));
         }
         let mut reasons = gaps.clone();
@@ -456,7 +456,7 @@ pub fn judge_class(
         let budgets = at(policy, "budgets", "the policy")?;
         lookup(
             budgets,
-            key_text(frame_class, "the class's frame class")?,
+            key_text(frame_class, "the class's frame class for its budget row")?,
             "the policy's budgets",
         )?
         .clone()

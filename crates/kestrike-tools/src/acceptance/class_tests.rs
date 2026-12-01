@@ -425,7 +425,7 @@ fn a_fault_names_the_member_and_its_holder() {
         ),
         (
             "judge_class/budget-row-frame-number",
-            "the class judgment reads the class's frame class as a text: 1",
+            "the class judgment reads the class's frame class for its budget row as a text: 1",
         ),
         (
             "judge_class/citation-number",
@@ -504,6 +504,23 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
         field(budgets, "sha256"),
         &Value::Object(Object::new())
     ));
+    let none = recorded_outcome(row_named("judge_class/no-members")).expect("an object");
+    for (column, judged) in object(field(none, "columns")).iter() {
+        let part = field(judged, "quantitative");
+        assert_eq!(word(field(part, "verdict")), "none", "{column:?}");
+        assert!(list(field(part, "reasons")).is_empty(), "{column:?}");
+    }
+    let characters =
+        recorded_outcome(row_named("judge_class/cr-quantitative-text")).expect("an object");
+    let safety = field(
+        field(field(characters, "columns"), "safety"),
+        "quantitative",
+    );
+    let named: Vec<Text> = object(field(safety, "members"))
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    assert_eq!(named, [Text::from("a"), Text::from("b")]);
     let cold = recorded_outcome(row_named("judge_class/cold")).expect("an object");
     let retention = field(field(cold, "columns"), "retention");
     assert_eq!(
@@ -542,7 +559,7 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
                    successor's recovery";
     let cold = "actual volume loss starts cold; its retention of S is no claim and certifies no \
                 host-loss recovery";
-    let table: [(&str, &str, Text); 18] = [
+    let table: [(&str, &str, Text); 19] = [
         (
             "quantitative_gaps/class-list",
             "quantitative_gaps/lifted",
@@ -586,6 +603,18 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
             Text::from(percentile),
         ),
         (
+            "member_row/f-no-budget",
+            "member_row/f",
+            Text::from("fill_latency declares no accepted budget"),
+        ),
+        (
+            "member_row/sustained-no-window",
+            "member_row/sustained",
+            Text::from(
+                "the policy declares no readiness fill_window_s, so sustained fill readiness is undefined",
+            ),
+        ),
+        (
             "member_row/sustained-no-band",
             "member_row/sustained",
             Text::from(
@@ -616,11 +645,6 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
             "judge_class/retains-unpreserved",
             "judge_class/no-retains-unpreserved",
             handoff,
-        ),
-        (
-            "judge_class/no-members",
-            "judge_class/host-loss",
-            Text::from("none"),
         ),
         (
             "judge_class/gap-class-list",
