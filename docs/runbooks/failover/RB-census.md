@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -26,7 +26,9 @@
   `Refusal::Full` for an unlisted shard once the census holds the cap.
 - No entry is evicted. An entry leaves only by `Census::released`: the census lists it, the shard record names no
   standby, the record holds another `(g, owner, E)` than the entry, and the entry's host is the owner or has no
-  live attach of the active volume (CENSUS-COVERS).
+  live attach of the active volume (CENSUS-COVERS). An entry beside a shard record of single reach
+  (`Reach::Instance` or `Reach::Attached`) is kept and holds its place under the cap: the plan releases none
+  for such a shard (`Zone::releasing`), and `Reconciler::release` refuses it with `SingleReach`.
 - `population_cap` defaults to the directory's shard count when the service starts. A lower configured cap is
   accepted and reported as `cap_below`; a census that already lists more than a lowered cap keeps its entries.
 - The cap counts every entry of the census, the entries of shards the directory does not list among them. A
