@@ -1586,3 +1586,19 @@ fn a_refused_bind_reports_the_mappings_file_that_stands_and_releases_none_of_the
     assert!(text(Standing::Unread).contains("unread"));
     assert_eq!(handed_back(Standing::Unrestored, released), released());
 }
+
+#[test]
+fn the_owner_lock_of_an_unproven_stop_stays_held_and_every_other_lock_is_released() {
+    use super::measure::parted;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (stopped, unstopped) = (scratch.path().join("a"), scratch.path().join("b"));
+    std::fs::create_dir(&stopped).unwrap();
+    std::fs::create_dir(&unstopped).unwrap();
+    let taken = |dir: &Path| OwnerLock::acquire(dir).map_err(|_| "the owner lock".to_owned());
+    parted(Some(freed(|| taken(&stopped)).unwrap()), false);
+    assert!(freed(|| taken(&stopped)).is_ok());
+    parted(Some(freed(|| taken(&unstopped)).unwrap()), true);
+    assert!(OwnerLock::acquire(&unstopped).is_err());
+    parted(None, true);
+}

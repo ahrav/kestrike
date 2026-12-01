@@ -1089,6 +1089,13 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     })
 }
 
+pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
+    match unstopped {
+        true => std::mem::forget(sealing),
+        false => drop(sealing),
+    }
+}
+
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let Checked {
         inputs,
@@ -1222,7 +1229,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     );
     let locked = sealing.is_some();
     let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
-    drop((sealing, tools));
+    parted(sealing, unstopped);
+    drop(tools);
     exit
 }
 
