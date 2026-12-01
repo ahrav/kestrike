@@ -824,6 +824,36 @@ fn the_receiving_authority_rejects_a_naming_that_differs_in_one_field_and_takes_
     });
 }
 
+/// The renewal's step samples the serving clock, and a `Naming` renews only where its send sample lies at or below
+/// that sample. A `Naming` sent one microsecond above it is rejected and opens no window, and the `Naming` sent at
+/// the sample opens the window there.
+#[test]
+fn a_naming_sent_above_the_sample_its_renewal_steps_at_is_rejected_and_one_at_that_sample_renews() {
+    use crate::failover::serving::{Outcome, Rejection};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        assert_eq!(
+            owner.authority_renewal(naming_of(named, at + 1), world.now()),
+            Outcome::Rejected(Rejection::Unsupported {
+                state: State::Recovering
+            }),
+            "a send sample above the step's sample"
+        );
+        assert_eq!(owner.serving_window(), (None, None, None));
+        owner.authority_renewal(naming_of(named, at), world.now());
+        assert_eq!(
+            owner.serving_window(),
+            (Some(at), Some(at + DELTA), None),
+            "the control: a send sample equal to the step's sample renews"
+        );
+    });
+}
+
 /// In `State::Serving`, a bare `Event::Refresh` preserves `window_start`, `window_end` and `expired_at` while the
 /// window is open and after it closed. The open-window refresh samples after the naming read's `sent_at` and the
 /// closed-window refresh samples after `closed_at`, so a bare refresh that renewed would move a bound.
