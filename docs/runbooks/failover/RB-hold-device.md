@@ -70,9 +70,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step
   is named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `unloadable` or `fault` routes by RB-blocker step 3. An
-  `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges
-  the holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that
+  `entries.withdrawal`. A label `unsupported`, `slot-unreadable`, `unloadable` or `fault` routes by RB-blocker
+  step 3. An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart
+  judges the holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that
   restart's check through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go
   on to step D2.
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the

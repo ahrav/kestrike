@@ -69,8 +69,9 @@
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
-- **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's `Command::Handoff { id, shard, generation,
-  attempts }` through `ZoneLoop::command` (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
+- **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
+  `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`
+  (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
   owner; no production command reaches it and its signer is unnamed (GD-1's prerequisite).
 - **Expected invariant:** at most `{wave_handoffs}` transfers in flight; an owner and its standby are never in
   flight together (APART in `failover/rollout/gate.rs`).

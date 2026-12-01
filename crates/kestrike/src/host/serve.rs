@@ -21,8 +21,9 @@
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
 //!   format, and the remedy is the volume's retirement to the spare. An authority that withdrew with no flip request,
 //!   or closed, holds, and the tenure that next attaches the volume raises the request. A root whose version field
-//!   is damaged reads `Unsupported` and a slot that fails its identity reads `Unloadable`; each holds, since neither
-//!   shows the format.
+//!   is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a whole root of
+//!   another version included, and a slot that fails its identity reads `Unloadable`; each holds, since none shows
+//!   the format.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
