@@ -337,6 +337,14 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
             pending_under_a_token_of(other_host, Fenced::assumed_record_for(other_host)),
             own,
         ),
+        (
+            pending_under_a_token_of(other_key, Fenced::assumed_for(own)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_host, Fenced::assumed_for(own)),
+            own,
+        ),
     ];
     for (authority, stated) in cases {
         let _gated = gated();
@@ -395,12 +403,19 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_res
             ..own
         },
     ];
-    for held in others {
+    let bases: [fn(crate::failover::evidence::Pair) -> Fenced; 2] =
+        [Fenced::assumed_for, Fenced::assumed_record_for];
+    for (held, pending) in others
+        .into_iter()
+        .flat_map(|held| bases.map(|of| (held, of)))
+    {
+        let pending = pending(own);
+        let case = format!("token {held:?}, pending on {:?}", pending.basis());
         let (arena, storage) = (super::gate_fixture::arena(), plain(2));
         let (mut volume, control, registry) = super::gate_fixture::attach_reserving(
             &storage,
             &arena,
-            pending_under_a_token_of(held, Fenced::assumed_for(own)),
+            pending_under_a_token_of(held, pending),
         );
         assert!(volume.table.reservation_limits().is_some());
         assert!(volume.table.single_reach().is_none());
@@ -408,20 +423,20 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_res
         assert_eq!(
             volume.metadata_outcome(),
             MetadataOutcome::Unfenced(GateRefusal::NotHolder),
-            "token {held:?}"
+            "{case}"
         );
-        assert!(volume.metadata.fenced.is_none(), "token {held:?}");
+        assert!(volume.metadata.fenced.is_none(), "{case}");
         assert_eq!(
             volume.authority_state(),
             crate::failover::serving::State::PreBoundary,
-            "token {held:?}: the machine crossed no boundary"
+            "{case}: the machine crossed no boundary"
         );
         assert!(
             registry.borrow().admissions.is_empty(),
-            "token {held:?}: the refused gate admits nothing"
+            "{case}: the refused gate admits nothing"
         );
-        assert!(registry.borrow().log.is_empty(), "token {held:?}");
-        assert_eq!(medium(&control), 0, "token {held:?}");
+        assert!(registry.borrow().log.is_empty(), "{case}");
+        assert_eq!(medium(&control), 0, "{case}");
     }
 }
 
