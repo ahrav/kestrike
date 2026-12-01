@@ -1047,9 +1047,17 @@ fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
             .write_host(memory.offset(), &[0xE7; LEN as usize]);
         submit(&mut again.disk, Operation::Read, 3, block(7), &buffer).unwrap();
         again.cut(seed);
+        assert!(
+            again.control.host(memory.offset(), LEN as usize) == [0xE7; LEN as usize],
+            "seed {seed}: the cut leaves the waiting read's memory as it was"
+        );
         drop(buffer);
     }
     run.cut(1);
+    assert!(
+        run.control.host(memory.offset(), LEN as usize) == [0xE7; LEN as usize],
+        "the cut leaves the waiting read's memory as it was"
+    );
 }
 
 #[test]
