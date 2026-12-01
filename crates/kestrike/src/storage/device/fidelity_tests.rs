@@ -30,11 +30,11 @@
 //! and observation interval. The table lists the differences that remain
 //! after the caller accommodates both progress models.
 //!
-//! The link guard reads the fault table and the exclusion sentence of the
+//! The link guard reads the fault table of the
 //! `storage::device::sim` module documentation. For each fault-table kind,
 //! `net::world_tests::cluster::causes::CAUSES` must contain a
 //! `Device::Table(kind)` row or [`DOCUMENTED`] must contain a `(kind, id)`
-//! entry. For each kind of the exclusion sentence, `CAUSES` must contain a
+//! entry. For each excluded kind, `CAUSES` must contain a
 //! `Device::Excluded(kind)` row whose account is `Account::NotDrawn`. Every
 //! kind those rows name must stand in that documentation. The guard reads
 //! each fault table row's Tag cell too: a row of `CAUSES` marked drawn
@@ -680,8 +680,8 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
         guard(&stray, SIM),
         Err("power loss: power loss is no kind the device module documentation names".to_owned())
     );
-    // A row names a fault table kind as `Table` and a kind of the
-    // exclusion sentence as `Excluded`, and neither the other way.
+    // A row names a fault table kind as `Table` and an excluded kind as
+    // `Excluded`.
     let crossed = |kind: &'static str, device: Device| {
         let mut crossed = CAUSES.to_vec();
         crossed.push(Cause {

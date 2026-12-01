@@ -1339,6 +1339,7 @@ impl Core {
         result
     }
 
+    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
     fn cut(&mut self, seed: u64) -> Cut {
         let report = match self.cache.as_ref().map(Cache::setting) {
             Some(setting) if setting.delivery != Delivery::Covered => Report::Lying,

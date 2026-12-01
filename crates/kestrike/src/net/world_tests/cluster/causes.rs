@@ -55,15 +55,14 @@ pub(crate) struct Cause {
     pub(crate) account: Account,
 }
 
-/// The row of the `storage::device::sim` fault table, or the kind of its
-/// exclusion sentence, that a cause row accounts for.
+/// The row of the `storage::device::sim` fault table, or the excluded kind,
+/// that a cause row accounts for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Device {
     /// A link kind; the transmit return is the link's too.
     Link,
     /// The fault table row whose Kind cell reads this text.
     Table(&'static str),
-    /// A kind the exclusion sentence lists, as it writes it.
     Excluded(&'static str),
 }
 
@@ -541,8 +540,7 @@ fn every_drawn_kind_has_a_production_cause() {
     }
 }
 
-/// The six lying kinds each keep a row of their own, marked not drawn for
-/// the lying reason and naming its fault table row.
+/// Each lying kind has its own cause row that names its fault table row and records lying as the reason for `Account::NotDrawn`.
 #[test]
 fn each_lying_kind_keeps_its_own_row() {
     let corrupt = Device::Table("Corrupt success; misdirected read or write");
