@@ -673,11 +673,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// to detach the controller; a detach that returns zero removes its
     /// address from the attached set.
     ///
-    /// `registration` counts the controller from entry until its detach
-    /// returns zero, including during `configure` and the rollback's detach.
-    /// When the rollback's detach returns zero, returning the lease restores
-    /// the previous count. If the rollback's detach returns a nonzero value,
-    /// the address stays marked attached and the lease never returns. An
+    /// `registration` counts the controller from entry to `configured`,
+    /// before `configure` runs. On success the lease moves into the driver,
+    /// and the count ends when the registration accepts the driver's stop
+    /// proof. On refusal, a rollback detach that returns zero removes the
+    /// address and returns the entry's lease, which restores the previous
+    /// count. If the rollback's detach returns a nonzero value, the address
+    /// stays marked attached and the lease stays counted permanently. An
     /// unwind out of `configure` or out of the rollback's detach leaves the
     /// lease counted, so the registration refuses to undo while the
     /// controller may still be attached.
@@ -734,8 +736,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                     // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                     drop(unsafe { Box::from_raw(request.as_ptr()) });
                 } else {
-                    // The controller may still be attached, so `registration` keeps the entry's lease counted
-                    // permanently and refuses undo.
+                    // The controller may still be attached. Only an accepted stop proof ends the count, and the
+                    // lease drops here, so `registration` keeps the entry's lease counted permanently and refuses
+                    // undo.
                     drop(lease);
                 }
                 return Err(error);

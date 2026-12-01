@@ -880,6 +880,7 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
     let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
@@ -894,12 +895,14 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
         Err(std::io::ErrorKind::WouldBlock),
         "a refused rollback detach keeps the device lock"
     );
+    drop(seed);
 
     let bdf = "0000:5d:1f.2";
     let setup = recorded_attach(1, Live::Recorded, bdf);
     SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
     let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
@@ -914,4 +917,5 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
         Ok(()),
         "a rollback that detaches releases the device lock"
     );
+    drop(seed);
 }
