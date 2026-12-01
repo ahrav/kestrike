@@ -6,8 +6,8 @@ use super::super::test_platform::TestPlatform;
 use super::identify::TransferLimits;
 use super::identify_fixture::{EBS, Fields, facts_sized};
 use super::sim::{
-    CacheSetting, Cut, Delivery, Event, Fault, Mode, QuiesceMode, REPORTED, Report, SCRIPT,
-    SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim_attached,
+    CacheSetting, Cut, Delivery, Event, Fault, Mode, Omission, QuiesceMode, REPORTED, Report,
+    SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim_attached,
 };
 use super::sim_tests::{LEN, TWO_MIB, arena, block, pick, submit, token};
 use super::{
@@ -888,4 +888,274 @@ fn an_accepted_selection_and_each_tick_run_a_turn() {
     run.pick();
     assert_eq!(run.delivered.len(), 2, "{}", run.control.describe());
     run.assert_gate();
+}
+
+#[test]
+fn a_turn_after_a_reset_stop_begins_no_flush_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    assert_eq!(run.control.next_due(), Some(10));
+    run.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+    let began = |run: &Run<'_>| {
+        (run.control.events().iter())
+            .filter(|event| **event == Event::FlushBegan)
+            .count()
+    };
+    let before = began(&run);
+    run.control.tick(0);
+    run.control.advance_to(20);
+    run.control.tick(0);
+    assert_eq!(began(&run), before, "{}", run.control.describe());
+    assert_eq!(run.control.next_due(), None);
+}
+
+#[test]
+fn a_device_gone_before_a_write_executes_still_flushes_it() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.set_gone();
+    run.control.post(token(1));
+    run.control.tick(0);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]), "{}", run.control.describe());
+    run.assert_gate();
+}
+
+#[test]
+fn a_step_whose_end_passes_the_clock_range_never_ends() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.control.advance_to(u64::MAX - 2);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    assert_eq!(run.control.next_due(), None);
+    run.control.advance_to(u64::MAX);
+    run.control.tick(0);
+    run.pick();
+    assert!(run.delivered.is_empty(), "{}", run.control.describe());
+    assert_eq!(run.control.deliverable(), 0);
+}
+
+#[test]
+fn a_cut_keeps_bytes_written_to_the_media_after_a_journaled_write() {
+    let arena = arena();
+    let raw = vec![0xC3; LEN as usize];
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.control.post(token(1));
+        run.control.write_device(0, &raw);
+        let cut = run.control.cut(seed);
+        assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
+        assert!(run.control.device(0, LEN as usize) == raw, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_cut_undoes_a_journaled_write_over_older_damage() {
+    let arena = arena();
+    let mut changed = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.control.damage(0, u64::from(LEN));
+        run.write(1, block(0));
+        run.control.post(token(1));
+        changed += run.cut(seed).cut.sectors.len();
+    }
+    assert!(changed > 0, "older damage leaves the newer write volatile");
+}
+
+#[test]
+fn a_cut_undoes_the_bytes_of_a_sector_that_an_unaligned_misdirection_leaves() {
+    let arena = arena();
+    let seeded = seeded();
+    let mut restored = false;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.write(2, block(2));
+        run.control.post(token(1));
+        run.control
+            .fault(token(2), Fault::MisdirectedWrite { target: 256 });
+        run.control.post(token(2));
+        let damaged = run.control.device(256, LEN as usize);
+        assert!(damaged == pattern(2));
+        run.control.cut(seed);
+        let media = run.control.device(0, 256 + LEN as usize);
+        assert!(
+            media[256..] == damaged,
+            "seed {seed}: the cut keeps the misdirected bytes"
+        );
+        restored |= media[..256] == seeded[..256];
+    }
+    assert!(
+        restored,
+        "the journaled write's bytes beside the target take the cut"
+    );
+}
+
+#[test]
+fn a_write_past_the_whole_journal_keeps_its_bytes_and_waits_for_its_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, LEN as usize / 2);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "a written-back success waits for its step"
+    );
+    let events = run.control.events();
+    let executed = (events.iter()).position(
+        |event| matches!(event, Event::Executed { token: done, .. } if *done == token(1)),
+    );
+    let written = (events.iter()).position(|event| *event == Event::WrittenBack(token(1)));
+    assert!(
+        executed.is_some() && written > executed,
+        "a write logs its execution before its write-back: {events:?}"
+    );
+    assert!(run.cut(3).cut.sectors.is_empty());
+}
+
+#[test]
+fn a_step_of_positive_cost_opens_the_gate_and_keeps_the_write_at_its_end_alone() {
+    let arena = arena();
+    for (now, ended) in [(4, false), (5, true), (6, true)] {
+        let mut changed = 0;
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+            run.write(1, block(0));
+            run.control.post(token(1));
+            run.control.advance_to(now);
+            assert_eq!(
+                run.control.deliverable(),
+                usize::from(ended),
+                "clock {now} with no turn"
+            );
+            changed += run.cut(seed).cut.sectors.len();
+        }
+        assert_eq!(
+            changed > 0,
+            !ended,
+            "clock {now}: the cut changes {changed} sectors"
+        );
+    }
+}
+
+#[test]
+fn an_admit_set_leaves_out_a_completion_its_step_still_holds() {
+    let arena = arena();
+    let run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    let mut run = run;
+    run.write(1, block(0));
+    run.control.select(Stage::Post, 0).unwrap();
+    assert!(run.control.ready(Stage::Admit).is_empty());
+    run.control.advance_to(10);
+    assert_eq!(run.control.ready(Stage::Admit), tokens(&[1]));
+    run.control.select(Stage::Admit, 0).unwrap();
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_step_of_cost_zero_reads_as_due_now() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.post(token(1));
+    assert_eq!(run.control.next_due(), Some(run.control.now()));
+    run.control.tick(0);
+    assert_eq!(run.control.next_due(), None);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+}
+
+#[test]
+fn describe_names_the_cache_setting_and_the_cut_tag() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.cut(3);
+    let text = run.control.describe();
+    assert!(text.contains("delivery: Hidden"), "{text}");
+    assert!(text.contains("Cut { seed: 3, report: Lying }"), "{text}");
+}
+
+#[test]
+fn a_write_whose_completion_is_dropped_or_omitted_stays_in_the_journal() {
+    let arena = arena();
+    for fault in [Fault::DropCompletion, Fault::Omit(Omission::Episode)] {
+        let mut journaled = [0; 3];
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+            run.write(1, block(0));
+            run.control.fault(token(1), fault);
+            run.control.post(token(1));
+            sum(&mut journaled, run.cut(seed).journaled);
+        }
+        assert!(
+            journaled.iter().all(|&count| count > 0),
+            "{fault:?}: {journaled:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_lands_a_waiting_write_over_a_journaled_one() {
+    let arena = arena();
+    let seeded = seeded();
+    let mut outcomes = HashSet::new();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.control.post(token(1));
+        run.write(2, block(0));
+        let media = run.cut(seed).media;
+        for (index, sector) in media[..LEN as usize].chunks(SECTOR).enumerate() {
+            let bytes = index * SECTOR..(index + 1) * SECTOR;
+            let outcome = if *sector == seeded[bytes.clone()] {
+                "old"
+            } else if *sector == pattern(1)[bytes.clone()] {
+                "journaled"
+            } else if *sector == pattern(2)[bytes] {
+                "waiting"
+            } else {
+                "garbage"
+            };
+            outcomes.insert(outcome);
+        }
+    }
+    assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+}
+
+#[test]
+fn a_cut_loses_part_of_an_executed_unposted_write_alone() {
+    let arena = arena();
+    let (mut journaled, mut mixed) = ([0; 3], 0);
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.control.execute(token(1));
+        let outcome = run.cut(seed);
+        sum(&mut journaled, outcome.journaled);
+        mixed += outcome.mixed;
+    }
+    assert!(journaled.iter().all(|&count| count > 0), "{journaled:?}");
+    assert!(mixed > 0, "one write ends in sectors of more than one kind");
 }
