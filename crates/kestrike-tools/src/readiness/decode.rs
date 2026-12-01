@@ -96,7 +96,10 @@ fn numbers(value: &Value) -> HashSet<u32> {
 /// `unescape` replaces the character references of `text` in one pass from left to right. A reference
 /// is `&` and the longest of `#` with decimal digits, `#x` or `#X` with hexadecimal digits, or a name of
 /// 1 to 32 characters other than a tab, a line feed, a form feed, a space, `<`, `&`, `#` and `;`, each
-/// including a trailing `;` if present.
+/// including a trailing `;` if present. A number decodes by the replaced numbers' table, as U+FFFD for a
+/// surrogate or a number above U+10FFFF, as nothing for a dropped code point, and otherwise as its
+/// character. A name the table lacks decodes by its longest prefix of two or more characters that the
+/// table holds, with the rest of the name kept, and otherwise stays as written.
 ///
 /// # Errors
 ///

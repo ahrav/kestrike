@@ -157,3 +157,19 @@ fn the_two_branches_drop_the_same_ascii_characters() {
         "characters that differ: {differing:?}"
     );
 }
+
+#[test]
+fn unseen_holds_each_ascii_character_that_decoded_drops_but_the_backslash() {
+    let differing: Vec<char> = (0..=0x7f_u8)
+        .map(char::from)
+        .filter(|&character| {
+            let alone = character.to_string();
+            let dropped = decoded(&alone, false).expect("no reference").is_empty();
+            unseen(&alone) != (dropped && character != '\\')
+        })
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "characters that differ: {differing:?}"
+    );
+}
