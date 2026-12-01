@@ -6,9 +6,10 @@ use std::path::Path;
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, sealed, sealed_by};
+use super::owner::{Opened, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Ran, five_phases};
-use super::phases_tests::{SAMPLES, TAPE, plan, ran};
+use super::phases::{Plan, Ran, five_phases};
+use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{Provenance, Released, ended, identity};
 use super::sim::Sim;
 use super::state;
@@ -149,6 +150,86 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 
 const GOLDEN_WORKLOAD: &[u8] =
     include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+
+fn sized_as(plan: Plan) -> Plan {
+    let keys = 8 + 2;
+    Plan {
+        shape: Shape { keys, ..plan.shape },
+        ..plan
+    }
+}
+
+fn frame(samples: &str) -> Vec<(String, Vec<String>)> {
+    let framing = samples.lines().filter(|line| line.starts_with('{'));
+    let keyed = framing.map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let phase = value["phase"].as_str().unwrap_or("").to_owned();
+        (phase, value.as_object().unwrap().keys().cloned().collect())
+    });
+    keyed.collect()
+}
+
+fn outcomes(samples: &str, phase: &str, op: &str) -> Vec<String> {
+    let begin = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let rows = (samples.lines().skip_while(|line| !line.starts_with(&begin))).skip(1);
+    let rows = rows.take_while(|line| line.starts_with('['));
+    let read = rows.map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap());
+    let of = read.filter(|row| row[3] == op);
+    of.map(|row| row[6].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
+    let cold = (Opened::Cold, "Unloadable", true);
+    let warm = (Opened::Warm, "Open", false);
+    for (bytes, text, restart) in [
+        (GOLDEN_WORKLOAD, TAPE, cold),
+        (WARM_WORKLOAD, WARM_TAPE, warm),
+    ] {
+        let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
+        let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+        let sized = workload.sized(&plan, &tape).unwrap();
+        let scratch = Scratch::new();
+        let arena = sized.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, sized.shape.bytes);
+        let mut now = 1_000_000u64;
+        let ran = five_phases(&mut rig, scratch.path(), &sized, &tape, || {
+            now += 250;
+            Some(now)
+        });
+        assert_eq!(ran.cut, None);
+        assert!(ran.samples.whole());
+        let samples = ran.samples.text();
+        assert_eq!(frame(samples), frame(SAMPLES), "{samples}");
+        let opened = |at: usize| {
+            let open = &ran.opens[at];
+            (open.open, open.reason_code.as_str(), open.fallback)
+        };
+        let first = (Opened::Cold, "Open", false);
+        assert_eq!(ran.opens.len(), 3);
+        assert_eq!([opened(0), opened(1), opened(2)], [first, restart, first]);
+        for phase in ["load", "refill"] {
+            assert_eq!(outcomes(samples, phase, "fill"), ["acked"; 8], "{phase}");
+        }
+        let steady = outcomes(samples, "steady", "get");
+        assert_eq!(steady.len(), 6, "{samples}");
+        let misses = steady.iter().filter(|outcome| *outcome == "miss").count();
+        assert_eq!(outcomes(samples, "steady", "fill"), vec!["acked"; misses]);
+        let saturation = outcomes(samples, "saturation", "get");
+        assert!(saturation.len() > 8 && saturation.iter().all(|outcome| outcome == "hit"));
+        let replayed = outcomes(samples, "restart", "get");
+        assert_eq!(replayed.len(), 9, "{samples}");
+        let refilled = outcomes(samples, "restart", "fill");
+        match restart.0 {
+            Opened::Warm => {
+                assert!(replayed.iter().any(|outcome| outcome == "hit"), "{samples}");
+                assert_eq!(refilled, ["refused"], "{samples}");
+            }
+            _ => assert!(refilled.iter().all(|outcome| outcome == "acked")),
+        }
+    }
+}
 
 #[test]
 fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
@@ -158,10 +239,10 @@ fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
     assert_eq!(tape.header.kind, workload.kind);
     assert!(workload.seeds.contains(&tape.header.seed));
     assert!(TAPE.len() as u64 <= workload.tape_bytes());
-    let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
     assert!(workload.sized(&plan, &tape).is_ok());
     let short = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    assert_eq!(short.plan("made-run-1", 67108864, u64::MAX), Some(plan));
+    assert_eq!(short.plan("made-run-1", 67108864, u64::MAX), plan);
     assert_eq!((short.kind, short.seeds), (workload.kind, workload.seeds));
 }
 
@@ -173,10 +254,10 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
         (workload.kind.as_str(), workload.volume_bytes()),
         ("made", 1073741824)
     );
-    let mut made = workload.plan("made-run-1", 67108864, u64::MAX);
+    let made = workload.plan("made-run-1", 67108864, u64::MAX);
     assert_eq!(made.shape.keys, 8);
-    made.shape.keys = plan().shape.keys;
-    assert_eq!(made, plan());
+    let sized = workload.sized(&made, &Tape::parse(TAPE).unwrap());
+    assert_eq!(sized, Ok(sized_as(plan())));
     for (from, to, named) in [
         (
             r#""kind":"made","#,
@@ -780,9 +861,9 @@ fn a_refused_input_is_named_before_any_effect() {
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
 #[test]
 fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
-    let bytes = include_bytes!("fixtures/workload.json");
+    let bytes = WARM_WORKLOAD;
     let workload = Workload::parse(bytes).unwrap();
-    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let tape = Tape::parse(WARM_TAPE).unwrap();
     assert_eq!(tape.header.workload_sha256, super::tools::sha256_of(bytes));
     assert_eq!(
         (tape.header.kind.as_str(), tape.header.seed),
@@ -790,10 +871,9 @@ fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
     );
     assert!(workload.seeds.contains(&34));
     let plan = workload.plan("made-run-1", 67108864, u64::MAX);
-    let mut sized = workload.sized(&plan, &tape).unwrap();
+    let sized = workload.sized(&plan, &tape).unwrap();
     assert_eq!((plan.shape.keys, sized.shape.keys), (8, 10));
-    sized.shape.keys = super::phases_tests::planned(200_000).shape.keys;
-    assert_eq!(sized, super::phases_tests::planned(200_000));
+    assert_eq!(sized, sized_as(planned(200_000)));
 }
 
 /// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.

@@ -1656,7 +1656,13 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     assert_eq!(end.ran.as_ref().err().map(String::as_str), Some(refused));
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let cut = end.ran.as_ref().map_err(Clone::clone);
-    let record = ended((&inputs, "made"), cut, end.released, unstarted, provenance());
+    let record = ended(
+        (&inputs, "made"),
+        cut,
+        end.released,
+        unstarted,
+        provenance(),
+    );
     assert_eq!((record.exit, record.measures.len()), (1, 0));
     assert_eq!(record.record["cut"], refused);
     let kept = std::fs::read_to_string(store.join("watermark")).unwrap();

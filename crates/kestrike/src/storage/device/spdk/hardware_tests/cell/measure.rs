@@ -655,8 +655,8 @@ fn driven<T>(
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
-    let kept = store_absent(of.state)
-        .and_then(|zeroed| settle_store(of.state, aside.get(), zeroed));
+    let kept =
+        store_absent(of.state).and_then(|zeroed| settle_store(of.state, aside.get(), zeroed));
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
