@@ -3105,10 +3105,8 @@ pub(crate) fn slot_reuse_discovery(
 
 const TORN_CYCLES: u32 = 6;
 
-/// `torn_discovery` requires each seed's admitted run to tear exactly one checkpoint row unit ([`World::tear`]),
-/// with no failed unit at the recoveries before the tear and one at each recovery after it. It returns each run's
-/// summary and a line reporting the first recovery cycle after the tear and the torn unit's entry count, then a
-/// closing line.
+/// `torn_discovery` requires each seed's admitted run to pass [`one_tear`]. It returns each run's summary and a line
+/// reporting the first recovery cycle after the tear and the torn unit's entry count, then a closing line.
 ///
 /// # Errors
 ///
@@ -3137,6 +3135,7 @@ pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// `one_tear` requires exactly one element in `report.torn`, with a nonzero entry count.
 fn one_tear(report: &Report) -> Result<Torn, String> {
     let seed = report.config.seed;
     let [torn] = report.torn[..] else {
