@@ -111,10 +111,6 @@ impl<T> Acquired<T> {
     pub(crate) fn new(result: T) -> Self {
         Self(result)
     }
-
-    pub fn result(&self) -> &T {
-        &self.0
-    }
 }
 
 impl<T> std::ops::Deref for Acquired<T> {
