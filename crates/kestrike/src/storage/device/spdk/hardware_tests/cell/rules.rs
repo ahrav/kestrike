@@ -81,12 +81,14 @@ impl Opening {
             Opened::Cold => owner_file == fallback,
             Opened::Refused => true,
         };
-        if !loaded {
+        let reason_code = object.get("reason_code")?.as_str()?;
+        let plain = open != Opened::Refused && !fallback;
+        if !loaded || reason_code.is_empty() || (reason_code == opened()) != plain {
             return None;
         }
         let opening = Self {
             open,
-            reason_code: object.get("reason_code")?.as_str()?.to_owned(),
+            reason_code: reason_code.to_owned(),
             generation,
             session,
             owner_file,
@@ -110,14 +112,38 @@ impl Opening {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
-    Hit {
-        key: u64,
-        version: u64,
-        intact: bool,
-        at_us: Option<u64>,
-    },
+    Hit(Hit),
     Miss,
     Other,
+}
+
+/// `Hit` records a returned value's version, its clock reading, and whether its bytes equal the content for `key` under `seed` at `length` bytes. `Case::verdict` requires each hit's `key` to equal its slot index, its `seed` to equal `pattern.seed`, and its `length` to equal `pattern.length(slot)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hit {
+    key: u64,
+    version: u64,
+    seed: u64,
+    length: usize,
+    intact: bool,
+    at_us: Option<u64>,
+}
+
+impl Hit {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn intact(&self) -> bool {
+        self.intact
+    }
+
+    pub(crate) fn at_us(&self) -> Option<u64> {
+        self.at_us
+    }
+
+    fn checked(&self, pattern: &Pattern, slot: u64) -> bool {
+        (self.key, self.seed) == (slot, pattern.seed) && self.length == pattern.length(slot)
+    }
 }
 
 impl Answer {
@@ -128,12 +154,14 @@ impl Answer {
         bytes: &[u8],
         at_us: Option<u64>,
     ) -> Self {
-        Self::Hit {
+        Self::Hit(Hit {
             key,
             version,
+            seed: pattern.seed,
+            length: pattern.length(key),
             intact: pattern.intact(key, version, bytes),
             at_us,
-        }
+        })
     }
 }
 
@@ -147,11 +175,13 @@ pub(crate) struct Case<'c> {
     pub(crate) event: Event,
     pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
     pub(crate) boundary: Option<Boundary<'c>>,
+    /// `refilled` counts the trailing refill lines of `ledger`. For `Event::Cut`, rule 7 takes the highest generation across every line ahead of them and any of them under another session.
+    pub(crate) refilled: usize,
 }
 
-/// `Boundary` marks the successor's start in the former owner's history.
+/// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `last_seq` is the former ledger's last sequence number observed ahead of the successor's start, `None` for an empty ledger. `replies` holds the former owner's reply outcomes behind that mark in reply order.
+/// `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     pub(crate) last_seq: Option<u64>,
@@ -171,7 +201,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a fill or the former owner acknowledges a fill or returns a hit.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
     Late,
     /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
@@ -182,6 +212,11 @@ pub(crate) enum Six {
 
 pub(crate) fn superseded() -> String {
     format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
+}
+
+/// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback. Fallbacks and refusals require a different nonempty `reason_code`.
+fn opened() -> String {
+    format!("{:?}", crate::failover::report::Metadata::Open)
 }
 
 fn prefix(acts: &[Act], ledger: &Ledger) -> usize {
@@ -232,7 +267,7 @@ fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'
     of
 }
 
-fn covered(own: &[&Line], version: u64) -> bool {
+pub(crate) fn covered(own: &[&Line], version: u64) -> bool {
     let Some(last) = own.iter().rposition(|line| line.op == Op::Invalidate) else {
         return false;
     };
@@ -251,9 +286,7 @@ struct Judged<'j> {
 impl Case<'_> {
     fn hits(&self) -> impl Iterator<Item = (u64, u64, bool)> {
         (self.answers.iter().enumerate()).filter_map(|(key, answer)| match answer {
-            Answer::Hit {
-                version, intact, ..
-            } => Some((key as u64, *version, *intact)),
+            Answer::Hit(hit) => Some((key as u64, hit.version, hit.intact)),
             _ => None,
         })
     }
@@ -276,11 +309,14 @@ impl Case<'_> {
             return Err("the answers are not one for each key of the pattern".to_owned());
         }
         let slotted = (self.answers.iter().enumerate()).all(|(slot, answer)| match answer {
-            Answer::Hit { key, .. } => *key == slot as u64,
+            Answer::Hit(hit) => hit.checked(self.pattern, slot as u64),
             _ => true,
         });
         if !slotted {
-            return Err("a hit stands in the slot of another key".to_owned());
+            return Err(
+                "a hit stands in the slot of another key or was checked under another pattern"
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -293,6 +329,9 @@ impl Case<'_> {
         if !follows_acts(acts, self.ledger) {
             return Err("the ledger's lines are not the pattern's".to_owned());
         }
+        if self.refilled > self.ledger.lines.len() - prefix(acts, self.ledger) {
+            return Err("the refilled lines reach into the pattern's lines".to_owned());
+        }
         let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
         if !opens.into_iter().all(Opening::consistent) {
             return Err("an open record's generation and session disagree".to_owned());
@@ -302,6 +341,12 @@ impl Case<'_> {
         }
         let activated =
             |ledger: &Ledger| (ledger.lines.iter()).all(|line| Session::is_activated(line.session));
+        let sequenced = |ledger: &Ledger| {
+            (ledger.lines.iter().enumerate()).all(|(at, line)| line.seq == at as u64)
+        };
+        if !sequenced(self.ledger) || self.peer.is_some_and(|(_, theirs)| !sequenced(theirs)) {
+            return Err("a ledger line's seq is not its index".to_owned());
+        }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
         }
@@ -407,14 +452,19 @@ impl Judged<'_> {
                     let last = self.own[key as usize].last();
                     Some(key) == skipped
                         || last.is_none_or(|line| line.op != Op::Fill)
-                        || matches!(case.answers[key as usize], Answer::Hit { .. })
+                        || matches!(case.answers[key as usize], Answer::Hit(_))
                 }))
     }
 
     fn generation(&self) -> Option<u64> {
-        let session = self.case.open.session;
-        (self.case.ledger.lines.iter().enumerate())
-            .filter(|(at, line)| *at < self.written || Some(line.session) != session)
+        let case = self.case;
+        let session = case.open.session;
+        let kept = match case.event {
+            Event::Cut => case.ledger.lines.len() - case.refilled,
+            _ => self.written,
+        };
+        (case.ledger.lines.iter().enumerate())
+            .filter(|(at, line)| *at < kept || Some(line.session) != session)
             .map(|(_, line)| line.session >> 32)
             .max()
     }
@@ -436,10 +486,9 @@ impl Judged<'_> {
         } else {
             (theirs, own)
         };
-        let late_line =
-            (former.lines.iter()).any(|line| line.op == Op::Fill && boundary.behind(line));
+        let late_line = (former.lines.iter()).any(|line| boundary.behind(line));
         let late_reply = (boundary.replies.iter())
-            .any(|reply| matches!(reply, (Op::Fill, Outcome::Acked) | (Op::Get, Outcome::Hit)));
+            .any(|reply| matches!(reply, (_, Outcome::Acked) | (Op::Get, Outcome::Hit)));
         if late_line || late_reply {
             return Err(Six::Late);
         }
