@@ -1183,3 +1183,36 @@ fn a_hit_behind_an_unadmitted_cold_open_gives_null_times_and_no_refill() {
         "an unadmitted open refills nothing"
     );
 }
+
+#[test]
+fn a_lost_first_fill_or_a_lost_second_version_is_unjudged() {
+    struct Cut<'c>(&'c mut dyn Call, usize);
+    impl Call for Cut<'_> {
+        fn call(&mut self, request: Request) -> Result<Reply, String> {
+            let reply = self.0.call(request)?;
+            self.1 = self.1.checked_sub(1).ok_or("the channel ended")?;
+            Ok(reply)
+        }
+    }
+    let pattern = pattern();
+    let twice = key_of(Fate::Twice);
+    let second = (pattern.acts().iter())
+        .position(|act| (act.op, act.key, act.version) == (Op::Fill, twice, 2))
+        .unwrap();
+    for lost in [0, second] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        let (_, cut) = cycle.tenure(&mut rig, End::Clean, |call| {
+            let mut cut = Cut(call.unwrap(), lost);
+            fill(&mut cut, cycle.dir(), &header(&cycle.base), &pattern)
+        });
+        assert_eq!(cut, Err("the channel ended".to_owned()));
+        let (ledger, book) = cycle.ledger();
+        drop(book);
+        assert_eq!(ledger.lines.len(), lost);
+        let key = pattern.acts()[lost].key;
+        assert_eq!(unjudged(&pattern, &ledger), Some(key));
+        let (_, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+        assert!(verdict(&result).0, "lost act {lost}: {result:?}");
+    }
+}
