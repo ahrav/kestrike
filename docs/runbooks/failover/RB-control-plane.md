@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -13,10 +13,10 @@
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
-| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. A refused report (steps F1 and F2): the host's next report is accepted and `zones.events.refused.tag` stands still; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
+| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
 | Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
-| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. |
+| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
 
@@ -394,8 +394,9 @@ directory and the host disagree on, after a key change on one side, or a report 
 
 - **Effect:** READ-ONLY
 - **Precondition:** `zones.events.refused.tag` rose.
-- **Target proof:** the host whose report was refused: `TBD - BLOCKS EXECUTION` (no output names the host of a
-  refused report; the sealed status carries only the count).
+- **Target proof:** the host whose report was refused: `TBD - BLOCKS EXECUTION`. No output names the host of a
+  refused report: the sealed status carries only the count, and the service prints one status line per tick and
+  no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
 - **Action:** compare the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
   key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
@@ -405,7 +406,8 @@ directory and the host disagree on, after a key change on one side, or a report 
 - **Deviation:** the keys agree: treat the report as forged; escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the directory versions and the journal line.
+- **Evidence:** the directory versions and the alarm record of `report-forged`; the journal holds no line for a
+  refused report.
 
 ### Step F2: Correct the directory key
 
@@ -416,9 +418,32 @@ directory and the host disagree on, after a key change on one side, or a report 
 - **Action:** `TBD - BLOCKS EXECUTION` while step F1 cannot compare the keys. Once it can: write the host's key into
   `report_keys` as [editing the directory file](README.md#editing-the-directory-file) states. The loop forgets the
   report state of each host whose report key changed.
-- **Expected invariant:** the next report of the host is accepted.
-- **Timeout:** one report period.
+- **Expected invariant:** the host's next report is accepted, and its second accepted report takes the host out
+  of the count `zones.hosts.silent` and, beside a running instance, gives it a live verdict on the same tick. On
+  the key change the loop forgets the host's report state and ends its run of refused reports (`admit` in
+  `failover/zone_loop/observe.rs`). The first report the loop accepts after that sets the host's baseline, and
+  the next one that advances its sequence stamps the advance (`ReportMemory::advance` in
+  `failover/zone_loop/evidence.rs`). A host with no advance counts silent (`ZoneLoop::tick` in
+  `failover/zone_loop/mod.rs`) and has no live verdict: short of `retired`, beside an instance the listing shows
+  running with its checks not impaired, it reads unknown, and from the stamp on it reads live (`host_evidence`
+  in `failover/zone_loop/evidence.rs`). The loop forgets the host's state on the tick that admits the new
+  directory version, which `directory_version` in `status.json` shows, so from that tick to the stamp the host
+  does not read live. `status.json` gives the verdicts as counts of the zone (`verdicts`), not by host. The
+  reading that shows this host's acceptance: on a tick at the new `directory_version` whose
+  `complete.instances` reads true, `live` under `verdicts` equals the number of hosts of this zone that
+  `{directory_file}` lists short of `retired`, so every such host, this one included, reads live. Where another
+  host of the zone does not read live, the counts cannot single this host out: `unknown` falling by one and
+  `live` rising by one inside the timeout agrees with the acceptance and does not prove it, since another host's
+  verdict can move on the same ticks, and the record states the acceptance as not read.
+  `zones.events.refused.tag` stands still. It and `zones.hosts.silent` stand in `status.sealed` alone, and the
+  command that shows a sealed field reads `TBD - BLOCKS EXECUTION`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)): until it exists neither sealed
+  field is read, and the record of the step says so beside the `verdicts` reading.
+- **Timeout:** one report period for a new refusal to count; two report periods for the acceptance to show, since
+  the first accepted report after the key change sets the baseline alone.
 - **Deviation:** refused again: escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the previous key at a raised version.
-- **Evidence:** both version numbers and a SHA-256 of each key, never the key.
+- **Evidence:** both persons, both version numbers and a SHA-256 of each key, never the key, and
+  `directory_version`, `complete.instances` and `verdicts` of the tick read for the acceptance, beside the
+  number of this zone's hosts the file lists short of `retired`.

@@ -3780,3 +3780,86 @@ fn an_abandoned_restart_of_a_flipped_shard_keeps_its_host_s_slot() {
     let observation = world.observation();
     assert_eq!(gate.flight(&observation).hosts, [host(1)]);
 }
+
+pub(crate) const OUTSIDE: &str =
+    "a handoff was admitted while a zone host reports a build outside the installed release's sets";
+pub(crate) const UNSETTLED: &str =
+    "a handoff commanded under a finished release moved the gate off done or latched a halt";
+
+/// Release 1, of color A alone, runs to done; host 3, of the other color, then reports a build the release lists no
+/// format set for, or one whose listed set the target cannot read. Each run commands one handoff over that state:
+/// of shard 3, which host 3 owns, or of shard 4, which names host 3 in no role. Returns the failures of the four
+/// runs under such a build, and the refusal of each of the six runs, `None` for an admitted handoff: two with host
+/// 3 on a build the release lists, two under the unlisted build and two under the unreadable one.
+fn finished_release_failures() -> (Vec<&'static str>, Vec<Option<Reason>>) {
+    const UNLISTED: [u8; 32] = [0x77; 32];
+    const AHEAD: [u8; 32] = [0x78; 32];
+    let current = FormatSet::current();
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    let volume = Family::VolumeRecord as usize;
+    rows[volume] = Versions::one(rows[volume].writes.1 + 1);
+    let mut only = release(1, NEW);
+    only.colors = vec![A];
+    only.formats.push((AHEAD, FormatSet::new(rows).unwrap()));
+    let mut world = World::new();
+    let mut gate = gate();
+    run_to_done(&mut gate, &mut world, start(A, only));
+    world.later(20);
+    let mut failures = Vec::new();
+    let mut refusals = Vec::new();
+    for build in [None, Some(UNLISTED), Some(AHEAD)] {
+        for (at, id) in [(3, 0x31), (4, 0x41)] {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            if let Some(build) = build {
+                world.hosts.get_mut(&host(3)).unwrap().digest = Some(build);
+            }
+            let command = handoff(&world, at, id);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            let refusal = match outcome.decisions[..] {
+                [Decision::Admitted(_)] => None,
+                [Decision::Refused(reason)] => Some(reason),
+                _ => panic!("{:?}", outcome.decisions),
+            };
+            refusals.push(refusal);
+            if build.is_none() {
+                continue;
+            }
+            if refusal.is_none() && !failures.contains(&OUTSIDE) {
+                failures.push(OUTSIDE);
+            }
+            let settled = (outcome.state, gate.halt()) == (State::Done, None);
+            if !settled && !failures.contains(&UNSETTLED) {
+                failures.push(UNSETTLED);
+            }
+        }
+    }
+    (failures, refusals)
+}
+
+/// A finished release latches no halt for a build input, and a handoff still waits out the standing one: while a
+/// fresh report names a build outside the installed release's sets the gate refuses every handoff of the zone,
+/// `Digest` for a build the release lists no set for and `Incompatible` for one whose set fails against the
+/// target, the handoff of that host's own shard among them. The gate stays `Done` with no halt. With the host on a
+/// build the release lists, each of the same handoffs is admitted.
+#[test]
+fn a_finished_release_refuses_a_handoff_while_a_host_reports_a_build_outside_its_sets() {
+    let (failures, refusals) = finished_release_failures();
+    let (digest, incompatible) = (Some(Reason::Digest), Some(Reason::Incompatible));
+    assert_eq!(
+        refusals,
+        [None, None, digest, digest, incompatible, incompatible]
+    );
+    assert_eq!(failures, Vec::<&str>::new());
+}
+
+#[test]
+fn control_finished_builds_unread_fails_the_finished_release_scenario() {
+    let (failures, refusals) = with_plant(Plant::FinishedBuildsUnread, finished_release_failures);
+    assert_eq!(
+        failures,
+        [
+            "a handoff was admitted while a zone host reports a build outside the installed release's sets"
+        ]
+    );
+    assert_eq!(refusals, [None; 6]);
+}

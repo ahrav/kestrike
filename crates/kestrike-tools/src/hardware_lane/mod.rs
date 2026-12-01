@@ -22,21 +22,27 @@
 //! The module's one effect is the read in [`read_manifest`] of the file its caller names.
 
 mod arguments;
+mod artifact;
 mod constants;
+mod defects;
 mod error;
 mod manifest;
+mod order;
 mod record;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
+pub use artifact::artifact_name;
 pub use constants::{
     CASE_KEYS, CHANNEL, CONTROLLER_SECONDS, CUSTODY_DIR, DISPOSITIONS, ENVELOPE_FIELDS,
     ENVIRONMENT_NAME, EPISODE_NAME, HELD, IDENTITY_LINES, INTERRUPTED, MANIFEST, OBSERVED,
     OBSERVER_SECONDS, OPTIONAL_PROFILE_KEYS, PROFILE_KEYS, ROLE_KEYS, STOP_SECONDS, UNREAD,
     identity_lines, is_environment_name, is_episode_name, manifest_path,
 };
+pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
+pub use order::{judge_order, unmatched_acknowledgements};
 pub use record::{
     MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,

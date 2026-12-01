@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::bound::{Control, fault, index, object, ordered, texts};
+use super::cell::key_of;
 use super::numbers::term_drift;
 use super::records::evidence_problem;
 use crate::hit_gate::Refusal;
@@ -17,24 +18,12 @@ pub const RESERVATION: &str =
 
 const PHASES: [&str; 2] = ["start", "end"];
 
-/// `key_of` returns the text of a string `value`, or `None` for a number, a boolean or null, which no
-/// key of a decoded object equals; a fault for an array or an object.
-fn key_of<'a>(value: &'a Value, of: &str) -> Result<Option<&'a Text>, Refusal> {
-    match value {
-        Value::String(name) => Ok(Some(name)),
-        Value::Array(_) | Value::Object(_) => {
-            Err(fault(text!("the ", of, " ", repr(value), " is unhashable")))
-        }
-        _ => Ok(None),
-    }
-}
-
 /// `members_of` returns the values an iteration over `value` gives, in order and with repeats; a fault for
 /// a `value` that does not iterate or a member that is an array or an object.
 fn members_of(value: &Value, of: &str) -> Result<Vec<Value>, Refusal> {
     let items = iterated(value).ok_or_else(|| fault(text!("the ", of, " are not iterable")))?;
     for item in items.iter() {
-        key_of(item, of)?;
+        key_of(item, "a calibration volume")?;
     }
     Ok(items.into_owned())
 }
@@ -53,13 +42,16 @@ fn subset(left: &[Value], right: &[Value]) -> bool {
 /// upper drift is above it; else `stable`. A `calibration` of `None` or null gives the reason that the
 /// campaign holds none in both. `scored` holds the evidence digest of every block position of the
 /// campaign, unusable blocks included, `hosts` each host's admission record by name and `block_hosts` the
-/// hosts of the usable blocks alone.
+/// hosts of the usable blocks alone. The drift reads each phase's declared `values`, and the evidence read
+/// checks each phase's file against its declared `sha256` alone. The volume comparison takes time in the
+/// product of the two phases' counts of volumes.
 ///
 /// # Errors
 ///
 /// `calibrate` calls [`evidence_problem`] before it reads each phase's `host`, the start phase ahead of
-/// the end. A problem it returns is a reason; a fault of its read returns as `Err`, as does a member of
-/// `calibration` that is missing or of another shape.
+/// the end. A problem it returns, an evidence reference of another shape among them, is a reason; a fault
+/// of its read returns as `Err`, as does a member of `calibration`, an admitted host's record, `terms` or
+/// `band` that is missing or of another shape at the step that reads it.
 pub fn calibrate(
     calibration: Option<&Value>,
     terms: &Value,
@@ -99,7 +91,7 @@ pub fn calibrate(
             }
         }
         *ran = index(phase, "calibration phase", "host")?;
-        let host = key_of(ran, "calibration host")?
+        let host = key_of(ran, "the calibration host")?
             .and_then(|key| hosts.get_text(key))
             .filter(|host| truthy(host));
         match host {
@@ -130,14 +122,14 @@ pub fn calibrate(
             "the calibration's start and end ran on different hosts, so their drift compares nothing",
         ));
     }
-    let digest = |phase| {
+    let declared = |phase| {
         index(
             index(phase, "calibration phase", "evidence")?,
             "calibration evidence",
             "sha256",
         )
     };
-    if equal(digest(start)?, digest(end)?) {
+    if equal(declared(start)?, declared(end)?) {
         reasons.push(Text::from(
             "the calibration's start and end name one evidence file, so they are one measurement",
         ));
@@ -175,7 +167,7 @@ pub fn calibrate(
                 index(phase, "calibration phase", "values")?,
                 "calibration values",
             )?;
-            *slot = key_of(name, "calibration term")?.and_then(|name| values.get_text(name));
+            *slot = key_of(name, "a calibration term")?.and_then(|key| values.get_text(key));
         }
         match term_drift(&str_of(name), pair) {
             Err(problem) => reasons.push(problem),
@@ -198,8 +190,10 @@ fn drift(terms: &Object, band: &Value, reasons: Vec<Text>) -> Result<Control, Re
         return Ok((None, reasons));
     }
     if matches!(band, Value::Null) {
-        let reasons = vec![Text::from("the statistics version declares no drift band")];
-        return Ok((None, reasons));
+        return Ok((
+            None,
+            vec![Text::from("the statistics version declares no drift band")],
+        ));
     }
     let side = |entry: &Value, at: usize| -> Result<Value, Refusal> {
         match index(entry, "calibration term", "range")? {

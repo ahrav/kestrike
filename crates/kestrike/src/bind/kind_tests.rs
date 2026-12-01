@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, GUEST, guest_fixture, new_binder, observed, untouched};
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME};
-use super::identity::IdentityError;
+use super::identity::{IDENTITIES, IdentityError, SerialRule, format_pci};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::{Mappings, MappingsError};
 use super::mappings_tests::sample;
@@ -326,17 +326,25 @@ fn a_stated_serial_is_the_only_lookup_key() {
 fn a_stated_serial_finds_only_the_controller_whose_serial_equals_it_byte_for_byte() {
     let lowered = STATED.to_ascii_lowercase();
     let longer = format!("{STATED}0");
+    let last = format!("{}1", &STATED[..STATED.len() - 1]);
+    assert_eq!(last.len(), STATED.len());
     let mut wrong = Vec::new();
     for stated in [
         lowered.as_str(),
         &STATED[..STATED.len() - 1],
         longer.as_str(),
+        last.as_str(),
     ] {
         let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
         let outcome = refused(&fixture, request(DeviceKind::Nvme, Some(stated)));
         if outcome != (Err(IdentityError::NotFound), true) || !is_serial(stated) {
             wrong.push(format!("{stated:?}: {outcome:?}"));
         }
+    }
+    let spaced = retyped(INSTANCE_MODEL, 0xcd01, &format!(" {STATED}"));
+    let outcome = refused(&spaced, request(DeviceKind::Nvme, Some(STATED)));
+    if outcome != (Err(IdentityError::NotFound), true) {
+        wrong.push(format!("a live serial behind one space: {outcome:?}"));
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
@@ -600,6 +608,16 @@ fn a_stated_serial_needs_a_volume_id_the_cache_accepts() {
             }
         }
     }
+    let fixture = retyped(INSTANCE_MODEL, 0xcd02, STATED);
+    let device = DeviceRequest {
+        kind: DeviceKind::Hdd,
+        volume: "vol-0123456789abcdef01",
+        serial: Some(STATED),
+    };
+    let outcome = refused(&fixture, device);
+    if outcome != (Err(IdentityError::VolumeId), true) {
+        wrong.push(format!("hdd on cd02 under an 18-digit name: {outcome:?}"));
+    }
     for (volume, recorded) in [
         ("vol-0", "vol-0"),
         ("vol0123456789abcdef0", "vol-0123456789abcdef0"),
@@ -842,4 +860,33 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
     }
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Each pair gives the kind and PCI value recorded in the mappings file for an `IDENTITIES` row
+/// whose serial is the volume ID.
+const VOLUME_ID_BINDINGS: &str = include_str!("volume_id_bindings.json");
+
+#[test]
+fn the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs() {
+    let mut recorded: Vec<(String, String)> =
+        serde_json::from_str(VOLUME_ID_BINDINGS).expect("the recorded pairs parse");
+    let mut rows: Vec<(String, String)> = IDENTITIES
+        .iter()
+        .filter(|row| row.serial == SerialRule::VolumeId)
+        .map(|row| (row.kind.name().to_owned(), format_pci(row.identity.pci)))
+        .collect();
+    recorded.sort();
+    rows.sort();
+    assert_eq!(rows, recorded);
+    let stated: Vec<(String, String)> = IDENTITIES
+        .iter()
+        .filter(|row| row.serial == SerialRule::Stated)
+        .map(|row| (row.kind.name().to_owned(), format_pci(row.identity.pci)))
+        .filter(|pair| recorded.contains(pair))
+        .collect();
+    assert_eq!(
+        stated,
+        Vec::<(String, String)>::new(),
+        "a row whose serial is stated holds no recorded pair"
+    );
 }

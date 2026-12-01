@@ -77,7 +77,7 @@ use crate::ownership::status;
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::python::{repr, str_of};
-use crate::text::{text, words};
+use crate::text::{newlines, text, words};
 
 /// The check reads `CATALOG`, `GENMC`, `RC11` and `OBLIGATIONS` in that order.
 pub const CATALOG: &str = "verification/orderings/expected.json";
@@ -1205,7 +1205,9 @@ struct Inputs {
 fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String)> {
     let unreadable = |reason: String| (UNREADABLE, reason);
     let load = |path: &str| {
-        let source = read(path).map_err(|error| format!("{path}: {error}"))?;
+        let source = read(path)
+            .map(newlines)
+            .map_err(|error| format!("{path}: {error}"))?;
         parse_unique(&source).map_err(|error| match error {
             UniqueError::Repeated(_, keys) => {
                 format!("an object repeats a key among [{}]", listed(&keys))
@@ -1333,6 +1335,13 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
+///
+/// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
+/// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a
+/// scoped file, a root file, a module file, a path holder or a model source whose tokens it reads and
+/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading. A kernel
+/// source that the token reader accepts and that holds a lone `\r` draws the same refusal; the token
+/// comparison reads a kernel source's `\r\n` as it stands and the include scan reads it as `\n`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
 /// each input whole. A crate source, a module file, a listed file and a file of the kernel package are
@@ -1488,6 +1497,10 @@ fn judged(
         let text = match confined_text(root, path, read) {
             Ok(text) => text,
             Err(error) => {
+                if let Some(refusal) = sites::SourceRefusal::of(&error) {
+                    refusals.refuse_source(path, refusal.line(), &refusal.to_string());
+                    continue;
+                }
                 if let Some(outside) = Outside::of(&error) {
                     refusals.leave(outside);
                 }
