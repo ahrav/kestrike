@@ -1,13 +1,18 @@
 //! Warm recovery checks the block-write encoding of the suffix blocks at or above the certified end.
 
+use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
     Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
 };
 use crate::storage::device::BlockWrite;
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
-use crate::storage::recovery::{LoadRefusal, session_at};
-use crate::storage::store_tests::client;
+use crate::storage::readiness::State;
+use crate::storage::recovery::delta::Record;
+use crate::storage::recovery::{LoadRefusal, Slot, session_at};
+use crate::storage::store::Key;
+use crate::storage::store::sim::Shared;
+use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{OneBlock, attach_under};
 use crate::storage::warm_sim::{
     append_suffix_as, attach_successor, block_unit, object_key, removal_of, row_unit, shard_store,
@@ -15,7 +20,7 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 
-use super::bootstrap_tests::run;
+use super::bootstrap_tests::{run, writes};
 use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
 
@@ -33,12 +38,40 @@ enum Tail {
     Neither,
 }
 
+/// One warm load: tenure A writes under `writer`'s verdict, the successor attaches under `reader`'s, and the suffix
+/// at the certified end holds `tail` relative to `writer`.
+#[derive(Debug, Clone, Copy)]
+struct Case {
+    writer: BlockWrite,
+    reader: BlockWrite,
+    tail: Tail,
+    certified: bool,
+    objects: u8,
+    insert: bool,
+}
+
+impl Case {
+    fn of(area: BlockWrite, tail: Tail) -> Self {
+        Self {
+            writer: area,
+            reader: area,
+            tail,
+            certified: false,
+            objects: COUNT,
+            insert: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Seen {
     warm: MetadataOutcome,
+    readiness: State,
     removed: Option<Result<(), LookupError>>,
     found: usize,
-    cold: MetadataOutcome,
+    wrote: Vec<u64>,
+    record_kept: bool,
+    forced_cold: MetadataOutcome,
     written: Written,
 }
 
@@ -56,13 +89,32 @@ fn other(write: BlockWrite) -> BlockWrite {
     }
 }
 
+fn shard_record(records: &Shared) -> ShardRecord {
+    let mut store = client(records);
+    *store
+        .read::<ShardRecord>(Key::Shard(shard()))
+        .expect("the shard record")
+        .value()
+}
+
 fn recovered(area: BlockWrite, tail: Tail) -> Seen {
-    recovered_as(area, tail, false)
+    recovered_by(Case::of(area, tail))
 }
 
 fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
-    let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
-    let a = tenure_a_with(COUNT, content);
+    recovered_by(Case {
+        certified,
+        ..Case::of(area, tail)
+    })
+}
+
+fn recovered_by(case: Case) -> Seen {
+    let donor = case
+        .insert
+        .then(|| tenure_a_with(1, content).entries[0].clone());
+    let facts = (case.writer == BlockWrite::Sealed).then(|| OneBlock::hold(case.writer));
+    let a = tenure_a_with(case.objects, content);
+    drop(facts);
     let records = shard_store(a.named, false);
     let held = |at: usize, range: std::ops::Range<usize>| {
         a.media.borrow()[at + range.start..at + range.end].to_vec()
@@ -70,23 +122,33 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     let version = |at: usize| u16::from_le_bytes(held(at, 8..10).try_into().unwrap());
     let roots = [version(0), version(IO_UNIT)];
     let unit_key = held(row_unit(a.named, 0) as usize * IO_UNIT, 16..24);
-    let entry = (a.entries.iter())
-        .find(|entry| entry.key == object_key(REMOVED))
-        .expect("premise: the checkpoint holds the removed object");
-    let write = match tail {
-        Tail::Other => other(area),
-        Tail::Own | Tail::Neither => area,
+    let suffix = match donor {
+        Some(entry) => vec![Record::Insert(entry)],
+        None => {
+            let entry = (a.entries.iter())
+                .find(|entry| entry.key == object_key(REMOVED))
+                .expect("premise: the checkpoint holds the removed object");
+            vec![removal_of(entry)]
+        }
     };
-    let appended = append_suffix_as(&records, (0, write), &[removal_of(entry)], certified);
+    let write = match case.tail {
+        Tail::Other => other(case.writer),
+        Tail::Own | Tail::Neither => case.writer,
+    };
+    let appended = append_suffix_as(&records, (0, write), &suffix, case.certified);
     assert!(
         appended.unreserved.is_none(),
         "premise: the suffix reserves"
     );
-    assert_eq!(appended.blocks.len(), 1, "premise: one sealed block");
+    assert_eq!(
+        appended.blocks.len(),
+        suffix.len(),
+        "premise: one sealed block a record"
+    );
     for (lsn, bytes) in &appended.blocks {
         let at = block_unit(*lsn) as usize * IO_UNIT;
         let mut bytes = bytes.clone();
-        if tail == Tail::Neither {
+        if case.tail == Tail::Neither {
             bytes.iter_mut().for_each(|byte| *byte = !*byte);
         }
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes);
@@ -97,6 +159,7 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
         unit_key: unit_key.try_into().unwrap(),
         block_key,
     };
+    let _facts = (case.reader == BlockWrite::Sealed).then(|| OneBlock::hold(case.reader));
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
@@ -104,7 +167,9 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     let own = taken.fenced().own();
     let (authority, _fencing) =
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let (warm, removed, found) = {
+    let before = shard_record(&records);
+    let media = a.media.borrow().clone();
+    let (warm, readiness, removed, found, wrote) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
@@ -117,6 +182,8 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
             tick(&mut volume, &control);
         }
         let warm = volume.metadata_outcome();
+        let readiness = volume.readiness();
+        let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
                 Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
@@ -134,21 +201,43 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
             resident
         };
         PARK.with(|park| park.set(false));
-        (warm, removed, found)
+        (warm, readiness, removed, found, wrote)
     };
+    let record_kept = shard_record(&records) == before && *a.media.borrow() == media;
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let next = ServingAuthority::fixture_under(session_at(9, 0));
     let (mut volume, control) =
         attach_under(&storage, &buffers, &a.media, next).expect("the cold attach admits");
-    let cold = run(&mut volume, &control);
+    let forced_cold = run(&mut volume, &control);
     Seen {
         warm,
+        readiness,
         removed,
         found,
-        cold,
+        wrote,
+        record_kept,
+        forced_cold,
         written,
     }
+}
+
+fn held_with_nothing_written(seen: &Seen, refusal: LoadRefusal, case: &str) {
+    assert_eq!(
+        seen.warm,
+        MetadataOutcome::Unloadable(refusal),
+        "{case}: {seen:?}"
+    );
+    assert_eq!(seen.readiness, State::Withheld, "{case}: {seen:?}");
+    assert_eq!(seen.found, 0, "{case}: the refused load installs nothing");
+    assert_eq!(
+        seen.wrote, [0u64; 0],
+        "{case}: the refused load writes nothing"
+    );
+    assert!(
+        seen.record_kept,
+        "{case}: the shard record and the media are unchanged"
+    );
 }
 
 #[test]
@@ -161,7 +250,11 @@ fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_the_next_at
             "{area:?}: {seen:?}"
         );
         assert_eq!(seen.found, 0, "{area:?}: the refused load installs nothing");
-        assert_eq!(seen.cold, MetadataOutcome::Open, "{area:?}: {seen:?}");
+        assert_eq!(
+            seen.forced_cold,
+            MetadataOutcome::Open,
+            "{area:?}: {seen:?}"
+        );
     }
 }
 
@@ -211,5 +304,58 @@ fn a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_r
             "{area:?}: {seen:?}"
         );
         assert_eq!(seen.found, 0, "{area:?}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_warm_load_of_an_atomic_tenure_on_an_area_admitted_sealed_refuses_its_suffix_block_as_the_other_encoding()
+ {
+    for (objects, insert) in [(0, true), (COUNT, false)] {
+        let seen = recovered_by(Case {
+            reader: BlockWrite::Sealed,
+            objects,
+            insert,
+            ..Case::of(BlockWrite::Atomic, Tail::Own)
+        });
+        let case = format!("objects {objects}, insert {insert}");
+        assert_eq!(seen.written.roots, [0x8004; 2], "{case}: atomic roots");
+        assert_eq!(
+            seen.written.block_key, *b"IMGCKDL1",
+            "{case}: an atomic block"
+        );
+        held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &case);
+    }
+}
+
+#[test]
+fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_root_as_a_foreign_format()
+ {
+    for (objects, insert) in [(0, true), (COUNT, false)] {
+        let seen = recovered_by(Case {
+            reader: BlockWrite::Atomic,
+            objects,
+            insert,
+            ..Case::of(BlockWrite::Sealed, Tail::Own)
+        });
+        let case = format!("objects {objects}, insert {insert}");
+        assert_eq!(seen.written.roots, [0x8005; 2], "{case}: sealed roots");
+        assert_eq!(
+            seen.warm,
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: 0x8005
+            },
+            "{case}: {seen:?}"
+        );
+        assert_eq!(seen.readiness, State::Withheld, "{case}: {seen:?}");
+        assert_eq!(seen.found, 0, "{case}: the refused attach installs nothing");
+        assert_eq!(
+            seen.wrote, [0u64; 0],
+            "{case}: the refused attach writes nothing"
+        );
+        assert!(
+            seen.record_kept,
+            "{case}: the shard record and the media are unchanged"
+        );
     }
 }
