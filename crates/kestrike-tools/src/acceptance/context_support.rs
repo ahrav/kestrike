@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 
 use super::{Context, ROWS};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::test_support::items;
 use crate::measurement_frame::{CLASSES, Record, RecordKind, Records};
 use crate::recovery_packages::KINDS;
@@ -69,6 +68,23 @@ pub(crate) fn record() -> Object {
 
 pub(crate) fn context() -> Context {
     context_of(members())
+}
+
+/// `edited` applies `edits` in order to a fresh copy of the recorded record and context members,
+/// and returns the edited record and the context of the edited members.
+pub(crate) fn edited(edits: &[Value]) -> (Value, Context) {
+    let mut world = Object::new();
+    world.insert("record", Value::Object(record()));
+    world.insert("ctx", members());
+    let mut world = Value::Object(world);
+    for edit in edits {
+        apply(&mut world, items(edit));
+    }
+    let Value::Object(mut world) = world else {
+        panic!("the world is an object");
+    };
+    let ctx = context_of(taken(&mut world, "ctx"));
+    (taken(&mut world, "record"), ctx)
 }
 
 fn text(value: &Value) -> String {
@@ -151,15 +167,30 @@ pub(crate) fn keeping_digest(
     }))
 }
 
+/// `index` resolves `at` against `len`, counts a negative index from the end, and panics on an
+/// index outside the array.
+fn index(len: usize, at: &crate::json::Integer) -> usize {
+    let at: i64 = at.to_string().parse().expect("an index fits in i64");
+    let resolved = if at < 0 {
+        i64::try_from(len).ok().and_then(|len| len.checked_add(at))
+    } else {
+        Some(at)
+    };
+    resolved
+        .and_then(|at| usize::try_from(at).ok())
+        .filter(|&at| at < len)
+        .unwrap_or_else(|| panic!("the index {at} lies outside an array of {len}"))
+}
+
 /// `step` returns the member of `value` that `key` names: an object's member under a text key or an
-/// array's member at an integer index.
+/// array's member at an integer index that [`index`] resolves.
 pub(crate) fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
     match (value, key) {
         (Value::Object(object), Value::String(key)) => object
             .get_mut(key.to_str().expect("an edit's key is UTF-8"))
             .unwrap_or_else(|| panic!("the edit's path holds {key:?}")),
         (Value::Array(items), Value::Integer(at)) => {
-            let at: usize = at.to_string().parse().expect("an index fits in usize");
+            let at = index(items.len(), at);
             &mut items[at]
         }
         (value, key) => panic!("the edit's path steps by {key:?} into {value:?}"),
@@ -168,32 +199,48 @@ pub(crate) fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
 
 /// `apply` applies one recorded edit to `world`, an object of the members `record` and `ctx`. An
 /// edit is an operation, a path of keys and indexes from `world`, and for every operation but
-/// `delete` a value. `set` assigns the member in place, appends it to its object where absent, or
-/// sets an array's index; `delete` removes an object's member; `append` pushes the value onto the
-/// array the path names; `remove` drops the first member of that array equal to the value.
+/// `delete` a value: `delete` takes exactly two members, the other operations exactly three. `set`
+/// assigns the member in place, appends it to its object where absent, or sets an array's index;
+/// `delete` removes an object's member or an array's item at an index; `append` pushes the value
+/// onto the array the path names; `remove` drops the first member of that array equal to the value.
+/// [`index`] resolves each array index in the path.
 pub(crate) fn apply(world: &mut Value, edit: &[Value]) {
+    let operation = match edit.first() {
+        Some(Value::String(operation)) => operation.to_str().expect("an edit names its kind"),
+        _ => panic!("the edit {edit:?} names no operation"),
+    };
+    let members = match operation {
+        "delete" => 2,
+        "set" | "append" | "remove" => 3,
+        other => panic!("the edit {edit:?} names the unknown operation {other}"),
+    };
+    assert_eq!(
+        edit.len(),
+        members,
+        "the edit {edit:?} holds {members} members"
+    );
     let path = items(&edit[1]);
     let (last, steps) = path.split_last().expect("an edit's path is not empty");
     let mut holder = world;
     for key in steps {
         holder = step(holder, key);
     }
-    match (
-        string(&edit[0]).to_str().expect("an edit names its kind"),
-        holder,
-        last,
-    ) {
+    match (operation, holder, last) {
         ("set", Value::Object(object), Value::String(key)) => {
             object.insert(key.clone(), edit[2].clone())
         }
         ("set", Value::Array(array), Value::Integer(at)) => {
-            let at: usize = at.to_string().parse().expect("an index fits in usize");
+            let at = index(array.len(), at);
             array[at] = edit[2].clone();
         }
         ("delete", Value::Object(object), Value::String(key)) => {
             object
                 .remove(key.to_str().expect("an edit's key is UTF-8"))
                 .expect("a deleted member is present");
+        }
+        ("delete", Value::Array(array), Value::Integer(at)) => {
+            let at = index(array.len(), at);
+            array.remove(at);
         }
         ("append", holder, key) => match step(holder, key) {
             Value::Array(array) => array.push(edit[2].clone()),
