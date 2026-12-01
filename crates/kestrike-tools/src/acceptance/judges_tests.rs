@@ -1,0 +1,504 @@
+//! Each credit holds an adapter's result equal to its owning judge's, called by the case with the
+//! context's documents, the parsed bytes of the adapter's file and their SHA-256, and holds that the
+//! adapter opened the file once. Each refusal row holds the opening words of a read's or a parse's
+//! refusal, which name the file as the adapter does.
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::{ExistingJudges, compared};
+use crate::acceptance::context_support::context;
+use crate::acceptance::lane_support::{Bench, adapter_at};
+use crate::acceptance::{Context, Judges};
+use crate::hit_gate::run_support::stand_in;
+use crate::hit_gate::test_support::DIGEST;
+use crate::hit_gate::{Kind, Lane, ObligationIds, Refusal, parse};
+use crate::json::{self, Object, Value};
+use crate::measurement_frame::frame_support::Tree;
+use crate::measurement_frame::records_support::committed;
+use crate::measurement_frame::report_support::{Campaign, digest, manifest};
+use crate::measurement_frame::test_support::Opens;
+use crate::measurement_frame::{self as mf, Sources};
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::recovery_packages::campaign_support::{Campaigns, campaign_of};
+use crate::recovery_packages::filled::filled;
+use crate::recovery_packages::repeat_support::{self, Run};
+use crate::recovery_packages::{self as rp};
+use crate::sizing_worksheet::check_support::{planted, word};
+use crate::sizing_worksheet::evaluate_support::{
+    DOCUMENT, Placed, about, default_records, worksheet,
+};
+use crate::sizing_worksheet::{self as sw, COUNTS, Constants};
+use crate::text::Text;
+
+const LONG: Duration = Duration::from_secs(60);
+const PACKAGES: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FRAME: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const SIZING: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const UNPINNED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn judges<'j>(
+    ctx: &'j Context,
+    log: &'j Value,
+    sources: &'j mut Sources,
+    lane: &'j Lane<'j>,
+    constants: &'j mut Constants,
+    top: &Path,
+) -> ExistingJudges<'j> {
+    ExistingJudges::new(
+        ctx,
+        log,
+        sources,
+        lane,
+        adapter_at(top, LONG),
+        Text::from(PACKAGES),
+        Text::from(FRAME),
+        Text::from(SIZING),
+        constants,
+        &COUNTS,
+    )
+}
+
+fn idle(top: &Path) -> Sources {
+    Sources::new(top.to_path_buf(), top.to_path_buf(), Vec::new())
+}
+
+/// `placed` writes `data` as the file `name` of a directory `adapter` that it creates under
+/// `parent` with mode 0700. It returns the file's path, that path as a `Text`, and a watch on the
+/// directory, in that order.
+fn placed(parent: &Path, name: &str, data: &[u8]) -> (PathBuf, Text, Opens) {
+    let directory = parent.join("adapter");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    let path = directory.join(name);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(data))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let named = Text::from_os(path.as_os_str());
+    (path, named, Opens::of(&directory))
+}
+
+/// The control read in `once` shows that the watch reports an open made after the adapter's.
+fn once(opens: &mut Opens, path: &Path, name: &str) {
+    assert_eq!(opens.opened(), [name], "the adapter opens its file once");
+    fs::read(path).expect("the file reads");
+    assert_eq!(opens.opened(), [name], "the watch sees each open");
+}
+
+fn sha(data: &[u8]) -> Text {
+    Text::from(hexdigest(data))
+}
+
+fn refused(found: &Result<Value, Refusal>) -> String {
+    match found {
+        Err(refusal) if refusal.kind() == Kind::Refused => refusal.sentence().to_string(),
+        other => panic!("a refusal, not {other:?}"),
+    }
+}
+
+/// `ExistingJudges::new` copies `catalog_sha256` and `quint_sha256` into `adapter.pinned` in that
+/// order: with the two swapped, `lane` refuses before it starts a child, and with them in order it
+/// starts one child and returns the adapter's own credit.
+#[test]
+fn lane_is_the_adapters_credit_under_the_pins_of_the_context() {
+    let bench = Bench::new("judges-lane");
+    let pins = bench.adapter(LONG).pinned;
+    let (job, revision) = (Text::from("workspace"), Text::from("c".repeat(40)));
+    let evidence = bench.text("lane");
+    let direct = bench.adapter(LONG).lane(&job, None, &evidence, &revision);
+    assert!(direct.is_ok(), "{direct:?}");
+    assert_eq!(bench.starts().len(), 1);
+    let mut sources = idle(bench.top());
+    let mut constants = Constants::new();
+    let mut ctx = context();
+    for (catalog, quint, started) in [(&pins[1], &pins[0], 1), (&pins[0], &pins[1], 2)] {
+        ctx.catalog_sha256 = catalog.to_string();
+        ctx.quint_sha256 = quint.to_string();
+        let mut adapter = bench.adapter(LONG);
+        adapter.pinned = [Text::from(UNPINNED), Text::from(UNPINNED)];
+        let mut judges = ExistingJudges::new(
+            &ctx,
+            &Value::Null,
+            &mut sources,
+            &repeat_support::stand_in,
+            adapter,
+            Text::from(PACKAGES),
+            Text::from(FRAME),
+            Text::from(SIZING),
+            &mut constants,
+            &COUNTS,
+        );
+        assert_eq!(judges.adapter.pinned, [catalog.clone(), quint.clone()]);
+        let found = judges.lane(&job, None, &evidence, &revision);
+        assert_eq!(bench.starts().len(), started);
+        if started == 1 {
+            assert_eq!(
+                refused(&found),
+                "the lane judge credits against the committed catalog and Quint manifest, not the \
+                 ones this run names"
+            );
+        } else {
+            assert_eq!(found, direct);
+        }
+    }
+}
+
+fn package_campaign(c: &mut Campaigns, document: &Value) -> Vec<u8> {
+    let mut run = Run::new("CR-1");
+    run.document = Some(document.clone());
+    let runs = (1..=2).map(|repeat| c.run(repeat, &run)).collect();
+    json::line(&Value::Object(campaign_of("CR-1", runs))).into_bytes()
+}
+
+/// The filled manifest, the same manifest with `packages.credit.interface` set to `native`, and
+/// the same manifest less `platforms` give a receipt, a refusal and a fault of [`rp::judge`], each
+/// returned unchanged by `package`.
+#[test]
+fn package_is_the_packages_judgment_of_the_bytes_read_under_the_contexts_manifest() {
+    let mut c = Campaigns::new("judges-package");
+    let document = filled();
+    let data = package_campaign(&mut c, &document);
+    let mut uncredited = document.clone();
+    if let Value::Object(manifest) = &mut uncredited
+        && let Some(Value::Object(packages)) = manifest.get_mut("packages")
+    {
+        let mut credit = Object::new();
+        credit.insert("interface", Value::String(Text::from("native")));
+        packages.insert("credit", Value::Object(credit));
+    }
+    let mut bare = document.clone();
+    if let Value::Object(manifest) = &mut bare {
+        manifest.remove("platforms");
+    }
+    let scratch = PathBuf::from(c.directory());
+    let (path, named, mut opens) = placed(&scratch, "campaign.json", &data);
+    let campaign = parse(&data, &Text::from("campaign")).expect("the campaign is JSON");
+    let mut sources = idle(&scratch);
+    let mut constants = Constants::new();
+    let mut ctx = context();
+    ctx.manifest_sha256 = DIGEST.to_owned();
+    for (manifest, kind) in [
+        (&document, None),
+        (&uncredited, Some(Kind::Refused)),
+        (&bare, Some(Kind::Fault)),
+    ] {
+        ctx.document = manifest.clone();
+        let lane = repeat_support::stand_in;
+        let found = judges(
+            &ctx,
+            &Value::Null,
+            &mut sources,
+            &lane,
+            &mut constants,
+            &scratch,
+        )
+        .package(&named);
+        once(&mut opens, &path, "campaign.json");
+        let owned = rp::judge(
+            manifest,
+            &Text::from(DIGEST),
+            &campaign,
+            &lane,
+            Some(&sha(&data)),
+            &Text::from(PACKAGES),
+        );
+        assert_eq!(found, owned);
+        assert_eq!(found.as_ref().err().map(Refusal::kind), kind);
+    }
+}
+
+#[test]
+fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revision() {
+    let (records, log) = committed();
+    let mut c = Campaign::new(records);
+    c.hit(None, &[]);
+    let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
+    let mut constants = Constants::new();
+    let mut ctx = context();
+    ctx.records = records.clone();
+    ctx.document = manifest().clone();
+    ctx.manifest_sha256 = digest().to_string();
+    let ids: Vec<Value> = ctx
+        .catalog
+        .iter()
+        .map(|(id, _)| Value::String(id.clone()))
+        .collect();
+    let ids = ObligationIds::of(&ids).expect("the catalog's ids are texts");
+    let lane = stand_in;
+    let revision = |key: &str| match &c.value {
+        Value::Object(campaign) => match campaign.get("revision") {
+            Some(Value::Object(revision)) => revision.get(key).cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (commit, patch) = (revision("commit"), revision("patch_sha256"));
+    let whole = json::line(&c.value).into_bytes();
+    for (name, data) in [("campaign.json", whole), ("listed.json", b"[]".to_vec())] {
+        let scratch = Scratch::new("judges-comparison");
+        let (path, named, mut opens) = placed(&scratch.0, name, &data);
+        let found =
+            judges(&ctx, log, &mut sources, &lane, &mut constants, &scratch.0).comparison(&named);
+        once(&mut opens, &path, name);
+        let campaign = parse(&data, &Text::from("campaign")).expect("the campaign is JSON");
+        let owned = mf::report(
+            &mut sources,
+            records,
+            log,
+            &campaign,
+            &sha(&data),
+            manifest(),
+            digest(),
+            &ids,
+            &lane,
+            &Text::from(FRAME),
+        );
+        match owned {
+            Ok(receipt) => {
+                assert_eq!(name, "campaign.json", "{receipt:?}");
+                let mut expected = Object::new();
+                expected.insert("receipt", receipt);
+                expected.insert("revision", commit.clone().expect("a commit"));
+                expected.insert("patch", patch.clone().expect("a patch digest"));
+                assert_eq!(found, Ok(Value::Object(expected)));
+            }
+            Err(refusal) => {
+                assert_eq!(name, "listed.json", "{refusal:?}");
+                assert_eq!(refusal.kind(), Kind::Refused);
+                assert_eq!(found, Err(refusal));
+            }
+        }
+    }
+}
+
+#[test]
+fn compared_reads_each_form_of_the_revision_behind_the_report() {
+    let text = |value: &str| Value::String(Text::from(value));
+    let rows = [
+        (
+            r#"{"revision": {"commit": "c", "patch_sha256": "p"}}"#,
+            Some((text("c"), text("p"))),
+        ),
+        (
+            r#"{"revision": {"commit": "c"}}"#,
+            Some((text("c"), Value::Null)),
+        ),
+        (r#"{"revision": {}}"#, Some((Value::Null, Value::Null))),
+        (r#"{"revision": []}"#, Some((Value::Null, Value::Null))),
+        ("{}", Some((Value::Null, Value::Null))),
+        (r#"{"revision": "c"}"#, None),
+        ("[1]", None),
+    ];
+    let receipt = text("receipt");
+    for (at, (campaign, expected)) in rows.into_iter().enumerate() {
+        let scratch = Scratch::new("judges-compared");
+        let data = campaign.as_bytes();
+        let (path, named, mut opens) = placed(&scratch.0, "campaign.json", data);
+        let found = compared(&named, |parsed, digest| {
+            assert_eq!(Some(parsed), json::parse(campaign).ok().as_ref());
+            assert_eq!(*digest, sha(data));
+            Ok(receipt.clone())
+        });
+        once(&mut opens, &path, "campaign.json");
+        match expected {
+            Some((revision, patch)) => {
+                let mut comparison = Object::new();
+                comparison.insert("receipt", receipt.clone());
+                comparison.insert("revision", revision);
+                comparison.insert("patch", patch);
+                assert_eq!(found, Ok(Value::Object(comparison)), "{campaign}");
+            }
+            None => {
+                let fault = found.expect_err(campaign);
+                assert_eq!(fault.kind(), Kind::Fault, "{campaign}");
+                let sentence = [
+                    "campaign.revision is no object: str",
+                    "campaign is no object: list",
+                ];
+                assert_eq!(fault.sentence().to_string(), sentence[at - 5]);
+                for owned in [
+                    Refusal::refused(Text::from("the report refuses")),
+                    Refusal::fault(Text::from("the report faults")),
+                ] {
+                    let found = compared(&named, |_, _| Err(owned.clone()));
+                    assert_eq!(found, Err(owned), "{campaign}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_worksheet() {
+    let held = default_records();
+    let sheet = worksheet(&held);
+    let sheet_data = json::line(&sheet).into_bytes();
+    let inputs = Placed::of(&DOCUMENT, 1);
+    let planted = planted();
+    let (mut sources, mut constants) = planted.sources();
+    let mut ctx = context();
+    ctx.records = held.clone();
+    ctx.sizing = sheet_data.clone();
+    ctx.sizing_sha256 = hexdigest(&sheet_data);
+    ctx.manifest_sha256 = word(about("manifest_sha256")).to_owned();
+    let frame = Text::from(word(about("measurement_frame_sha256")));
+    let judge = Text::from(word(about("sizing_worksheet_sha256")));
+    let lane = stand_in;
+    let whole = json::line(&inputs.document).into_bytes();
+    for (at, data) in [whole, b"{}".to_vec()].into_iter().enumerate() {
+        let scratch = Scratch::under(&inputs.scratch.0, "judges-sizing");
+        let (path, named, mut opens) = placed(&scratch.0, "inputs.json", &data);
+        let found = ExistingJudges::new(
+            &ctx,
+            &Value::Null,
+            &mut sources,
+            &lane,
+            adapter_at(&scratch.0, LONG),
+            Text::from(PACKAGES),
+            frame.clone(),
+            judge.clone(),
+            &mut constants,
+            &COUNTS,
+        )
+        .sizing(&named);
+        once(&mut opens, &path, "inputs.json");
+        let owned = sw::evaluate(
+            &sheet,
+            &held,
+            &parse(&data, &Text::from("inputs")).expect("the inputs are JSON"),
+            &Text::from(ctx.sizing_sha256.as_str()),
+            &sha(&data),
+            &Text::from(ctx.manifest_sha256.as_str()),
+            sw::Judges {
+                frame: &frame,
+                worksheet: &judge,
+            },
+            &mut sources,
+            &mut constants,
+            &COUNTS,
+        );
+        assert_eq!(found, owned);
+        if at == 0 {
+            assert!(found.is_ok(), "{found:?}");
+        } else {
+            assert_eq!(
+                refused(&found),
+                "malformed inputs file: its keys are not receipt and values"
+            );
+        }
+    }
+}
+
+const UNREADABLE: [(&str, &str); 6] = [
+    (
+        "package",
+        "package campaign '{dir}/absent-\u{e9}.json' is unreadable: ",
+    ),
+    (
+        "comparison",
+        "comparison campaign '{dir}/absent-\u{e9}.json' is unreadable: ",
+    ),
+    (
+        "sizing",
+        "sizing inputs file '{dir}/absent-\u{e9}.json' is unreadable: ",
+    ),
+    (
+        "package",
+        "package campaign '{dir}/absent-\\u0378.json' is unreadable: ",
+    ),
+    (
+        "comparison",
+        "comparison campaign '{dir}/absent-\\u0378.json' is unreadable: ",
+    ),
+    (
+        "sizing",
+        "sizing inputs file '{dir}/absent-\\u0378.json' is unreadable: ",
+    ),
+];
+
+fn judged(judges: &mut ExistingJudges<'_>, method: &str, path: &Text) -> String {
+    let found = match method {
+        "package" => judges.package(path),
+        "comparison" => judges.comparison(path),
+        _ => judges.sizing(path),
+    };
+    refused(&found)
+}
+
+#[test]
+fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
+    let scratch = Scratch::new("judges-refused");
+    let dir = scratch
+        .0
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    let (bad, bad_path, _) = placed(&scratch.0, "bad.json", b"{");
+    let bare = Scratch::new("judges-bare");
+    let (_, good_path, _) = placed(&bare.0, "good.json", b"{}");
+    let mut sources = idle(&scratch.0);
+    let mut constants = Constants::new();
+    let lane = stand_in;
+    let mut ctx = context();
+    ctx.sizing = b"{}".to_vec();
+    let mut first = judges(
+        &ctx,
+        &Value::Null,
+        &mut sources,
+        &lane,
+        &mut constants,
+        &scratch.0,
+    );
+    for (at, (method, recorded)) in UNREADABLE.into_iter().enumerate() {
+        let recorded = recorded.replace("{dir}", &dir);
+        let name = if at < 3 {
+            "absent-\u{e9}.json"
+        } else {
+            "absent-\u{378}.json"
+        };
+        let path = Text::from(format!("{dir}/{name}"));
+        let found = judged(&mut first, method, &path);
+        let written = recorded.replace("\\u0378", "\u{378}");
+        assert!(found.starts_with(&written), "{found}");
+        assert_eq!(found.starts_with(&recorded), at < 3, "{found}");
+    }
+    let shown = bad.display().to_string();
+    for (method, opening) in [
+        ("package", format!("campaign {shown} is not JSON: ")),
+        ("comparison", format!("campaign {shown} is not JSON: ")),
+        ("sizing", format!("{shown} is not JSON: ")),
+    ] {
+        let found = judged(&mut first, method, &bad_path);
+        assert!(found.starts_with(&opening), "{found}");
+    }
+    let mut unparsed = context();
+    unparsed.sizing = b"{".to_vec();
+    let mut second = judges(
+        &unparsed,
+        &Value::Null,
+        &mut sources,
+        &lane,
+        &mut constants,
+        &scratch.0,
+    );
+    for path in [&good_path, &bad_path] {
+        let found = judged(&mut second, "sizing", path);
+        assert!(
+            found.starts_with("sizing worksheet is not JSON: "),
+            "{found}"
+        );
+    }
+    let absent = Text::from(format!("{dir}/absent.json"));
+    let found = judged(&mut second, "sizing", &absent);
+    assert!(found.starts_with("sizing inputs file '"), "{found}");
+}
