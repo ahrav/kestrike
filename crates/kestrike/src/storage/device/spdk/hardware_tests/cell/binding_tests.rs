@@ -897,6 +897,10 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     let (built, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     assert_eq!(release(built), release(start));
     assert_eq!(helpers(built), helpers(start));
+    let cleared = |source| between(source, "pub(crate) fn cleared(", "\n}\n");
+    assert_eq!(cleared(built), cleared(start));
+    assert!(cleared(built).contains("(step: Binding, lock: &OwnerLock)"));
+    assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",

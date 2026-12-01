@@ -543,8 +543,7 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, binder.state_dir())
-        .map_err(|why| (why, stood_under(&lock, binder.host())))?;
+    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder.host())))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((

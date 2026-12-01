@@ -267,9 +267,9 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
     }
 }
 
-pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
+pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
     match step {
-        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(state))
+        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
             .map_err(|error| format!("mappings: {:?}", error.kind())),
         _ => Ok(()),
     }

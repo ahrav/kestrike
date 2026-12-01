@@ -836,13 +836,16 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let path = super::binding::mappings_path(scratch.path());
     let mappings = Record::sample();
     mappings.write(scratch.path());
+    let lock =
+        freed(|| OwnerLock::acquire(scratch.path()).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
     for step in [Binding::Bind, Binding::Reuse, Binding::Refuse] {
-        assert_eq!(cleared(step, scratch.path()), Ok(()));
+        assert_eq!(cleared(step, &lock), Ok(()));
         assert!(path.exists(), "{step:?}");
     }
-    assert_eq!(cleared(Binding::RemoveThenBind, scratch.path()), Ok(()));
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
     assert!(!path.exists());
-    assert!(cleared(Binding::RemoveThenBind, scratch.path()).is_err());
+    assert!(cleared(Binding::RemoveThenBind, &lock).is_err());
 }
 
 #[test]
