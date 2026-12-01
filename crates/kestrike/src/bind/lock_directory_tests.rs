@@ -669,10 +669,12 @@ fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_dir
     assert_eq!(
         [another_owner, expected_owner, malformed, unread],
         [
-            "device-lock error=PermissionDenied".to_owned(),
-            format!("overflow-user path=/proc/sys/kernel/overflowuid expected-owner={overflow}"),
-            format!("overflow-user path={text} malformed"),
-            format!("overflow-user path={absent} unread error=NotFound"),
+            "SpdkAttachError::DeviceLock error=PermissionDenied".to_owned(),
+            format!(
+                "SpdkAttachError::OverflowUser path=/proc/sys/kernel/overflowuid expected-owner={overflow}"
+            ),
+            format!("SpdkAttachError::OverflowUser path={text} malformed"),
+            format!("SpdkAttachError::OverflowUser path={absent} unread error=NotFound"),
         ]
         .map(Some)
     );
