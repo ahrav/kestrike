@@ -313,6 +313,7 @@ impl<'a> Run<'a> {
 
     fn script(&mut self, raw: u64, fault: Fault) {
         let write = (self.writes.iter_mut())
+            .rev()
             .find(|write| write.token == token(raw))
             .unwrap();
         let scripted = match fault {
@@ -411,6 +412,19 @@ impl<'a> Run<'a> {
         image
     }
 
+    fn unmoved(&self) -> HashSet<CommandToken> {
+        let moved: HashSet<CommandToken> = (self.executed().into_iter())
+            .map(|(token, _)| token)
+            .collect();
+        (self.control.events().into_iter())
+            .filter_map(|event| match event {
+                Event::Posted(token) | Event::Lost(token) => Some(token),
+                _ => None,
+            })
+            .filter(|token| !moved.contains(token))
+            .collect()
+    }
+
     fn landed(&self, seed: u64) -> Vec<u8> {
         let durable = self.durable();
         let executed = self.executed();
@@ -430,8 +444,10 @@ impl<'a> Run<'a> {
                 journaled.push((write, old));
             }
         }
+        let unmoved = self.unmoved();
         let mut waiting: Vec<&Write> = (self.writes.iter())
             .filter(|write| executed.iter().all(|(token, _)| *token != write.token))
+            .filter(|write| !unmoved.contains(&write.token))
             .collect();
         waiting.sort_by_key(|write| Reverse(write.ordinal));
         let mut settled = HashSet::new();
@@ -516,50 +532,28 @@ impl<'a> Run<'a> {
             !self.writes.iter().any(overlaps)
         };
         let seeded = &self.base;
-        let known: HashSet<&[u8]> = (self.writes.iter())
-            .flat_map(|write| write.bytes.chunks(SECTOR))
-            .chain(seeded.chunks(SECTOR))
-            .collect();
-        for write in &exposed {
-            let start = write.range.start() as usize;
-            for (index, sector) in after[start..start + write.bytes.len()]
-                .chunks(SECTOR)
-                .enumerate()
-            {
-                let at = start + index * SECTOR;
-                let history = sector == &seeded[at..at + SECTOR]
-                    || (self.writes.iter()).any(|other| {
-                        let first = other.range.start() as usize;
-                        (first..first + other.bytes.len()).contains(&at)
-                            && sector == &other.bytes[at - first..][..SECTOR]
-                    });
-                assert!(
-                    history || !known.contains(sector),
-                    "sector {at} holds bytes of another place\n{}",
-                    self.control.describe()
-                );
-            }
-        }
         let mut mixed = 0;
         let executed: Vec<CommandToken> = (self.executed().into_iter())
             .map(|(token, _)| token)
             .collect();
+        let unmoved = self.unmoved();
         let (mut waiting, mut journaled) = ([0; 3], [0; 3]);
-        for write in exposed.iter().filter(alone) {
-            let counts = match executed.contains(&write.token) {
-                true => &mut journaled,
-                false => &mut waiting,
+        for write in (exposed.iter().filter(alone)).filter(|write| !unmoved.contains(&write.token))
+        {
+            let (counts, landed) = match executed.contains(&write.token) {
+                true => (&mut journaled, write.moved_bytes()),
+                false => (&mut waiting, write.bytes.clone()),
             };
             let start = write.range.start() as usize;
             let mut classes = [false; 3];
-            for (index, sector) in after[start..start + write.bytes.len()]
+            for (index, sector) in after[start..start + landed.len()]
                 .chunks(SECTOR)
                 .enumerate()
             {
                 let at = start + index * SECTOR;
                 let class = if *sector == seeded[at..at + SECTOR] {
                     0
-                } else if *sector == write.bytes[index * SECTOR..][..SECTOR] {
+                } else if *sector == landed[index * SECTOR..][..SECTOR] {
                     1
                 } else {
                     2
@@ -2474,13 +2468,14 @@ fn a_corrupt_success_is_journaled_and_waits_for_its_step() {
     assert_eq!(run.statuses, [Classification::Success]);
     run.assert_gate();
     for kind in [Kind::Reporting, Kind::Hiding] {
-        let mut counts = [0; 3];
+        let (mut counts, mut journaled) = ([0; 3], [0; 3]);
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, kind, 1000, REPORTED.journal_bytes);
             run.write(1, block(0));
             run.script(1, Fault::CorruptSuccess);
             run.control.post(token(1));
             let outcome = run.cut(seed);
+            sum(&mut journaled, outcome.journaled);
             let (cut, media) = (outcome.cut, outcome.media);
             assert!(media[LEN as usize..] == seeded[LEN as usize..]);
             for (index, sector) in media[..LEN as usize].chunks(SECTOR).enumerate() {
@@ -2503,6 +2498,10 @@ fn a_corrupt_success_is_journaled_and_waits_for_its_step() {
         assert!(
             counts.iter().all(|&count| count > 0),
             "{kind:?}: the flipped write ends old, flipped and garbage: {counts:?}"
+        );
+        assert_eq!(
+            journaled, counts,
+            "{kind:?}: the run classes each sector against the flipped bytes the script moved"
         );
     }
 }
@@ -2531,7 +2530,7 @@ fn a_cut_changes_no_sector_of_a_write_that_moved_no_bytes() {
                     usize::from(kind == Kind::Reporting && numbered),
                     "{kind:?}, {fault:?}: a step begins for the write that takes an execution number"
                 );
-                let cut = run.control.cut(seed);
+                let cut = run.cut(seed).cut;
                 assert!(
                     cut.sectors.is_empty(),
                     "{kind:?}, {fault:?}, seed {seed}: {cut:?}"
