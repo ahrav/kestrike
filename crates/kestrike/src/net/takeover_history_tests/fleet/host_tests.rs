@@ -6651,6 +6651,62 @@ fn a_held_process_whose_rerun_finds_no_slot_keeps_its_hold_until_an_incarnation_
     assert_eq!(fleet.refused_due(), None);
 }
 
+/// The `DroppedRerun` plant marks a run where it drops a rerun the fleet would run, and nowhere else. On a started
+/// fleet of the restart outage cell under the plant, a rerun of s3 by its owner that the fleet drops in every run
+/// is counted and leaves the run unmarked: the rerun of a host that stopped, of a host whose return has the cell's
+/// restart queued, and of a host that already serves the cell. The rerun of the running host that serves nothing
+/// is the plant's to drop: it is counted and marks the run. No rerun starts an incarnation or counts as run.
+#[test]
+fn the_dropped_rerun_plant_marks_a_run_only_where_it_drops_a_rerun_the_fleet_would_run() {
+    use super::restarting::Cell;
+    let config = Config::restart(1, Cell::Outage).hostile(Plant::DroppedRerun, 0);
+    let at = hosts::FAULTED;
+    let _inline = Inline::set();
+    let mut marked = Vec::new();
+    for case in ["stopped", "returning", "serving", "idle"] {
+        let (mut fleet, draws) = hosted(&config);
+        fleet.draws = Some(draws);
+        let member = fleet.cells[at].placement.owner;
+        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let pools = [Pools::new(&grounds[0])];
+        let mut slots = Slots {
+            grounds: &grounds,
+            pools: &pools,
+            members: vec![member],
+            used: vec![false],
+        };
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        fleet.hosts[member].up = hosts::Up::Running;
+        match case {
+            "stopped" => fleet.hosts[member].up = hosts::Up::Down,
+            "returning" => fleet.returns.push((at, member)),
+            "serving" => {
+                let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+                assert!(matches!(restarted, Ok(super::volumes::Restarted::Rising)));
+                assert!(live[at].is_some() && fleet.cells[at].holder == member);
+            }
+            _ => assert!(live[at].is_none() && fleet.returns.is_empty()),
+        }
+        let logged = fleet.degraded.restarts.incarnations.len();
+        let rerun = fleet.rerun_refused(&mut live, &mut slots, (at, member, false));
+        rerun.expect("a rerun that stops on no wait");
+        assert_eq!(
+            (fleet.log.rerun_dropped, fleet.log.refused_reruns),
+            (1, 0),
+            "{case}"
+        );
+        assert_eq!(fleet.degraded.restarts.incarnations.len(), logged, "{case}");
+        marked.push((case, fleet.planted));
+    }
+    let only_idle = [
+        ("stopped", false),
+        ("returning", false),
+        ("serving", false),
+        ("idle", true),
+    ];
+    assert_eq!(marked, only_idle);
+}
+
 /// Whether H3's last accepted report carries s3 in phase `Held`.
 fn s3_published_held(fleet: &Fleet<'_>) -> bool {
     fleet.hosts[3].held.contains(&4)

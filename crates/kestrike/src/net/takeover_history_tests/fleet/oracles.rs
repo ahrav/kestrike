@@ -3455,13 +3455,20 @@ pub(super) fn inherits(report: &super::Report, of: &super::restarting::Incarnati
 /// read of the volume record, and any other one read of the volume record and one of the shard record, on those
 /// keys and with no write. An incarnation whose role read returned a waiting role (`Ending::Waits`,
 /// `Ending::Unnamed`) ran nothing after it, and is bounded by those two reads too, none of them stopped: a stopped
-/// read failed, and a role read that failed ended the incarnation as `Ending::Unread`.
-fn restart_over(
+/// read failed, and a role read that failed ended the incarnation as `Ending::Unread`. An incarnation that
+/// `host::recover` refused at its step-1 record read ran its role read and then step 1's read of the volume record
+/// and of the shard record: two reads of each at most, on those keys and with no write. The ending names the check
+/// (`RecoveryCheck::Records`) and not the read: a restart's `admit` and a takeover's rereads after its
+/// compare-and-swap refuse with the same check when their read fails. Each of those reads stands behind a Report
+/// that returned, which the volume's table logged, and step 1 stands ahead of the first Report, so the refusal was
+/// step 1's when the incarnation logged no reservation command. One refused at that check that logged a command is
+/// bounded as a whole arm ([`restart_intended`]).
+pub(super) fn restart_over(
     report: &super::Report,
     incarnation: &super::restarting::Incarnation,
 ) -> Option<(crate::storage::store::Key, crate::storage::store::sim::Sent)> {
     use super::restarting::Ending;
-    use crate::failover::report::StoreClass;
+    use crate::failover::report::{RecoveryCheck, StoreClass};
     use crate::storage::store::Key;
     // A stopped request is one of the row's reads and writes.
     let mut rows = incarnation.sent.iter();
@@ -3478,18 +3485,26 @@ fn restart_over(
     }
     // A role read is one read of the volume record and then, when that read returned, one of the shard record: a
     // failed one ends there, at the volume-record read when it is unavailable, and so does one that returned a
-    // waiting role.
-    let role_read = match incarnation.ending {
-        Ending::Unread { store } => Some(store == StoreClass::Unavailable),
-        Ending::Waits | Ending::Unnamed => Some(false),
+    // waiting role. Step 1 of a recovery reads the two records once more, and a failed read of either ends it with
+    // no reservation command logged. Each pair is the reads of the volume record and of the shard record the ending
+    // bounds.
+    let record_reads = match incarnation.ending {
+        Ending::Unread {
+            store: StoreClass::Unavailable,
+        } => Some((1, 0)),
+        Ending::Unread { .. } | Ending::Waits | Ending::Unnamed => Some((1, 1)),
+        Ending::Refused {
+            check: Some(RecoveryCheck::Records),
+            ..
+        } if incarnation.commands.is_empty() => Some((2, 2)),
         _ => None,
     };
     let waited = matches!(incarnation.ending, Ending::Waits | Ending::Unnamed);
-    if let Some(unavailable) = role_read {
+    if let Some((volume, shard)) = record_reads {
         let over = by_key.iter().find(|(key, sent)| {
             let reads = match key {
-                Key::Volume(of) if *of == incarnation.volume => 1,
-                Key::Shard(of) if of.get() == incarnation.shard && !unavailable => 1,
+                Key::Volume(of) if *of == incarnation.volume => volume,
+                Key::Shard(of) if of.get() == incarnation.shard => shard,
                 _ => 0,
             };
             sent.reads > reads || sent.writes > 0 || (waited && sent.stopped > 0)
@@ -5648,8 +5663,8 @@ pub(crate) fn successive_witnesses(
 }
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
-pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
-pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
@@ -5672,9 +5687,13 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// at or before the first incarnation's round, and, in the unknown-reply and lost-write cells, whose script returns
 /// it a second time, once more after that round. Each incarnation after the first runs one round after one a failed
 /// record read ended, as the fleet's rerun of the process, or, in the cell whose unknown bump committed, follows the
-/// second return. The fleet counted exactly
+/// second return. No return of the host lies after an incarnation a failed record read ended and at or before the
+/// next one: the fleet drops the rerun of a process whose host's return has the cell's restart queued and counts
+/// none (`Fleet::rerun_refused`), so an incarnation on a return is no rerun. The fleet counted exactly
 /// one rerun (`HostLog::refused_reruns`) for each incarnation that follows a failed record read. The last
-/// incarnation is none such a read ended before `window`'s heal, or in a cell with no store window (`window` is
+/// incarnation is none such a read ended in a cell whose `window` healed, at whatever round the read failed: the
+/// fleet queues a rerun for each failed record read of a running host. The clause reads no window the run ended
+/// in. Nor is the last incarnation one such a read ended in a cell with no store window (`window` is
 /// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
 /// the rule: nothing in the fleet but a cleared stall or the script runs it again.
 fn restart_rerun(
@@ -5708,19 +5727,24 @@ fn restart_rerun(
     if !placed {
         return Some(fail(RESTART_RERUN, format!("returns at rounds {boots:?}")));
     }
+    // Whether the host returned after round `earlier` and at or before round `of`.
+    let returned = |earlier: u64, of: u64| boots.iter().any(|&boot| earlier < boot && boot <= of);
     let mut reruns = 0u32;
     for pair in restarts.windows(2) {
         let (earlier, of) = (pair[0], pair[1]);
         if record_read_failed(earlier) {
-            if earlier.round.checked_add(1) != Some(of.round) {
-                let (refused, next) = (earlier.round, of.round);
+            let (refused, next) = (earlier.round, of.round);
+            if refused.checked_add(1) != Some(next) {
                 let at = format!("round {refused}: the next ran at round {next}");
                 return Some(fail(RESTART_RERUN, at));
             }
+            // An incarnation on a return of the host is the return's restart, which the queued rerun gives way to.
+            if returned(refused, next) {
+                let at = format!("round {refused}: a return before the next at round {next}");
+                return Some(fail(RESTART_RERUN, at));
+            }
             reruns += 1;
-        } else if !rerun_at_return
-            || !(boots.iter()).any(|&boot| earlier.round < boot && boot <= of.round)
-        {
+        } else if !rerun_at_return || !returned(earlier.round, of.round) {
             let at = format!("round {}: no failed record read or return", of.round);
             return Some(fail(RESTART_RERUN, at));
         }
@@ -5730,7 +5754,7 @@ fn restart_rerun(
         return Some(fail(RESTART_RERUN, counted));
     }
     let last = restarts.last().filter(|of| record_read_failed(of))?;
-    (window.is_none() || healed.is_some_and(|healed| last.round < healed)).then(|| {
+    (window.is_none() || healed.is_some()).then(|| {
         fail(
             RESTART_RERUN,
             format!("round {}: no next incarnation", last.round),
@@ -5745,8 +5769,8 @@ fn restart_rerun(
 /// nomination, a witness for the shard that host's agent addressed (`HostLog::addressed_witnesses`) in the wait's
 /// round or later and before the takeover's round, naming the target of the record that takeover read
 /// (`Incarnation::replied`), among rows that number the hosts' count of addressed witnesses
-/// (`HostLog::addressed`), runs a takeover of the same host, the shard's second and last
-/// over every host and process of the log,
+/// (`HostLog::addressed`), runs a takeover of the same host, the shard's third and last incarnation
+/// over every host and process of the log, after the refused takeover and the wait,
 /// that reads the predecessor's record and returns the tenure one attempt above it, in the boot tenure's generation,
 /// with a returned target that names that tenure and that host and no standby target; that tenure on that host is the shard's one activation after its boot tenure; the shard's
 /// takeover attempts (`HostLog::takeovers`) are that host's refused `TakeOver` and then that takeover, each with the
@@ -5822,15 +5846,15 @@ fn retake_verdict(
         );
         return Some(fail(TAKEOVER_RETAKEN, at));
     }
-    // The shard's takeovers are the refused one and the retake, over every host and process of the log.
+    // The shard's incarnations are the refused takeover, the wait and the retake, over every host and process of
+    // the log. `of_shard` is drawn from the log and holds those three, so a log of three holds no other.
     let logged = report.degraded.restarts.incarnations.iter();
-    let takeovers: Vec<_> = logged
-        .filter(|of| of.shard == shard && of.takeover)
-        .collect();
-    let both = [refused, *retake];
-    if takeovers.len() != 2 || both.iter().any(|of| !takeovers.contains(of)) {
-        let at: Vec<_> = takeovers.iter().map(|of| (of.round, of.host)).collect();
-        return Some(fail(TAKEOVER_RETAKEN, format!("takeovers {at:?}")));
+    let all: Vec<_> = logged.filter(|of| of.shard == shard).collect();
+    if all.len() != 3 {
+        let at: Vec<_> = (all.iter())
+            .map(|of| (of.round, of.host, of.takeover))
+            .collect();
+        return Some(fail(TAKEOVER_RETAKEN, format!("incarnations {at:?}")));
     }
     let Ending::Tenure { tenure, .. } = retake.ending else {
         let ending = format!("round {}: {:?}", retake.round, retake.ending);
@@ -5868,12 +5892,15 @@ fn retake_verdict(
 }
 
 /// Whether a restart that `host::recover` refused at its step-1 record read was rerun and served, over the cell's own
-/// incarnations ([`own_restarts`]): one ended `Refused` with `RecoveryCheck::Records`, the next one returned a tenure
-/// with no return of the host (`RestartLog::boots`) after the refused one's round and at or before its own, and the
-/// fleet counted a rerun (`HostLog::refused_reruns`).
+/// incarnations ([`own_restarts`]): one ended `Refused` with `RecoveryCheck::Records` and the unavailable class,
+/// holding nothing, after exactly the reads of its role read and of step 1, two of its volume record and two of its
+/// shard record with no write and no request of another key; the next one served a tenure the shard activated by
+/// its arm run whole ([`opened`]), with no return of the host (`RestartLog::boots`) after the refused one's round
+/// and at or before its own; and the fleet counted a rerun (`HostLog::refused_reruns`).
 fn records_rerun(report: &super::Report) -> bool {
     use super::restarting::Ending;
-    use crate::failover::report::RecoveryCheck;
+    use crate::failover::report::{RecoveryCheck, StoreClass};
+    use crate::storage::store::Key;
     let boots = &report.degraded.restarts.boots;
     let restarts = own_restarts(report);
     let rerun = (restarts.iter().enumerate()).any(|(index, refused)| {
@@ -5881,15 +5908,23 @@ fn records_rerun(report: &super::Report) -> bool {
             refused.ending,
             Ending::Refused {
                 check: Some(RecoveryCheck::Records),
-                ..
+                store: Some(StoreClass::Unavailable),
+                held: None,
             }
         );
+        let volume = Key::Volume(refused.volume);
+        let shard = crate::net::ownership::Shard::new(refused.shard).map(Key::Shard);
+        let twice = |key: Key| sent_on(refused, |at| *at == key) == Some((2, 0));
+        let read = shard.is_some_and(|shard| {
+            let own = (refused.sent.iter()).all(|(key, _)| *key == volume || *key == shard);
+            twice(volume) && twice(shard) && own
+        });
         let next = restarts.get(index + 1);
-        let served = next.filter(|next| matches!(next.ending, Ending::Tenure { .. }));
+        let served = next.filter(|next| opened(report, next));
         let returned = |next: &super::restarting::Incarnation| {
             (boots.iter()).any(|&boot| refused.round < boot && boot <= next.round)
         };
-        records && served.is_some_and(|next| !returned(next))
+        records && read && served.is_some_and(|next| !returned(next))
     });
     rerun && report.hosts.refused_reruns > 0
 }
