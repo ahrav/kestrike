@@ -609,6 +609,19 @@ fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
         .map_err(|error| error.kind())
 }
 
+type Probe = std::rc::Rc<std::cell::Cell<Option<Result<(), std::io::ErrorKind>>>>;
+
+fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let (bdf, probe) = (bdf.to_owned(), Probe::default());
+    let seen = std::rc::Rc::clone(&probe);
+    super::attach_tests::on_detach(Box::new(move || {
+        let tried = DeviceLock::acquire(&locks, &bdf).map(drop);
+        seen.set(Some(tried.map_err(|error| error.kind())));
+    }));
+    probe
+}
+
 #[test]
 fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     let bdf = "0000:5d:1f.3";
@@ -636,13 +649,25 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
         .unwrap();
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let undone = registration_tests::undone(registration);
+    let during = probe_at_the_next_detach(&setup, bdf);
     assert!(!disk.detach(&undone), "the scripted detach is refused");
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the refused native detach runs"
+    );
     assert_eq!(
         relocked(&setup, bdf),
         Err(std::io::ErrorKind::WouldBlock),
         "a refused detach keeps the device lock"
     );
+    let during = probe_at_the_next_detach(&setup, bdf);
     assert!(disk.detach(&undone));
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the native detach runs"
+    );
     assert_eq!(
         relocked(&setup, bdf),
         Ok(()),

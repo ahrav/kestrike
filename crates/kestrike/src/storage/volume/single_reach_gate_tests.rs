@@ -418,6 +418,34 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
 }
 
 #[test]
+fn a_single_reach_gate_passes_a_pending_value_under_a_held_token_of_the_same_pair() {
+    let _gated = gated();
+    let own = super::gate_fixture::own();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let mut volume = attach_with(&storage, &arena, disk, pending_under_a_token_of(own, own));
+    let token = volume.serving_token().map(|token| (token.exhid, token.key));
+    assert_eq!(token, Some((own.exhid, own.key)));
+    ticks(&mut volume, &control, 32);
+    assert!(volume.metadata.fenced.is_some(), "the gate passed");
+    assert!(
+        volume.authority.pending_fence.is_none(),
+        "the gate passed the pending value and minted none"
+    );
+    assert_eq!(control.admissions(), 1);
+    assert_eq!(
+        control.refused(Origin::Model),
+        0,
+        "no medium command reached the device before the gate's admission"
+    );
+    assert_eq!(
+        read_starts(&control),
+        [0, 4096],
+        "the probes follow the gate"
+    );
+}
+
+#[test]
 fn a_standby_over_a_driver_that_states_neither_ends_unfenced_unsupported() {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));

@@ -88,7 +88,7 @@ enum Pin {
     Hardware(&'static str),
 }
 
-const DIFFERENCES: [Difference; 11] = [
+const DIFFERENCES: [Difference; 12] = [
     Difference {
         id: "status-form",
         simulated: "the shared fixture's device reports a whole read as `Kernel(len)` and a read that fails part way as `Kernel(-EIO)`",
@@ -152,8 +152,8 @@ const DIFFERENCES: [Difference; 11] = [
     },
     Difference {
         id: "medium-gate",
-        simulated: "the device serves reads and writes with no `admit_medium` call",
-        production: "a running driver that holds an attach authority refuses every read and write `NotVerified` until `admit_medium` names its own pair after its reservation gate passed",
+        simulated: "a device whose control half states no single reach serves reads and writes with no `admit_medium` call",
+        production: "a running driver that holds an attach authority refuses every read and write `NotVerified` until `admit_medium` names its own pair after the volume's gate passed; on a reserving driver the admission also needs the range its reservation gate verified",
         reason: "the simulated device holds no attach authority; the driver's authority withholds the medium until the volume's gate passes",
         treatment: Treatment::Outside(
             "the contract never calls `admit_medium`, and the hardware leg attaches through the qualification path, which installs no attach authority",
@@ -161,6 +161,19 @@ const DIFFERENCES: [Difference; 11] = [
         simulated_pin: "storage::device::sim_tests::direct_mode_reads_and_writes_the_buffer_through_its_range",
         production_pin: Pin::Test(
             "storage::device::spdk::reservation_tests::medium_admission_opens_an_authority_disk_after_the_reservation_gate_alone",
+        ),
+    },
+    Difference {
+        id: "single-reach-gate",
+        simulated: "after `SimControl::state_single_reach` the device states single reach for the given pair until a quiesce starts or the device is gone, and refuses every read and write `NotVerified` until `admit_medium` names that pair",
+        production: "the driver states single reach for its attach's pair only while its record's S3 slot reads `SingleReach`, it holds the device lock and the controller reads enabled and ready with its fatal status and failure flag clear, and its attach authority withholds the medium until `admit_medium` names that pair",
+        reason: "the simulated device takes the statement and its pair from its control half; the driver derives the statement from its attach and its registers",
+        treatment: Treatment::Outside(
+            "the contract never states single reach and never calls `admit_medium`",
+        ),
+        simulated_pin: "storage::volume::single_reach_gate_tests::the_simulated_disk_stating_single_reach_refuses_the_medium_until_its_admission",
+        production_pin: Pin::Test(
+            "storage::device::spdk::reach_tests::the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone",
         ),
     },
     Difference {
