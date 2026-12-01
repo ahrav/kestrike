@@ -46,16 +46,6 @@ pub(crate) enum Binding {
     Refuse,
 }
 
-/// The step for the mappings file: `current` is `None` for an absent file and otherwise whether it is of this boot, and `kernel` is whether the controller reads on its kernel driver.
-pub(crate) fn binding(current: Option<bool>, kernel: bool) -> Binding {
-    match (current, kernel) {
-        (None, _) => Binding::Bind,
-        (Some(true), _) => Binding::Reuse,
-        (Some(false), true) => Binding::RemoveThenBind,
-        (Some(false), false) => Binding::Refuse,
-    }
-}
-
 pub(crate) fn identity(inputs: &Inputs, serial: &str, namespace: &str) -> String {
     let value = json!({
         "form": FORM,

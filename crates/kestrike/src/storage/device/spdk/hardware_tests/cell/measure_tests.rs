@@ -9,7 +9,7 @@ use super::measure::{checked, finished, guarded, load_figures, sealed, sealed_by
 use super::owner_tests::Scratch;
 use super::phases::{Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
-use super::record::{Binding, Provenance, Released, binding, ended, identity};
+use super::record::{Provenance, Released, ended, identity};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -662,13 +662,6 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
 /// The mappings file's states give their four steps, and the identity line differs in each of run, cycle, byte count, serial and namespace.
 #[test]
 fn the_mappings_file_and_the_identity_record_decide_the_bind() {
-    assert_eq!(binding(None, true), Binding::Bind);
-    assert_eq!(binding(None, false), Binding::Bind);
-    assert_eq!(binding(Some(true), false), Binding::Reuse);
-    assert_eq!(binding(Some(true), true), Binding::Reuse);
-    assert_eq!(binding(Some(false), true), Binding::RemoveThenBind);
-    assert_eq!(binding(Some(false), false), Binding::Refuse);
-
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let line = identity(&inputs, "vol0abc", "nvme1n1");

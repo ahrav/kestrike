@@ -181,7 +181,10 @@ pub(crate) fn reusable(lock: &OwnerLock, host: &Host, manifest: &Manifest) -> Re
 }
 
 pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Binding {
-    super::record::binding(Some(false), requested_on_kernel && same_volume)
+    match requested_on_kernel && same_volume {
+        true => Binding::RemoveThenBind,
+        false => Binding::Refuse,
+    }
 }
 
 pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
