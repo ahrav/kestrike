@@ -1795,10 +1795,10 @@ fn a_receipt_in_utf_16_is_a_missing_repeat() {
         listed(at(recorded, "repeats")),
         [format!("{}-CR-1-r1", campaign("CR-1"))]
     );
-    let missing = missing(&receipt, 0);
+    let wide_missing = missing(&receipt, 0);
     assert!(
-        missing.starts_with("Refusal: receipt {dir}/CR-1-1-0/receipt.json is not JSON: "),
-        "{missing}"
+        wide_missing.starts_with("Refusal: receipt {dir}/CR-1-1-0/receipt.json is not JSON: "),
+        "{wide_missing}"
     );
     assert_eq!(
         reasons(&receipt),
@@ -1809,6 +1809,22 @@ fn a_receipt_in_utf_16_is_a_missing_repeat() {
     assert_eq!(*at(&receipt, "identity"), Value::Null);
     uncredited(&receipt, "inconclusive");
     c.judged(&manifest(), &shaped(&[("runs", Value::Array(vec![good]))]));
+    let (odd, written) = c.write(1, &Run::new("CR-1"));
+    let data = std::fs::read_to_string(&written.receipt).expect("the receipt reads");
+    let mut wide = vec![0xff, 0xfe];
+    wide.extend(data.encode_utf16().flat_map(u16::to_le_bytes));
+    wide.pop();
+    rewrite(&written.receipt, &wide);
+    let (refused, recorded) =
+        c.judged_apart(&manifest(), &shaped(&[("runs", Value::Array(vec![odd]))]));
+    let head = "Refusal: receipt {dir}/CR-1-1-2/receipt.json is not JSON: ";
+    assert!(listed(at(recorded, "repeats"))[0].starts_with(head));
+    assert!(
+        missing(&refused, 0).starts_with(head),
+        "{}",
+        missing(&refused, 0)
+    );
+    assert_eq!(reasons(&refused), listed(at(recorded, "reasons")));
     c.finished();
 }
 
@@ -2455,8 +2471,9 @@ fn a_receipt_nested_past_the_interpreters_recursion_is_admitted() {
         rewrite(&written.receipt, deep.as_bytes());
         first
     };
-    let deep = nested(998);
+    let deep = nested(999);
     let shallow = nested(900);
+    let deeper = nested(1000);
     let (receipt, recorded) =
         c.judged_apart(&manifest(), &shaped(&[("runs", Value::Array(vec![deep]))]));
     let refused = listed(at(recorded, "repeats"));
@@ -2481,5 +2498,19 @@ fn a_receipt_nested_past_the_interpreters_recursion_is_admitted() {
         &shaped(&[("runs", Value::Array(vec![shallow]))]),
     );
     assert_eq!(*at(&receipt, "identity"), *at(&control, "identity"));
+    let (refused, recorded) = c.judged_apart(
+        &manifest(),
+        &shaped(&[("runs", Value::Array(vec![deeper]))]),
+    );
+    let script = listed(at(recorded, "repeats"));
+    let head = "Refusal: receipt {dir}/CR-1-1-2/receipt.json is not JSON: ";
+    assert!(script[0].starts_with(head), "{script:?}");
+    assert!(
+        missing(&refused, 0).starts_with(head),
+        "{}",
+        missing(&refused, 0)
+    );
+    assert_eq!(reasons(&refused), listed(at(recorded, "reasons")));
+    assert_eq!(verdicts_of(&refused), every("inconclusive"));
     c.finished();
 }
