@@ -958,9 +958,20 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         Opening::parse(&warm).map(|read| read.open),
         Some(Opened::Warm)
     );
-    let fallen = held.replace("\"fallback\":null", "\"fallback\":\"harness\"");
+    let fallen = (held.replace("\"fallback\":null", "\"fallback\":\"harness\""))
+        .replace("\"Open\"", "\"OwnerFile\"");
     let read = Opening::parse(&fallen).unwrap();
     assert_eq!((read.open, read.owner_file), (Opened::Cold, true));
+    for disagreeing in [
+        fallen.replace("\"OwnerFile\"", "\"Open\""),
+        fallen.replace("\"OwnerFile\"", "\"\""),
+        warm.replace("\"Open\"", "\"OwnerFile\""),
+        line.replace("\"Open\"", "\"Superseded\""),
+        refused.replace("\"Superseded\"", "\"Open\""),
+        refused.replace("\"Superseded\"", "\"\""),
+    ] {
+        assert_eq!(Opening::parse(&disagreeing), None, "{disagreeing}");
+    }
     let kept = refused.replace("\"fallback\":null", "\"fallback\":\"harness\"");
     assert_eq!(
         Opening::parse(&kept).map(|read| read.open),

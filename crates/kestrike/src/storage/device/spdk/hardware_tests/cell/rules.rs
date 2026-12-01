@@ -81,12 +81,14 @@ impl Opening {
             Opened::Cold => owner_file == fallback,
             Opened::Refused => true,
         };
-        if !loaded {
+        let reason_code = object.get("reason_code")?.as_str()?;
+        let plain = open != Opened::Refused && !fallback;
+        if !loaded || reason_code.is_empty() || (reason_code == opened()) != plain {
             return None;
         }
         let opening = Self {
             open,
-            reason_code: object.get("reason_code")?.as_str()?.to_owned(),
+            reason_code: reason_code.to_owned(),
             generation,
             session,
             owner_file,
@@ -208,6 +210,11 @@ pub(crate) enum Six {
 
 pub(crate) fn superseded() -> String {
     format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
+}
+
+/// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback. Fallbacks and refusals require a different nonempty `reason_code`.
+fn opened() -> String {
+    format!("{:?}", crate::failover::report::Metadata::Open)
 }
 
 fn prefix(acts: &[Act], ledger: &Ledger) -> usize {
