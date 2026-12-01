@@ -1002,13 +1002,14 @@ fn an_altered_keyops_trace_fails_the_history_oracle_by_its_rule() {
 fn generated_keyops_traces_replay() {
     let out = crate::scratch::own_dir(&std::env::temp_dir(), "keyops-replay", 0o777);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new("python3")
-        .arg(root.join("quint/keyops_check.py"))
-        .args(["--quint", "quint"])
-        .arg("--output")
-        .arg(&out)
-        .status()
-        .unwrap();
+    let status = crate::bind::fixture::status_quiet(
+        std::process::Command::new("python3")
+            .arg(root.join("quint/keyops_check.py"))
+            .args(["--quint", "quint"])
+            .arg("--output")
+            .arg(&out),
+    )
+    .unwrap();
     assert!(status.success(), "trace generation completed");
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;

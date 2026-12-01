@@ -3156,7 +3156,8 @@ fn rebind(host: &Host, bdf: &str, driver: &str) {
 /// reaches through the link `n1`, for a detour that steps out of the root
 /// after a missing level. Both sit in a fresh directory below the home
 /// directory, since the preparation refuses a shared temporary directory
-/// above them.
+/// above them. The fresh directory has mode `0o700`, which no umask widens,
+/// so the shared directory is the one level the preparation refuses.
 fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let base = std::env::var_os("HOME")
@@ -3229,6 +3230,27 @@ fn a_link_in_a_shared_directory_cannot_steer_a_detours_creation() {
     assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     assert!(refused.to_string().contains("shared"), "{refused}");
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+/// Under umask `0o002` the fresh directory [`detour_tree`] makes keeps its
+/// group and other write bits clear, so the private root and every level
+/// above it pass the check and a refusal below the root names the shared
+/// directory.
+#[test]
+fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
+    crate::exact_child::run(
+        "bind::binder_tests::a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private",
+        std::time::Duration::from_secs(60),
+        || {
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            unsafe { libc::umask(0o002) };
+            let (root, _) = detour_tree("umask");
+            // SAFETY: reads the effective user ID.
+            let private = private_state_dir(&root, unsafe { libc::geteuid() });
+            fs::remove_dir_all(root.parent().unwrap()).unwrap();
+            assert_eq!(private, Ok(()), "a level at or above the root is shared");
+        },
+    );
 }
 
 /// Replaces `path` with a pipe whose reads return `first`, then `vfio-pci` on every later read. Each read is one
