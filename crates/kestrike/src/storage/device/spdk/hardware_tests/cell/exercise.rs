@@ -42,12 +42,17 @@ Optional:
                              the peer's open record and ledger, with the event successor and no other
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
+Set by start for the owner alone:
+  KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
+Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-this text or a unit of the cycle still active. fill exits 0 at the pattern's end, and 1 where the ledger
+a unit of the cycle still active. fill exits 0 at the pattern's end, and 1 where the ledger
 already holds an act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), the owner
-refuses or the channel ends. stop exits 0 where the last start's end record notes a clean stop, or where no
-start of the cycle left an open record and no unit of the cycle was live, each with the device released
-before the limit; stop exits 1 otherwise.
+refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
+stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
+reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
+IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
+and a proven stop removes. stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
