@@ -47,6 +47,14 @@ fn keys_are(object: &Object, members: &[&str]) -> bool {
             .all(|(key, _)| members.iter().any(|member| *key == *member))
 }
 
+fn keys_in_order(object: &Object, members: &[&str]) -> bool {
+    object.len() == members.len()
+        && object
+            .iter()
+            .zip(members)
+            .all(|((key, _), member)| *key == *member)
+}
+
 fn member<'a>(object: &'a Object, key: &str, what: impl Piece) -> Result<&'a Value, Refusal> {
     object
         .get(key)
@@ -773,11 +781,12 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             let class = object(class, text!("acceptance class ", name))?;
             python::truthy(member(class, "cold", text!("acceptance class ", name))?)
         };
+        let named = Value::String(name.clone());
         let of_class = |floor: &str| -> Vec<&Object> {
             on(by_floor, floor)
                 .iter()
                 .copied()
-                .filter(|item| python::equal(field(item, "class"), &Value::String(name.clone())))
+                .filter(|item| python::equal(field(item, "class"), &named))
                 .collect()
         };
         let retention = of_class("retention");
@@ -922,8 +931,7 @@ pub fn check_items(
         SUBJECT,
     )?;
     let meant = matches!(floors, Value::Object(floors)
-        if floors.len() == FLOORS.len()
-            && floors.iter().zip(FLOORS).all(|((key, _), floor)| *key == floor)
+        if keys_in_order(floors, &FLOORS)
             && floors.iter().all(|(_, meaning)| filled(meaning)));
     need(
         meant,
@@ -1022,8 +1030,7 @@ pub fn check_launch(record: &Object) -> Result<Object, Refusal> {
     let roles = needed(
         match authority {
             Value::Object(roles)
-                if roles.len() == ROLES.len()
-                    && roles.iter().zip(ROLES).all(|((key, _), role)| *key == role)
+                if keys_in_order(roles, &ROLES)
                     && roles
                         .iter()
                         .all(|(_, held)| matches!(held, Value::Null) || filled(held)) =>
