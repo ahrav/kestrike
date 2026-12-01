@@ -7,9 +7,9 @@ use super::super::test_platform::TestPlatform;
 use super::identify::TransferLimits;
 use super::identify_fixture::{EBS, Fields, facts_sized};
 use super::sim::{
-    CacheSetting, Cut, DAMAGE_XOR, Delivery, Event, Fault, Media, Mode, Omission, QuiesceMode,
-    REPORTED, Report, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
-    sim_attached,
+    CacheSetting, Cut, DAMAGE_XOR, Delivery, Effect, Event, Fault, Media, Mode, Omission,
+    QuiesceMode, REPORTED, Report, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm,
+    media, sim_attached,
 };
 use super::sim_tests::{LEN, TWO_MIB, arena, block, pick, submit, token};
 use super::{
@@ -773,7 +773,7 @@ fn a_device_that_refuses_submits_still_flushes_the_writes_it_accepted() {
 }
 
 #[test]
-fn a_reset_stop_writes_back_the_journal_and_a_landing_stays_as_it_landed() {
+fn a_reset_stop_writes_back_the_journal_and_a_cut_loses_only_the_sectors_a_landing_changed() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
     run.write(1, block(0));
@@ -782,15 +782,29 @@ fn a_reset_stop_writes_back_the_journal_and_a_landing_stays_as_it_landed() {
     assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
     assert!(run.control.events().contains(&Event::WrittenBack(token(1))));
     assert!(run.cut(3).cut.sectors.is_empty());
-    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-    run.write(2, block(1));
-    run.control
-        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
-    run.control.execute(token(2));
-    let landed = run.control.device(0, CAPACITY as usize);
-    let cut = run.control.cut(4);
-    assert!(cut.sectors.is_empty(), "{cut:?}");
-    assert!(run.control.device(0, CAPACITY as usize) == landed);
+    let seeded = seeded();
+    let mut restored = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(2, block(1));
+        run.control
+            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.control.execute(token(2));
+        let landed = run.control.device(0, CAPACITY as usize);
+        let cut = run.control.cut(seed);
+        let media = run.control.device(0, CAPACITY as usize);
+        for &at in &cut.sectors {
+            let at = at as usize;
+            assert!(
+                landed[at..at + SECTOR] != seeded[at..at + SECTOR],
+                "seed {seed}: the cut changed sector {at}, which the landing kept old"
+            );
+            if media[at..at + SECTOR] == seeded[at..at + SECTOR] {
+                restored += 1;
+            }
+        }
+    }
+    assert!(restored > 0, "a cut restores sectors the landing changed");
 }
 
 #[test]
@@ -1118,16 +1132,40 @@ fn a_step_of_positive_cost_opens_the_gate_and_keeps_the_write_at_its_end_alone()
 }
 
 #[test]
-fn an_admit_set_leaves_out_a_completion_its_step_still_holds() {
+fn an_admit_of_a_completion_its_step_still_holds_is_reported_apart() {
     let arena = arena();
-    let run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
-    let mut run = run;
+    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
     run.write(1, block(0));
     run.control.select(Stage::Post, 0).unwrap();
-    assert!(run.control.ready(Stage::Admit).is_empty());
-    run.control.advance_to(10);
     assert_eq!(run.control.ready(Stage::Admit), tokens(&[1]));
-    run.control.select(Stage::Admit, 0).unwrap();
+    let held = run.control.select(Stage::Admit, 0).unwrap();
+    assert_eq!((held.token, held.effect), (token(1), Effect::Covering));
+    run.pick();
+    assert!(run.delivered.is_empty(), "the step still holds the write");
+    run.control.advance_to(10);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_select_only_driver_delivers_a_write_at_cost_zero() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.select(Stage::Post, 0).unwrap();
+    let admitted = run.control.select(Stage::Admit, 0).unwrap();
+    assert_eq!(
+        admitted.effect,
+        Effect::Admitted,
+        "{}",
+        run.control.describe()
+    );
     run.pick();
     assert_eq!(run.delivered, tokens(&[1]));
     run.assert_gate();
@@ -1308,4 +1346,127 @@ fn a_cut_with_no_pick_keeps_the_write_its_ended_step_covers() {
             assert!(cut.sectors.is_empty(), "clock {now}, seed {seed}: {cut:?}");
         }
     }
+}
+
+#[test]
+fn a_write_that_moves_no_bytes_leaves_the_journal_empty() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control
+        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.control.set_cache(CacheSetting {
+        delivery: Delivery::Hidden,
+        ..REPORTED
+    });
+}
+
+#[test]
+#[should_panic(expected = "a sector inside the write's memory")]
+fn a_sector_index_past_the_memory_is_refused_before_any_arithmetic() {
+    super::sim::sector_offset(LEN as usize, usize::MAX);
+}
+
+#[test]
+fn a_cut_keeps_the_bytes_of_an_attempt_landed_after_a_journaled_write() {
+    let arena = arena();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.control.record_attempts();
+        run.write(1, block(0));
+        run.control.post(token(1));
+        let replay = super::sim::Attempt {
+            start: 0,
+            bytes: vec![0x3C; LEN as usize],
+        };
+        run.control.land_attempt(&replay);
+        let cut = run.control.cut(seed);
+        assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
+        assert!(run.control.device(0, LEN as usize) == replay.bytes);
+    }
+}
+
+#[test]
+fn a_step_whose_end_passes_during_a_halt_ends_when_the_device_resumes() {
+    let arena = arena();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.control.post(token(1));
+        run.control.set_halted(true);
+        run.control.advance_to(10);
+        run.control.set_halted(false);
+        run.pick();
+        assert_eq!(run.delivered, tokens(&[1]), "{}", run.control.describe());
+        run.assert_gate();
+        assert!(run.cut(seed).cut.sectors.is_empty(), "seed {seed}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "a cache delivery the facts contradict")]
+fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
+    let config = SimConfig {
+        seed: 3,
+        capacity: CAPACITY,
+        queue_depth: 16,
+        max_transfer: 262_144,
+        form: StatusForm::Nvme,
+        mode: Mode::Modeled {
+            backing_len: TWO_MIB,
+        },
+        script: SCRIPT,
+    };
+    let facts = facts_sized(
+        Fields {
+            model: "Amazon EC2 NVMe\u{7}",
+            ..CD02
+        },
+        CAPACITY / 512,
+    );
+    assert!(facts.identify.decoded().is_err());
+    let (_disk, control) = sim_attached(config, media(CAPACITY), facts);
+    control.set_cache(CacheSetting {
+        delivery: Delivery::Hidden,
+        ..REPORTED
+    });
+}
+
+#[test]
+fn a_step_that_ends_on_a_clock_advance_begins_the_next_one() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.write(2, block(1));
+    run.control.post(token(1));
+    run.control.advance_to(2);
+    run.control.post(token(2));
+    run.control.advance_to(10);
+    assert_eq!(
+        run.control.next_due(),
+        Some(20),
+        "{}",
+        run.control.describe()
+    );
+    run.control.advance_to(20);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1, 2]));
+    run.assert_gate();
+}
+
+#[test]
+#[should_panic(expected = "a cache setting with commands or uncovered writes on the device")]
+fn a_cache_setting_waits_for_a_running_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control
+        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.control.set_cache(REPORTED);
 }
