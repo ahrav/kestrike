@@ -1172,9 +1172,12 @@ impl Fleet<'_> {
     /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
     /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
     /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
-    /// restart. The queues hold what the host loop has yet to run and no tenure's own state: a tenure that named its
-    /// exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the live tenures
-    /// (`Fleet::ending`).
+    /// restart. A fresh activation the host loop has yet to run keeps the fleet from rest as a queued process does,
+    /// since it reads and writes its shard's records when it runs: one that is due, a first activation or a retry
+    /// ([`Fleet::fresh_due`]), and one refused for the first time that waits for its retry's turn
+    /// ([`Fleet::fresh_first`]). The queues hold what the host loop has yet to run and no tenure's own state: a tenure
+    /// that named its exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the
+    /// live tenures (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
@@ -1187,6 +1190,8 @@ impl Fleet<'_> {
             && self.nominated.is_empty()
             && self.held_witness.is_none()
             && !down
+            && self.fresh_due().is_none()
+            && !self.fresh_first()
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
@@ -2119,13 +2124,16 @@ fn controls(report: &Report) -> Result<(), String> {
         ),
         (whole(&|report| report.cycles.work.gets = 0), CYCLE_WORK),
         (whole(&|report| report.cycles.work.fills = 0), CYCLE_WORK),
-        // A span that held no INVALIDATE on a tenure it admits, beside spans whose totals stay positive, and a run
-        // whose held count is above its spans' sum.
+        // A span that held no INVALIDATE on a tenure it admits, in a run whose held count is its spans' sum and
+        // stays positive, so the span's own count alone refuses it; and a run whose held count is above its spans'
+        // sum.
         (
             whole(&|report| {
-                let mut spans = report.cycles.work.by_span.iter_mut();
-                let holding = spans.find(|counts| counts[0] > 0);
-                holding.expect("a span that admits a tenure")[1] = 0;
+                let work = &mut report.cycles.work;
+                let holding = (work.by_span.iter_mut()).find(|counts| counts[0] > 0);
+                let held = &mut holding.expect("a span that admits a tenure")[1];
+                work.held -= std::mem::take(held);
+                assert!(work.held > 0, "a hold in another span");
             }),
             CYCLE_WORK,
         ),

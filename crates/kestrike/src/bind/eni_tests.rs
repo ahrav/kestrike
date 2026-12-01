@@ -2131,7 +2131,7 @@ const LISTING_BASE: &str = "/dev/shm";
 
 /// Whether one listing of a directory under `base` returns a directory that is renamed while the listing runs under neither name. The directory has the shape `resolve_beside_a_second_device` gives `class/net`: two directories with `fillers` files between them in the listing, and the later-listed one is renamed once the listing has returned the earlier one.
 fn a_listing_misses_a_rename_inside_it(base: &Path, fillers: usize) -> bool {
-    let dir = crate::scratch::own_dir(base, "listing-probe", 0o777);
+    let dir = crate::scratch::own_dir(base, "listing-probe", 0o700);
     fs::create_dir(dir.join("ens7")).unwrap();
     for filler in 0..fillers {
         fs::write(dir.join(format!("filler{filler}")), "").unwrap();
@@ -2911,6 +2911,9 @@ fn a_device_that_holds_the_eni_name_only_while_the_function_is_read_does_not_len
         hold_readers(&[&assigned, &counter], || {
             (renamer.borrow().as_ref()).is_none_or(|spawned| spawned.is_finished())
         });
+        if let Some(spawned) = renamer.into_inner() {
+            spawned.join().unwrap();
+        }
         resolved
     });
     assert_eq!(

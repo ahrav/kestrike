@@ -1297,10 +1297,21 @@ fn a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_objec
     );
 }
 
-/// What s0's World holds when the host loop of [`lost_after_a_capture_of_the_invalidated_set`] ends, read from its
-/// events: the tenure of its last activation and the cut that activation named, the objects that cut's `Captured`
-/// rows name, the objects the seeded cut's rows name, and every object the history knows, each list in ascending
-/// order.
+/// The objects cut `cut`'s `Captured` rows name in `world`, in ascending order.
+fn rows_of(world: &super::super::World, cut: crate::oracle::CutId) -> Vec<u8> {
+    use super::super::Event;
+    let rows = world.events.iter().filter_map(|event| match event {
+        Event::Captured { n, cut: of, .. } if *of == cut => Some(*n),
+        _ => None,
+    });
+    let mut rows: Vec<u8> = rows.collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// What a shard's World holds, read from its events: the tenure of its last activation and the cut that activation
+/// named, the objects that cut's `Captured` rows name, the objects the seeded cut's rows name, and every object the
+/// history knows, each list in ascending order.
 struct Loaded {
     tenure: Tenure,
     cut: Option<crate::oracle::CutId>,
@@ -1317,22 +1328,13 @@ impl Loaded {
             _ => None,
         });
         let (tenure, cut) = activated.expect("an activation");
-        let rows_of = |cut: crate::oracle::CutId| {
-            let rows = world.events.iter().filter_map(|event| match event {
-                Event::Captured { n, cut: of, .. } if *of == cut => Some(*n),
-                _ => None,
-            });
-            let mut rows: Vec<u8> = rows.collect();
-            rows.sort_unstable();
-            rows
-        };
         let mut known: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
         known.sort_unstable();
         Self {
             tenure,
             cut,
-            rows: cut.map(rows_of).unwrap_or_default(),
-            seeded: rows_of(CUT),
+            rows: cut.map(|cut| rows_of(world, cut)).unwrap_or_default(),
+            seeded: rows_of(world, CUT),
             known,
         }
     }
@@ -1586,6 +1588,210 @@ fn a_capture_counts_for_the_tenure_whose_activation_named_its_cut() {
                 "the boot tenure activated the seeded cut"
             );
         },
+    );
+}
+
+/// Turns the fleet until s0's shard record names a checkpoint whose capture s0's World recorded as one of its
+/// cuts from index `from` on and whose `Captured` rows name exactly `rows`. Returns that cut.
+fn turned_until_a_cut_of(
+    fleet: &mut Driven<'_, '_>,
+    from: usize,
+    rows: &[u8],
+) -> crate::oracle::CutId {
+    let published = |fleet: &Fleet<'_>| {
+        let world = &fleet.cells[0].world;
+        let named = world.checkpoint_named()?;
+        let at = world.cuts.iter().position(|(of, _)| *of == named)?;
+        let cut = (at >= from).then(|| world.cuts[at].1)?;
+        (rows_of(world, cut) == rows).then_some(cut)
+    };
+    for _ in 0..64 * OPEN_ROUNDS {
+        if published(&fleet.fleet).is_some() {
+            break;
+        }
+        fleet.turns(1);
+    }
+    published(&fleet.fleet).unwrap_or_else(|| panic!("no pass published a cut of {rows:?}"))
+}
+
+/// F3 over a restart from a published cut that leaves out both objects of one group while the history holds them
+/// live. Every shard boots, s0 last, and s0's boot tenure runs its duties under a capture policy. The tenure
+/// publishes two FILLs, which the history oracle judges in one group of their own, and the duties turn until the
+/// shard record names a checkpoint whose recorded capture holds both. Both objects then leave the tenure's index
+/// with no INVALIDATE, so the history holds no row of their removal, and the duties turn until the shard record
+/// names a later checkpoint whose recorded capture holds neither: a pass that walked after the removals has
+/// published. s0's owner crashes and restarts from that checkpoint. The premise is read from the World's events:
+/// the two objects are one whole group, no INVALIDATE of either is recorded, an earlier cut holds a `Captured` row
+/// of both, and the cut the restart activated holds a row of each seeded object and of neither FILL. The
+/// restart's sweep counts the eight seeded objects eligible and receives them, and the history oracle passes the
+/// rows: the group's history holds the cut's record, so it judges the restart against a retained set of no
+/// entry. A cut that leaves out an entry the history holds live is no retained cut of that history, so the run's
+/// retention fails at shard 1 by the rule of a published cut and its walk ([`oracles::OFF_WALK`]): the World
+/// observed the earlier cut one look or more after the FILLs, so the later cut's pass walked the tenure's index
+/// when the history held both objects in it.
+#[test]
+fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention() {
+    use super::super::{CUT, Event};
+    use crate::oracle::MAX_KEYS;
+    let (report, group) = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[0]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let seeded: Vec<u8> = (1..=fleet.fleet.config.shape.objects).collect();
+            let group = [seeded.len() as u8 + 1, seeded.len() as u8 + 2];
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            let world = &mut fleet.fleet.cells[0].world;
+            assert!(duties_opened(serving), "the duties' open");
+            for n in group {
+                assert!(
+                    filled(world, serving, n),
+                    "the FILL of object {n} published"
+                );
+            }
+            let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+            let judged = numbers
+                .chunks(MAX_KEYS)
+                .find(|judged| judged.contains(&group[0]));
+            assert_eq!(judged, Some(&group[..]), "the FILLs are one whole group");
+            let every: Vec<u8> = seeded.iter().copied().chain(group).collect();
+            let earlier = turned_until_a_cut_of(&mut fleet, 1, &every);
+            let recorded = fleet.fleet.cells[0].world.cuts.len();
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            for n in group {
+                assert!(drop_from_ram(serving, n), "object {n} left the index");
+            }
+            let cut = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            assert!(cut != earlier && cut != CUT, "a later published cut");
+            fleet.crash(0);
+            let cell = &fleet.fleet.cells[0];
+            let again = cell.recoveries[1];
+            let loaded = Loaded::of(&cell.world);
+            assert_eq!((loaded.tenure, loaded.cut), (again.tenure, Some(cut)));
+            assert_eq!(again.sweep, Some((8, 8)), "the restart's sweep");
+            let removal =
+                |event: &Event| matches!(event, Event::Invalidate { n, .. } if group.contains(n));
+            let events = &cell.world.events;
+            assert!(
+                !events.iter().any(removal),
+                "the history holds {group:?} live"
+            );
+            (fleet.judged(), group)
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "a cut that leaves out {group:?}: {}",
+        report.summary()
+    );
+}
+
+/// A published checkpoint of no entry passes F3 only where its tenure held no entry at its walk. Every shard
+/// boots, s0 last, and s0's boot tenure runs its duties under a capture policy. The tenure runs the workload's
+/// step, a FILL and an acknowledged INVALIDATE of its first checkpoint object, and acknowledges an INVALIDATE of
+/// every other seeded object ([`Fleet::invalidate_each`]). The FILL's object then leaves the tenure's index with
+/// no INVALIDATE, and the duties turn until the shard record names a later checkpoint whose recorded capture holds
+/// no entry. s0's owner crashes and restarts from that checkpoint. The premise is read from the World's events and
+/// the cell: the eight seeded objects are invalidated, no INVALIDATE of the FILL's object is recorded, and the cut
+/// the restart activated has no `Captured` row. The restart's load is warm and its sweep counts no object
+/// eligible, as in the takeover from a checkpoint of no entry whose tenure invalidated its FILL too
+/// ([`a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention`]), and the history oracle passes the
+/// rows. The history holds the FILL's object live from its publication on, so the tenure held an entry at every
+/// point the pass can have walked, and the run's retention fails at shard 1 by [`oracles::OFF_WALK`].
+#[test]
+fn control_a_restart_from_a_checkpoint_of_no_entry_fails_retention_where_an_entry_was_live() {
+    use super::super::{CUT, Event};
+    let report = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[0]),
+        |fleet| {
+            fleet.capturing = vec![0];
+            let seeded = 1..=fleet.config.shape.objects;
+            fleet.also_invalidated = seeded.filter(|n| *n != BOOT_INVALIDATE).collect();
+        },
+        |mut fleet| {
+            let seeded = 1..=fleet.fleet.config.shape.objects;
+            let fill = seeded.end() + 1;
+            let step = (fill, BOOT_INVALIDATE);
+            let acknowledged = fleet.fleet.acknowledge(&mut fleet.live, 0, step);
+            assert!(acknowledged, "the FILL and the INVALIDATE");
+            fleet.fleet.invalidate_each(&mut fleet.live, 0);
+            assert_eq!(fleet.fleet.cells[0].invalidated, seeded.collect());
+            let recorded = fleet.fleet.cells[0].world.cuts.len();
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            assert!(drop_from_ram(serving, fill), "the FILL left the index");
+            let cut = turned_until_a_cut_of(&mut fleet, recorded, &[]);
+            assert_ne!(cut, CUT, "a published cut");
+            fleet.crash(0);
+            let cell = &fleet.fleet.cells[0];
+            let again = cell.recoveries[1];
+            let loaded = Loaded::of(&cell.world);
+            assert_eq!((loaded.tenure, loaded.cut), (again.tenure, Some(cut)));
+            assert_eq!(again.sweep, Some((0, 0)), "a warm restart's sweep");
+            let removal =
+                |event: &Event| matches!(event, Event::Invalidate { n, .. } if *n == fill);
+            let events = &cell.world.events;
+            assert!(
+                !events.iter().any(removal),
+                "the history holds the FILL live"
+            );
+            fleet.judged()
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A published cut that holds an entry the history holds removed fails F3. Every shard boots, s0 last, and s0's
+/// boot tenure runs its duties under a capture policy. Once the World holds the capture of a checkpoint of that
+/// tenure, the first checkpoint object leaves the tenure's entries in the World's record with no hold on the
+/// owner, as the hold of an INVALIDATE that removes the entry records it, so the index keeps an entry the history
+/// holds removed. The duties turn through two more published checkpoints, each of which captures the eight seeded
+/// objects. The first of them passes: the World observes it after the removal, and its pass can have walked
+/// before it. The second cannot: its pass started after the first one's Publish, which the World's look before
+/// that observation bounds, and that look followed the removal. The World holds no cut off its walk after the
+/// boot tenure's first cut and after the first further one, and the second further one alone after it; the
+/// run's retention fails at shard 1 by [`oracles::OFF_WALK`].
+#[test]
+fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retention() {
+    let report = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let seeded: Vec<u8> = (1..=fleet.fleet.config.shape.objects).collect();
+            let boot = turned_until_a_cut_of(&mut fleet, 1, &seeded);
+            let tenure = fleet.live[0].as_ref().expect("a live tenure").tenure;
+            let world = &fleet.fleet.cells[0].world;
+            (world.members.borrow_mut()).set(tenure, BOOT_INVALIDATE, false);
+            assert!(world.off_walk.is_empty(), "the boot tenure's first cut");
+            let recorded = world.cuts.len();
+            let next = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            let world = &fleet.fleet.cells[0].world;
+            assert!(
+                world.off_walk.is_empty(),
+                "a pass that can have walked first"
+            );
+            let recorded = world.cuts.len();
+            let last = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            assert!(boot != next && next != last, "three published cuts");
+            assert_eq!(fleet.fleet.cells[0].world.off_walk, [last]);
+            fleet.judged()
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "{}",
+        report.summary()
     );
 }
 
