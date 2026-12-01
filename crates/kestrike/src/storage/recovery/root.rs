@@ -211,14 +211,16 @@ impl Wide {
     }
 }
 
-/// A layout with unit `n * area.layout().unit` places slot B at area block `n`. For longer layouts, `n` starts at 2 and the unit is at most [`MAX_ROOT_UNIT`].
-pub(crate) fn candidates(area: &Area) -> std::ops::RangeInclusive<u64> {
-    2..=MAX_ROOT_UNIT / u64::from(area.layout().unit)
+/// The area blocks a sealed cold bootstrap reads as slot B candidates before it writes a RESET or returns `Unformatted`, in ascending order. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
+    let longer = 2..=MAX_ROOT_UNIT / u64::from(area.layout().unit);
+    let older = torn.filter(|block| !longer.contains(block));
+    longer.chain(older)
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block, for a cold bootstrap when `cold` holds and for a warm one otherwise.
 ///
-/// On a sealed area, a cold bootstrap gets `Read` for slot A when the root magic matches and [`Fold::begin`] admits the recorded longer unit, regardless of version. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read. A verified root yields the refusal from [`beside`].
+/// On a sealed area, a cold bootstrap gets `Read` for slot A when the root magic matches and [`Fold::begin`] admits the recorded longer unit, regardless of version. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read: the slot B of each longer layout the root area holds and, after a slot A mismatch under a unit above [`MAX_ROOT_UNIT`], the slot B at the byte that unit names. A verified root yields the refusal from [`beside`].
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bool) -> Probe {
