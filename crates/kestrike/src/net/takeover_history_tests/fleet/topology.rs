@@ -165,7 +165,15 @@ impl Placing {
 impl Shape {
     /// The placement a fixed layout gives shard `i`, as [`Topology::draw`] builds it: the shard's number and volume
     /// by its index, and the zone and members the layout seeds as its owner and standby. `None` for a drawn layout
-    /// and past the shape's last shard.
+    /// and past the shape's last shard. The shape is one `Shape::check` admits: a fixed layout places its own count
+    /// of shards, so a shape that names more reads past the layout's last shard, and one of other host counts gives
+    /// the layout's members other hosts ([`Shape::host_of`]).
+    ///
+    /// # Panics
+    ///
+    /// On `small`, `tiny`, `az` or `trio`, whose tables hold one row a shard, when the shape names more shards than
+    /// the layout places, at an index past the layout's last. `large` reads its table of eight rows once a zone and
+    /// does not panic there: such an index gets a placement in a zone past the layout's two.
     pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
         self.placing.counts()?;
         if i >= self.shards as usize {

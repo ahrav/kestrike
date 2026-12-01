@@ -151,7 +151,8 @@ def cases(Case):
     for family, name, prop, actions, *mutation in mutants:
         yield Case(f'{family}-mutant-{name}', family=family, invariant=prop, expected='violation', recipe=actions,
             settings={'BOUND': str(len(actions) + 1)}, mutations=mutation)
-    # The free scheduler's safety search from a declared and from a gray peer, past the seven-turn bound's reach.
+    # The free scheduler's safety search from a declared peer, from a gray peer and from a gray peer one declaring
+    # window short of the onset count, past the seven-turn bound's reach.
     for name, prefix in PREFIXES.items():
         yield Case(f'detect-safety-after-{name}', invariant='safety', family='detect', step='prefixed',
             settings={'BOUND': str(len(prefix) + FREE)}, extra=prefixed(prefix))
