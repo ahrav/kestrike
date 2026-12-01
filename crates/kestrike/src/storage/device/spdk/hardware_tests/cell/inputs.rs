@@ -49,6 +49,8 @@ at most 2^25 rows of one measure. A workload is refused here where sizes.populat
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
 or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
+The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
+open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
@@ -451,6 +453,14 @@ impl Workload {
 
     fn open_rows(&self) -> u64 {
         (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s))
+    }
+
+    pub(crate) fn tape_rows(&self) -> [u64; 3] {
+        [
+            self.population_objects,
+            self.open_rows(),
+            self.population_objects,
+        ]
     }
 
     pub(crate) fn tape_bytes(&self) -> u64 {

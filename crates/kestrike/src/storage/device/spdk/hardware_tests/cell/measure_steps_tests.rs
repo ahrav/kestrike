@@ -504,7 +504,7 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let tape = taped(
         &inputs,
         ("made", &workload),
-        1 << 20,
+        ([8, 9, 8], 1 << 20),
         (&mut clock(), u64::MAX),
     );
     assert_eq!(tape, Ok(Tape::parse(TAPE).unwrap()));

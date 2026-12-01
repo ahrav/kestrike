@@ -1,11 +1,14 @@
 //! The reader of a tape: each line is accepted only if writing its parsed value again gives the line's bytes.
 
+use std::io::{BufRead, Read};
+
 use serde_json::Value;
 
 use super::ops::{Op, Request};
 use super::timed::Row;
 
 pub(crate) const TAPE_FORM: u64 = 1;
+pub(crate) const LINE: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
@@ -94,9 +97,42 @@ enum Section {
     Saturation { load_rows: u64 },
 }
 
-fn section<'l>(
-    lines: &mut impl Iterator<Item = (usize, &'l str)>,
+/// `Lines` reuses one buffer for every line and refuses a line above `LINE` bytes before its line feed.
+struct Lines<R> {
+    from: R,
+    line: String,
+    at: usize,
+}
+
+impl<R: BufRead> Lines<R> {
+    /// `next` returns the next line's number and its text without the line feed, or `None` at the reader's end.
+    fn next(&mut self) -> Result<Option<(usize, &str)>, String> {
+        self.line.clear();
+        let mut within = (&mut self.from).take(LINE as u64 + 2);
+        let read = within
+            .read_line(&mut self.line)
+            .map_err(|error| format!("the tape: {:?}", error.kind()))?;
+        if read == 0 {
+            return Ok(None);
+        }
+        self.at += 1;
+        let at = self.at;
+        let ended = self.line.ends_with('\n');
+        if self.line.len() - usize::from(ended) > LINE {
+            return Err(format!("the tape: line {at} holds more than {LINE} bytes"));
+        }
+        match self.line.strip_suffix('\n') {
+            Some(line) => Ok(Some((at, line))),
+            None => Err("the tape ends with no line feed".to_owned()),
+        }
+    }
+}
+
+/// When `given` is `Some(n)`, `section` rejects a declared count other than `n` before reserving space. It reserves space for all declared rows in one call and returns `Err` if the reservation fails, before reading the first row.
+fn section<R: BufRead>(
+    lines: &mut Lines<R>,
     section: Section,
+    given: Option<u64>,
 ) -> Result<(Vec<Row>, u64), String> {
     let name = match section {
         Section::Load => "load",
@@ -104,7 +140,7 @@ fn section<'l>(
         Section::Saturation { .. } => "saturation",
     };
     let (at, line) = lines
-        .next()
+        .next()?
         .ok_or_else(|| format!("section {name} is absent"))?;
     let refused = || format!("line {at}: the opening of section {name}");
     let value: Value = serde_json::from_str(line).map_err(|_| refused())?;
@@ -125,10 +161,18 @@ fn section<'l>(
     if written != line || !sized {
         return Err(refused());
     }
+    if let Some(given) = given.filter(|&given| given != rows) {
+        return Err(format!(
+            "line {at}: section {name} declares {rows} rows, and the workload gives {given}"
+        ));
+    }
     let mut read = Vec::new();
+    let room = usize::try_from(rows).unwrap_or(usize::MAX);
+    read.try_reserve_exact(room)
+        .map_err(|_| format!("line {at}: no memory for the {rows} rows of section {name}"))?;
     for index in 0..rows {
         let (at, line) = lines
-            .next()
+            .next()?
             .ok_or_else(|| format!("section {name} is short"))?;
         let unread = || format!("line {at}: a row");
         let due_us = match section {
@@ -152,15 +196,22 @@ fn section<'l>(
 }
 
 impl Tape {
-    pub(crate) fn parse(text_: &str) -> Result<Self, String> {
-        if !text_.is_empty() && !text_.ends_with('\n') {
-            return Err("the tape ends with no line feed".to_owned());
-        }
-        let mut lines = text_
-            .split_terminator('\n')
-            .enumerate()
-            .map(|(at, line)| (at + 1, line));
-        let (_, first) = lines.next().ok_or("the tape is empty")?;
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        Self::sections(text.as_bytes(), None)
+    }
+
+    /// `read` refuses a tape whose load, open and saturation sections declare other counts than `rows[0]`, `rows[1]` and `rows[2]`.
+    pub(crate) fn read(lines: impl BufRead, rows: [u64; 3]) -> Result<Self, String> {
+        Self::sections(lines, Some(rows))
+    }
+
+    fn sections(from: impl BufRead, rows: Option<[u64; 3]>) -> Result<Self, String> {
+        let mut lines = Lines {
+            from,
+            line: String::new(),
+            at: 0,
+        };
+        let (_, first) = lines.next()?.ok_or("the tape is empty")?;
         let header = serde_json::from_str::<Value>(first)
             .ok()
             .and_then(|value| {
@@ -172,11 +223,12 @@ impl Tape {
             })
             .filter(|header| header.line() == first)
             .ok_or("line 1: the tape's header")?;
-        let (load, _) = section(&mut lines, Section::Load)?;
-        let (open, rate) = section(&mut lines, Section::Open)?;
+        let given = |at: usize| rows.map(|rows| rows[at]);
+        let (load, _) = section(&mut lines, Section::Load, given(0))?;
+        let (open, rate) = section(&mut lines, Section::Open, given(1))?;
         let load_rows = load.len() as u64;
-        let (saturation, _) = section(&mut lines, Section::Saturation { load_rows })?;
-        match lines.next() {
+        let (saturation, _) = section(&mut lines, Section::Saturation { load_rows }, given(2))?;
+        match lines.next()? {
             Some((at, _)) => Err(format!("line {at}: a line behind the last section")),
             None => Ok(Self {
                 header,

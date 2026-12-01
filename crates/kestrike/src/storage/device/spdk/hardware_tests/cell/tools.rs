@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, PipeReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -20,7 +20,6 @@ pub(crate) const MEASURES: &str = "cell-measures";
 const POLL: Duration = Duration::from_millis(5);
 const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
-const TAPE_LINE: usize = 4096;
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
 
@@ -129,8 +128,28 @@ pub(crate) fn tool(
     inputs: &Inputs,
     words: &[&OsStr],
     (name, budget): (&str, u64),
-    (clock, limit_us): Clock<'_>,
+    clock: Clock<'_>,
 ) -> Result<(i32, String), String> {
+    let (code, stage) = captured(inputs, words, (name, budget), clock)?;
+    let mut bytes = Vec::new();
+    (&stage)
+        .take(budget.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    if bytes.len() as u64 > budget {
+        return Err(over(name, budget));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
+    Ok((code, text))
+}
+
+/// `captured` returns the child's exit code and a file positioned at the start of the child's standard output.
+fn captured(
+    inputs: &Inputs,
+    words: &[&OsStr],
+    (name, budget): (&str, u64),
+    (clock, limit_us): Clock<'_>,
+) -> Result<(i32, File), String> {
     let first = clock();
     if !first.is_some_and(|now| now < limit_us) {
         return Err(format!("{name}: the limit passed ahead of its start"));
@@ -176,24 +195,15 @@ pub(crate) fn tool(
         seen
     });
     ended.and_then(|code| {
-        let mut bytes = Vec::new();
         stage.seek(SeekFrom::Start(0)).map_err(failed)?;
-        (&stage)
-            .take(budget.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(failed)?;
-        if bytes.len() as u64 > budget {
-            return Err(over(name, budget));
-        }
-        let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
-        Ok((code, text))
+        Ok((code, stage))
     })
 }
 
 pub(crate) fn taped(
     inputs: &Inputs,
     (kind, workload_sha256): (&str, &str),
-    budget: u64,
+    (rows, budget): ([u64; 3], u64),
     clock: Clock<'_>,
 ) -> Result<Tape, String> {
     let seed = inputs.seed.to_string();
@@ -205,18 +215,11 @@ pub(crate) fn taped(
         "--seed".as_ref(),
         seed.as_ref(),
     ];
-    let (code, text) = tool(inputs, &words, (TAPE, budget), clock)?;
+    let (code, stage) = captured(inputs, &words, (TAPE, budget), clock)?;
     if code != 0 {
         return Err(format!("measure-tape exited {code}"));
     }
-    let wide = |(_, line): &(usize, &str)| line.len() > TAPE_LINE;
-    if let Some((at, line)) = text.split('\n').enumerate().find(wide) {
-        let (at, width) = (at + 1, line.len());
-        return Err(format!(
-            "the tape: line {at} holds {width} bytes, above {TAPE_LINE}"
-        ));
-    }
-    let tape = Tape::parse(&text)?;
+    let tape = Tape::read(BufReader::new((&stage).take(budget)), rows)?;
     let header = &tape.header;
     if header.workload_sha256 != workload_sha256
         || header.kind != kind

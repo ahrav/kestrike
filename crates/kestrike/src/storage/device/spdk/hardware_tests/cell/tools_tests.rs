@@ -6,9 +6,10 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 use super::inputs::Workload;
-use super::measure_tests::{WORKLOAD, clock, inputs, stand_in};
+use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
+use super::record::ended;
 use super::tape::Tape;
 use super::tools::{Output, relayed, taped, tool, turn};
 
@@ -145,7 +146,15 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
-    let run = |budget: u64| taped(&inputs, ("made", &digest), budget, (&mut clock(), u64::MAX));
+    let rows = workload.tape_rows();
+    assert_eq!(rows, [8, 9, 8]);
+    let row = std::mem::size_of::<super::timed::Row>() as u64;
+    assert_eq!((row, 3 * (1 << 25) * row), (48, 9 << 29));
+    assert!(super::inputs::USAGE.contains("at 48 bytes a row: at most 4.5 GiB"));
+    let run = |budget: u64| {
+        let sized = (rows, budget);
+        taped(&inputs, ("made", &digest), sized, (&mut clock(), u64::MAX))
+    };
     assert_eq!(run(TAPE.len() as u64), Ok(Tape::parse(TAPE).unwrap()));
     let short = TAPE.len() as u64 - 1;
     let over = format!("cell-tape: printed more than {short} bytes");
@@ -168,12 +177,41 @@ fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
     let run = |width: usize| {
         let wide = format!("[{}]", "0".repeat(width - 2));
         std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
-        let room = (TAPE.len() + width + 1) as u64;
+        let room = ([8, 9, 8], (TAPE.len() + width + 1) as u64);
         taped(&inputs, ("made", &digest), room, (&mut clock(), u64::MAX))
     };
     assert_eq!(run(4096), Err("line 3: a row".to_owned()));
-    let above = "the tape: line 3 holds 4097 bytes, above 4096";
+    let above = "the tape: line 3 holds more than 4096 bytes";
     assert_eq!(run(4097), Err(above.to_owned()));
+}
+
+#[test]
+fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cut() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let tape = Tape::parse(TAPE).unwrap();
+    let digest = tape.header.workload_sha256;
+    let header = TAPE.lines().next().unwrap();
+    let rows = u64::MAX / 2;
+    let golden = scratch.path().join("golden");
+    let declared = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
+    std::fs::write(&golden, declared).unwrap();
+    stand_in(&inputs, &format!("cat {}", golden.display()));
+    let sized = ([rows, 9, rows], 1 << 20);
+    let refused = taped(&inputs, ("made", &digest), sized, (&mut clock(), u64::MAX));
+    let named = format!("line 2: no memory for the {rows} rows of section load");
+    assert_eq!(refused, Err(named.clone()));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Err(named.clone()),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], named.as_str());
+    assert_eq!(end.record["kernel_read"], "ok");
 }
 
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {
