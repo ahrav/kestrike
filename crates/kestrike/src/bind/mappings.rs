@@ -144,7 +144,7 @@ const ENI: [&str; 16] = [
 /// Whether `bdf` is a canonical PCI address, `dddd:bb:dd.f` in lowercase
 /// hexadecimal with the device below 32 and the function below 8, the one
 /// spelling SPDK and sysfs agree on.
-fn canonical_bdf(bdf: &str) -> bool {
+pub(super) fn canonical_bdf(bdf: &str) -> bool {
     let bytes = bdf.as_bytes();
     let hex = |range: std::ops::Range<usize>| {
         bytes[range]

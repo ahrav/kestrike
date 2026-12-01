@@ -1656,6 +1656,25 @@ fn a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share() {
     assert!(others.into_iter().all(|(_, used)| used.peak_bytes == 0));
 }
 
+/// A fleet with no reconciler reads each host's roles from its topology alone and decodes no stored record for them:
+/// a value under a census key that decodes as no census leaves every host's use as it was.
+#[test]
+fn a_fleet_with_no_reconciler_reads_each_hosts_roles_from_its_topology_alone() {
+    let config = Config::dense(1);
+    assert!(!config.scenario.repairs());
+    let fleet = seeded(&config);
+    let used = fleet.host_use();
+    let roles: Vec<u32> = used.iter().map(|used| used.roles).collect();
+    let members = 0..fleet.topology.members.len();
+    let placed: Vec<u32> = members.map(|at| fleet.topology.roles(at)).collect();
+    assert_eq!(roles, placed);
+    let key = Key::Standbys(crate::failover::standbys::Zone(1));
+    let write = Write::Create(b"no census".to_vec());
+    let written = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(fleet.host_use(), used);
+}
+
 #[test]
 fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
@@ -1951,7 +1970,15 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     let refused = refused_under(&guard, &undrawn("guard"));
     assert!(refused.contains("the write guard is armed"), "{refused}");
 
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    let agent_plants = [
+        "unbound",
+        "unrevalidated",
+        "published-only",
+        "any-hold",
+        "unordered",
+        "kept-order",
+    ];
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
         assert!(
             refused.contains("a host agent plant is armed"),
@@ -2018,7 +2045,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     let refused = refused_under(&checkpoint, &|| run_shared(&config));
     assert!(refused.contains("checkpoint::PLANT is armed"), "{refused}");
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &|| run_shared(&config));
         assert!(
             refused.contains("a host agent plant is armed"),
