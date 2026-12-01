@@ -5675,8 +5675,8 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// second return. The fleet counted exactly
 /// one rerun (`HostLog::refused_reruns`) for each incarnation that follows a failed record read. The last
 /// incarnation is none such a read ended before `window`'s heal, or in a cell with no store window (`window` is
-/// `None`). A held restart (an unknown or refused bump, `Exit::Held`) is outside the rule: nothing in the fleet but
-/// a cleared stall or the script runs it again.
+/// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
+/// the rule: nothing in the fleet but a cleared stall or the script runs it again.
 fn restart_rerun(
     report: &super::Report,
     window: Option<&super::faults::Window>,

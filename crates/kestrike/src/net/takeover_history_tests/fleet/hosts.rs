@@ -5059,8 +5059,8 @@ impl<'c> Fleet<'c> {
                 return Ok(());
             }
         };
-        // The takeover's preempt, or the lineage restart's after a refused takeover, fenced the deposed tenure: its
-        // `Fenced` step precedes every turn the fleet runs from here.
+        // The takeover's preempt, or the preempt of the restart after a refused takeover, fenced the deposed tenure:
+        // its `Fenced` step precedes every turn the fleet runs from here.
         self.fence_committed(at, member);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
