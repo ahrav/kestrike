@@ -930,6 +930,9 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
         (1 << 30, 2 * KEYS, 1, &self::shape().classes)
     );
+    exercise.keys = 1_000_000;
+    let refused = exercise.loaded().unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_KEYS: "), "{refused}");
     exercise.keys = 0;
     assert!(
         exercise
@@ -1041,7 +1044,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file,
-        fallback: false,
+        fallback: owner_file && open == Opened::Cold,
         unproven: false,
         stop: None,
         cut: None,
@@ -1107,10 +1110,26 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "a wall clock of another type"
     );
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
-    for name in ["cell-start.007", "cell-start.+7", "cell-start."] {
+    std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
+    std::fs::write(dir.join("cell-open"), "").unwrap();
+    assert_eq!(last_start(dir).unwrap(), 0, "a staged name and another name");
+    cycle.publish("start", 1, &start_record(base, 1, BOOT, (5, None, Some(6))));
+    for name in [
+        "cell-start.007",
+        "cell-start.+7",
+        "cell-start.",
+        "cell-start.0",
+        "cell-start.18446744073709551616",
+        "cell-start.7.tmp.tmp",
+    ] {
         std::fs::write(dir.join(name), "").unwrap();
+        assert!(last_start(dir).is_err(), "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
     }
-    assert_eq!(last_start(dir).unwrap(), 0);
+    std::fs::write(dir.join("cell-open.01"), "").unwrap();
+    assert!(clean(dir, 3, &third, base).is_err(), "a malformed open name");
+    std::fs::remove_file(dir.join("cell-open.01")).unwrap();
+    assert_eq!(last_start(dir).unwrap(), 1);
 }
 
 #[test]
@@ -1264,10 +1283,27 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         (|| Some(0), 60),
     );
     match served {
-        Err(cut) => assert_eq!(cut.what, "reader"),
+        Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader", false)),
         Ok(_) => panic!("a class the storage refuses gave a clean stop"),
     }
     assert!(!scratch.path().join(super::channel::SOCKET).exists());
+
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+    rig.stop_refuses = true;
+    let served = super::exercise::serve(
+        &mut rig,
+        scratch.path(),
+        (&wide, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        || true,
+        (|| Some(0), 60),
+    );
+    match served {
+        Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader; stop stop-driver", false)),
+        Ok(_) => panic!("a class the storage refuses gave a clean stop"),
+    }
 }
 
 #[test]
@@ -1443,6 +1479,11 @@ fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
     let first = cycle.filled(&mut rig, End::Clean);
     assert!(clean(cycle.dir(), 2, &first, &cycle.base).unwrap());
     let start = start_record(&cycle.base, 2, BOOT, (cycle.clock.get(), None, None));
+    let other = start_record(&cycle.base, 4, BOOT, (cycle.clock.get(), None, None));
+    for unread in [String::new(), other] {
+        cycle.publish("start", 2, &unread);
+        assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err(), "{unread:?}");
+    }
     cycle.publish("start", 2, &start);
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }
@@ -1583,4 +1624,52 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     assert!(allocated >= length, "{allocated} bytes with the slot kept");
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
+}
+
+struct Counted(u32);
+
+impl Call for Counted {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.0 += 1;
+        Ok(Reply {
+            session: (3 << 32) + 2,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+#[test]
+fn a_fill_under_a_held_ledger_sends_no_request_and_the_holders_row_stands() {
+    let cycle = Cycle::new();
+    let (dir, header) = (cycle.dir(), header(&cycle.base));
+    let mut holder = Book::create(dir, &header).unwrap();
+    holder.append(Op::Fill, 0, 1, (3 << 32) + 2).unwrap();
+    let mut counted = Counted(0);
+    let refused = fill(&mut counted, dir, &header, &pattern()).unwrap_err();
+    assert_eq!(refused, "the ledger has another writer");
+    assert_eq!(counted.0, 0);
+    drop(holder);
+    let (ledger, _) = cycle.ledger();
+    let rows: Vec<_> = (ledger.lines.iter())
+        .map(|line| (line.op, line.key, line.version))
+        .collect();
+    assert_eq!(rows, [(Op::Fill, 0, 1)]);
+}
+
+#[test]
+fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
+    use super::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let cycle = Cycle::new();
+    let (dir, header) = (cycle.dir(), header(&cycle.base));
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let mut counted = Counted(0);
+    let refused = fill(&mut counted, dir, &header, &pattern());
+    let script = SCRIPT.take().unwrap();
+    assert_eq!(refused, Err("the ledger: InputOutputError".to_owned()));
+    assert_eq!(counted.0, 0);
+    assert!(script.outcomes.is_empty(), "the directory sync was reached");
 }

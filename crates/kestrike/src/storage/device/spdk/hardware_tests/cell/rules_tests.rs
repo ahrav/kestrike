@@ -243,11 +243,24 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         ..plain
     };
     assert_eq!(back.verdict(&[]), None);
-    assert_eq!(back.verdict(&[hit(&pattern, 0, 1)]), Some("5"));
+    let swept = |first: Answer| {
+        let mut answers = misses();
+        answers[0] = first;
+        answers
+    };
+    assert_eq!(back.verdict(&swept(hit(&pattern, 0, 1))), Some("5"));
+    assert_eq!(back.verdict(&misses()), None);
     let mut flipped = pattern.content(0, 1);
     flipped[0] ^= 1;
     let torn = Answer::hit(&pattern, 0, 1, &flipped, Some(0));
-    assert_eq!(back.verdict(&[torn]), Some("1"), "rule 1 comes first");
+    assert_eq!(back.verdict(&swept(torn)), Some("1"), "rule 1 comes first");
+    for count in [1, KEYS as usize - 1, KEYS as usize + 1] {
+        let mut answers = vec![Answer::Miss; count];
+        if count > KEYS as usize {
+            answers[KEYS as usize] = hit(&pattern, KEYS, 1);
+        }
+        assert!(back.judged(&answers).is_err(), "{count} answers");
+    }
     let stale = Opening {
         reason_code: "Stale".to_owned(),
         ..returned.clone()
@@ -277,7 +290,7 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     assert_eq!(warm_back.verdict(&all), Some("5"));
 
     let peer = opening(Opened::Cold, session(3, 2));
-    let former = ledger_of(lines(&acts[..1], &[session(3, 2)]));
+    let former = ledger_of(Vec::new());
     let successor = Scene {
         event: Event::Successor,
         peer: Some((&peer, &former)),
@@ -687,7 +700,9 @@ fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
         "a ledger of another seed"
     );
     let peer = opening(Opened::Cold, session(3, 2));
+    let based = self::pattern().starting_at(2).unwrap();
     let successor = Scene {
+        pattern: &based,
         ledger: &empty,
         event: Event::Successor,
         peer: Some((&peer, &first)),
@@ -868,7 +883,7 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         assert_eq!(Event::parse(word), event, "{word:?}");
     }
     let line = format!(
-        "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"form\":1,\"format_version\":{},\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}}\n",
+        "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":{},\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}}\n",
         crate::storage::recovery::BLOCK_VERSION
     );
     let line = line.as_str();
@@ -915,9 +930,25 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
             ),
         ),
         line.trim_end().to_owned(),
+        line.replace("\"fallback\":null,", ""),
+        line.replace("\"fallback\":null", "\"fallback\":\"saved\""),
+        line.replace("\"fallback\":null", "\"fallback\":\"harness\""),
+        line.replace("\"owner_file\":false", "\"owner_file\":true"),
+        line.replace("\"cold\"", "\"warm\""),
+        line.replace("\"cold\"", "\"warm\"")
+            .replace("\"owner_file\":false", "\"owner_file\":true")
+            .replace("\"fallback\":null", "\"fallback\":\"harness\""),
     ] {
         assert_eq!(Opening::parse(&other), None, "{other}");
     }
+    let held = line.replace("\"owner_file\":false", "\"owner_file\":true");
+    let warm = held.replace("\"cold\"", "\"warm\"");
+    assert_eq!(Opening::parse(&warm).map(|read| read.open), Some(Opened::Warm));
+    let fallen = held.replace("\"fallback\":null", "\"fallback\":\"harness\"");
+    let read = Opening::parse(&fallen).unwrap();
+    assert_eq!((read.open, read.owner_file), (Opened::Cold, true));
+    let kept = refused.replace("\"fallback\":null", "\"fallback\":\"harness\"");
+    assert_eq!(Opening::parse(&kept).map(|read| read.open), Some(Opened::Refused));
     assert!(admitted(&open, false, Event::Plain) && !admitted(&open, true, Event::Plain));
     assert!(admitted(&open, true, Event::Replace));
     let warm = Opening {
@@ -1005,7 +1036,8 @@ fn a_case_refuses_answers_and_records_its_rules_cannot_judge() {
     let mut past = misses();
     past.push(hit(&pattern, 0, 1));
     assert!(back.judged(&past).is_err(), "an answer past the key count");
-    assert_eq!(back.judged(&misses()[..3]), Ok(None));
+    assert!(back.judged(&misses()[..3]).is_err(), "a short sweep");
+    assert_eq!(back.judged(&[]), Ok(None));
 
     let skewed = Opening {
         generation: Some(4),
@@ -1327,4 +1359,70 @@ fn each_admissibility_term_refuses_its_own_case() {
             "{event:?} over an empty ledger"
         );
     }
+}
+
+#[test]
+fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_formers_fill() {
+    let pattern = pattern();
+    let keys = KEYS as usize;
+    let based = pattern.clone().starting_at(2).unwrap();
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 2); keys]));
+    let own = ledger_of(lines(&based.acts()[..keys], &vec![session(3, 6); keys]));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let above = Scene {
+        pattern: &based,
+        ledger: &own,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&peer, &former)),
+        boundary: Some(observed(&former)),
+    };
+    assert_eq!(above.verdict(&misses()), None);
+    let repeated = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 6); keys]));
+    let again = Scene {
+        pattern: &pattern,
+        ledger: &repeated,
+        ..above
+    };
+    assert_eq!(again.verdict(&misses()), Some("6"));
+    let case = Case {
+        pattern: again.pattern,
+        ledger: again.ledger,
+        open: again.open,
+        clean: again.clean,
+        answers: &misses(),
+        event: again.event,
+        peer: again.peer,
+        boundary: again.boundary,
+    };
+    assert_eq!(case.successor(), Ok(Err(Six::Version)));
+    let unwritten = ledger_of(Vec::new());
+    let lost = Scene {
+        pattern: &pattern,
+        ledger: &unwritten,
+        ..above
+    };
+    assert_eq!(lost.verdict(&misses()), Some("6"), "the pattern repeats a version");
+
+    let empty = Scene {
+        ledger: &unwritten,
+        ..above
+    };
+    let mut inherited = misses();
+    inherited[1] = hit(&based, 1, 1);
+    assert_eq!(empty.verdict(&inherited), None, "a version the former issued");
+    let one = ledger_of(lines(&pattern.acts()[..1], &[session(3, 2)]));
+    let unissued = Scene {
+        peer: Some((&peer, &one)),
+        boundary: Some(observed(&one)),
+        ..empty
+    };
+    assert_eq!(unissued.verdict(&inherited), Some("1"), "no ledger issued it");
+    let plain = Scene {
+        event: Event::Plain,
+        ..empty
+    };
+    assert_eq!(plain.verdict(&inherited), Some("1"), "a plain case reads its own fills");
 }
