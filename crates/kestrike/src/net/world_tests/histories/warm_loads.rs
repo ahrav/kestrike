@@ -1335,7 +1335,6 @@ fn probe_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
         g: session >> 32,
         a: session & 0xFFFF_FFFF,
     };
-    let mut failed = None;
     for group in warm.published.chunks(MAX_KEYS) {
         let rows = judgment_rows(group, tenure, cut, |n| {
             handed == Some(n) || resident.contains(&n)
@@ -1346,14 +1345,10 @@ fn probe_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
             None => matches!(verdict, Verdict::Pass(_)),
         };
         if !passed {
-            failed = Some(verdict.violated());
-            break;
+            return judged(world, Some(verdict.violated()));
         }
     }
-    match failed {
-        None => mark(world, PROBE_JUDGED),
-        failed => judged(world, failed),
-    }
+    mark(world, PROBE_JUDGED)
 }
 
 fn judge_probe(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
