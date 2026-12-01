@@ -10,11 +10,11 @@ use super::sim::Sim;
 use super::state;
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::NamedCheckpoint;
-use crate::storage::device::sim::{Media, QuiesceMode, SimDisk};
+use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
-use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -86,6 +86,59 @@ fn unlink_views<T>(media: &Media, act: impl FnOnce() -> T) -> (T, Vec<bool>, boo
     let (value, _) = scripted(Vec::new(), Box::new(observe), act);
     let changed = *media.borrow() != before;
     (value, views.take(), changed)
+}
+
+/// `Step` records the attached driver's count of accepted write commands as the record step is reached, or `None` while no driver is attached. `Driver` records whether the owner file exists as the rig hands a driver out. `Stop` records whether the soak store exists as the rig takes a driver back, and that driver's count of accepted write commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Step(RecordStep, Option<usize>),
+    Driver { owner: bool },
+    Stop { store: bool, writes: usize },
+}
+
+fn marked<'a, T>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    outcomes: Vec<(RecordStep, Scripted)>,
+    act: impl FnOnce(&mut Sim<'a>) -> T,
+) -> (T, Vec<Mark>) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let writes = |control: &SimControl| control.accepted(Operation::Write);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let live = Rc::new(RefCell::new(rig.control().cloned()));
+    let (owner, store) = (dir.join(state::OWNER), dir.join(crate::soak::STORE_DIR));
+    let (turns, attached) = (log.clone(), live.clone());
+    rig.watch = Some(Box::new(move |control| {
+        let mark = match control {
+            Some(_) => Mark::Driver {
+                owner: owner.exists(),
+            },
+            None => Mark::Stop {
+                store: store.exists(),
+                writes: attached.borrow().as_ref().map_or(0, writes),
+            },
+        };
+        *attached.borrow_mut() = control.cloned();
+        turns.borrow_mut().push(mark);
+    }));
+    let (steps, attached) = (log.clone(), live);
+    let observe = move |step| {
+        let accepted = attached.borrow().as_ref().map(writes);
+        steps.borrow_mut().push(Mark::Step(step, accepted));
+    };
+    let (value, _) = scripted(outcomes, Box::new(observe), || act(rig));
+    rig.watch = None;
+    (value, log.take())
+}
+
+/// Returns the index one past the first `DirectorySync` step at or after the first `Unlink` step of `marks`.
+fn retired(marks: &[Mark]) -> usize {
+    let step = |wanted| move |mark: &Mark| matches!(mark, Mark::Step(step, _) if *step == wanted);
+    let unlink = (marks.iter()).position(step(RecordStep::Unlink));
+    let unlink = unlink.unwrap_or_else(|| panic!("no unlink: {marks:?}"));
+    let sync = (marks[unlink..].iter()).position(step(RecordStep::DirectorySync));
+    unlink + sync.unwrap_or_else(|| panic!("no sync behind the unlink: {marks:?}")) + 1
 }
 
 struct Tight<'a, const POLLS: usize> {
@@ -2675,4 +2728,159 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
     assert_eq!(owner, Some(file.line()), "the owner file stands");
     assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+}
+
+/// The returned warm tenure holds every key of `all`, and the owner file stands.
+fn standing_warm<'s, 'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    (cold, warm): (&'s Storages, &'s Storages),
+) -> Tenure<'s, 'a, Capped<SimDisk>> {
+    zero(rig, dir, &shape()).unwrap();
+    let (_, mut tenure) = opened(rig, dir, cold);
+    drive(rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(rig, tenure).unwrap();
+    let (record, tenure) = opened(rig, dir, warm);
+    assert_eq!(record.open, Opened::Warm);
+    assert!(state::read(dir, state::OWNER).unwrap().is_some());
+    tenure
+}
+
+/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads and a warm tenure's first fill increase the accepted-write count only after that sync. If the sync fails, the open and the zeroing acquire no driver, and the clean stop and the fill preserve the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
+#[test]
+fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let sync = RecordStep::DirectorySync;
+    let unsynced = || vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
+    let turns = |marks: &[Mark]| -> Vec<Mark> {
+        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
+        marks.iter().filter(turn).copied().collect()
+    };
+    let at = |marks: &[Mark], writes: Option<usize>| {
+        (marks.iter()).all(|mark| matches!(mark, Mark::Step(_, seen) if *seen == writes))
+    };
+    let another = |dir: &std::path::Path| {
+        state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    };
+
+    another(dir);
+    let whole = rig.media.borrow().to_vec();
+    let storages = Storages::default();
+    let ((record, tenure), marks) = marked(&mut rig, dir, unsynced(), |rig| {
+        open(rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
+    assert!(tenure.is_none());
+    assert_eq!(record.reason_code, "owner-file");
+    assert_eq!(turns(&marks), [], "{marks:?}");
+    assert!(rig.media.borrow()[..] == whole[..]);
+    another(dir);
+    let storages = Storages::default();
+    let ((record, tenure), marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        open(rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
+    assert_eq!((record.open, record.fallback), (Opened::Cold, true));
+    let end = retired(&marks);
+    assert!(at(&marks[..end], None), "{marks:?}");
+    assert_eq!(turns(&marks), [Mark::Driver { owner: false }], "{marks:?}");
+    assert_eq!(marks[end], Mark::Driver { owner: false }, "{marks:?}");
+    stop(&mut rig, tenure.unwrap()).unwrap();
+
+    for failing in [false, true] {
+        let outcomes = || if failing { unsynced() } else { Vec::new() };
+        let storages = (Storages::default(), Storages::default());
+        let mut tenure = standing_warm(&mut rig, dir, (&storages.0, &storages.1));
+        let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+        assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+        let before = accepted(&rig);
+        let (stopped, marks) = marked(&mut rig, dir, outcomes(), |rig| clean_stop(rig, tenure));
+        let end = retired(&marks);
+        assert!(at(&marks[..end], Some(before)), "{marks:?}");
+        let [Mark::Stop { writes, .. }] = turns(&marks)[..] else {
+            panic!("{marks:?}");
+        };
+        assert_eq!(writes > before, !failing, "{marks:?}");
+        assert_eq!(writes == before, failing, "{marks:?}");
+        assert_eq!(stopped.is_err(), failing, "{stopped:?}");
+
+        let storages = (Storages::default(), Storages::default());
+        let mut tenure = standing_warm(&mut rig, dir, (&storages.0, &storages.1));
+        let before = accepted(&rig);
+        let fill = [request(Op::Fill, KEYS + 1)];
+        let (ended, marks) = marked(&mut rig, dir, outcomes(), |rig| {
+            drive(rig, dir, &mut tenure, &fill)
+        });
+        let end = retired(&marks);
+        assert!(at(&marks[..end], Some(before)), "{marks:?}");
+        assert_eq!(turns(&marks), [], "{marks:?}");
+        let ended_as = if failing {
+            Outcome::Error
+        } else {
+            Outcome::Refused
+        };
+        assert_eq!(ended, [ended_as]);
+        assert_eq!(accepted(&rig) > before, !failing);
+        assert_eq!(accepted(&rig) == before, failing);
+        stop(&mut rig, tenure).unwrap();
+    }
+
+    let store = dir.join(crate::soak::STORE_DIR);
+    let stored = |store: &std::path::Path| std::fs::read(store.join("watermark")).ok();
+    another(dir);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let whole = rig.media.borrow().to_vec();
+    let (zeroed, marks) = marked(&mut rig, dir, unsynced(), |rig| zero(rig, dir, &shape()));
+    assert!(zeroed.unwrap_err().what.starts_with("owner-file"));
+    assert_eq!(turns(&marks), [], "{marks:?}");
+    assert!(rig.media.borrow()[..] == whole[..]);
+    assert_eq!(stored(&store).as_deref(), Some(&b"kept"[..]));
+
+    another(dir);
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| zero(rig, dir, &shape()));
+    zeroed.unwrap();
+    let end = retired(&marks);
+    assert!(at(&marks[..end], None), "{marks:?}");
+    assert_eq!(marks[end], Mark::Driver { owner: false }, "{marks:?}");
+    let Mark::Stop { store: kept, writes } = marks[end + 1] else {
+        panic!("a record step between the driver and its stop: {marks:?}");
+    };
+    assert!(kept && writes > 0, "{marks:?}");
+    assert!(marks.len() > end + 2 && at(&marks[end + 2..], None));
+    assert!(rig.media.borrow()[..] != whole[..]);
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_warm_tenure_dispatches_no_invalidation_behind_a_failed_removal() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let sync = RecordStep::DirectorySync;
+    let unlink = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+    let unsynced = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    for (key, passing, advance) in [(KEYS + 5, Outcome::Acked, 1), (4, Outcome::Refused, 0)] {
+        for failure in [&unlink, &unsynced] {
+            let storages = (Storages::default(), Storages::default());
+            let mut tenure = standing_warm(&mut rig, dir, (&storages.0, &storages.1));
+            let feed = tenure.marks.feed;
+            let invalidation = [request(Op::Invalidate, key)];
+            let (ended, reached) = scripted(failure.clone(), Box::new(|_| {}), || {
+                drive(&mut rig, dir, &mut tenure, &invalidation)
+            });
+            let failed = failure.last().map(|&(step, outcome)| (step, Some(outcome)));
+            assert_eq!(reached.last().copied(), failed, "{reached:?}");
+            assert_eq!(ended, [Outcome::Error], "key {key}");
+            assert_eq!((tenure.marks.feed, tenure.marks.retired), (feed, false));
+            let ended = drive(&mut rig, dir, &mut tenure, &invalidation);
+            assert_eq!(ended, [passing], "key {key}");
+            let behind = (tenure.marks.feed, tenure.marks.retired);
+            assert_eq!(behind, (feed + advance, true), "key {key}");
+            stop(&mut rig, tenure).unwrap();
+        }
+    }
 }
