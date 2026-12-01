@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
-use crate::genmc::{package_sources, read_source};
+use crate::genmc::{package_sources, read_decoded};
 use crate::json::{self, Value};
 use crate::orderings::check::check;
 use crate::orderings::sites::EXTERNAL;
@@ -101,7 +101,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             code
         }
         Parsed::Run((0, _)) => {
-            let read = |path: &str| read_source(top, path);
+            let read = |path: &str| read_decoded(top, path);
             checked(
                 || check(&read, top, top, EXTERNAL, &package_sources),
                 &mut out,

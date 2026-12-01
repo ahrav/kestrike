@@ -3,17 +3,17 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 12 |
 | Status | DRAFT |
-| Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. |
-| Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)), and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
+| Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
+| Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
 | Entry conditions | A volume list of the zone, or an operator's cost review. |
-| Global abort | Any proof step fails; the requester is the approver; a volume is attached to an instance of a host the directory lists `active` or `draining`; the receipt of the token's shard reads `Issued` at the candidate's token, since its create may still be answered. |
-| Required access | `{ec2_read_role}`; `{store_read_role}`, with the scan of `{store_table}` that step 2 runs; `{directory_file}` on `{reconciler_host}` (step 3's host states). The delete command's access, and the read of the provider's audit record that step 4's proof needs: `TBD - BLOCKS EXECUTION`. |
-| Decision authority | `{oncall}` requests; `{approver}` approves each delete. |
-| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED |
-| Execution ownership | `{oncall}` executes; `{approver}` observes the delete. |
-| Verification | The volume is gone from the zone's listing; for an orphan no shard record, receipt or volume record named it; for a retired volume its record read retired and no shard record or receipt named it. |
+| Global abort | Any proof step fails; the requester is the approver; a volume is attached to an instance of a host the directory lists `active` or `draining`, or to an instance that no host of the directory names; the receipt of the token's shard reads `Issued` at the candidate's token, since its create may still be answered. |
+| Required access | `{ec2_read_role}`; `{store_read_role}`, with the scan of `{store_table}` that step 2 runs; `{directory_file}` on `{reconciler_host}` (step 3's host states). The retire command's access (step 4), the delete command's access, and the read of the provider's audit record that the proofs of steps 4 and 5 need: `TBD - BLOCKS EXECUTION`. |
+| Decision authority | `{oncall}` requests; `{approver}` approves each retirement and each delete. |
+| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (steps 4 and 5) |
+| Execution ownership | `{oncall}` executes; `{approver}` observes the retirement and the delete. |
+| Verification | The volume is gone from the zone's listing; for an orphan no shard record, receipt or volume record named it; for a retired volume its record read retired and no shard record or pending receipt named it. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action. Nothing alarms on an orphan. |
 | Evidence | For each volume: its tags, the records read, both persons, in `{evidence_store}`. |
@@ -29,6 +29,27 @@
   makes a second volume (IDEMPOTENT-PROVISIONING). The receipt records the second; the first is recorded nowhere
   and carries the same token value. Nothing alarms on it; detecting it in the loop is a condition of activation,
   not built.
+- A create whose receipt write does not commit: the create step (`create_at` in `failover/reconcile.rs`, which
+  `Reconciler::create_replacement` and `Reconciler::create_attempt` run) writes the volume's record after the
+  provider's reply, `Provisioning` with no attachment event (`Reconciler::provision`), and only then records the
+  volume in the receipt by an exact-version write. A process that stops between the two writes, or a receipt write
+  that loses its version condition to a hold latched during the create, leaves a tagged volume with a `Provisioning`
+  record that no receipt records. While EC2 keeps the token, the repeat finds that record and writes the receipt.
+  Once EC2 has dropped the token, the repeat's second volume takes the receipt and the first keeps its
+  `Provisioning` record; a stale attempt's repeat leaves its volume the same way. The loop retires only a volume its
+  receipt records as created or one of its own flips displaced (`reject`, `abandon`, `promote` and
+  `retire_displaced` in `failover/zone_loop/replace.rs`), so no step of it retires such a volume.
+- A volume left `Provisioning` that lists impaired or lost counts as unnamed. `count_unnamed` and `look_up` in
+  `failover/zone_loop/observe.rs` count each listed volume of impaired or lost health that no shard record and no
+  pending receipt of the directory's shards names and whose record reads short of retired (`live`), and
+  `Provisioning` is short of retired. The alarm `volume-unnamed` reads that count, and its runbook
+  [RB-volume-unnamed](RB-volume-unnamed.md) retires the volume and then releases each receipt that a loss judged
+  beside it latched (CORRELATED-HOLD in `failover/loss.rs`). The pending receipt of the volume's own shard can be
+  one of them: a shard's own volumes are its active volume and the volume its pending receipt records (`judge`
+  in `failover/zone_loop/observe.rs`), so the volume counts beside that shard's loss and the loop latches the
+  receipt held (`hold_due` in `failover/zone_loop/plan.rs`). That runbook's global abort stops it for a volume
+  whose record read retired before its own retirement began, so this runbook leaves the retirement of such a
+  volume to it.
 - A retired volume's record reads retired and stays attached after its retirement; no code detaches or deletes it
   (RETIRE-DISPLACED in `failover/zone_loop/replace.rs`; no `DeleteVolume` call exists in the tree).
 
@@ -37,7 +58,7 @@
 - **Effect:** READ-ONLY
 - **Precondition:** the entry conditions.
 - **Target proof:** `{zone_name}` in `{region}`.
-- **Action:** `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,tags:Tags,attachments:Attachments}'`.
+- **Action:** `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
   Group the volumes by the tag's value. Then run the same command without the tag filter and set aside the volumes
   the first listing lacks: a shard's first volume carries no token, so a retired first volume shows only here. Each
   of them whose record `volume#<volume id>` reads retired goes to step 2 as a retired candidate. One with no
@@ -45,15 +66,22 @@
   never written or was lost, and neither a tag nor a record tells the two apart. Record its id, its creation time
   and its attachments and escalate to `{escalation_owner}`, who decides by the provider's audit record of its
   creation; it is not deleted here. One recorded short of retired leaves the scan: it is in use, or it is
-  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md).
+  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md). Run both listings as written and add no
+  option to them: `--query` prints the volumes alone, so a listing that `--max-items` cut carries no `NextToken` to
+  show it.
 - **Expected invariant:** one volume per token value, and every untagged volume of the zone is without a volume
   record and escalated, recorded short of retired, or listed as a retired candidate, so the scan does not read
   complete while step 2 blocks one of those.
 - **Timeout:** none.
-- **Deviation:** two volumes under one token value: a forgotten token; the one no volume record names is the
-  orphan once the receipt has recorded the other (step 2). A stale attempt's repeat makes a volume under a token
-  of its own, which no receipt records: a token whose attempt is below the receipt's current attempt marks such a
-  candidate.
+- **Deviation:** two volumes under one token value: a forgotten token. Once the receipt has recorded one of them,
+  the other is the candidate: an orphan when no volume record names it, a volume left `Provisioning` when its
+  record reads so (step 2). A stale attempt's repeat makes a volume under a token of its own, which no receipt
+  records: a token whose generation is below the receipt's, or whose attempt is below the receipt's current attempt
+  at the same generation, marks such a candidate. A volume alone under its token is a candidate too where the
+  receipt of its token's shard records it as created, that receipt is superseded (its generation is at or below
+  the shard record's; step 2) and the shard record names the volume in no role. The create step writes `Created`
+  before its last read of the shard record (`create_at`), so a flip between the two leaves the receipt over a
+  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the listing.
@@ -81,29 +109,74 @@
     --expression-attribute-values '{":s":{"S":"shard#"},":r":{"S":"replacement#"}}'
   ```
 
-  The keys that begin `shard#` and `replacement#` are the list; read each record as above. An output that carries
-  `NextToken` was cut short and is no list. The shard rows of `status.json` are no such list either: the document
-  holds the shards of the current directory alone, and the store keeps the record and the receipt of a shard the
-  directory omits ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record holds no shard, and a tag
-  that is stale or copied names the wrong one, so only every record of the table shows that no other shard names
-  the volume.
-- **Expected invariant:** an orphan: no volume record; no shard record of the table (active, spare) and no receipt
-  of the table (created volume) names it; and the receipt of the token's shard has moved past the candidate's
-  token: its generation is above the token's, or at the token's generation its attempt is above the token's, or it
-  reads `Created` with the other volume of the token's pair. A retired volume: its own record reads retired, no
-  shard record of the table names it active or spare, and no receipt of the table records it.
+  The keys that begin `shard#` and `replacement#` are the list; read each record as above. Run the command as
+  written and add no option to it: the AWS CLI then follows the table to its last page. `--max-items` cuts the
+  output at its count and adds `NextToken`; `--no-paginate` prints the first page alone, which carries
+  `LastEvaluatedKey` when the table holds more; `--starting-token`, and `--segment` with `--total-segments`, read a
+  part of the table and mark nothing. An output that carries `NextToken` or `LastEvaluatedKey` was cut short and is
+  no list. The shard rows of `status.json` are no such list either: the document holds the shards of the current
+  directory alone, and the store keeps the record and the receipt of a shard the directory omits
+  ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record holds no shard, and a tag that is stale or
+  copied names the wrong one, so only every record of the table shows that no other shard names the volume.
+- **Expected invariant:** the candidate is one of three, each shown by the records of this step:
+  - An orphan: no volume record; no shard record of the table (active, spare) and no receipt of the table (created
+    volume) names it; and the receipt of the token's shard has moved past the candidate's token: its generation is
+    above the token's, or at the token's generation its attempt is above the token's, or it reads `Created` with the
+    other volume of the token's pair.
+  - A volume left `Provisioning`: it carries a token tag; its own record reads `Provisioning` with no attachment
+    event and no pair, as `Reconciler::provision` wrote it; no shard record of the table names it active or spare;
+    no receipt of the table records it while pending; and the receipt of the token's shard has moved past the
+    candidate's token as for an orphan, or is superseded and records this volume.
+  - A retired volume: its own record reads retired, no shard record of the table names it active or spare, and no
+    receipt of the table records it while pending.
+
+  A receipt is pending while its request's generation is above its shard record's, and the loop acts on a receipt's
+  created volume only then (`pending` in `failover/zone_loop/plan.rs`); at or below that generation the receipt is
+  superseded. A receipt whose shard record the scan does not show counts as pending.
 - **Timeout:** none.
-- **Deviation:** the scan fails or its output is cut short: the list proves nothing; stop for every candidate. An
-  orphan that any shard record, receipt or volume record names: it is no orphan; stop for that volume. A retired
-  volume that a shard record names active or spare, or that the receipt records: stop; its own retired record is the
-  proof, not a stop. A retired volume that its shard's receipt still records as created is a replacement spare the
-  loop rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the
-  shard waiting for the operator). It becomes a candidate only once the receipt has moved past it, by
-  `Reconciler::abandon` for that receipt, for which no production command exists: `TBD - BLOCKS EXECUTION`. Until
-  then stop for that volume and escalate to `{escalation_owner}`; the volume stays attached or billed meanwhile. The
-  receipt reads `Open` or `Issued` at the candidate's token: its create may still be answered with this volume;
-  stop.
-- **Retry or reconcile:** reread right before step 4.
+- **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
+  - The scan fails, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
+    added: the list proves nothing; stop for every candidate.
+  - The receipt reads `Open` or `Issued` at the candidate's token: its create may still be answered with this
+    volume. While EC2 keeps the token, a retry of the create under it gets this volume and records it in the
+    receipt (`create_at`). The loop runs that retry only for a pending receipt (`replace` in
+    `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`). For a receipt at or below its
+    shard record's generation `Reconciler::create_attempt` refuses before the provider call, and the call that
+    settles the token, `Reconciler::create_replacement`, has no production command: `TBD - BLOCKS EXECUTION`. A
+    pending receipt that also reads `held` gets no retry until its hold is released: the create step refuses
+    `Held` before its provider call. [RB-correlated-hold](RB-correlated-hold.md) releases a pending
+    receipt alone; a held receipt at or below its shard record's generation gets no release there (its step 2's
+    Deviation). Stop, leave the volume and any record of it as they are, and
+    escalate to `{escalation_owner}` with the tag value, the receipt and the shard record.
+  - A candidate with no volume record that any shard record or receipt names: it is no orphan; stop.
+  - A tagged candidate whose record reads short of retired in another form than the `Provisioning` record
+    `provision` wrote (an attachment event, a pair or a later state): it is none of this runbook's candidates; stop.
+  - A candidate whose record reads `Provisioning` and that a shard record names, or that a pending receipt records:
+    its replacement is in progress; stop.
+  - A volume left `Provisioning` is not deleted as it stands. One that the listing of
+    [RB-volume-unnamed](RB-volume-unnamed.md) step 1 reads impaired or lost: stop here and take that runbook,
+    which retires it first and then releases the receipts its count latched, its own shard's among them. That
+    runbook takes it at any generation of its shard record, by the receipt test of this step. Any other: no
+    stop; it goes on to step 3 and then to step 4, which retires its record under two-person control. This step
+    writes nothing. Once its record reads retired, by either runbook, the volume starts again at this step as a
+    retired volume.
+  - A retired volume that a shard record names active or spare: stop. Its own retired record is the proof, not a
+    stop.
+  - A retired volume that a pending receipt still records as created: stop. It is a replacement spare the loop
+    rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the shard
+    waiting for the operator), or a lost replacement the loop retired before it moved the receipt (`abandon` there
+    retires the volume, then moves the receipt by a second write). It becomes a candidate only once the receipt has
+    moved past it, by `Reconciler::abandon` for that receipt, for which no production command exists:
+    `TBD - BLOCKS EXECUTION`. Until then escalate to `{escalation_owner}`; the volume stays attached or billed
+    meanwhile.
+  - A retired volume that a superseded receipt records: no stop; record the receipt and its version in the evidence.
+    A flip that reaches or passes a receipt's generation leaves it so: the flip that serves a retirement request
+    opens no receipt of its own (`Reconciler::flip_for` in `failover/reconcile.rs`), and a flip writes a receipt
+    that records the volume it displaces back unchanged (`fence`). No step moves a superseded receipt off its
+    volume: `Reconciler::abandon` and the create step (`create_at`) refuse it, `Stale` or under a hold `Held`, and
+    it stands until the shard's next replacement starts a receipt over it (`prior` reads a recorded volume that is
+    retired as settled).
+- **Retry or reconcile:** reread right before step 4 and right before step 5.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records with their versions.
 
@@ -114,19 +187,70 @@
 - **Target proof:** the volume's `Attachments` from step 1.
 - **Action:** compare each attached instance with the hosts of `{directory_file}`: their `instance` and `state`.
 - **Expected invariant:** no attachment, or only instances of hosts the directory lists `retired`. A volume with any
-  attachment waits for the detach and enters step 4 only once a fresh `describe-volumes` reads `State` `available`
-  and an empty `Attachments` list (EC2 refuses to delete an attached volume).
+  attachment waits for the detach and enters step 5 only once a fresh `describe-volumes` reads `State` `available`
+  and an empty `Attachments` list (EC2 refuses to delete an attached volume). A volume left `Provisioning` enters
+  step 4 also while it is attached to a retired host's instance: its retirement writes the store's records and
+  detaches nothing.
 - **Timeout:** none.
-- **Deviation:** attached to a listed host's instance: the global abort holds. A detach first:
+- **Deviation:** attached to the instance of a host the directory lists `active` or `draining`: the global abort
+  holds. Attached to an instance that no host of the directory names: the global abort holds too; record the
+  instance and escalate to `{escalation_owner}`. The directory does not show such an instance as a retired host's,
+  and it may be foreign: a retired host stays listed as `retired` (`DirectoryState::Retired` in
+  `failover/zone_loop/directory.rs`), since the loop admits no directory that leaves out a host of the one it last
+  admitted, or that returns one from retirement (`Directory::succeeds`). Attached only to instances of hosts the
+  directory lists `retired`: no deviation; the volume waits as the invariant states. A detach first:
   `TBD - BLOCKS EXECUTION` (O-13; no production command sends a detach or a force-detach).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the attachments.
 
-### Step 4: Delete the volume
+### Step 4: Retire a volume left `Provisioning`
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** steps 1 to 3 hold on a fresh read; `{approver}`, not the requester, checked the same evidence.
+- **Precondition:** step 2 shows a volume left `Provisioning` that its deviation does not send to
+  [RB-volume-unnamed](RB-volume-unnamed.md), and step 3 shows no attachment that holds the global abort, both on a
+  fresh read; `{approver}`, not the requester, checked the same evidence. An orphan and a retired volume skip
+  this step.
+- **Target proof:** the volume id and the shard its token names; the volume's own record, which reads
+  `Provisioning` as `Reconciler::provision` wrote it; and step 2's scan repeated right before the act: no shard
+  record of the table names the volume active or spare, and no pending receipt records it. The record shows that
+  the reconciler made the volume: the create step (`create_at`) alone calls `provision`, with the volume id of
+  the provider's reply to its own create call. It does not show under which token: `provision` writes no shard
+  and no token, and a tag can be stale or copied. With a wrong tag, step 2 read the receipt of another shard,
+  and a receipt that reads `Issued` under the volume's real token still gets this volume from its retry, which
+  then refuses `Conflict` over a retired record. So the proof also ties the volume to its tag's token, by one of
+  two: the receipt of the token's shard records this volume, as a superseded receipt does; or the provider's
+  audit record of the volume's `CreateVolume` names the reconciler's principal and the tag's token as its client
+  token. The read of that audit record and its access: `TBD - BLOCKS EXECUTION`, as in step 5. `retire` reads the
+  record of the shard it is given and no other, so the scan and not the token's shard shows that no shard names
+  the volume.
+- **Action:** `TBD - BLOCKS EXECUTION`. The act is `Reconciler::retire(shard, volume)` with the token's shard
+  (`failover/reconcile.rs`), which takes no gate; no production command reaches it.
+- **Expected invariant:** `retire` refuses `Named` while the record of the shard it is given names the volume
+  active or spare, and otherwise writes the volume's retired state and the settling shard write. The volume stays
+  attached as it was, and nothing deletes it.
+- **Timeout:** none until the command exists.
+- **Deviation:** `Named`: stop and reread step 2. The retirement is requested before this step names its command:
+  stop and escalate to `{escalation_owner}`; the volume stays billed meanwhile. Where a superseded receipt records
+  the volume, name that receipt in the escalation: the start of the shard's next replacement refuses `Conflict`
+  while the receipt's volume is short of retired and the shard record names it in no role
+  (`Reconciler::replacement` and `prior` in `failover/reconcile.rs`), so a later loss of that shard's active
+  volume gets no replacement until this retirement commits.
+- **Retry or reconcile:** reread the volume record; `retire` over a record that already reads retired makes the
+  settling shard write alone.
+- **Rollback or roll-forward:** none: a retired record stays retired (RETIRED-IS-FINAL). With its record retired,
+  the volume starts again at step 2 as a retired volume. The retirement releases no hold. A volume that listed
+  impaired or lost for a time can have latched the receipt of a loss judged beside it, and a latched hold stays
+  after that volume recovers or is retired: each shard of the zone that reads `ReplacementHeld` goes to
+  [RB-correlated-hold](RB-correlated-hold.md), whatever this volume's health reads now. A receipt does not record
+  which volume latched it.
+- **Evidence:** both persons, the volume record before and after, the shard record.
+
+### Step 5: Delete the volume
+
+- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
+- **Precondition:** steps 1 to 3 hold on a fresh read, and step 2 shows an orphan or a retired volume; `{approver}`,
+  not the requester, checked the same evidence.
 - **Target proof:** the volume id, its token tag value where it carries one, and the record reads of step 2 repeated
   now, the receipts included; and the volume's origin: the provider's audit record of the volume's `CreateVolume`
   names the reconciler's principal and, for a tagged volume, the token as its client token. A matching tag and the

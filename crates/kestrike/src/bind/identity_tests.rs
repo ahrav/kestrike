@@ -1,5 +1,6 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
@@ -15,6 +16,7 @@ use super::fixture::{
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
+use super::rings::Kernel;
 use super::walk::Node;
 use crate::exact_child;
 
@@ -2270,8 +2272,9 @@ fn a_file_backstore_over_a_link_to_the_namespace_is_in_use() {
     );
 }
 
-/// Bounds the ring-pass case's fresh child, which runs 2000 passes over its
-/// own process table beside threads that start and exit.
+/// Bounds the ring-pass case's fresh child, which makes the reads of 2000
+/// passes over its own process table, and sixteen whole passes, beside
+/// threads that start and exit.
 const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 
 /// On the running kernel, [`Host::registered`] completes while threads of
@@ -2280,6 +2283,12 @@ const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 /// skips that thread as vanished. The process table read is the test
 /// process's own, under its own process ID, where its leader's start tick
 /// reads, and holds no ring, so each pass must complete.
+///
+/// A whole pass waits behind its closing pass, so the case makes the reads
+/// of a pass 2000 times without that wait: the runs, as
+/// [`Host::ring_runs`] makes them, and one closing pass, each of which
+/// reads the process as the pass reads it. Sixteen whole passes follow
+/// them.
 ///
 /// The case runs in a fresh child of the test executable that runs only
 /// this case, so the table holds this case's threads and descriptors and no
@@ -2313,7 +2322,19 @@ fn a_ring_pass_beside_exiting_threads_completes() {
                 }
             });
         }
-        let complete = (0..2000).all(|_| fixture.host.registered(|_| true).is_some());
+        let kernel = Kernel::read(&fixture.host.proc);
+        let every = |_: &str| true;
+        let reads = || {
+            let mut names = BTreeSet::new();
+            (fixture.host)
+                .ring_runs(kernel, &every, &mut names)
+                .is_some()
+                && (fixture.host)
+                    .ring_closing(kernel, &every, &mut names)
+                    .is_some()
+        };
+        let complete =
+            (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
         stop.store(true, Ordering::Relaxed);
         assert!(complete, "a pass beside exiting threads completes");
     });
@@ -5750,14 +5771,14 @@ fn a_generic_node_hidden_behind_the_class_link_is_not_read_as_unregistered() {
     }
 }
 
-/// What one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the pass.
+/// What the runs of one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the first run.
 struct RingReading {
     names: Option<Vec<String>>,
-    /// The pass read the early process's table, then the ring changed processes, then the pass read the late process's.
+    /// The first run read the early process's table, then the ring changed processes, then that run read the late process's.
     moved_inside: bool,
 }
 
-/// Runs [`Host::registered`] once while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant.
+/// Makes the runs of one ring pass ([`Host::ring_runs`]) while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant. A whole pass follows its runs with a closing pass, which reads every process after the change and would report the ring whatever the runs read, so the cases judge the runs alone.
 /// Three processes are listed in the order the fixture's `proc` yields them. With `moves`, the ring starts in the last-listed process; once the pass opens the middle process's many tasks, the first-listed process receives the ring (as over `SCM_RIGHTS` or by `pidfd_getfd`) and only then the last-listed one closes it. Without `moves`, the first-listed process holds the ring throughout when `early_holds`, else the last-listed one.
 fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     const TASKS: u32 = 20_000;
@@ -5822,9 +5843,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
             fs::write(marks.join("moved"), "").unwrap();
             seen
         });
-        let names = fixture.host.registered(|_| true);
+        let kernel = Kernel::read(&fixture.host.proc);
+        let mut names = BTreeSet::new();
+        let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        names
+        made.map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -5853,17 +5876,17 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     }
 }
 
-/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace.
+/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace. The run after the change reads the receiver, so the runs report it before any closing pass.
 #[test]
 fn a_ring_that_changes_processes_during_the_ring_pass_is_reported() {
     let reading = (0..5)
         .map(|_| read_beside_a_moving_ring(true, false))
         .find(|reading| reading.moved_inside)
-        .expect("premise: the ring changed processes inside one pass in five tries");
+        .expect("premise: the ring changed processes inside a first run in five tries");
     assert_eq!(
         reading.names,
         Some(vec!["nvme1n1".to_owned()]),
-        "the pass missed a ring a process held throughout"
+        "the runs missed a ring a process held throughout"
     );
 }
 
