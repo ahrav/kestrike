@@ -1087,7 +1087,14 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open, owner_file| super::owner::OpenRecord {
         open,
-        reason_code: "Open".to_owned(),
+        reason_code: if owner_file && open == Opened::Cold {
+            "OwnerFile"
+        } else if open == Opened::Refused {
+            "Layout"
+        } else {
+            "Open"
+        }
+        .to_owned(),
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file,
@@ -1513,7 +1520,12 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open| super::owner::OpenRecord {
         open,
-        reason_code: "Open".to_owned(),
+        reason_code: if open == Opened::Refused {
+            "Layout"
+        } else {
+            "Open"
+        }
+        .to_owned(),
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file: false,
@@ -2046,6 +2058,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
             last_seq: theirs.lines.last().map(|line| line.seq),
             replies: &[],
         }),
+        refilled: 0,
     };
     let judged = case.successor().unwrap();
     assert_ne!(judged, Err(Six::Version), "{judged:?}");

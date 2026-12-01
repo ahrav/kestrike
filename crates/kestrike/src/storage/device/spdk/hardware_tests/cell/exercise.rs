@@ -543,12 +543,7 @@ pub(crate) struct Scene<'c> {
 /// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the owner supplied no clock reading, and the outer `None` means the answer does not qualify.
 fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
     match answer {
-        Answer::Hit {
-            version,
-            intact: true,
-            at_us,
-            ..
-        } if Some(*version) == fill => Some(*at_us),
+        Answer::Hit(hit) if hit.intact() && Some(hit.version()) == fill => Some(hit.at_us()),
         _ => None,
     }
 }
@@ -572,6 +567,7 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
+        refilled: 0,
     };
     history.history()?;
     let admitted = admitted(open, scene.clean, scene.event);
@@ -582,6 +578,7 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
+    let mut refill_lines = 0;
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -616,6 +613,7 @@ pub(crate) fn check(
             .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
+        let unrefilled = ledger.lines.len();
         for &(key, version) in &missed {
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
             if reply.replied != Replied::Acked {
@@ -627,6 +625,7 @@ pub(crate) fn check(
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }
+        refill_lines = ledger.lines.len() - unrefilled;
         for &(key, _) in &missed {
             answers[key as usize] = read(call, key)?;
         }
@@ -640,6 +639,7 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
+        refilled: refill_lines,
     };
     let failed = case.verdict()?;
     let timed = open.open == Opened::Warm || admitted;
