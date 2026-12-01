@@ -29,15 +29,16 @@
 
 #[cfg(kani)]
 mod verification {
-    use super::super::attachments::InstanceId;
     use super::super::flip::{
         FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
     };
     use super::super::records::{
-        ATTEMPTS_MAX, Ancestry, Execution, Host, MAX_CHAIN, ShardRecord, TenureBinding,
+        ATTEMPTS_MAX, Ancestry, Host, MAX_CHAIN, Reach, ShardRecord, TenureBinding,
     };
     use super::super::retire::Target;
-    use super::super::symbolic_kani::values::{host, shard, shard_record, target};
+    use super::super::symbolic_kani::values::{
+        binding_of_either_instance, host, shard, shard_record, target,
+    };
     use crate::net::ownership::{Shard, ShardGeneration};
 
     /// A tenure writer of the shard record.
@@ -87,10 +88,7 @@ mod verification {
             0 => Writer::Flip,
             1 => Writer::Bump,
             5 => Writer::Bound {
-                binding: TenureBinding {
-                    instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
-                    execution: Execution::new(kani::any()),
-                },
+                binding: binding_of_either_instance(),
             },
             2 => Writer::Takeover {
                 target,
@@ -268,7 +266,17 @@ mod verification {
         let takeover = matches!(writer, Writer::Takeover { .. });
         let designation = matches!(writer, Writer::Designation { .. });
         let transfer = matches!(writer, Writer::Transfer { .. });
-        let bound = matches!(writer, Writer::Bound { .. });
+        let bound = matches!(writer, Writer::Bound { .. }) && read.reach != Reach::Shared;
+        let over_another_instance = match writer {
+            Writer::Bound { binding } => read
+                .binding
+                .is_some_and(|held| held.instance != binding.instance),
+            Writer::Flip
+            | Writer::Bump
+            | Writer::Takeover { .. }
+            | Writer::Designation { .. }
+            | Writer::Transfer { .. } => false,
+        };
         let exhausted = Err(Refused::Tenure(TenureRefusal::AttemptsExhausted));
         let stale = Err(Refused::Tenure(TenureRefusal::Target));
         let populated = read.ancestry.as_slice().len() == MAX_CHAIN
@@ -283,6 +291,7 @@ mod verification {
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)));
         kani::cover!(next == exhausted && writer == Writer::Bump);
         kani::cover!(next.is_ok() && bound && read.binding.is_none());
+        kani::cover!(next.is_ok() && bound && over_another_instance);
         kani::cover!(next == exhausted && bound);
         kani::cover!(next == exhausted && takeover);
         kani::cover!(next == stale && takeover);
