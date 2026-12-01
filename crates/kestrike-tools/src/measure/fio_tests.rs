@@ -215,8 +215,8 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
         sizes.join(", ")
     };
     let ones = |count: usize| vec!["1"; count].join(", ");
-    assert_eq!(fit(&weights(&sizes(63, 4096), &ones(63))), Ok(()));
-    let full = unfit(&weights(&sizes(64, 4096), &ones(64)));
+    assert_eq!(fit(&sized(2, &sizes(63, 4096), &ones(63))), Ok(()));
+    let full = unfit(&sized(2, &sizes(64, 4096), &ones(64)));
     assert!(full.contains("takes 64 entries"), "{full}");
 }
 
@@ -993,8 +993,25 @@ fn a_split_whose_tail_can_force_over_1_in_100_of_a_pass_is_refused_by_both_words
     let skewed = weights("4096, 1048576", "1, 99");
     assert_eq!(
         unfit(&skewed),
-        "sizes: a pass over the span of 1073741824 bytes can write 256 of its about 1034 writes in sizes its end forces, more than 1 in 100"
+        "sizes: a pass over the span of 1073741824 bytes can write 255 of its at least 1024 writes in sizes its end forces, more than 1 in 100"
     );
+    assert_eq!(
+        fit(&sized(1_638_375, "4096, 268435456", "1, 1")),
+        Ok(()),
+        "65535 * 100 * 2^28 bytes equal the span"
+    );
+    let under = unfit(&sized(1_638_374, "4096, 268435456", "1, 1"));
+    assert!(
+        under.contains("can write 65535 of its at least 6553496 writes"),
+        "{under}"
+    );
+    assert_eq!(fit(&sized(12, "8192, 1028096", "99, 1")), Ok(()));
+    let fractional = unfit(&sized(11, "8192, 1028096", "99, 1"));
+    assert!(
+        fractional.contains("can write 125 of its at least 11488 writes"),
+        "{fractional}"
+    );
+    assert_eq!(fit(&weights("8192, 12288", "1, 1")), Ok(()));
     let trial = weights("8192, 15743, 241011, 8076", "1, 1, 1, 1");
     assert_eq!(fit(&trial), Ok(()));
     assert_eq!(fit(&made()), Ok(()));
