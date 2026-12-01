@@ -2170,6 +2170,18 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
         assert_eq!(cut.log.len() as u64, reading, "reading {reading}");
         assert_eq!((cut.starts, cut.attached), (cut.stops, false));
         let (_, _, begun) = form(cut.ran.samples.text());
-        assert!(begun.len() <= phases.len(), "reading {reading}");
+        let opened = |phase: &&Phase| {
+            let opening = phase.command_us.unwrap_or(phase.begin_us);
+            reading_of(&whole, opening) < reading
+        };
+        let expected = phases.iter().filter(opened).count();
+        assert_eq!(begun.len(), expected, "reading {reading}");
+        for (cut, whole) in begun.iter().zip(&phases) {
+            let same = (cut.name == whole.name, cut.begin_us == whole.begin_us);
+            assert_eq!(same, (true, true), "reading {reading}");
+            let closed = cut.end_us.is_none_or(|end| Some(end) == whole.end_us);
+            assert!(closed, "reading {reading}: {}", cut.name);
+            assert!(whole.rows.starts_with(&cut.rows), "reading {reading}");
+        }
     }
 }
