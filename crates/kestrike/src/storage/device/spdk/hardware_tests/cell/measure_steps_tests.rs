@@ -603,10 +603,8 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
     let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
-    assert!(
-        refused.contains("the metadata prefix fills the volume"),
-        "{refused}"
-    );
+    let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(refused, named);
     assert!(!state.exists());
 }
 
@@ -1654,7 +1652,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
         (end.unstopped, end.teardown.clone(), end.released.clone()),
         (false, None, released())
     );
-    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(end.ran.as_ref().err().map(String::as_str), Some(refused));
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let cut = end.ran.as_ref().map_err(Clone::clone);

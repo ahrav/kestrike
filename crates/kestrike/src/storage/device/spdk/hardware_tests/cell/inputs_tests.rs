@@ -894,7 +894,7 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let workload = Workload::parse(busy.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
     let unplaced = workload.held(&plan.shape).unwrap_err();
-    let named = "KESTRIKE_CELL_BYTES: storage config: RecordExceedsPayload";
+    let named = "KESTRIKE_CELL_WORKLOAD: storage config: RecordExceedsPayload";
     assert!(unplaced.starts_with(named), "{unplaced}");
     let (load, saturation) = ([0; 8], [(7, 0); 8]);
     let opened = |new: u64| -> Vec<(u64, usize)> {
@@ -904,7 +904,7 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
     assert!(fitting.unwrap_err().starts_with(named));
     let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
-    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_BYTES: "));
+    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_WORKLOAD: "));
 }
 
 pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
@@ -950,6 +950,6 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
     assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 208);
     let (workload, plan, filling) = single_extent(1450);
-    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
 }

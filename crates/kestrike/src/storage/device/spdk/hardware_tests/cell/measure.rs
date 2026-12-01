@@ -1073,7 +1073,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
+    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     let (tools, tools_sha256) = pinned(&mut inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {

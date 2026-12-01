@@ -278,7 +278,7 @@ fn share(field: &Field<'_>) -> Result<bool, String> {
 }
 
 fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
-    let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
     let (_, config, _) = shape.plan(false).map_err(named)?;
     let payload = config.geometry().payload_units();
     let offered = payload.saturating_sub(config.volume().reserve_units);
