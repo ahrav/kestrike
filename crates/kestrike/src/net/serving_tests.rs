@@ -5,6 +5,7 @@
 //! and `Serving::signalled`, so a refused start leaves the loop ending on the
 //! SIGTERM it took. The control runs the same steps with no second start.
 
+use std::mem::MaybeUninit;
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -116,24 +117,27 @@ extern "C" fn record_sigterm_handler(_: libc::c_int) {
     AT_SIGPIPE.store(handler, Ordering::Relaxed);
 }
 
-fn recording_at_sigpipe() -> libc::sigaction {
-    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; a zeroed
-    // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
+fn recording_at_sigpipe() -> MaybeUninit<libc::sigaction> {
+    let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; `action`
+    // is a zeroed `sigaction` filled before the call, and `previous` is writable storage for one `sigaction`.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction =
             record_sigterm_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::sigemptyset(&mut action.sa_mask);
-        let mut previous: libc::sigaction = std::mem::zeroed();
-        assert_eq!(libc::sigaction(libc::SIGPIPE, &action, &mut previous), 0);
-        previous
+        assert_eq!(
+            libc::sigaction(libc::SIGPIPE, &action, previous.as_mut_ptr()),
+            0
+        );
     }
+    previous
 }
 
-fn set_sigpipe(action: &libc::sigaction) {
-    // SAFETY: `action` is a `sigaction` value that `sigaction` filled for SIGPIPE, and a null old action is valid.
+fn set_sigpipe(action: &MaybeUninit<libc::sigaction>) {
+    // SAFETY: `action` is the storage `sigaction` filled for SIGPIPE, and a null old action is valid.
     assert_eq!(
-        unsafe { libc::sigaction(libc::SIGPIPE, action, std::ptr::null_mut()) },
+        unsafe { libc::sigaction(libc::SIGPIPE, action.as_ptr(), std::ptr::null_mut()) },
         0
     );
 }
