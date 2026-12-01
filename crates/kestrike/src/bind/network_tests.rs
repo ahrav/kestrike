@@ -820,6 +820,40 @@ fn the_inventory_s_member_drain_covers_both_output_drains_of_a_member() {
     assert_eq!(Duration::from_secs(seconds), exact_child::DRAINS);
 }
 
+/// Returns the `PATH` value whose one entry is `dir`.
+fn sole_path_entry(dir: &Path) -> Result<String, String> {
+    let entry =
+        std::env::join_paths([dir]).map_err(|error| format!("{}: {error}", dir.display()))?;
+    entry
+        .into_string()
+        .map_err(|_| format!("{}: bytes outside UTF-8", dir.display()))
+}
+
+#[test]
+fn a_directory_with_a_separator_or_bytes_outside_utf_8_is_refused_as_a_child_s_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Path::new("/home/ab/stubs");
+    let path = sole_path_entry(dir).unwrap();
+    assert_eq!(std::env::split_paths(&path).collect::<Vec<_>>(), [dir]);
+    for refused in [&b"/home/a:b/stubs"[..], b"/home/a\xffb/stubs"] {
+        let dir = Path::new(std::ffi::OsStr::from_bytes(refused));
+        let entry = sole_path_entry(dir);
+        assert!(entry.is_err(), "{}: {entry:?}", dir.display());
+    }
+}
+
+/// Owns the stub directory of one run. `Drop` removes the directory after a failed row and after the last row.
+struct Stubs(PathBuf);
+
+impl Drop for Stubs {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
 /// Missing guest tools fail before namespace success can be reported.
 #[test]
 fn the_guest_campaign_requires_each_namespace_tool() {
@@ -830,7 +864,15 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     }
     use std::os::unix::fs::PermissionsExt;
     let tools = ["ip", "unshare", "mount", "umount"];
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "guest-tools", 0o777);
+    // The child resolves guest tool names through the stub directory in its `PATH`.
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-network-tests");
+    // SAFETY: `libc::geteuid` permits calls from any thread at any time.
+    super::binder::prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
+    let stubs = Stubs(crate::scratch::own_dir(&base, "guest-tools", 0o700));
+    let dir = fs::canonicalize(&stubs.0).unwrap();
+    let path = sole_path_entry(&dir).unwrap();
     for missing in tools {
         for tool in tools {
             let path = dir.join(tool);
@@ -841,7 +883,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", dir.to_str().unwrap())])
+        let outcome = ExactChild::spawn(id, &[("PATH", &path)])
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
         assert!(
@@ -850,7 +892,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
             "{missing}: {outcome:?}"
         );
     }
-    fs::remove_dir_all(dir).unwrap();
+    drop(stubs);
 }
 
 /// The arguments of the `unshare` that runs a namespace child: its own
@@ -896,7 +938,7 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o777);
+        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o700);
         run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
         assert!(
             sys.join("class/net/lo").exists(),
