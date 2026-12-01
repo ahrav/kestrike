@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::super::test_platform::TestPlatform;
-use super::identify::{IdentifyRaw, IdentifySnapshot, TransferLimits};
+use super::identify::{AttachFacts, IdentifyRaw, IdentifySnapshot, TransferLimits};
 use super::identify_fixture::{EBS, Fields, SERIAL, facts_sized};
 use super::sim::{
     CacheSetting, Cut, DAMAGE_XOR, Delivery, Effect, Event, Fault, Media, Mode, Omission,
@@ -1449,6 +1449,19 @@ fn a_step_whose_end_passes_during_a_halt_ends_when_the_device_resumes() {
     }
 }
 
+/// A control character in CD02's model field makes decoding fail while its raw cache bit stays set.
+fn malformed_cd02() -> AttachFacts {
+    let mut facts = facts_sized(CD02, CAPACITY / 512);
+    let mut controller = Box::new(*facts.identify.raw().controller());
+    controller[39] = 0x07;
+    let namespace = Box::new(*facts.identify.raw().namespace());
+    facts.identify = IdentifySnapshot::new(
+        IdentifyRaw::from_parts(1, controller, namespace),
+        facts.identify.transfer(),
+    );
+    facts
+}
+
 #[test]
 #[should_panic(expected = "a cache delivery the facts contradict")]
 fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
@@ -1463,14 +1476,7 @@ fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
         },
         script: SCRIPT,
     };
-    let mut facts = facts_sized(CD02, CAPACITY / 512);
-    let mut controller = Box::new(*facts.identify.raw().controller());
-    controller[39] = 0x07;
-    let namespace = Box::new(*facts.identify.raw().namespace());
-    facts.identify = IdentifySnapshot::new(
-        IdentifyRaw::from_parts(1, controller, namespace),
-        facts.identify.transfer(),
-    );
+    let facts = malformed_cd02();
     assert!(facts.identify.decoded().is_err());
     let (_disk, control) = sim_attached(config, media(CAPACITY), facts);
     control.set_cache(CacheSetting {
@@ -1630,12 +1636,7 @@ fn a_device_with_a_malformed_page_and_its_cache_bit_set_gates_a_success() {
         },
         script: SCRIPT,
     };
-    let fields = Fields {
-        model: "Amazon EC2 NVMe\u{7}",
-        ..CD02
-    };
-    let (mut disk, control) =
-        sim_attached(config, media(CAPACITY), facts_sized(fields, CAPACITY / 512));
+    let (mut disk, control) = sim_attached(config, media(CAPACITY), malformed_cd02());
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(LEN).unwrap();
     control.write_host(memory.offset(), &pattern(1));
