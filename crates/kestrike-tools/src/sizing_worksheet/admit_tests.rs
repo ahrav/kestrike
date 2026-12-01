@@ -288,7 +288,7 @@ fn each_recorded_row_gives_the_script_s_value_conditions_or_fault() {
         assert_eq!(run(row), expected(row), "row {}", plain(member(row, "row")));
         count += 1;
     }
-    assert_eq!(count, 130);
+    assert_eq!(count, 137);
 }
 
 #[test]
@@ -499,8 +499,14 @@ fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
             row.get("at").map_or("cycle", plain)
         })
         .collect();
+    lines.sort_unstable();
     lines.dedup();
-    assert_eq!(lines, ["571", "621", "626", "629", "645", "590", "cycle"]);
+    assert_eq!(
+        lines,
+        [
+            "571", "587", "590", "610", "621", "622", "626", "629", "645", "cycle"
+        ]
+    );
     let documents = Documents::of(row("fault-629"));
     let values = Value::Object(Object::new());
     let mut context = Context::new(
@@ -603,5 +609,78 @@ fn the_recorded_document_names_its_commit_interpreter_frame_digest_and_command()
     assert!(
         provenance(&late).is_err(),
         "a document whose first member is no record"
+    );
+}
+
+/// `chained` copies `detection` into measured inputs `m0` to `m<links>`. Before `m<links>`, each input's
+/// `at.objects_measured` names the next input. Each corresponding measurement has `value` 4194304.0.
+fn chained(links: usize) -> Documents {
+    let mut documents = Documents::of(row("measured"));
+    let base = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection")
+        .clone();
+    let value = array(
+        object(&documents.values)
+            .get("detection")
+            .expect("the values hold detection"),
+    )[0]
+    .clone();
+    let (Value::Object(inputs), Value::Object(values)) =
+        (&mut documents.inputs, &mut documents.values)
+    else {
+        panic!("the inputs and values are objects");
+    };
+    for at in 0..=links {
+        let mut entry = object(&base).clone();
+        if at < links {
+            let mut next = Object::new();
+            next.insert(
+                "objects_measured",
+                Value::String(Text::from(format!("m{}", at + 1))),
+            );
+            entry.insert("at", Value::Object(next));
+        }
+        inputs.insert(format!("m{at}"), Value::Object(entry));
+        let mut measured = object(&value).clone();
+        measured.insert("value", Value::Float(4194304.0));
+        values.insert(
+            format!("m{at}"),
+            Value::Array(vec![Value::Object(measured)]),
+        );
+    }
+    documents
+}
+
+#[test]
+fn a_chain_of_at_inputs_admits_to_max_at_depth_and_faults_past_it() {
+    let files = Files::new();
+    let outcomes = |documents: &Documents, names: &[&str]| {
+        let values = files.localized(&documents.values);
+        let mut context = Context::new(
+            &documents.frame,
+            &documents.inputs,
+            &values,
+            Ok(&documents.receipt),
+            None,
+        );
+        names
+            .iter()
+            .map(|name| {
+                let entry = object(&documents.inputs)
+                    .get(name)
+                    .expect("the chain holds the input");
+                admit(&Text::from(*name), entry, &documents.scenario, &mut context)
+                    .map(|(value, _)| value.is_some())
+                    .map_err(|refusal| refusal.kind())
+            })
+            .collect::<Vec<_>>()
+    };
+    let deepest = chained(super::MAX_AT_DEPTH);
+    assert_eq!(outcomes(&deepest, &["m0", "m0"]), vec![Ok(true), Ok(true)]);
+    let past = chained(super::MAX_AT_DEPTH + 1);
+    assert_eq!(
+        outcomes(&past, &["m0", "m1", "m0"]),
+        vec![Err(Kind::Fault), Ok(true), Err(Kind::Fault)]
     );
 }

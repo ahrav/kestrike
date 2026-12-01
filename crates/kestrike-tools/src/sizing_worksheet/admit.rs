@@ -103,7 +103,8 @@ impl<'a> Context<'a> {
 /// `admit` returns a `Fault` refusal if a required member is absent or has an unreadable type, if the
 /// difference of two integers holds more than [`json::MAX_INTEGER_DIGITS`] digits, if an integer rounds
 /// past the largest double, if a chain of `at` inputs runs deeper than [`MAX_AT_DEPTH`], or if reading
-/// an evidence file faults. A read fault leaves the evidence table unchanged.
+/// an evidence file faults. A read fault leaves the evidence table unchanged. A fault's sentence names
+/// the input whose member failed, which for a fault inside an `at` input is that `at` input.
 pub fn admit(
     name: &Text,
     entry: &Value,
