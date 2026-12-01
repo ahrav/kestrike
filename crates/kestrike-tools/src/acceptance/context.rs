@@ -78,7 +78,7 @@ pub fn context(
     let qualification = qualification(&document)?;
     open.extend(mf::check(sources, &records, &log, qualification, None)?);
     open.extend(rp::check(&document)?);
-    let catalog = by_id(entries, &ids)?;
+    let catalog = by_id(catalog, &ids)?;
     let quint = parse(&quint_data, &Text::from("Quint manifest"))?;
     let context = Context {
         document,
@@ -141,11 +141,18 @@ fn id(at: usize, entry: &Value) -> Result<&Value, Refusal> {
         .ok_or_else(|| Refusal::fault(text!("catalog holds record ", at, " without an id")))
 }
 
-fn by_id(entries: &[Value], ids: &[Value]) -> Result<Object, Refusal> {
+fn by_id(catalog: Value, ids: &[Value]) -> Result<Object, Refusal> {
+    let entries = match catalog {
+        Value::Object(mut top) => match top.remove("records") {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     let mut catalog = Object::new();
-    for (at, (entry, id)) in entries.iter().zip(ids).enumerate() {
+    for (at, (entry, id)) in entries.into_iter().zip(ids).enumerate() {
         match id {
-            Value::String(key) => catalog.insert(key.clone(), entry.clone()),
+            Value::String(key) => catalog.insert(key.clone(), entry),
             other => {
                 return Err(Refusal::fault(text!(
                     "catalog holds record ",
