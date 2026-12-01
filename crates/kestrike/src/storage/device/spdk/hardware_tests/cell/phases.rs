@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use super::ops::{Local, STAGED_LIMIT};
+use super::ops::{Local, STAGED_LIMIT, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
@@ -277,11 +277,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn fitted(&self) -> Result<(), Cut> {
-        let largest = (self.plan.shape.classes.iter())
-            .map(|class| class.staged())
-            .max();
-        let (slots, largest) = (self.slots.get(), largest.unwrap_or(0));
-        if slots.saturating_mul(largest) > STAGED_LIMIT {
+        let slots = self.slots.get();
+        let records = (self.plan.shape.classes.iter()).map(|class| class.staged());
+        if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
                 "staged: {slots} fills of {largest} bytes pass {STAGED_LIMIT}"
             )));

@@ -23,7 +23,7 @@ use crate::storage::ReservationLimits;
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
-const HANDOFF: &str = "cell-release";
+pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 #[derive(Debug)]

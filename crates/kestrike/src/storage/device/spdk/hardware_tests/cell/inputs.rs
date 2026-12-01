@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request, STAGED_LIMIT};
+use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
 use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
@@ -21,6 +21,9 @@ cell-record and cell-samples of an earlier run ahead of the bind: save them befo
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
+A recovery helper pool of the test build waits, at each poll of the owner, up to 60 seconds for the terminal of
+a job it runs, where a shipped build's poll returns at once: the warm load of restart reaps the device's
+completions between those waits, and the restart's figures hold for this composition.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -47,7 +50,7 @@ Required variables:
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
-or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
+or where rates.concurrency times the largest record of a class, weighted or not, is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
@@ -452,17 +455,18 @@ impl Workload {
                 "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
             ));
         }
-        let weighted = (records().zip(&self.weights)).filter(|&(_, &weight)| weight > 0);
-        let largest = weighted
-            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata))
-            .max()
-            .expect("the weights sum above zero, so one class has a weight");
-        let (slots, staged) = (self.concurrency, u128::from(self.concurrency) * largest);
-        match staged > STAGED_LIMIT as u128 {
-            true => Err(format!(
-                "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
-            )),
-            false => Ok(()),
+        let sized = |(&body, &metadata): (&u64, &u64)| {
+            usize::try_from(body + metadata).expect("each record is at most `MAX_RECORD`")
+        };
+        let slots = self.concurrency as usize;
+        match overstaged(slots, records().map(sized)) {
+            Some(largest) => {
+                let staged = slots as u128 * largest as u128;
+                Err(format!(
+                    "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
+                ))
+            }
+            None => Ok(()),
         }
     }
 

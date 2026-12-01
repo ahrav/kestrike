@@ -25,11 +25,12 @@ list, since the `Disk` trait of the start commit ends at the reservation methods
 
 ## Commands
 
-Run them from the root of a checkout of the commit that holds this file. `head` is that commit. Each block
-starts with `set -e`, so it ends at the first command that fails.
+Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
+block starts with `set -e -o pipefail`, so it ends at the first command that fails, a command that feeds a
+pipeline included: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison.
 
-```sh
-set -e
+```bash
+set -e -o pipefail
 start=a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3
 head="$(git rev-parse HEAD)"
 cell=crates/kestrike/src/storage/device/spdk/hardware_tests/cell
@@ -73,8 +74,8 @@ command leaves is the kind's lock file, kept in `$kind` beside the listing of th
 later build of the kind (this commit's tree, each candidate's tree) runs these commands from the root of its own
 checkout, with `kind` set as above:
 
-```sh
-set -e
+```bash
+set -e -o pipefail
 cp "$kind/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
 cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
