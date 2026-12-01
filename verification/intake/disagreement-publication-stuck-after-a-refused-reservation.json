@@ -1,0 +1,11 @@
+{
+  "id": "disagreement-publication-stuck-after-a-refused-reservation",
+  "kind": "disagreement",
+  "sources": [
+    "docs/runbooks/failover/RB-route-recovery.md, decision table, row chain-at-cap at revision 3: \"Observation; the next checkpoint publication shortens it (`publication-stuck` if it does not).\"",
+    "verification/obligations.json, record owner-report-entry-fills-owner-fields-from-own-state-and-observed: \"publication_due from the suffix signal's publication bit\" and \"a sampled log, one that never opened included, returns its signal\"; and the sentence of entries.publication_due in crates/kestrike/src/failover/report/contract.json that the record's builder kept: \"the tenure's suffix asks for a checkpoint publication; null without a source\""
+  ],
+  "disagrees": "A tenure with a capture policy whose suffix reservation is refused Chain at a full ancestry keeps its log closed and owes the Publish that reopens it. Source 1 says publication-stuck reports a chain that the next publication fails to shorten. Under source 2 the field the row reads is the signal of the tenure's own suffix, which a log that never opened does not raise: the owner's entry read publication_due unavailable and then false while that Publish did not commit, and the row never fired.",
+  "holds": "The factory watch's notice 187: source 1 holds in what it asks of the alarm, that publication-stuck reports a publication that is owed and has not settled. Source 2 is corrected with the product in the same change: the record and the contract say that publication_due reads true while the tenure owes a publication, its suffix's signal or the Publish a refused reservation left due.",
+  "corrected": 2689
+}
