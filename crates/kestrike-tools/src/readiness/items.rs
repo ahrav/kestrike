@@ -125,12 +125,13 @@ fn class_row<'a>(record: &'a Object, class: &Value) -> Result<Option<&'a Object>
     row.map(|row| object(row, "a class row")).transpose()
 }
 
-fn acceptance_class<'a>(ctx: &'a Context, class: &Text) -> Result<&'a Object, Refusal> {
+fn acceptance_classes(ctx: &Context) -> Result<&Value, Refusal> {
     let acceptance = object(&ctx.acceptance, "the acceptance record")?;
-    let classes = object(
-        member(acceptance, "classes", "the acceptance record")?,
-        "the acceptance record's classes",
-    )?;
+    member(acceptance, "classes", "the acceptance record")
+}
+
+fn acceptance_class<'a>(classes: &'a Value, class: &Text) -> Result<&'a Object, Refusal> {
+    let classes = object(classes, "the acceptance record's classes")?;
     let row = classes
         .get_text(class)
         .ok_or_else(|| fault(text!("the acceptance record holds no class ", class)))?;
@@ -147,9 +148,12 @@ fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
 
 /// Refuses an item whose `source` is outside the grammar or names evidence of another kind than the
 /// item's `kind`. A null `source` passes for any `kind`; the source `review` requires the kind
-/// `review`. For other sources, the prefix before the first `:` selects the rule: `gate`,
+/// `review`, and a review item cites `review`, a gate or nothing. A safety or retention floor item of
+/// evidence kind in a class delegated to acceptance cites its own cell of the acceptance record or
+/// nothing. For other sources, the prefix before the first `:` selects the rule: `gate`,
 /// `acceptance`, which splits its suffix at the first `/` into class and column, `record`,
-/// `runbook`, `gameday`, and `fis` or the whole source `hit-gate`.
+/// `runbook`, `gameday`, and `fis`. The exact source `hit-gate` also selects a rule. `item_source`
+/// refuses every other form.
 pub fn item_source(
     item: &Object,
     record: &Object,
@@ -284,7 +288,7 @@ pub fn item_source(
             },
             SUBJECT,
         )?;
-        let accepted = acceptance_class(ctx, &cited_class)?;
+        let accepted = acceptance_class(acceptance_classes(ctx)?, &cited_class)?;
         let cold = column == "retention"
             && python::truthy(member(
                 accepted,
@@ -766,21 +770,18 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             SUBJECT,
         )?;
     }
-    let acceptance = object(&ctx.acceptance, "the acceptance record")?;
-    let acceptance = member(acceptance, "classes", "the acceptance record")?;
+    let acceptance = acceptance_classes(ctx)?;
     let rows = object(classes(record)?, "the readiness record's classes")?;
     for (name, row) in rows.iter() {
         let row = object(row, text!("class row ", name))?;
         let delegated = member(row, "delegated", text!("class row ", name))?;
         let warm_or_cold = among(delegated, &[DELEGATE]);
-        let cold = warm_or_cold && {
-            let classes = object(acceptance, "the acceptance record's classes")?;
-            let class = classes
-                .get_text(name)
-                .ok_or_else(|| fault(text!("the acceptance record holds no class ", name)))?;
-            let class = object(class, text!("acceptance class ", name))?;
-            python::truthy(member(class, "cold", text!("acceptance class ", name))?)
-        };
+        let cold = warm_or_cold
+            && python::truthy(member(
+                acceptance_class(acceptance, name)?,
+                "cold",
+                text!("acceptance class ", name),
+            )?);
         let named = Value::String(name.clone());
         let of_class = |floor: &str| -> Vec<&Object> {
             on(by_floor, floor)
@@ -951,30 +952,23 @@ pub fn check_items(
         .collect();
     check_floors(record, ctx, &by_floor)?;
     let mut waived = Object::new();
+    let mut gaps = Object::new();
     for item in &items {
-        let applicability = field(item, "applicability");
-        if let (Value::String(id), Value::Object(_)) = (field(item, "id"), applicability) {
-            waived.insert(id.clone(), applicability.clone());
+        let Value::String(id) = field(item, "id") else {
+            panic!("a checked item id is a text");
+        };
+        match field(item, "applicability") {
+            waiver @ Value::Object(_) => waived.insert(id.clone(), waiver.clone()),
+            _ if matches!(field(item, "source"), Value::Null) => {
+                gaps.insert(id.clone(), field(item, "gap_owner").clone());
+            }
+            _ => {}
         }
     }
     let mut floors = Object::new();
     for (floor, held) in &by_floor {
         floors.insert(*floor, ids(held));
     }
-    let mut gaps = Object::new();
-    for item in &items {
-        let Value::String(id) = field(item, "id") else {
-            panic!("a checked item id is a text");
-        };
-        if matches!(field(item, "source"), Value::Null) && waived.get_text(id).is_none() {
-            gaps.insert(id.clone(), field(item, "gap_owner").clone());
-        }
-    }
-    let mut report = Object::new();
-    report.insert("domains", Value::Object(by_domain));
-    report.insert("floors", Value::Object(floors));
-    report.insert("not_applicable", Value::Object(waived.clone()));
-    report.insert("gaps", Value::Object(gaps));
     let undefined = items
         .iter()
         .filter(|item| matches!(field(item, "max_age_days"), Value::Null))
@@ -1002,6 +996,11 @@ pub fn check_items(
             })
         })
         .collect();
+    let mut report = Object::new();
+    report.insert("domains", Value::Object(by_domain));
+    report.insert("floors", Value::Object(floors));
+    report.insert("not_applicable", Value::Object(waived));
+    report.insert("gaps", Value::Object(gaps));
     let mut reasons = Object::new();
     reasons.insert("evidence-age", Value::Array(undefined));
     reasons.insert("authority", Value::Array(unapproved));
