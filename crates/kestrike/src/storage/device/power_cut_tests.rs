@@ -2512,8 +2512,22 @@ fn a_turn_on_a_halted_device_ends_and_begins_no_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
     run.write(1, block(0));
-    run.write(2, block(1));
+    run.control.set_halted(true);
+    run.control.execute(token(1));
+    assert_eq!(
+        steps_begun(&run.control),
+        0,
+        "a turn on a halted device begins no step while none runs and the executed write owes one\n{}",
+        run.control.describe()
+    );
+    run.control.set_halted(false);
+    assert_eq!(
+        steps_begun(&run.control),
+        1,
+        "the resume begins the step the first write owes"
+    );
     run.control.post(token(1));
+    run.write(2, block(1));
     run.control.set_halted(true);
     run.control.advance_to(5);
     run.control.tick(0);
