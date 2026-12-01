@@ -628,11 +628,11 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 }
 
 #[test]
-fn a_listing_child_that_outlives_the_limit_with_its_pipe_open_is_killed_at_the_limit() {
+fn a_listing_child_that_outlives_the_limit_beside_a_writer_that_never_pauses_ends_at_the_limit() {
     let begun = Instant::now();
     let ran = ran(
         "sh",
-        shell("echo partial; exec sleep 4"),
+        shell("yes & exec sleep 4"),
         true,
         (&mut clock_us, within(300)),
     );

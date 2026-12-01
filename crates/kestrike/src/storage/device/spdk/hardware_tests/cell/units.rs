@@ -233,15 +233,16 @@ impl Listing {
     }
 
     fn read(&mut self) -> std::io::Result<()> {
+        if self.ended || !self.ready()? {
+            return Ok(());
+        }
         let mut block = vec![0u8; 65536];
-        while !self.ended && self.ready()? {
-            match self.pipe.read(&mut block) {
-                Ok(0) => self.ended = true,
-                Ok(read) if self.over || self.text.len() + read > LISTING_BYTES => self.over = true,
-                Ok(read) => self.text.extend_from_slice(&block[..read]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
+        match self.pipe.read(&mut block) {
+            Ok(0) => self.ended = true,
+            Ok(read) if self.over || self.text.len() + read > LISTING_BYTES => self.over = true,
+            Ok(read) => self.text.extend_from_slice(&block[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
         Ok(())
     }
