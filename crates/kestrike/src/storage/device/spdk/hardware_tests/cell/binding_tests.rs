@@ -243,6 +243,30 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
+#[test]
+fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
+    let stated = "macro_rules! forward_single_reach {\n    () => {\n        \
+                  fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n            \
+                  self.disk.single_reach()\n        }\n    };\n}\npub(crate) use forward_single_reach;\n";
+    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+    let forward_of = |source: &'static str| {
+        let from = source.find("macro_rules! forward_single_reach {").unwrap();
+        let end = "pub(crate) use forward_single_reach;\n";
+        let to = source[from..].find(end).unwrap() + end.len();
+        &source[from..from + to]
+    };
+    let built = forward_of(include_str!("binding.rs"));
+    assert!(built == stated || built == absent, "{built}");
+    assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
+    for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        assert_eq!(source.matches("macro_rules!").count(), 1);
+    }
+    let cap = include_str!("cap.rs");
+    assert_eq!(cap.matches("binding::").count(), 1);
+    assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+}
+
 #[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));

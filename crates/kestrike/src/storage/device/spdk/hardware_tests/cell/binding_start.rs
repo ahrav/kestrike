@@ -144,6 +144,11 @@ pub(crate) fn attach<'l>(
     SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)
 }
 
+macro_rules! forward_single_reach {
+    () => {};
+}
+pub(crate) use forward_single_reach;
+
 fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,
