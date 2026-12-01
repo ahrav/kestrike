@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -79,14 +79,17 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
   - `entries.withdrawal` `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`: the cause the
     label names.
   - `entries.metadata` `foreign-format` while `entries.serving` reads neither `withdrawn` nor `closed`: the
-    bring-up refused a volume another build formatted, after the checks of its restart, takeover or fresh
+    bring-up refused a whole root of another encoding version, after the checks of its restart, takeover or fresh
     acquisition passed, so `entries.recovery.check` names no check. The zone loop reads the request from those two
     fields (`assess` in `failover/zone_loop/plan.rs`) and not from `entries.ended`, which reads `retire` once the
-    incarnation's end is published. The volume itself cannot serve under this build, and step 3 takes exit B only
+    incarnation's end is published. Step 3 takes exit B only
     after [RB-unsupported-volume step M1](RB-blocker.md#step-m1-recognise-the-refusal) and
     [step M2](RB-blocker.md#step-m2-list-the-reach) ran for the shard, under the bounds of
-    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the check this procedure lacks: it
-    keeps a newer build's volume, and one whose version is unread, from exit B while a rollback is open. A
+    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the checks this procedure lacks. It
+    keeps from exit B, with a rollback open or without, a root of this build's sealed encoding (`0x8005`) on a
+    device whose attach now admits it as atomic, which an attach that admits the device as sealed reads again, and
+    a root whose version is unread; it keeps a newer build's volume from exit B while a rollback is open. Such an
+    entry stands with its request and the volume retained, and step M1 escalates it. A
     `foreign-format` entry whose `entries.serving` reads `withdrawn` or `closed` with `entries.flip` false held and
     is no request; step M1 routes it.
   - A restart or fresh acquisition that parked with `entries.recovery.next` `flip` sets no withdrawal label: its
@@ -178,8 +181,11 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
   registrant that an operator can end, a host-local fault). Choose exit B when the evidence shows the volume
   itself cannot serve, and for the late attachment that no volume-record entry binds, which step 2 sends to exit B
   and then to [step 7](#step-7-detach-a-stray-attachment-that-no-entry-binds): exit A's detach has no record
-  witness for it. A `foreign-format` request takes exit B, once RB-blocker's steps M1 and M2 ran for the shard
-  (step 2): no act outside the volume changes its stored format.
+  witness for it. A `foreign-format` request takes exit B only once RB-blocker's steps M1 and M2 ran for the shard
+  and step M1 read a root version that step M3's precondition admits (step 2): no act outside the volume changes
+  its stored format. A `foreign-format` request whose root version step M1 read as `0x8005`, this build's sealed
+  encoding, or could not read takes no exit: the request stands, the volume is retained, and the operator
+  escalates to `{escalation_owner}` as step M1 says.
   A request whose active volume the loop reads lost, which the `RetirementRequested` branch of `volume-lost` in
   the device guide `RB-route-device` sends here, takes its exit by the list of
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes), whatever

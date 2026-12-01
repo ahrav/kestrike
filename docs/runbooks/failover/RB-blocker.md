@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
-| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
+| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
@@ -62,7 +62,9 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 - **Deviation:** state `RetirementRequested`: read the owner entry as step 2 does. An entry that reads
   `entries.metadata` `foreign-format` goes on through step 3 to steps M1 to M3, which serve the request through
   [RB-retirement](RB-retirement.md) only after step M1's build check and step M2's list; every other request
-  opens [RB-retirement](RB-retirement.md). State `VolumeImpaired`:
+  opens [RB-retirement](RB-retirement.md). A `foreign-format` request whose root version step M1 reads as
+  `0x8005`, this build's sealed encoding, or cannot read is never served: step M1 holds it with the volume
+  retained and escalates it, and [RB-retirement](RB-retirement.md) takes no exit B for it. State `VolumeImpaired`:
   open [RB-hold-device](RB-hold-device.md#an-impaired-volume). State `ReplacementHeld`: open
   [RB-correlated-hold](RB-correlated-hold.md). State `LossUnconfirmed`: the active volume reads lost and the loop
   has not confirmed the loss, beside another impaired or lost volume before its confirmation, or alone in a view
@@ -591,7 +593,10 @@ What it means: the volume was formatted by a build of another root encoding, its
 this build does not admit, a root block's version field is damaged, or the read of a root slot failed. The host
 will not format the volume, and no rerun, retry or takeover changes a stored format, a unit or a damaged field; a
 failed read is probed again at the next attach. The remedy for a volume of another format is its retirement to the
-spare through [RB-retirement](RB-retirement.md), and the build raises that request itself.
+spare through [RB-retirement](RB-retirement.md), and the build raises that request itself. A root of this build's
+sealed encoding (`0x8005`) on a device whose attach now admits it as atomic is no volume of another format: an
+attach that admits the device as sealed reads it again. Step M1 holds such an entry, and a `foreign-format` entry
+whose root version is unread, with the request standing and the volume retained, and escalates it.
 
 The code tells a volume of another format from a damaged one by the root pair:
 
@@ -832,10 +837,11 @@ While the remedy is open, the operator does not:
   whose version, where it can be read, is above this build's `VERSION` and is not `0x8005`: the volume is a newer
   build's; do not take
   step M3 while a rollback is open, and escalate to `{escalation_owner}`. A `foreign-format` entry whose version
-  cannot be read: the entry does not tell an earlier build's volume from a newer build's. Step M3 serves it only
-  where the build that last served the volume declares a `recovery block` version below this build's and no
-  rollback is open in the zone ([RB-rollback](RB-rollback.md)); where either is unread or does not hold, do not
-  take step M3, and escalate to `{escalation_owner}` with the `build.digest` of both builds. A `slot-unreadable`
+  cannot be read: the entry does not tell an earlier build's volume from a newer build's, nor from a root of this
+  build's sealed encoding on a device whose attach now admits it as atomic. Step M3 does not serve it, with a
+  rollback open or without: the report carries no root version, and the command that shows an incarnation's
+  metadata outcome reads `TBD - BLOCKS EXECUTION`. Hold it with the request standing and the volume retained, and
+  escalate to `{escalation_owner}` with the `build.digest` of both builds. A `slot-unreadable`
   entry: read the next incarnation's entry, whose attach probes both slots again, and route it through step 3 by its
   own labels. Where it reads `slot-unreadable` again, a root slot's read keeps failing: escalate to
   `{escalation_owner}` with the entries of both incarnations and say that the slot and the device's error are
@@ -870,7 +876,7 @@ While the remedy is open, the operator does not:
   ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** list every shard of the zone whose owner entry reads `entries.metadata` `foreign-format` or whose row
   reads `RetirementRequested` beside such an entry, apart from them every `foreign-format` entry whose root version
-  step M1 read as `0x8005`, which step M3 does not serve, and apart from both every shard whose entry reads `unsupported`,
+  step M1 read as `0x8005` or could not read, which step M3 does not serve, and apart from both every shard whose entry reads `unsupported`,
   `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
   `recovery block` version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
@@ -913,10 +919,9 @@ While the remedy is open, the operator does not:
 ### Step M3: Retire the refused volume
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED; HIGH-BLAST-RADIUS where step M2's list holds more than one shard
-- **Precondition:** step M1 read a volume of another format whose request stands, and step M2 listed it; the root
-  version does not read `0x8005`, this build's sealed encoding, in a zone with a rollback open or without; where
-  the root version is unread, step M1 read the last serving build's `recovery block` version below this build's
-  and no rollback open in the zone; `{oncall}` requests the act, and `{approver}`, a different person, has
+- **Precondition:** step M1 read a volume of another format whose request stands, and step M2 listed it; step M1
+  read the root version, and it is not `0x8005`, this build's sealed encoding, in a zone with a rollback open or
+  without; a `foreign-format` entry whose root version is unread takes no step M3 (step M1); `{oncall}` requests the act, and `{approver}`, a different person, has
   accepted that the volume's cached objects are lost to the cache.
 - **Target proof:** a shard-record read, a host report and a `status.json` document, each issued right before the
   act, show the host named owner of this active volume at the request's `(g, owner, E)`, its entry still reading

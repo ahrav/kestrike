@@ -3556,6 +3556,19 @@ class Runbooks(unittest.TestCase):
             with self.subTest(mark):
                 self.assertIn(mark, text)
 
+    def test_a_committed_retirement_of_a_refused_format_keeps_a_sealed_or_unread_root_version_retained(self):
+        precondition = self.step("RB-blocker.md", "M3").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        exits = self.step("RB-retirement.md", 3).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        unread = self.step("RB-blocker.md", "M1").partition("whose version cannot be read")[2].partition(
+            "A `slot-unreadable`")[0]
+        for mark, text in (("it is not `0x8005`", precondition),
+                           ("whose root version is unread takes no step M3", precondition),
+                           ("or could not read takes no exit", exits), ("the volume is retained", exits),
+                           ("Step M3 does not serve it", unread), ("the volume retained", unread)):
+            with self.subTest(mark):
+                self.assertIn(mark, text)
+
     def row(self, name, row):
         text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
         found = re.search(rf"^\| {row} \| (.*) \|$", text, re.M)
