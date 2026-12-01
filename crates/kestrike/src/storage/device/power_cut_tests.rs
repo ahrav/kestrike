@@ -1761,7 +1761,7 @@ fn a_cut_keeps_the_bytes_of_an_attempt_landed_after_a_journaled_write() {
             start: 0,
             bytes: vec![0x3C; LEN as usize],
         };
-        run.control.land_attempt(&replay).unwrap();
+        run.control.land_attempt(&replay);
         let cut = run.control.cut(seed);
         assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
         let mut image = seeded();
@@ -1788,15 +1788,15 @@ fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
         start: edge,
         bytes: vec![0xC3; SECTOR],
     };
-    assert_eq!(run.control.land_attempt(&inside), Ok(()));
+    assert_eq!(run.control.try_land_attempt(&inside), Ok(()));
     let past = Attempt {
         start: edge,
         bytes: vec![0x3C; 2 * SECTOR],
     };
     assert_eq!(
-        run.control.land_attempt(&past),
+        run.control.try_land_attempt(&past),
         Err(ScriptRefusal {
-            kind: ScriptKind::Damage,
+            kind: ScriptKind::Attempt,
             reason: ScriptReason::OutOfBounds {
                 start: edge,
                 len: 2 * sector,
@@ -1826,7 +1826,7 @@ fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
         );
         run.write(1, last);
         run.control.post(token(1));
-        assert!(run.control.land_attempt(&past).is_err());
+        assert!(run.control.try_land_attempt(&past).is_err());
         let draw = Draw::of(seed, run.writes[0].ordinal);
         let (class, _) = draw.sector(LEN as usize / SECTOR - 1, false);
         exposed += usize::from(class != NEW);
