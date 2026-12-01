@@ -28,7 +28,7 @@ use super::metadata::{JOURNAL, Target};
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes, session, tenure};
 use super::volume_tests::storage as plain;
 use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
-use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
+use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
     1,
@@ -1394,4 +1394,39 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
         delta_writes(&dev.control).is_empty(),
         "no block of the atomic encoding reaches the sealed area"
     );
+}
+
+/// A whole root of this version at a longer layout's slot B refuses `FormatMismatch` behind a slot A that lost its
+/// magic. Zeroing the sealed blocks at byte offsets 0 and 4096 leaves the longer layout's slot B intact, so cold
+/// attach still returns `FormatMismatch`.
+/// After the first `ROOT_UNITS` units are zeroed, the next cold attach returns `Unformatted`.
+#[test]
+fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root_area = ROOT_UNITS as usize * IO_UNIT;
+    for unit in [8192u32, 12_288, 16_384] {
+        let mut slot_a = wide_root(unit, false, Slot::A);
+        slot_a[..8].fill(0);
+        let store = planted(0, &slot_a);
+        let whole_b = wide_root(unit, false, Slot::B);
+        store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}"
+        );
+        store.borrow_mut()[..2 * IO_UNIT].fill(0);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}: two zeroed sealed blocks leave slot B of the longer layout"
+        );
+        store.borrow_mut()[..root_area].fill(0);
+        let (outcome, requested, writes, _) = cold_then_format(&store);
+        assert_eq!(
+            (outcome, requested, writes),
+            (MetadataOutcome::Unformatted, Ok(()), 2),
+            "unit {unit}: the zeroed root area"
+        );
+    }
 }
