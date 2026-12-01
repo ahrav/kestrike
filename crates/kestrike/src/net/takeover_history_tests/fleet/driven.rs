@@ -302,11 +302,21 @@ fn a_tenure_whose_report_shows_a_foreign_holder_withdraws_and_requests_a_flip() 
         "1 requests".into(),
     );
     assert_eq!(report.verdicts.keeps_volume, flip);
-    let withdrawn = Verdict::Fail(
-        "a tenure that no fault deposed stopped serving",
-        format!("{shard} 1 tenures"),
+    // The tenure's duties named `Retire`, so its close counts no withdrawal, as the close at a restart run's end
+    // counts none: its listed exit fails the credit's first rule, and the settle check reads the shard, which no
+    // owner serves and no blocker names, silent.
+    let retired: Vec<u32> = (report.duties.exits.iter())
+        .filter(|(.., exit, _)| matches!(exit, crate::host::Exit::Retire(_)))
+        .map(|(of, ..)| *of)
+        .collect();
+    assert_eq!(retired, [2]);
+    assert_eq!(report.evidence.settle[1].withdrawals, 0);
+    assert_eq!(
+        hosts::unscripted_exit(&report).and_then(|failed| failed.rule()),
+        Some(hosts::DUTY_EXIT)
     );
-    assert_eq!(report.verdicts.settles, withdrawn);
+    let silent = Verdict::Fail(oracles::SILENT, shard);
+    assert_eq!(report.verdicts.settles, silent);
 }
 
 type Fault = fn(&mut Driven<'_, '_>);
@@ -854,6 +864,50 @@ fn a_teardown_samples_the_tenures_device_after_its_drain() {
     );
 }
 
+/// The cell's close counts a withdrawal for a tenure that a caller counts, whose authority left `Serving` and whose
+/// duties named no exit, and for no other. `Fleet::crash` closes each tenure it drops counted. s0's tenure withdrew
+/// and named no exit: its crash counts one. s1's withdrew and named `Rerun(Withdrawn)`: its crash counts none, as
+/// its exit judges it. s2's serves: its crash counts none. s3's withdrew, named no exit and closes uncounted: none.
+/// The report's settle verdict fails by the withdrawn rule for s0 alone, and its duty exits list s1's.
+#[test]
+fn a_crash_counts_a_withdrawal_only_for_a_tenure_that_withdrew_and_named_no_exit() {
+    use crate::failover::serving::{Cause, Event};
+    let (counts, report) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            for at in [0, 1, 3] {
+                let serving = fleet.live[at].as_mut().expect("a live tenure");
+                let now = serving.turn * ROUND_US;
+                (serving.owner).authority_event(Event::Withdraw(Cause::Unheld), now);
+                assert_eq!(serving.owner.authority_report().state, State::Withdrawn);
+            }
+            let named = fleet.live[1].as_mut().expect("a live tenure");
+            named.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+            for at in [0, 1, 2] {
+                let crashed = fleet.fleet.crash(&mut fleet.live, at, &mut fleet.draws);
+                assert!(crashed.expect("a recorded episode").dropped, "s{at}");
+            }
+            let uncounted = fleet.live[3].take().expect("a live tenure");
+            fleet.fleet.cells[3].close(&uncounted, false);
+            let cells = fleet.fleet.cells.iter();
+            let counts: Vec<usize> = cells.map(|cell| cell.withdrawals).collect();
+            (counts, fleet.judged())
+        },
+    );
+    assert_eq!(counts, [1, 0, 0, 0, 0, 0]);
+    let withdrawn = Verdict::Fail(
+        "a tenure that no fault deposed stopped serving",
+        "shard 1 1 tenures".into(),
+    );
+    assert_eq!(report.verdicts.settles, withdrawn);
+    let exits: Vec<u32> = (report.duties.exits.iter())
+        .map(|(shard, ..)| *shard)
+        .collect();
+    assert_eq!(exits, [2]);
+}
+
 /// A turn whose duties withdrew the tenure gives the ownership monitor the count at the withdrawal. The duties read
 /// a record that names a later tenure and withdraw the authority after the turn's `Commands` step: that turn emits a
 /// second `Commands` step and the tenure's `Withdrawn` step, and the teardown of its `Deposed` exit adds the drain's
@@ -1349,6 +1403,63 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let lost = lost.expect("a crash that stops on no wait");
             assert!(lost.contains(&0), "the crash took s0's tenure");
             assert_eq!(held(fleet), Some(1), "the crash ended the host's count");
+        },
+    );
+}
+
+/// ONE-ROUTE once a tenure left its cell's slot. On the wave's fleet the tenures of s0 and s1 serve with their
+/// duties built, and the sink hands each a restart request addressed to its host. s0's tenure then leaves its slot
+/// with the cell's close alone, as a host crash drops it, and s1's slot holds a tenure with no duties, as a tenure
+/// in its bring-up does. After the next turn the sink answers an unknown delivery for either shard on the same
+/// host and hands nothing: neither cell holds a tenure that takes requests.
+#[test]
+fn the_sink_hands_no_request_to_a_cell_whose_slot_holds_no_tenure_with_duties() {
+    use crate::failover::planned::{Kind, PlannedRequest, RequestKey, Sequence, encode};
+    use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+    driven(
+        &Config::wave(1),
+        (&[0, 1], &[]),
+        |_| {},
+        |mut fleet| {
+            let deliver = |fleet: &Fleet<'_>, at: usize, sequence: u32| {
+                let record = fleet.record_now(at);
+                let request = PlannedRequest {
+                    kind: Kind::Restart,
+                    operation: crate::failover::report::ExitOperation::new([9; 16]).unwrap(),
+                    sequence: Sequence::of(0, sequence),
+                    shard: record.shard,
+                    generation: record.generation,
+                    attempts: record.attempts,
+                    owner: record.owner,
+                    deadline_us: std::num::NonZeroU32::new(waves::DEADLINE_US).unwrap(),
+                };
+                let key = RequestKey::derive(&hosts::host_key(record.owner));
+                let mut sink = fleet.sink().expect("a wave scenario's sink");
+                sink.deliver(record.owner, &encode(&request, &key))
+            };
+            fleet.turns(1);
+            let served = [deliver(&fleet.fleet, 0, 1), deliver(&fleet.fleet, 1, 2)];
+            assert_eq!(served, [Delivery::Delivered; 2]);
+            let dropped = fleet.live[0].take().expect("a live tenure");
+            fleet.fleet.cells[0].close(&dropped, true);
+            let unbuilt = fleet.live[1].as_mut().expect("a live tenure");
+            assert!(unbuilt.duties.take().is_some(), "the tenure ran duties");
+            fleet.turns(1);
+            let unserved = [deliver(&fleet.fleet, 0, 3), deliver(&fleet.fleet, 1, 4)];
+            assert_eq!(unserved, [Delivery::Unknown; 2]);
+            let host = fleet.fleet.record_now(0).owner.get();
+            let handed: Vec<(u64, u32, bool)> = (fleet.fleet.waves.log().handed.iter())
+                .map(|handed| (handed.host, handed.shard, handed.taken))
+                .collect();
+            assert_eq!(
+                handed,
+                [
+                    (host, 1, true),
+                    (host, 2, true),
+                    (host, 1, false),
+                    (host, 2, false)
+                ]
+            );
         },
     );
 }

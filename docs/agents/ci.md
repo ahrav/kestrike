@@ -881,8 +881,9 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, an item without it whose package's oracle reads the
-runbook index, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it of a rehearsal that lists a
+runbook or of a package whose oracle reads the runbook index, a package item
+without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a

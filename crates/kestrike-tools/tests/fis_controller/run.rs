@@ -13,6 +13,7 @@ use crate::fis_support::clock::{Post, nanoseconds};
 use crate::fis_support::episode::{
     CREATED, STARTED, Scene, T0, create, describe, describes, start, volume,
 };
+use crate::fis_support::rows::{rows, text};
 use crate::fis_support::steps::Steps;
 
 const DESCRIBE: &str = "ec2 describe-volumes";
@@ -618,13 +619,18 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
     );
 }
 
-/// The mappings lose their volume, or the file goes, during the check before the case; the check
-/// after readiness refuses the target as INVALID and nothing is created.
+/// During the pre-launch check, the mappings file loses the volume entry, disappears, or lists a
+/// local NVMe device for the same volume; the check after readiness rejects the target as INVALID
+/// before fault injection.
 #[test]
 fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_receipt() {
     for (post, reason) in [
         (Post::Replace(Vec::new()), "the mappings record no volume"),
         (Post::Remove, "the mappings file cannot be read"),
+        (
+            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
+        ),
     ] {
         let mut scene = Scene::new("mapping-gone", "fis-read-latency");
         let eligible = volume(&[]);
@@ -647,14 +653,19 @@ fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_rec
     }
 }
 
-/// The mappings lose their volume, or the file goes, once the case has started and before it is
-/// ready: the launch identity holds the facts of the file as the case started under it, and the check
-/// after readiness reads the file anew and refuses the target as INVALID with nothing created.
+/// Between case start and readiness, the mappings file loses the volume entry, disappears, or lists
+/// a local NVMe device for the same volume. The launch identity records the volume mapping at case
+/// start. The post-readiness check rereads the mappings file and rejects the target as INVALID
+/// before fault injection.
 #[test]
 fn a_mapping_that_goes_missing_behind_the_case_s_start_is_read_anew_after_readiness() {
     for (post, reason) in [
         (Post::Replace(Vec::new()), "the mappings record no volume"),
         (Post::Remove, "the mappings file cannot be read"),
+        (
+            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
+        ),
     ] {
         let mut scene = Scene::new("mapping-gone-late", "fis-read-latency");
         scene.replies(vec![describes(&volume(&[]))]);
@@ -688,6 +699,93 @@ fn a_mapping_that_goes_missing_behind_the_case_s_start_is_read_anew_after_readin
         assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
         assert!(ran.started, "the case had started");
     }
+}
+
+fn recorded(kind: &str, pair: &str) -> String {
+    let lines = |mappings: &str, key: &str| -> Vec<String> {
+        mappings
+            .lines()
+            .filter(|line| line.split_once('=').map_or(*line, |(head, _)| head) == key)
+            .map(str::to_owned)
+            .collect()
+    };
+    let found: Vec<String> = rows("validate", "record")
+        .into_iter()
+        .map(|(_, row)| text(row.get("mappings").expect("the row holds its mappings")).to_owned())
+        .filter(|mappings| {
+            lines(mappings, "nvme.kind") == [format!("nvme.kind={kind}")]
+                && lines(mappings, "nvme.pci") == [format!("nvme.pci={pair}")]
+        })
+        .collect();
+    let [mappings] = found.as_slice() else {
+        panic!("one row records {kind} on {pair}: {found:?}");
+    };
+    mappings.clone()
+}
+
+#[test]
+fn a_recorded_local_device_is_invalid_with_nothing_described_or_started() {
+    for (kind, pair) in [("nvme", "1d0f:cd01"), ("hdd", "1d0f:cd02")] {
+        let mut scene = Scene::new("local-record", "fis-read-latency");
+        let mappings = recorded(kind, pair);
+        assert!(
+            mappings.contains("\nnvme.volume=vol-0123456789abcdef0\n"),
+            "{mappings}"
+        );
+        fs::write(scene.path("mappings"), mappings).expect("the record is written");
+        let ran = scene.run();
+        assert_eq!(ran.stopped, None, "{kind}");
+        assert_eq!(
+            ran.verdict(),
+            (
+                "INVALID".to_owned(),
+                format!(
+                    "the mappings record kind ['{kind}'] on ['{pair}'], which is no EBS volume"
+                )
+            )
+        );
+        assert!(scene.calls().is_empty(), "{kind}: nothing was described");
+        assert!(scene.plane.starts.log.is_empty(), "{kind}: no case started");
+        assert!(!ran.started, "{kind}");
+    }
+}
+
+/// During template creation, the mappings file changes to identify a local NVMe device for the same
+/// volume. The check before the start rereads the file and rejects the target as INVALID; the
+/// controller records the template ID and leaves the status at NOT_STARTED.
+#[test]
+fn a_record_that_turns_local_behind_the_template_s_creation_is_refused_ahead_of_the_start() {
+    let mut scene = Scene::new("local-behind-creation", "fis-read-latency");
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(CREATED), 1.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    scene.plane.clock.post_at(
+        T0 + 0.75,
+        scene.path("mappings"),
+        Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+    );
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INVALID".to_owned(),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume".to_owned()
+        )
+    );
+    assert_eq!(
+        scene.calls(),
+        [DESCRIBE, DESCRIBE, CREATE],
+        "the record was refused with nothing described behind the creation and nothing started"
+    );
+    assert_eq!(ran.text("template_id"), "EXT1");
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert!(ran.started, "the case had started");
+    assert_eq!(ran.requested_ns, None, "no start was requested");
 }
 
 /// The case starts with the lane's words, the five variables, the reservation and its output in

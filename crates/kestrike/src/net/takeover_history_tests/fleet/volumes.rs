@@ -211,7 +211,8 @@ pub(crate) struct VolumeLog {
     pub(crate) lost: Vec<u32>,
     /// Each stall's shard, the versions its shard record held when the stall began and, once the stall closed, the
     /// versions it held then, in stall order: the stall's window opens at the next version and ends at the closing
-    /// count. A stall closes when the restart after its clearing serves, or when its shard stalls again.
+    /// count. A stall closes when a tenure serves its shard over a volume that is up after its clearing, by a
+    /// restart, a takeover or a first activation, or when its shard stalls again.
     pub(crate) stall_versions: Vec<(u32, usize, Option<usize>)>,
     /// Status rows that newly named `VolumeImpaired` for a shard.
     pub(crate) retained: u32,
@@ -359,8 +360,7 @@ impl Fleet<'_> {
             }
         }
         if let Some(serving) = live[at].take() {
-            // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
-            let counted = !self.rising_at(at) && !super::awaits_teardown(&serving);
+            let counted = !self.rising_at(at);
             self.cells[at].close(&serving, counted);
         }
         let shard = self.cells[at].placement.shard;
@@ -793,8 +793,11 @@ impl Fleet<'_> {
     /// ([`Fleet::queue_rerun`]). A tenure it acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`,
     /// a returning host's restart, carried to its accounting.
     ///
-    /// A host that does not run starts no incarnation. An incarnation ends the hold its process kept from an
-    /// earlier one as it starts, and replaces a next incarnation or a tenure's rerun still queued for the process
+    /// A host that does not run starts no incarnation. While another holder's tenure of the cell is live, the
+    /// incarnation starts once every GET in flight to the cell has its outcome ([`Fleet::drain_cell`], whose stall
+    /// or refused decision stops the run), so a GET settles under the tenure it was sent to before
+    /// [`Fleet::depose_other`] moves that tenure. An incarnation ends the hold its process kept from an earlier one
+    /// as it starts, and replaces a next incarnation or a tenure's rerun still queued for the process
     /// ([`Fleet::drop_queued`]).
     ///
     /// # Panics
@@ -811,6 +814,14 @@ impl Fleet<'_> {
         if self.hosts[member].up != Up::Running {
             return Ok(Restarted::Held);
         }
+        // A live tenure of the cell is another holder's, which this incarnation deposes when it ends or acquires
+        // under a record that names its host. That tenure keeps serving the GETs in flight to it until each has its
+        // outcome, as before a takeover (`Fleet::take_over`): the incarnation starts once they settled. A park that
+        // ended in a turn of that wait frees its slot before this incarnation takes one.
+        if live[at].is_some() {
+            self.drain_cell(live, at)?;
+            self.free_unparked(slots);
+        }
         // A hold belongs to the incarnation that returned `Exit::Held` and ends as the next one starts.
         let cell = &mut self.cells[at];
         cell.held.retain(|(of, _)| *of != member);
@@ -824,7 +835,8 @@ impl Fleet<'_> {
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
         let mut before = self.record_now(at);
         let from = self.cells[at].world.reservation.borrow().log.len();
-        // No turn runs between the host loop's last freeing of ended parks' slots and this take.
+        // No turn runs between the last freeing of ended parks' slots, the host loop's or the one behind this
+        // incarnation's wait for its cell's GETs, and this take.
         assert!(
             self.unparked.is_empty(),
             "a restart takes a slot with an ended park's slot still taken: {:?}",
@@ -900,10 +912,12 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit, refusal) => {
                 // A bump whose reply was unknown may have committed. The drawn cycles release such a hold by the
                 // named standby's takeover: the zone's running hosts read a record the incarnation moved, so each
-                // agent's nomination names the record's current tenure. A restart cell releases its hold by its
-                // script's later restart, and its judgment admits no tenure of the cell's shard but that restart's
-                // (`oracles::RESTART_MINTED`): its hosts keep the record they read before the bump, so a standby's
-                // nomination names the earlier attempt and no takeover commits.
+                // agent's nomination names the record's current tenure. Every other scenario's hosts keep the
+                // record they read before the bump, so a standby's nomination names the earlier attempt and its
+                // takeover does not commit. The restart cell whose bump committed releases its hold by its script's
+                // later restart: its judgment admits a tenure of the cell's shard from the owner's restarts or from
+                // a standby's takeover that read the attempt the held restart read (`oracles::superseding`), and a
+                // takeover from the bumped attempt is neither (`oracles::RESTART_MINTED`).
                 let cycles = self.config.scenario == super::hosts::Scenario::Cycles;
                 if cycles && self.record_now(at) != before {
                     match self.config.planted(super::Plant::UnreadBump) {
@@ -1098,9 +1112,20 @@ impl Fleet<'_> {
         at: usize,
         record: &crate::failover::records::ShardRecord,
     ) -> bool {
-        (self.cells[at].fresh_unread).is_some_and(|(round, volume, member)| {
-            self.round > round
-                && record.active == volume
+        (self.cells[at].fresh_unread).is_some_and(|(round, ..)| self.round > round)
+            && self.fresh_stands(at, record)
+    }
+
+    /// Whether cell `at`'s marker of a due fresh activation (`Cell::fresh_unread`) still stands for a retry, in
+    /// whichever round the retry falls due: `record` names the marker's replacement active and its member owner,
+    /// and every version committed since the marker's boundary names that member ([`Fleet::fresh_unbroken`]).
+    pub(super) fn fresh_stands(
+        &self,
+        at: usize,
+        record: &crate::failover::records::ShardRecord,
+    ) -> bool {
+        (self.cells[at].fresh_unread).is_some_and(|(_, volume, member)| {
+            record.active == volume
                 && self.member_of(record.owner) == Some(member)
                 && self.fresh_unbroken(at, member)
         })
@@ -1159,19 +1184,23 @@ impl Fleet<'_> {
         at: usize,
     ) -> Result<(), Stopped> {
         self.drain(live)?;
-        // A replaced tenure whose `Rerun` or `Deposed` exit waited for a GET's outcome ends through `serve::teardown`,
-        // and each open loss drops its watch of the shard. The fresh activation is the shard's next process. A
-        // tenure the activation drops during its bring-up closes uncounted.
-        match live[at].take() {
-            Some(serving) if super::awaits_teardown(&serving) => {
+        // A replaced tenure whose `Rerun`, `Deposed` or `Retire` exit waited for a GET's outcome ends through
+        // `serve::teardown` while its host runs, and each open loss drops its watch of the shard. The fresh
+        // activation is the shard's next process. On a paused host the ended tenure's process runs no teardown,
+        // and the cell's holder, read here ahead of the activation's change of it, may be such a host while the
+        // record's owner runs: that tenure closes uncounted with its watches dropped, as a host crash and the run's
+        // end close one. A tenure the activation drops during its bring-up closes uncounted.
+        if let Some(serving) = live[at].take() {
+            let ended = super::awaits_teardown(&serving);
+            if ended && self.stepping(at) {
                 self.tear_down(at, serving);
-                self.release_watches(at);
-            }
-            Some(serving) => {
+            } else {
                 let counted = !self.rising_at(at);
                 self.cells[at].close(&serving, counted);
             }
-            None => {}
+            if ended {
+                self.release_watches(at);
+            }
         }
         let record = self.record_now(at);
         let member = self.member_of(record.owner).expect("a running owner");
