@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use super::{anchors, enclosed, heading, line_ends, lines, marks, visible};
+use super::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 use crate::json::{Object, Value};
 use crate::python;
 use crate::readiness::documents_support::{self, admitted, text_of};
@@ -365,6 +365,19 @@ fn used(used: &str, input: &str) -> Value {
                 .collect(),
         ),
         "visible" => shown(visible(input)),
+        "blocked" => Value::Array(
+            blocked(input)
+                .into_iter()
+                .map(|(line, shown, block)| {
+                    let block = match block {
+                        None => Value::Null,
+                        Some(Block::Fence) => text("fence"),
+                        Some(Block::Comment) => text("comment"),
+                    };
+                    Value::Array(vec![number(line), text(shown), block])
+                })
+                .collect(),
+        ),
         "marks" => marked(marks(input)),
         "heading" => heading(input).map_or(Value::Null, |(end, level)| {
             Value::Array(vec![text(&input[..end]), number(level.into())])
@@ -422,7 +435,7 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
     }
     assert_eq!(
         documents_support::head("commit"),
-        "77824f49be5dbe1f0abc48e746423987f33d6fb5"
+        "42df2f51575903c7cdc0e7f5830ff083eecc9bbe"
     );
     assert_eq!(documents_support::head("python"), "3.9.25");
 }
