@@ -475,8 +475,19 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             let filled = command.stderr(full).output().unwrap();
             let (reader, mut gone) = std::io::pipe().unwrap();
             drop(reader);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let refusal = loop {
+                match gone.write(b"x") {
+                    Err(refusal) => break refusal,
+                    Ok(_) => assert!(
+                        std::time::Instant::now() < deadline,
+                        "the pipe's read end stayed open for ten seconds"
+                    ),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            };
             assert_eq!(
-                gone.write(b"x").unwrap_err().raw_os_error(),
+                refusal.raw_os_error(),
                 Some(libc::EPIPE),
                 "the child's standard error is a pipe whose reader has gone"
             );
