@@ -30,18 +30,23 @@ pub(crate) struct Samples {
     limit: u64,
 }
 
-fn listed(op: Op, outcome: Outcome) -> bool {
+fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
     use Outcome::{Acked, Error, Hit, Miss, Refused};
-    matches!(
-        (op, outcome),
-        (Op::Get, Hit | Miss | Refused | Error) | (Op::Fill, Acked | Refused | Error)
-    )
+    match (phase, op, outcome) {
+        (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
+        (_, Op::Get, Hit | Miss | Refused | Error) => true,
+        (_, Op::Fill, Acked | Refused | Error) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
     match written {
         Ok(()) => cut,
-        Err(rows) => Cut::new(format!("{}; {}", cut.what, rows.what)),
+        Err(rows) => Cut {
+            what: format!("{}; {}", cut.what, rows.what),
+            unproven: cut.unproven || rows.unproven,
+        },
     }
 }
 
@@ -89,7 +94,10 @@ impl Samples {
                 "samples: a line above {LINE_LIMIT} bytes"
             )));
         }
-        self.bytes = self.fits(line.len() as u64 + 1)?;
+        let total = self.fits(line.len() as u64 + 1)?;
+        let short = |_| Cut::new("samples: no memory for a line");
+        self.text.try_reserve(line.len() + 1).map_err(short)?;
+        self.bytes = total;
         self.text.push_str(line);
         self.text.push('\n');
         Ok(())
@@ -98,6 +106,16 @@ impl Samples {
     /// `header` writes line 1 and leaves the text empty on `Err`.
     pub(crate) fn header(&mut self, header: &Header, run: &str) -> Result<(), Cut> {
         debug_assert!(self.text.is_empty());
+        if self.limit > FILE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a limit above {FILE_LIMIT} bytes"
+            )));
+        }
+        if run.len() > LINE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a line above {LINE_LIMIT} bytes"
+            )));
+        }
         self.line(&format!(
             "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
             Value::from(header.kind.as_str()),
@@ -127,9 +145,12 @@ impl Samples {
 
     pub(crate) fn take(&mut self, sample: Sample) -> Result<(), Cut> {
         let (op, outcome) = (sample.op, sample.outcome);
-        if !listed(op, outcome) {
+        if !listed(self.open, op, outcome) {
             let (op, outcome) = (op.word(), outcome.word());
-            return Err(Cut::new(format!("samples: a row of {op} {outcome}")));
+            let phase = self.open.unwrap_or("no phase");
+            return Err(Cut::new(format!(
+                "samples: a row of {op} {outcome} under {phase}"
+            )));
         }
         let total = self.fits(row_bytes(&sample))?;
         let short = |_| Cut::new("samples: no memory for a row");
@@ -144,9 +165,14 @@ impl Samples {
     }
 
     pub(crate) fn rows(&mut self) -> Result<(), Cut> {
+        self.rows_and(0)
+    }
+
+    fn rows_and(&mut self, closing: usize) -> Result<(), Cut> {
         let owed = (self.bytes as usize).saturating_sub(self.text.len());
         let short = |_| Cut::new("samples: no memory for the rows");
-        self.text.try_reserve(owed).map_err(short)?;
+        let reserved = owed.saturating_add(closing);
+        self.text.try_reserve(reserved).map_err(short)?;
         for sample in std::mem::take(&mut self.staged) {
             let _ = writeln!(
                 self.text,
@@ -165,11 +191,16 @@ impl Samples {
     }
 
     pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
-        self.rows()?;
-        if let Some(phase) = self.open {
-            self.line(&format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}"))?;
-            self.open = None;
+        let Some(phase) = self.open else {
+            return self.rows();
+        };
+        let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
+        if let Err(cut) = self.fits(line.len() as u64 + 1) {
+            return Err(unwritten(cut, self.rows()));
         }
+        self.rows_and(line.len() + 1)?;
+        self.line(&line)?;
+        self.open = None;
         Ok(())
     }
 

@@ -1,0 +1,1044 @@
+use super::{Line, MEASURES, Refusal, Unit, Verdict, acknowledged, judge, judge_within};
+use crate::heap::asked;
+use crate::measure::bounds::COUNT_MAX;
+use crate::measure::samples::{PhaseName, Samples};
+use crate::measure::targets::Targets;
+use crate::measure::workload::Workload;
+
+const WORKLOAD: &[u8] = include_bytes!("../../tests/measure/workload.json");
+const LARGE: u64 = 1_048_576;
+
+fn workload() -> Workload {
+    Workload::read(WORKLOAD).expect("the made workload reads")
+}
+
+fn started(
+    intended: u64,
+    start: u64,
+    end: u64,
+    op: &str,
+    key: u64,
+    bytes: u64,
+    outcome: &str,
+) -> String {
+    format!("[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\"]")
+}
+
+fn row(intended: u64, end: u64, op: &str, key: u64, bytes: u64, outcome: &str) -> String {
+    format!("[{intended},{intended},{end},\"{op}\",{key},{bytes},\"{outcome}\"]")
+}
+
+fn miss_of(fill: &str) -> String {
+    let columns: Vec<&str> = fill.trim_matches(['[', ']']).split(',').collect();
+    let [intended, _, _, _, key, bytes, _] = columns[..] else {
+        panic!("{fill} is no row");
+    };
+    format!("[{intended},{intended},{intended},\"get\",{key},{bytes},\"miss\"]")
+}
+
+struct Made {
+    header: String,
+    phases: Vec<(String, Vec<String>, String)>,
+}
+
+impl Made {
+    fn text(&self) -> String {
+        let mut text = format!("{}\n", self.header);
+        for (at, (open, rows, close)) in self.phases.iter().enumerate() {
+            text.push_str(&format!("{open}\n"));
+            for row in rows {
+                if (at == 1 || at == 3) && row.contains("\"fill\"") {
+                    text.push_str(&format!("{}\n", miss_of(row)));
+                }
+                text.push_str(&format!("{row}\n"));
+            }
+            text.push_str(&format!("{close}\n"));
+        }
+        text
+    }
+
+    fn rows(&mut self, phase: usize) -> &mut Vec<String> {
+        &mut self.phases[phase].1
+    }
+
+    fn verdict(&self) -> Result<Verdict, Refusal> {
+        let samples = Samples::read(self.text().as_bytes()).expect("the made samples read");
+        judge(&workload(), &samples)
+    }
+
+    fn within(&self, cap: u64) -> Result<Verdict, Refusal> {
+        let samples = Samples::read(self.text().as_bytes()).expect("the made samples read");
+        judge_within(&workload(), &samples, cap)
+    }
+}
+
+fn made() -> Made {
+    let header = format!(
+        r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+        workload().sha256()
+    );
+    let phase = |name: &str, begin: u64, command: Option<u64>, end: u64, rows: Vec<String>| {
+        let command = command
+            .map(|at| format!(",\"command_us\":{at}"))
+            .unwrap_or_default();
+        let open = format!("{{\"phase\":\"{name}\",\"begin_us\":{begin}{command}}}");
+        (
+            open,
+            rows,
+            format!("{{\"phase\":\"{name}\",\"end_us\":{end}}}"),
+        )
+    };
+    let load = (0..8).map(|key| {
+        row(
+            1_000_000,
+            1_100_000 + 100_000 * key,
+            "fill",
+            key,
+            LARGE,
+            "acked",
+        )
+    });
+    let mut steady = Vec::new();
+    for i in (0..400u64).rev() {
+        let (latency, bytes) = match i < 380 {
+            true => (380 - i, LARGE),
+            false => (1001 + (i - 380), 4096),
+        };
+        let intended = 3_000_000 + 1000 * i;
+        steady.push(started(
+            intended,
+            intended + latency - 1,
+            intended + latency,
+            "get",
+            i % 8,
+            bytes,
+            "hit",
+        ));
+        steady.push(started(
+            intended,
+            intended + 2000 + i,
+            intended + 2001 + i,
+            "fill",
+            8 + i,
+            bytes,
+            "acked",
+        ));
+    }
+    steady.push(row(3_500_000, 3_500_100, "get", 1, LARGE, "refused"));
+    steady.push(row(3_500_000, 3_500_100, "fill", 1, LARGE, "error"));
+    let mut saturation: Vec<String> = [5_010_000, 5_020_000]
+        .into_iter()
+        .chain((1..9).map(|part| 5_050_000 + 100_000 * part))
+        .chain([6_000_000])
+        .map(|end| row(5_000_000, end, "get", 0, 1000, "hit"))
+        .collect();
+    saturation.push(row(5_000_000, 5_000_100, "get", 0, 1000, "miss"));
+    let restart = vec![
+        row(7_000_100, 7_100_000, "get", 9, LARGE, "hit"),
+        row(7_000_100, 7_150_000, "fill", 2, LARGE, "acked"),
+        row(7_000_100, 7_200_000, "get", 2, LARGE, "hit"),
+        row(7_000_100, 7_400_000, "get", 5, LARGE, "hit"),
+        row(7_000_100, 7_300_000, "get", 3, LARGE, "hit"),
+        row(7_000_100, 10_000_050, "fill", 9, LARGE, "acked"),
+        row(10_000_051, 10_000_060, "fill", 10, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 4, LARGE, "hit"),
+    ];
+    let mut refill: Vec<String> = (0..8)
+        .map(|key| {
+            row(
+                12_000_100,
+                12_100_000 + 1000 * key,
+                "fill",
+                key,
+                LARGE,
+                "acked",
+            )
+        })
+        .collect();
+    refill.insert(3, row(12_000_100, 12_000_200, "fill", 3, LARGE, "refused"));
+    refill.reverse();
+    Made {
+        header,
+        phases: vec![
+            phase("load", 1_000_000, None, 2_000_000, load.collect()),
+            phase("steady", 3_000_000, None, 4_000_000, steady),
+            phase("saturation", 5_000_000, None, 6_000_000, saturation),
+            phase("restart", 7_000_000, Some(7_000_050), 11_000_000, restart),
+            phase("refill", 12_000_000, Some(12_000_040), 13_000_000, refill),
+        ],
+    }
+}
+
+fn rendered(verdict: &Verdict) -> Vec<String> {
+    verdict
+        .lines()
+        .iter()
+        .map(|line| line.render("made"))
+        .collect()
+}
+
+fn noted(verdict: &Verdict, text: &str) -> bool {
+    verdict.notes().iter().any(|note| note.contains(text))
+}
+
+#[test]
+fn each_of_the_ten_measures_gives_its_expected_line() {
+    let verdict = made().verdict().expect("the made file is judged");
+    let expected = [
+        r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.200, "low": 0.180, "high": 0.221}"#,
+        r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.360, "low": 0.348, "high": 0.372}"#,
+        r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.016, "low": 1.012, "high": 1.020}"#,
+        r#"MEASURE {"target": "made.hit-latency-large-p99", "value": 0.377, "low": 0.372, "high": 0.380}"#,
+        r#"MEASURE {"target": "made.fill-latency-p99", "value": 2.396, "low": 2.392, "high": 2.400}"#,
+        r#"MEASURE {"target": "made.hit-throughput", "value": 11000, "low": 10000, "high": 20000}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 8388608, "low": 0, "high": 10485760}"#,
+        r#"MEASURE {"target": "made.first-recovered-hit", "value": 0.299950, "low": 0.299950, "high": 0.299950}"#,
+        r#"MEASURE {"target": "made.origin-load", "value": 2, "low": 2, "high": 2}"#,
+        r#"MEASURE {"target": "made.refill-time", "value": 0.106960, "low": 0.106960, "high": 0.106960}"#,
+    ];
+    assert_eq!(rendered(&verdict), expected);
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, MEASURES);
+    for line in verdict.lines() {
+        assert!(
+            line.low() <= line.value() && line.value() <= line.high(),
+            "{line:?}"
+        );
+    }
+    assert!(noted(
+        &verdict,
+        "phase steady: 1 refused and 1 error rows count for no measure"
+    ));
+    assert!(noted(
+        &verdict,
+        "phase refill: 1 refused and 0 error rows count for no measure"
+    ));
+    assert!(noted(
+        &verdict,
+        "phase load: 0 refused and 0 error rows count for no measure"
+    ));
+}
+
+#[test]
+fn a_phase_with_no_counting_row_prints_no_line_for_its_latency_and_rate_measures() {
+    let mut made = made();
+    made.rows(1).clear();
+    made.rows(2).retain(|row| !row.contains("\"hit\""));
+    made.rows(0).clear();
+    let verdict = made.verdict().expect("judged");
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, ["first-recovered-hit", "origin-load", "refill-time"]);
+    for name in &MEASURES[..7] {
+        assert!(noted(&verdict, &format!("{name}: phase")), "{name}");
+    }
+    assert!(noted(
+        &verdict,
+        "hit-latency-p50: phase steady holds no counting row"
+    ));
+    assert!(noted(
+        &verdict,
+        "hit-throughput: phase saturation holds no counting row"
+    ));
+}
+
+#[test]
+fn a_quantile_whose_bound_has_no_rank_prints_no_line_and_names_its_count() {
+    let mut made = made();
+    let mut small = 0;
+    made.rows(1).retain(|row| {
+        let hit = row.contains("\"hit\"");
+        small += usize::from(hit && row.contains(",4096,"));
+        !hit || (row.contains(",4096,") && small <= 5)
+    });
+    let verdict = made.verdict().expect("judged");
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert!(
+        !names.iter().any(|name| name.starts_with("hit-latency")),
+        "{names:?}"
+    );
+    assert!(noted(
+        &verdict,
+        "hit-latency-p50: 5 rows give no lower or upper order rank at 95 percent"
+    ));
+    assert!(noted(
+        &verdict,
+        "hit-latency-p99: 5 rows give no upper order rank at 95 percent"
+    ));
+    assert!(noted(
+        &verdict,
+        "hit-latency-large-p99: phase steady holds no counting row"
+    ));
+}
+
+#[test]
+fn a_refill_that_lacks_a_key_prints_no_refill_line_and_names_its_count() {
+    let mut made = made();
+    made.rows(4).retain(|row| !row.contains("\"fill\",7,"));
+    let verdict = made.verdict().expect("judged");
+    assert!(
+        !verdict
+            .lines()
+            .iter()
+            .any(|line| line.name() == "refill-time")
+    );
+    assert!(noted(
+        &verdict,
+        "refill-time: the acknowledged fills hold 7 of 8 keys"
+    ));
+    let mut made = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 8, 9]);
+    made.rows(4)
+        .push(row(12_000_100, 12_200_000, "fill", 6, LARGE, "acked"));
+    let verdict = made.verdict().expect("judged");
+    assert!(noted(
+        &verdict,
+        "refill-time: the acknowledged fills hold 7 of 8 keys"
+    ));
+}
+
+fn made_with_refill_keys(keys: &[u64]) -> Made {
+    let mut made = made();
+    *made.rows(4) = keys
+        .iter()
+        .map(|&key| row(12_000_100, 12_100_000 + key, "fill", key, LARGE, "acked"))
+        .collect();
+    made
+}
+
+#[test]
+fn a_restart_span_with_no_recovered_hit_reads_restart_span_s_three_times() {
+    let mut made = made();
+    made.rows(3)
+        .retain(|row| !(row.contains("\"get\",3,") || row.contains("\"get\",5,")));
+    let verdict = made.verdict().expect("judged");
+    let line = r#"MEASURE {"target": "made.first-recovered-hit", "value": 3.000000, "low": 3.000000, "high": 3.000000}"#;
+    assert!(rendered(&verdict).contains(&line.to_owned()));
+    assert!(noted(
+        &verdict,
+        "first-recovered-hit: phase restart holds no recovered hit"
+    ));
+    let mut empty = crate::measure::judge::tests::made();
+    empty.rows(3).clear();
+    let verdict = empty.verdict().expect("judged");
+    assert!(rendered(&verdict).contains(&line.to_owned()));
+    assert!(
+        !verdict
+            .lines()
+            .iter()
+            .any(|line| line.name() == "origin-load")
+    );
+}
+
+#[test]
+fn origin_load_prints_0_for_a_span_of_gets_alone_and_no_line_for_a_span_without_rows() {
+    let line = |made: &Made| {
+        let verdict = made.verdict().expect("judged");
+        let found = verdict
+            .lines()
+            .iter()
+            .find(|line| line.name() == "origin-load");
+        (
+            found.map(|line| line.render("made")),
+            verdict.notes().to_vec(),
+        )
+    };
+    let mut gets = made();
+    gets.rows(3).retain(|row| !row.contains("\"fill\""));
+    let zero = r#"MEASURE {"target": "made.origin-load", "value": 0, "low": 0, "high": 0}"#;
+    assert_eq!(line(&gets).0.as_deref(), Some(zero));
+    let mut empty = made();
+    empty.rows(3).clear();
+    let (found, notes) = line(&empty);
+    assert_eq!(found, None);
+    let sentence = "origin-load: phase restart holds no row inside the span (0 rows in the phase)";
+    assert!(notes.iter().any(|note| note == sentence), "{notes:?}");
+    let mut late = made();
+    *late.rows(3) = vec![
+        row(10_000_051, 10_000_060, "fill", 10, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 4, LARGE, "hit"),
+    ];
+    let (found, notes) = line(&late);
+    assert_eq!(found, None);
+    let sentence = "origin-load: phase restart holds no row inside the span (3 rows in the phase)";
+    assert!(notes.iter().any(|note| note == sentence), "{notes:?}");
+    let mut edge = made();
+    *edge.rows(3) = vec![row(7_000_100, 10_000_050, "fill", 9, LARGE, "refused")];
+    let one = r#"MEASURE {"target": "made.origin-load", "value": 1, "low": 1, "high": 1}"#;
+    assert_eq!(line(&edge).0.as_deref(), Some(one));
+}
+
+#[test]
+fn a_phase_of_no_span_prints_no_rate_line() {
+    let mut made = made();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000000}"#.to_owned();
+    made.rows(2).clear();
+    made.rows(2)
+        .push(row(5_000_000, 5_000_000, "get", 0, 1000, "hit"));
+    let verdict = made.verdict().expect("judged");
+    assert!(
+        !verdict
+            .lines()
+            .iter()
+            .any(|line| line.name() == "hit-throughput")
+    );
+    assert!(noted(
+        &verdict,
+        "hit-throughput: phase saturation spans no time"
+    ));
+}
+
+#[test]
+fn a_header_of_another_digest_kind_or_seed_and_an_absent_phase_are_refused() {
+    let digest = workload().sha256().to_owned();
+    let other = digest.replacen(
+        &digest[..1],
+        if digest.starts_with('0') { "1" } else { "0" },
+        1,
+    );
+    let cases = [
+        (digest.as_str(), other.as_str(), Refusal::Digest),
+        ("\"kind\":\"made\"", "\"kind\":\"ebs\"", Refusal::Kind),
+        ("\"seed\":6", "\"seed\":7", Refusal::Seed),
+    ];
+    for (from, to, refusal) in cases {
+        let mut made = made();
+        made.header = made.header.replacen(from, to, 1);
+        assert_eq!(made.verdict(), Err(refusal));
+    }
+    for (cut, name) in [(4, PhaseName::Refill), (0, PhaseName::Load)] {
+        let mut made = made();
+        made.phases.truncate(cut);
+        assert_eq!(made.verdict(), Err(Refusal::Absent(name)));
+    }
+}
+
+#[test]
+fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
+    let rows = |measure, count| Err(Refusal::Rows { measure, count });
+    let mut made = made();
+    assert_eq!(made.within(3), rows("hit-latency-p50", 400));
+    made.rows(1).retain(|row| !row.contains("\"hit\""));
+    assert_eq!(made.within(3), rows("fill-latency-p99", 400));
+    made.rows(1).clear();
+    assert_eq!(made.within(3), rows("hit-throughput", 11));
+    made.rows(2).clear();
+    assert_eq!(made.within(3), rows("fill-throughput", 8));
+    made.rows(0).clear();
+    assert_eq!(made.within(1), rows("origin-load", 2));
+    assert_eq!(made.within(2), rows("refill-time", 8));
+    let mut hits_alone = self::made();
+    for phase in 0..3 {
+        hits_alone.rows(phase).clear();
+    }
+    *hits_alone.rows(3) = (3..6)
+        .map(|key| row(7_000_100, 7_100_000 + key, "get", key, LARGE, "hit"))
+        .collect();
+    assert_eq!(hits_alone.within(2), rows("first-recovered-hit", 3));
+    made.rows(3)
+        .push(row(7_000_100, 8_000_000, "fill", 12, LARGE, "refused"));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_051, "fill", 13, LARGE, "refused"));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+    assert_eq!(made.within(5), rows("refill-time", 8));
+    assert!(made.within(COUNT_MAX).is_ok());
+    assert_eq!(made.within(COUNT_MAX), made.verdict());
+}
+
+#[test]
+fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
+    let two = r#"{"kind":"made","targets":[{"target":"made.origin-load"},{"target":"made.hit-latency-p50"}]}"#;
+    let targets = Targets::read(two.as_bytes(), "made").expect("the targets read");
+    let verdict = made()
+        .verdict()
+        .expect("judged")
+        .select(&targets)
+        .expect("kinds match");
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, ["hit-latency-p50", "origin-load"]);
+    assert!(noted(&verdict, "\"made.refill-time\": left out"));
+    assert!(!noted(&verdict, "\"made.origin-load\": left out"));
+    let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
+    let verdict = made()
+        .verdict()
+        .expect("judged")
+        .select(&empty)
+        .expect("kinds match");
+    assert!(verdict.lines().is_empty());
+    assert_eq!(
+        verdict
+            .notes()
+            .iter()
+            .filter(|note| note.contains("left out"))
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn a_line_clamps_its_bounds_around_its_value_and_prints_each_unit() {
+    let line = Line::clamped("x", Unit::MicrosAsMillis, 1_234, 1_500, 1_000);
+    assert_eq!(
+        (line.low(), line.value(), line.high()),
+        (1_234, 1_234, 1_234)
+    );
+    let text = Line::clamped("x", Unit::MicrosAsSeconds, 7, 0, 3_000_001).render("a\"b");
+    assert_eq!(
+        text,
+        r#"MEASURE {"target": "a\"b.x", "value": 0.000007, "low": 0.000000, "high": 3.000001}"#
+    );
+    let text = Line::clamped("x", Unit::Count, 5, 5, 5).render("k");
+    assert_eq!(
+        text,
+        r#"MEASURE {"target": "k.x", "value": 5, "low": 5, "high": 5}"#
+    );
+}
+
+fn first_recovered(made: &Made) -> String {
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "first-recovered-hit");
+    line.expect("the line stands").render("made")
+}
+
+#[test]
+fn a_hit_counts_as_recovered_inside_the_span_before_any_fill_of_its_key() {
+    let expect = |seconds: &str| {
+        format!(
+            r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+        )
+    };
+    let mut made = made();
+    made.rows(3)
+        .push(row(7_000_100, 7_350_000, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_300_000, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "fill", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.399950"));
+}
+
+#[test]
+fn a_span_of_fewer_microseconds_than_parts_keeps_its_bounds_around_its_value() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000007}"#.to_owned();
+    *made.rows(2) = [5_000_000, 5_000_003, 5_000_007]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 7, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "hit-throughput");
+    let line = line.expect("the line stands");
+    assert_eq!(
+        (line.value(), line.low(), line.high()),
+        (3_000_000, 0, 10_000_000)
+    );
+}
+
+fn origin_load(made: &Made) -> String {
+    let verdict = made.verdict().expect("judged");
+    let line = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "origin-load");
+    line.expect("the line stands").render("made")
+}
+
+#[test]
+fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
+    let count = |n: u32| {
+        format!(
+            r#"MEASURE {{"target": "made.origin-load", "value": {n}, "low": {n}, "high": {n}}}"#
+        )
+    };
+    let mut made = made();
+    assert_eq!(origin_load(&made), count(2));
+    made.rows(3)
+        .push(row(7_000_100, 8_000_000, "fill", 12, LARGE, "refused"));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_050, "fill", 13, LARGE, "error"));
+    assert_eq!(origin_load(&made), count(4));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_051, "fill", 14, LARGE, "refused"));
+    assert_eq!(origin_load(&made), count(4));
+    made.rows(3)
+        .push(row(7_000_100, 7_500_000, "get", 3, LARGE, "refused"));
+    assert_eq!(origin_load(&made), count(4));
+    let verdict = made.verdict().expect("judged");
+    assert!(noted(
+        &verdict,
+        "phase restart: 3 refused and 1 error rows; the 2 of them that are fills ending inside the span \
+         count for origin-load alone, the others for no measure"
+    ));
+    let first = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "first-recovered-hit");
+    assert_eq!(first.map(|line| line.value()), Some(299_950));
+    let mut refused = super::tests::made();
+    refused.rows(3).retain(|row| !row.contains("\"fill\""));
+    refused
+        .rows(3)
+        .push(row(7_000_100, 7_150_000, "fill", 2, LARGE, "refused"));
+    assert_eq!(origin_load(&refused), count(1));
+    let line = first_recovered(&refused);
+    assert!(line.contains("\"value\": 0.199950"), "{line}");
+}
+
+#[test]
+fn the_restart_index_holds_only_fills_inside_the_span_on_population_keys() {
+    let mut made = made();
+    made.rows(3)
+        .push(row(10_000_051, 10_100_000, "fill", 4, LARGE, "acked"));
+    let population = workload().population_objects();
+    made.rows(3).push(row(
+        7_000_100, 7_160_000, "fill", population, LARGE, "acked",
+    ));
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let restart = samples.phase(PhaseName::Restart).expect("a restart phase");
+    let command = restart
+        .command_us()
+        .expect("a restart phase holds command_us");
+    let span_end = u128::from(command) + u128::from(workload().restart_span_s()) * 1_000_000;
+    let filled = acknowledged(restart, span_end, workload().population_objects());
+    let mut keys: Vec<(u64, u64)> = filled.into_iter().collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [(2, 7_150_000)]);
+}
+
+#[test]
+fn targets_of_another_kind_are_refused_by_select_an_empty_list_included() {
+    for text in [
+        r#"{"kind":"other","targets":[{"target":"other.origin-load"}]}"#,
+        r#"{"kind":"other","targets":[]}"#,
+    ] {
+        let targets = Targets::read(text.as_bytes(), "other").expect("the targets read");
+        let verdict = made().verdict().expect("judged");
+        assert_eq!(verdict.select(&targets), Err(Refusal::TargetsKind));
+    }
+}
+
+#[test]
+fn a_left_out_note_escapes_control_characters_of_the_kind() {
+    let kind = "a\nb\u{85}c\u{2028}d\u{7f}";
+    let text = r#"{"kind":"a\nb\u0085c\u2028d\u007f","targets":[]}"#;
+    let targets = Targets::read(text.as_bytes(), kind).expect("the targets read");
+    let mut verdict = made().verdict().expect("judged");
+    verdict.kind = kind.to_owned();
+    let verdict = verdict.select(&targets).expect("the kinds match");
+    let notes: Vec<&String> = verdict
+        .notes()
+        .iter()
+        .filter(|note| note.contains("left out"))
+        .collect();
+    assert_eq!(notes.len(), MEASURES.len());
+    for note in notes {
+        assert!(
+            !note.contains(['\n', '\u{85}', '\u{2028}', '\u{7f}']),
+            "{note}"
+        );
+        assert!(
+            note.starts_with(r#""a\nb\u{85}c\u{2028}d\u{7f}."#),
+            "{note}"
+        );
+    }
+}
+
+/// Each `from` must match exactly once after all preceding edits.
+fn rewritten(edits: &[(&str, &str)]) -> (Workload, Made) {
+    let mut text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    let workload = Workload::read(text.as_bytes()).expect("the rewritten workload reads");
+    let mut made = made();
+    made.header = format!(
+        r#"{{"form":1,"kind":"{}","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+        workload.kind(),
+        workload.sha256()
+    );
+    (workload, made)
+}
+
+#[test]
+fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
+    let (other, made) = rewritten(&[(r#""kind": "made""#, r#""kind": "other""#)]);
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let verdict = judge(&other, &samples).expect("judged");
+    assert_eq!(verdict.kind(), "other");
+    let text = verdict.text();
+    assert_eq!(text.lines().count(), MEASURES.len());
+    for (written, name) in text.lines().zip(MEASURES) {
+        let target = format!(r#"MEASURE {{"target": "other.{name}", "value": "#);
+        assert!(written.starts_with(&target), "{written}");
+    }
+}
+
+#[test]
+fn a_refused_or_error_fill_changes_neither_fill_throughput_nor_refill_time() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut failed = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    for outcome in ["refused", "error"] {
+        let load = row(1_000_000, 1_950_000, "fill", 0, LARGE, outcome);
+        failed.rows(0).push(load);
+        let refill = row(12_000_100, 12_900_000, "fill", 0, LARGE, outcome);
+        failed.rows(4).push(refill);
+    }
+    let after = failed.verdict().expect("judged");
+    for name in ["fill-throughput", "refill-time"] {
+        assert_eq!(line_of(&after, name), line_of(&before, name), "{name}");
+    }
+    failed.rows(4).retain(|row| !row.contains("\"fill\",7,"));
+    for outcome in ["refused", "error"] {
+        let refill = row(12_000_100, 12_107_000, "fill", 7, LARGE, outcome);
+        failed.rows(4).push(refill);
+    }
+    let lacking = failed.verdict().expect("judged");
+    let held = "refill-time: the acknowledged fills hold 7 of 8 keys";
+    assert!(noted(&lacking, held));
+    let lines = lacking.lines().iter();
+    assert_eq!(lines.filter(|line| line.name() == "refill-time").count(), 0);
+}
+
+/// `asked` counts bytes requested during `judge_within`; sample parsing happens before counting
+/// starts.
+#[test]
+fn a_measure_past_its_cap_is_refused_ahead_of_the_buffer_its_rows_fill() {
+    const ROWS: u64 = 4096;
+    let population = (
+        r#""population_objects": 8,"#,
+        r#""population_objects": 8192,"#,
+    );
+    let cases: [(usize, &str, &str, u64, &str); 4] = [
+        (1, "hit-latency-p50", "get", 3_000_000, "hit"),
+        (1, "fill-latency-p99", "fill", 3_000_000, "acked"),
+        (3, "origin-load", "fill", 7_000_100, "acked"),
+        (4, "refill-time", "fill", 12_000_100, "acked"),
+    ];
+    for (phase, measure, op, intended, outcome) in cases {
+        let made_row = |i: u64| row(intended + i, intended + 200_000 + i, op, i, LARGE, outcome);
+        let (wide, mut made) = rewritten(&[population]);
+        for other in 0..5 {
+            made.rows(other).clear();
+        }
+        *made.rows(phase) = (0..ROWS).map(made_row).collect();
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        let (refused, bytes) = asked(|| judge_within(&wide, &samples, ROWS - 1));
+        let count = ROWS as usize;
+        assert_eq!(refused, Err(Refusal::Rows { measure, count }));
+        assert!(bytes < 4 * count, "{measure}: {bytes} bytes asked");
+        let (judged, bytes) = asked(|| judge_within(&wide, &samples, ROWS));
+        assert!(judged.is_ok(), "{measure}");
+        assert!(bytes >= 8 * count, "{measure}: {bytes} bytes asked");
+    }
+}
+
+#[test]
+fn a_span_of_15_microseconds_holds_ten_equal_parts_of_one_and_a_half() {
+    let same_part: Vec<bool> = (0..15_u64)
+        .map(|offset| {
+            let mut made = made();
+            made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+            made.phases[2].2 = r#"{"phase":"saturation","end_us":5000015}"#.to_owned();
+            *made.rows(2) = [offset, offset + 1]
+                .into_iter()
+                .map(|at| row(5_000_000, 5_000_000 + at, "get", 0, 150, "hit"))
+                .collect();
+            let verdict = made.verdict().expect("judged");
+            let (value, low, high) = line_of(&verdict, "hit-throughput");
+            assert_eq!((value, low), (20_000_000, 0), "offset {offset}");
+            assert!([100_000_000, 200_000_000].contains(&high), "{high}");
+            high == 200_000_000
+        })
+        .collect();
+    let expected = [
+        true, false, false, true, false, false, true, false, false, true, false, false, true,
+        false, true,
+    ];
+    assert_eq!(same_part, expected);
+}
+
+fn line_of(verdict: &Verdict, name: &str) -> (u128, u128, u128) {
+    let line = verdict.lines().iter().find(|line| line.name() == name);
+    let line = line.unwrap_or_else(|| panic!("{name} stands"));
+    (line.value(), line.low(), line.high())
+}
+
+#[test]
+fn a_row_at_the_floor_of_a_fractional_part_edge_counts_in_the_part_before_it() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000015}"#.to_owned();
+    *made.rows(2) = [5_000_001, 5_000_002, 5_000_003]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 150, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "hit-throughput"),
+        (30_000_000, 0, 100_000_000)
+    );
+}
+
+#[test]
+fn each_restart_measure_keeps_its_value_at_its_cap_beside_excluded_rows() {
+    let mut made = made();
+    for phase in [0, 1, 2, 4] {
+        made.rows(phase).clear();
+    }
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 9, LARGE, "hit"),
+        row(7_000_100, 7_150_000, "fill", 2, LARGE, "acked"),
+        row(7_000_100, 7_200_000, "get", 2, LARGE, "hit"),
+        row(7_000_100, 7_300_000, "get", 3, LARGE, "hit"),
+        row(7_000_100, 7_400_000, "get", 4, LARGE, "hit"),
+        row(10_000_051, 10_000_060, "fill", 5, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 6, LARGE, "hit"),
+    ];
+    let rows = |measure, count| Err(Refusal::Rows { measure, count });
+    let verdict = made.within(2).expect("two rows of each restart measure");
+    assert_eq!(line_of(&verdict, "origin-load"), (1, 1, 1));
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
+    let mut more = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    more.rows(3)
+        .push(row(7_000_100, 7_500_000, "get", 5, LARGE, "hit"));
+    assert_eq!(more.within(2), rows("first-recovered-hit", 3));
+    made.rows(3)
+        .push(row(7_000_100, 7_600_000, "fill", 7, LARGE, "acked"));
+    let verdict = made.within(2).expect("each restart measure at its cap");
+    assert_eq!(line_of(&verdict, "origin-load"), (2, 2, 2));
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
+    made.rows(3)
+        .push(row(7_000_100, 7_700_000, "fill", 1, LARGE, "refused"));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+}
+
+#[test]
+fn a_saturation_fill_that_answers_a_miss_reads_and_leaves_hit_throughput_to_the_hits() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut answered = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    answered.rows(2).push(started(
+        5_000_000, 5_000_200, 5_000_300, "fill", 0, 1000, "acked",
+    ));
+    let after = answered
+        .verdict()
+        .expect("a fill that answers a miss reads");
+    assert_eq!(
+        line_of(&after, "hit-throughput"),
+        line_of(&before, "hit-throughput")
+    );
+}
+
+#[test]
+fn origin_load_reads_0_for_a_span_of_misses_and_failed_gets_alone() {
+    let mut made = made();
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 3, LARGE, "miss"),
+        row(7_000_100, 7_200_000, "get", 4, LARGE, "refused"),
+        row(7_000_100, 7_300_000, "get", 5, LARGE, "error"),
+    ];
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(line_of(&verdict, "origin-load"), (0, 0, 0));
+}
+
+#[test]
+fn a_row_ending_on_an_interior_part_edge_counts_in_the_part_it_opens() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000010}"#.to_owned();
+    *made.rows(2) = [5_000_000, 5_000_001]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 100, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "hit-throughput"),
+        (20_000_000, 0, 100_000_000)
+    );
+}
+
+#[test]
+fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_the_cutoff() {
+    let mut made = made();
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 8, LARGE, "hit"),
+        row(7_000_100, 7_400_000, "fill", 3, LARGE, "acked"),
+        row(7_000_100, 7_150_000, "fill", 3, LARGE, "acked"),
+        row(7_000_100, 7_150_000, "fill", 4, LARGE, "acked"),
+        row(7_000_100, 7_400_000, "fill", 4, LARGE, "acked"),
+        row(7_000_100, 7_200_000, "get", 3, LARGE, "hit"),
+        row(7_000_100, 7_210_000, "get", 4, LARGE, "hit"),
+        row(7_000_100, 7_300_000, "get", 5, LARGE, "hit"),
+    ];
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
+    *made.rows(3) = vec![started(
+        7_000_100, 10_000_040, 10_000_060, "get", 6, LARGE, "hit",
+    )];
+    let verdict = made.verdict().expect("judged");
+    assert!(noted(
+        &verdict,
+        "first-recovered-hit: phase restart holds no recovered hit within 3 s of command_us"
+    ));
+    let span = (3_000_000, 3_000_000, 3_000_000);
+    assert_eq!(line_of(&verdict, "first-recovered-hit"), span);
+    let fallback = "first-recovered-hit: phase restart holds no recovered hit";
+    *made.rows(3) = vec![row(7_000_100, 10_000_049, "get", 6, LARGE, "hit")];
+    let inside = made.verdict().expect("judged");
+    assert!(!noted(&inside, fallback));
+    assert_eq!(
+        line_of(&inside, "first-recovered-hit"),
+        (2_999_999, 2_999_999, 2_999_999)
+    );
+    *made.rows(3) = vec![row(7_000_100, 10_000_050, "get", 6, LARGE, "hit")];
+    let at_the_cutoff = made.verdict().expect("judged");
+    assert!(!noted(&at_the_cutoff, fallback));
+    assert_eq!(line_of(&at_the_cutoff, "first-recovered-hit"), span);
+    *made.rows(3) = vec![row(7_000_100, 10_000_051, "get", 6, LARGE, "hit")];
+    let past_the_cutoff = made.verdict().expect("judged");
+    assert!(noted(&past_the_cutoff, fallback));
+    assert_eq!(line_of(&past_the_cutoff, "first-recovered-hit"), span);
+}
+
+#[test]
+fn the_restart_cutoff_follows_the_restart_span_s_of_the_workload() {
+    let span = (r#""restart_span_s": 3,"#, r#""restart_span_s": 2,"#);
+    let (two, mut made) = rewritten(&[span]);
+    let mut first_recovered = |end: u64| {
+        *made.rows(3) = vec![row(7_000_100, end, "get", 6, LARGE, "hit")];
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        let verdict = judge(&two, &samples).expect("judged");
+        let fallback = "first-recovered-hit: phase restart holds no recovered hit within 2 s";
+        let (value, low, high) = line_of(&verdict, "first-recovered-hit");
+        assert_eq!((low, high), (value, value), "a hit ending at {end}");
+        (value, noted(&verdict, fallback))
+    };
+    assert_eq!(first_recovered(9_000_049), (1_999_999, false));
+    assert_eq!(first_recovered(9_000_050), (2_000_000, false));
+    assert_eq!(first_recovered(9_000_051), (2_000_000, true));
+    assert_eq!(first_recovered(10_000_050), (2_000_000, true));
+}
+
+#[test]
+fn hit_latency_large_p99_counts_the_hits_of_large_object_bytes_alone() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut larger = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    larger
+        .rows(1)
+        .push(row(3_600_000, 3_900_000, "get", 0, 2 * LARGE, "hit"));
+    let after = larger.verdict().expect("judged");
+    assert_eq!(
+        line_of(&after, "hit-latency-large-p99"),
+        line_of(&before, "hit-latency-large-p99")
+    );
+    assert_ne!(
+        line_of(&after, "hit-latency-p99"),
+        line_of(&before, "hit-latency-p99"),
+        "the larger hit counts among the phase's hits"
+    );
+}
+
+#[test]
+fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_class() {
+    let edits = [
+        (
+            r#""object_bytes": [4096, 1048576],"#,
+            r#""object_bytes": [4096, 1048576, 2097152],"#,
+        ),
+        (
+            r#""metadata_bytes": [64, 256],"#,
+            r#""metadata_bytes": [64, 256, 512],"#,
+        ),
+        (r#""weights": [0, 1],"#, r#""weights": [0, 1, 1],"#),
+    ];
+    let (three, mut made) = rewritten(&edits);
+    assert_eq!(three.large_object_bytes(), LARGE);
+    for i in 0..20 {
+        let (intended, latency) = (3_700_000 + 1000 * i, 5000 + i);
+        let (start, end) = (intended + latency - 1, intended + latency);
+        let larger = started(intended, start, end, "get", 0, 2 * LARGE, "hit");
+        made.rows(1).push(larger);
+    }
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let verdict = judge(&three, &samples).expect("judged");
+    assert_eq!(line_of(&verdict, "hit-latency-large-p99"), (377, 372, 380));
+    assert_eq!(line_of(&verdict, "hit-latency-p99").0, 5015);
+}
+
+#[test]
+fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
+    let with_stratum = |count: u64| {
+        let mut made = made();
+        made.rows(1).clear();
+        for latency in 1..=400 {
+            let intended = 3_000_000 + 1000 * latency;
+            let bytes = if latency <= count { LARGE } else { 4096 };
+            let (start, end) = (intended + latency - 1, intended + latency);
+            let hit = started(intended, start, end, "get", 0, bytes, "hit");
+            made.rows(1).push(hit);
+        }
+        for latency in 1..=count {
+            let intended = 3_500_000 + 1000 * latency;
+            let (start, end) = (intended + latency - 1, intended + latency);
+            let key = 8 + latency;
+            let fill = started(intended, start, end, "fill", key, LARGE, "acked");
+            made.rows(1).push(fill);
+        }
+        made.verdict().expect("judged")
+    };
+    let line = |name: &str, value: &str, low: &str, high: &str| {
+        format!(
+            "MEASURE {{\"target\": \"made.{name}\", \"value\": {value}, \"low\": {low}, \"high\": {high}}}\n"
+        )
+    };
+    let all = line("hit-latency-p99", "0.396", "0.392", "0.400");
+    let strata = ["hit-latency-large-p99", "fill-latency-p99"];
+    let below = with_stratum(367);
+    let text = below.text();
+    assert!(text.contains(&all), "{text}");
+    for name in strata {
+        assert!(!text.contains(&format!("\"made.{name}\"")), "{text}");
+        let note = format!("{name}: 367 rows give no upper order rank at 95 percent");
+        assert!(noted(&below, &note), "{:?}", below.notes());
+    }
+    let at = with_stratum(368);
+    let text = at.text();
+    assert!(text.contains(&all), "{text}");
+    for name in strata {
+        let printed = line(name, "0.365", "0.360", "0.368");
+        assert!(text.contains(&printed), "{text}");
+        assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
+    }
+}

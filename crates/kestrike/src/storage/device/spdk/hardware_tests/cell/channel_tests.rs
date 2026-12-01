@@ -601,7 +601,7 @@ impl Ops for Held {
         self.0
     }
 
-    fn step(&mut self, _: &mut Vec<(u64, Outcome)>) {}
+    fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
 }
 
 fn filled() -> Request {
