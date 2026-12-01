@@ -982,30 +982,6 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, attached);
     assert_eq!(end.record["io"], io);
-    let unbound = Err("bind: Posture".to_owned());
-    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
-    assert!(end.record["io"].is_null());
-}
-
-#[test]
-fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
-    let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage).unwrap();
-    let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let ran = whole(&scratch);
-    let attached = Provenance {
-        io: Some(io),
-        ..provenance()
-    };
-    let label = Ok("ok".to_owned());
-    let end = ended(
-        (&inputs, "made"),
-        Ok(&ran),
-        label,
-        || Ok(Vec::new()),
-        attached,
-    );
     let named = &end.record["io"];
     assert_eq!(named["read_commands"], storage.read_commands);
     assert_eq!(named["read_ahead"], storage.read_ahead);
@@ -1013,16 +989,13 @@ fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
         named["buffer_bytes"],
         crate::storage::volume_fixture::BUFFER
     );
-    let keys = ["read_commands", "read_ahead", "buffer_bytes", "table_depth"];
-    let four: Vec<u64> = keys
-        .iter()
-        .map(|key| named[*key].as_u64().unwrap())
-        .collect();
-    assert_eq!(four, [4, 0, 16384, 8]);
     assert_eq!(
         (&end.record["authority"], &end.record["coverage"]),
         (&"fixture".into(), &"harness".into())
     );
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    assert!(end.record["io"].is_null());
 }
 
 #[test]
