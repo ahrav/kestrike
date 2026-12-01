@@ -34,6 +34,16 @@ pub const PROVENANCE: &str = "the receipt's judgments and the inputs file's valu
 /// Each scenario's `estimate` member.
 pub const ESTIMATE: &str = "each measured input enters at the scenario's quantile and the rows combine them, so the time is no quantile of the recovery time, and a count times a per-unit quantile is no quantile or mean of the aggregate it sizes";
 
+/// The two judges' SHA-256 digests that the caller of [`evaluate`] holds, each as lowercase
+/// hexadecimal.
+#[derive(Clone, Copy, Debug)]
+pub struct Judges<'a> {
+    /// The measurement frame judge's digest, which the receipt must state as its `judge_sha256`.
+    pub frame: &'a Text,
+    /// The worksheet judge's digest, which the output writes as its `judge_sha256`.
+    pub worksheet: &'a Text,
+}
+
 /// `evaluate` returns the output object of the worksheet for the inputs file `document`. Its tests
 /// run in this order: `document` is an object of exactly the members `receipt` and `values`; [`check`]
 /// of the worksheet, which gives the open items; [`check_values`] of the worksheet's inputs and the
@@ -41,10 +51,10 @@ pub const ESTIMATE: &str = "each measured input enters at the scenario's quantil
 /// receipt came back. One [`Context`] then serves every [`admit`] of the evaluation.
 ///
 /// The output holds `envelope` ([`ENVELOPE`]), `worksheet_sha256` and `inputs_sha256` as passed,
-/// `judge_sha256` as the second text of `judges`, `records` with the pin of each record kind, the
+/// `judge_sha256` as `judges.worksheet`, `records` with the pin of each record kind, the
 /// document's `receipt` as it stands, `provenance` ([`PROVENANCE`]), `receipt_reasons` (the
-/// receipt's `reasons`, or its problem alone), `open` and `scenarios` in document order. The first
-/// text of `judges` is the measurement frame judge's SHA-256 and `manifest_sha256` the manifest's;
+/// receipt's `reasons`, or its problem alone), `open` and `scenarios` in document order.
+/// `judges.frame` is the measurement frame judge's SHA-256 and `manifest_sha256` the manifest's;
 /// the receipt must state both, and a receipt that states another digest gives a receipt problem.
 ///
 /// A scenario whose steps all score holds `time`, `binding` and, for a finite time, `sensitivity`,
@@ -79,7 +89,7 @@ pub fn evaluate(
     worksheet_sha256: &Text,
     inputs_sha256: &Text,
     manifest_sha256: &Text,
-    judges: (&Text, &Text),
+    judges: Judges<'_>,
     sources: &mut Sources,
     constants: &mut Constants,
     counts: &[&str],
@@ -96,7 +106,7 @@ pub fn evaluate(
     let open = check(worksheet, records, sources, constants, counts)?;
     let sheet = Sheet::of(worksheet)?;
     check_values(sheet.inputs, values)?;
-    let receipt = receipt_problem(reference, records, judges.0, manifest_sha256)?;
+    let receipt = receipt_problem(reference, records, judges.frame, manifest_sha256)?;
     let calibration = match &receipt {
         Ok(receipt) => {
             calibration_problem(receipt, records.get(RecordKind::Statistics).document())?
@@ -129,7 +139,7 @@ pub fn evaluate(
     out.insert("envelope", ENVELOPE.clone());
     out.insert("worksheet_sha256", Value::String(worksheet_sha256.clone()));
     out.insert("inputs_sha256", Value::String(inputs_sha256.clone()));
-    out.insert("judge_sha256", Value::String(judges.1.clone()));
+    out.insert("judge_sha256", Value::String(judges.worksheet.clone()));
     out.insert("records", Value::Object(pins));
     out.insert("receipt", reference.clone());
     out.insert("provenance", string(PROVENANCE));

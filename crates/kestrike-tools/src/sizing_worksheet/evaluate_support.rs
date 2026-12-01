@@ -11,7 +11,7 @@ use std::io::Write;
 use std::sync::LazyLock;
 
 use super::check_support::{self, Planted, checked, planted, records_with, word};
-use super::{Constants, evaluate};
+use super::{Constants, Judges, evaluate};
 use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -412,10 +412,14 @@ impl Run {
         self.made += 1;
         let placed = Placed::of(self.document, self.arrangement(at));
         let mut opens = watch.then(|| Opens::of(&placed.scratch.0));
-        let judges = (
-            &self.digest("measurement_frame_sha256"),
-            &self.digest("sizing_worksheet_sha256"),
+        let (frame, judge) = (
+            self.digest("measurement_frame_sha256"),
+            self.digest("sizing_worksheet_sha256"),
         );
+        let judges = Judges {
+            frame: &frame,
+            worksheet: &judge,
+        };
         let result = self.call(worksheet, held, &placed, judges, counts);
         let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
         let recorded = |member: &str| call.get(member).map(word);
@@ -474,7 +478,7 @@ impl Run {
         worksheet: &Value,
         held: &Records,
         placed: &Placed,
-        judges: (&Text, &Text),
+        judges: Judges<'_>,
         counts: &[&str],
     ) -> Result<Value, Refusal> {
         evaluate(
@@ -530,7 +534,7 @@ impl Run {
         worksheet: &Value,
         held: &Records,
         at: usize,
-        judges: (&Text, &Text),
+        judges: Judges<'_>,
     ) -> (Result<Value, Refusal>, Placed) {
         let placed = Placed::of(self.document, self.arrangement(at));
         let result = self.call(worksheet, held, &placed, judges, &super::COUNTS);

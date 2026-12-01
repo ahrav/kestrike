@@ -986,7 +986,7 @@ mod new {
     use super::*;
     use crate::measurement_frame::test_support::Opens;
     use crate::sizing_worksheet::evaluate_support::Placed;
-    use crate::sizing_worksheet::{Context, admit, receipt_problem};
+    use crate::sizing_worksheet::{Context, Judges, admit, receipt_problem};
 
     fn file_name(value: &Value) -> String {
         match value {
@@ -1437,7 +1437,10 @@ mod new {
             &sheet,
             &held,
             0,
-            (&judge("measurement_frame_sha256"), &this),
+            Judges {
+                frame: &judge("measurement_frame_sha256"),
+                worksheet: &this,
+            },
         );
         let mut out = out.expect("the evaluation passes");
         assert_eq!(at(&out, &["judge_sha256"]), &Value::String(this.clone()));
@@ -1459,7 +1462,10 @@ mod new {
             &sheet,
             &held,
             0,
-            (&other, &judge("sizing_worksheet_sha256")),
+            Judges {
+                frame: &other,
+                worksheet: &judge("sizing_worksheet_sha256"),
+            },
         );
         let out = out.expect("the evaluation passes");
         let problem = "the receipt was judged by another measurement-frame.py or manifest than the committed ones";
