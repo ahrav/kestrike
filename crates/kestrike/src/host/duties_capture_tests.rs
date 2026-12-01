@@ -66,7 +66,7 @@ pub(super) fn policy_every(time_ceiling_ns: u64) -> CapturePolicy {
 }
 
 /// [`policy_every`] whose starts admit at most `slot_bound` storage slots.
-pub(super) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> CapturePolicy {
+pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> CapturePolicy {
     let config = CaptureConfig {
         n_max: 1 << 12,
         slot_bound,
