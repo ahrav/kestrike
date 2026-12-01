@@ -56,8 +56,9 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 ///
 /// # Errors
 ///
-/// `rerun` returns a [`Refusal::fault`] if it fails to create `target` or to create or write a
-/// scratch file or directory, if the child fails to start, if the wait returns an error other than
+/// `rerun` returns a [`Refusal::fault`] if it fails to create `target` or to create, write or set the
+/// mode of a scratch file or directory, if an output file cannot be shared with the child, if a
+/// variable name holds `=`, if the child fails to start, if the wait returns an error other than
 /// `ECHILD`, or if an output stream cannot be read. A failed removal of the scratch directory
 /// replaces the earlier result with a fault.
 pub fn rerun(
@@ -137,8 +138,10 @@ pub fn ended(
         );
         return with_image(sentence, image);
     }
-    if let (0 | 1, Some(record)) = (code, judged_record(written)) {
-        return admitted(code, record, image);
+    if matches!(code, 0 | 1)
+        && let Some((record, identity)) = judged(written)
+    {
+        return admitted(code, record, identity, image);
     }
     let sentence = text!(
         "the game-day judge fails on the evidence directory ",
@@ -155,6 +158,16 @@ pub fn ended(
 /// object and whose `run_status`, `verdict` and `seal.sha256` are strings. It returns `None` if
 /// reading, parsing or shape validation fails.
 pub fn judged_record(path: &Path) -> Option<Value> {
+    judged(path).map(|(record, _)| record)
+}
+
+struct Identity {
+    seal: Text,
+    run_status: Text,
+    verdict: Text,
+}
+
+fn judged(path: &Path) -> Option<(Value, Identity)> {
     let what = Text::from(RECORD_WHAT);
     let bytes = read_file(path, Form::Text, &what, Some(u64::MAX)).ok()?;
     let record = recovery_packages::parse(&bytes, &what).ok()?;
@@ -164,14 +177,16 @@ pub fn judged_record(path: &Path) -> Option<Value> {
     let Some(Value::Object(seal)) = members.get("seal") else {
         return None;
     };
-    [
-        members.get("run_status"),
-        members.get("verdict"),
-        seal.get("sha256"),
-    ]
-    .iter()
-    .all(|member| matches!(member, Some(Value::String(_))))
-    .then_some(record)
+    let text = |member: Option<&Value>| match member {
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let identity = Identity {
+        seal: text(seal.get("sha256"))?,
+        run_status: text(members.get("run_status"))?,
+        verdict: text(members.get("verdict"))?,
+    };
+    Some((record, identity))
 }
 
 struct Request<'a> {
@@ -188,6 +203,11 @@ struct Request<'a> {
 fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Refusal> {
     if reading.is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
         return Ok(missing(Text::from(IGNORED)));
+    }
+    if request.command.is_empty() {
+        return Err(Refusal::fault(Text::from(
+            "the launcher's words are empty, so the game-day judge cannot start",
+        )));
     }
     fs::create_dir_all(request.target).map_err(|error| {
         failed(
@@ -248,6 +268,14 @@ fn inside(request: &Request<'_>, scratch: &Path) -> Result<Value, Refusal> {
     let mut given = request.environ.clone();
     environ::remove(&mut given, "BASH_ENV");
     environ::remove(&mut given, "SHELLOPTS");
+    if given
+        .iter()
+        .any(|(name, _)| name.as_encoded_bytes().contains(&b'='))
+    {
+        return Err(Refusal::fault(Text::from(
+            "the game-day judge cannot start: illegal environment variable name",
+        )));
+    }
     let mut child = git::command(&given, program);
     child
         .args(arguments)
@@ -316,38 +344,23 @@ fn with_image(sentence: Text, image: Value) -> Value {
     Value::Object(result)
 }
 
-fn admitted(code: i32, record: Value, image: Value) -> Value {
-    let Value::Object(members) = &record else {
-        unreachable!("judged_record returns objects alone");
-    };
-    let text_of = |member: Option<&Value>| match member {
-        Some(Value::String(text)) => text.clone(),
-        _ => unreachable!("judged_record admits texts alone at these members"),
-    };
-    let verdict = text_of(members.get("verdict"));
-    if (code == 0) != (verdict == "HELD") {
+fn admitted(code: i32, record: Value, identity: Identity, image: Value) -> Value {
+    if (code == 0) != (identity.verdict == "HELD") {
         let sentence = text!(
             "the game-day judge's exit ",
             code,
             " contradicts its record's verdict ",
-            verdict
+            identity.verdict
         );
         return with_image(sentence, image);
     }
-    let seal = match members.get("seal") {
-        Some(Value::Object(seal)) => text_of(seal.get("sha256")),
-        _ => unreachable!("judged_record admits an object seal alone"),
-    };
-    let mut identity = Object::new();
-    identity.insert("seal_sha256", Value::String(seal));
-    identity.insert(
-        "run_status",
-        Value::String(text_of(members.get("run_status"))),
-    );
-    identity.insert("verdict", Value::String(verdict));
+    let mut named = Object::new();
+    named.insert("seal_sha256", Value::String(identity.seal));
+    named.insert("run_status", Value::String(identity.run_status));
+    named.insert("verdict", Value::String(identity.verdict));
     let mut result = Object::new();
     result.insert("record", record);
-    result.insert("identity", Value::Object(identity));
+    result.insert("identity", Value::Object(named));
     result.insert("image_sha256", image);
     Value::Object(result)
 }
