@@ -424,6 +424,64 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
     );
 }
 
+fn threads() -> usize {
+    std::fs::read_dir("/proc/self/task").unwrap().count()
+}
+
+#[derive(Default)]
+struct Counting {
+    bytes: Vec<u8>,
+    threads: Vec<usize>,
+}
+
+impl Sink for Counting {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        self.threads.push(threads());
+        direct(&mut self.bytes, &record)
+    }
+}
+
+#[test]
+fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
+    child(
+        "each_print_ends_before_the_step_starts_its_teardown_watchdog",
+        || {
+            let alone = threads();
+            let watchdog = crate::storage::device::connect::teardown_watchdog().unwrap();
+            assert_eq!(threads(), alone + 1, "an armed watchdog runs one thread");
+            drop(watchdog);
+            let cases = [
+                (0, Live::Recorded, "0000:5c:16.0", Judged::Accepted),
+                (1, Live::Recorded, "0000:5c:16.1", Judged::Refused),
+                (
+                    0,
+                    Live::Serial("vol0fedcba9876543210"),
+                    "0000:5c:16.2",
+                    Judged::Refused,
+                ),
+            ];
+            for (row, live, bdf, judged) in cases {
+                let settling = Instant::now();
+                while threads() != alone {
+                    assert!(
+                        settling.elapsed() < Duration::from_secs(20),
+                        "{bdf}: {} threads where the case began with {alone}",
+                        threads()
+                    );
+                    std::thread::yield_now();
+                }
+                let mut out = Counting::default();
+                let ran = run(row, live, bdf, &mut out);
+                assert!(!out.bytes.is_empty(), "{bdf}: the step printed");
+                assert_eq!((ran.printed, ran.judged), (Ok(()), judged), "{bdf}");
+                assert!(ran.armed, "{bdf}: the step returned a running watchdog");
+                assert_eq!(out.threads, [alone], "{bdf}: the threads at the print");
+                assert_eq!(ran.log, TORN, "{bdf}");
+            }
+        },
+    );
+}
+
 /// Raises SIGTERM on this thread, under the guard the case installed.
 fn terminate() {
     let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
