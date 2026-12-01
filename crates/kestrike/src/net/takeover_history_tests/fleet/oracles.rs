@@ -3943,7 +3943,7 @@ fn role_reads(of: &super::restarting::Incarnation) -> bool {
 }
 
 /// Whether `of` sent one request and an outage stopped it: one read of its volume record.
-fn stopped_read(of: &super::restarting::Incarnation) -> bool {
+pub(super) fn stopped_read(of: &super::restarting::Incarnation) -> bool {
     let read = crate::storage::store::sim::Sent {
         reads: 1,
         writes: 0,
@@ -5425,6 +5425,12 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 /// script's crash of the first successor's host fired no earlier than the round of the first of those takeovers and
 /// no later than the round of the second.
 /// The returning cell also requires its store outage healed and its first recovery window closed ([`FAULT_HEALED`]).
+/// In the returning cell the takeover that follows the restart stands after it in the log, which holds the
+/// incarnations in the order their recoveries returned.
+/// In the returning cell a shard another host took over is one whose placement seeds H0 as owner and whose record
+/// ends under another owner, and the record of each of them ends naming H0 in no role.
+/// A read the returning cell's witnesses count, the losing takeover's of the shard's record and each wait's of the
+/// volume record and of its shard's record, is one no outage stopped: its row counts more reads than stopped requests.
 pub(crate) fn successive_witnesses(
     report: &super::Report,
     cell: super::successive::Cell,
@@ -5681,15 +5687,19 @@ pub(crate) fn successive_witnesses(
                 // H0's restart returned its tenure by one bump through its own preempt, between both Reports; the
                 // minted and cold rules judge that s2 activated that tenure on H0 under its boot generation.
                 let bumped = bumped_once(restart, resumed_commands(true));
-                // After the restart's bump H5 took s2 over again: a takeover that counted a read of s2's record, whose
-                // reply was the version the bump wrote, at the store version the store acknowledged that write at,
-                // naming the generation, owner H0 and attempt count of the restart's returned target, and that
-                // returned no tenure, which the loser rule judges.
-                let lost = incarnations.iter().any(|of| {
+                // After the restart's bump H5 took s2 over again: a takeover that stands after the restart in the log,
+                // which holds the incarnations in the order their recoveries returned, that counted a read of s2's
+                // record, whose reply was the version the bump wrote, at the store version the store acknowledged
+                // that write at, naming the generation, owner H0 and attempt count of the restart's returned target,
+                // and that returned no tenure, which the loser rule judges. An entry before the restart is a
+                // takeover that returned before the bump, so it read no version the bump wrote.
+                let lost = incarnations[at + 1..].iter().any(|of| {
                     let taker = of.takeover && of.host == standby;
+                    // A read the outage stopped returned no record: the row of s2's record counts more reads than
+                    // stopped requests.
                     let read = (of.sent.iter()).any(|(key, sent)| {
                         matches!(key, crate::storage::store::Key::Shard(at) if at.get() == of.shard)
-                            && sent.reads > 0
+                            && sent.reads > sent.stopped
                     });
                     let seen =
                         read && bumped.is_some_and(|(_, target)| read_bump(of, restart, target));
@@ -5701,38 +5711,36 @@ pub(crate) fn successive_witnesses(
             });
             // Every restart of H0 that returned no tenure waits as an unnamed host with no command, and H0 so
             // restarted every shard another host took over: the shards whose placement seeds H0 as owner and
-            // whose record history ends with another owner and names H0 in no role. Each wait read the volume
-            // record and its shard's record, the role read that found H0 unnamed.
+            // whose record history ends with another owner. Each wait read the volume record and its shard's
+            // record, the role read that found H0 unnamed.
             let waited: Vec<_> = (incarnations.iter())
                 .filter(|of| of.host == old && !of.takeover && !tenure(of))
                 .collect();
             let restarted: BTreeSet<u32> = waited.iter().map(|of| of.shard).collect();
+            // The last version of shard `shard`'s record.
+            let end_of = |shard: u32| {
+                let mut histories = report.evidence.histories.iter();
+                let versions = histories.find(|(at, _)| at.get() == shard);
+                versions.and_then(|(_, versions)| versions.last())
+            };
             let taken: BTreeSet<u32> = (report.shards.iter())
                 .filter(|cell| cell.owner.get() == old)
                 .map(|cell| cell.placement.shard.get())
-                .filter(|shard| {
-                    let mut histories = report.evidence.histories.iter();
-                    let versions = histories.find(|(at, _)| at.get() == *shard);
-                    let last = versions.and_then(|(_, versions)| versions.last());
-                    // The record ends naming H0 in no role.
-                    last.is_some_and(|last| {
-                        let standby = last.standby.map(|host| host.get());
-                        last.owner.get() != old && standby != Some(old)
-                    })
-                })
+                .filter(|shard| end_of(*shard).is_some_and(|last| last.owner.get() != old))
                 .collect();
+            // The record of each of those shards ends naming H0 in no role, as each wait's reply does: its last
+            // version names H0 neither owner nor standby.
+            let named = taken.iter().any(|shard| {
+                let standby = end_of(*shard).and_then(|last| last.standby);
+                standby.map(|host| host.get()) == Some(old)
+            });
             // Each wait's own read of its shard's record returned the version, at the store version the store
             // acknowledged its write at, that a takeover of its shard on another host wrote by one bump through the
             // lineage preempt, and the shard's record ends at the target that takeover returned.
-            let ended = |shard: u32| {
-                let mut histories = report.evidence.histories.iter();
-                let versions = histories.find(|(at, _)| at.get() == shard);
-                versions
-                    .and_then(|(_, versions)| versions.last())
-                    .map(crate::failover::retire::Target::of)
-            };
+            let ended = |shard: u32| end_of(shard).map(crate::failover::retire::Target::of);
             let after = !taken.is_empty()
                 && restarted == taken
+                && !named
                 && (waited.iter()).all(|of| {
                     let committed = incarnations.iter().any(|taker| {
                         let served = bumped_once(taker, stopped_commands(true));
@@ -5742,8 +5750,10 @@ pub(crate) fn successive_witnesses(
                             && taker.round <= of.round;
                         taker.shard == of.shard && taker.takeover && taker.host != old && bound && read
                     });
+                    // Each of the wait's two role reads is one no outage stopped: its row counts more reads than
+                    // stopped requests.
                     let read = |record: &dyn Fn(&crate::storage::store::Key) -> bool| {
-                        (of.sent.iter()).any(|(key, sent)| record(key) && sent.reads > 0)
+                        (of.sent.iter()).any(|(key, sent)| record(key) && sent.reads > sent.stopped)
                     };
                     let role = read(&|key| matches!(key, crate::storage::store::Key::Volume(_)))
                         && read(&|key| {
