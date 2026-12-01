@@ -714,6 +714,7 @@ fn standing<'a, R: CellRig<'a>>(
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
     let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
         .map_err(|_| Refused::new("owner-file"))?;
+    // `open` treats a zero-byte owner file as absent and selects a cold open.
     Ok(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| {
         let text = (bytes.len() <= state::OWNER_LIMIT)
             .then(|| std::str::from_utf8(&bytes).ok())
@@ -973,11 +974,18 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
     }
     let profile = match disk.attach_facts() {
-        Some(facts) => PersistenceProfile::derive(facts).map_err(|refusal| format!("{refusal:?}")),
-        None => Err("NoAttachFacts".to_owned()),
+        Some(facts) => {
+            PersistenceProfile::derive(facts).map_err(|refusal| format!("profile {refusal:?}"))
+        }
+        None => Err("profile NoAttachFacts".to_owned()),
     };
-    if let Err(refusal) = profile {
-        return Err(Cut::new(format!("profile {refusal}")).behind(rig.stop_driver(disk)));
+    let area = profile.and_then(|profile| {
+        let units = end / IO_UNIT as u64;
+        let area = crate::storage::recovery::Area::new(profile, units);
+        area.map_err(|refusal| format!("area {refusal:?}"))
+    });
+    if let Err(refusal) = area {
+        return Err(Cut::new(refusal).behind(rig.stop_driver(disk)));
     }
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
