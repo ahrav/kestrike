@@ -186,12 +186,14 @@ pub(super) struct Script {
     pub(super) connected: Option<([u8; 16], String)>,
     /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
     pub(super) connected_list_option: Option<u8>,
-    /// The callback the next admin poll runs, behind its `Call::Admin` record.
+    /// The callback the next admin poll runs after the poll's own completions.
     pub(super) polling: Option<Box<dyn FnOnce()>>,
     /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
     /// list and the read's late completion writes into the freed list.
     pub(super) list_held: bool,
     pub(super) notices: Notices,
+    /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
+    pub(super) allocated: Option<(u32, u32, bool)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +206,7 @@ pub(super) struct Notices {
 /// Models one namespace change notice: counts it, counts a Changed Namespace List read when the last connect
 /// carried `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when
 /// [`Script::list_held`] holds that read, and then applies `change` to the script.
-pub(super) fn serve_notice(change: impl FnOnce(&mut Script)) {
+fn serve_notice(change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
         script.notices.served += 1;
         if script.connected_list_option == Some(0) {
@@ -551,13 +553,13 @@ unsafe impl Native for Scripted {
         let held = SCRIPT.with_borrow_mut(|script| {
             script.lookups.push(nsid);
             let count = script.active_ids().last().copied().unwrap_or(0);
-            !script.no_namespace && (1..=count).contains(&nsid)
+            (!script.no_namespace && (1..=count).contains(&nsid)).then(|| script.lookups.len() - 1)
         });
-        if held {
-            NonNull::dangling().as_ptr()
-        } else {
-            std::ptr::null_mut()
-        }
+        held.map_or(std::ptr::null_mut(), |lookup| {
+            NonNull::<sys::spdk_nvme_ns>::dangling()
+                .as_ptr()
+                .wrapping_byte_add(lookup)
+        })
     }
 
     unsafe fn namespace_data(ns: *mut sys::spdk_nvme_ns) -> *const sys::spdk_nvme_ns_data {
@@ -581,15 +583,21 @@ unsafe impl Native for Scripted {
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             facts
         });
+        *opts = sys::spdk_nvme_io_qpair_opts::default();
         opts.io_queue_size = facts.max_queue_size;
         facts
     }
 
     unsafe fn alloc_io_qpair(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: &sys::spdk_nvme_io_qpair_opts,
+        opts: &sys::spdk_nvme_io_qpair_opts,
     ) -> *mut sys::spdk_nvme_qpair {
         record(Call::AllocQpair, ctrlr.addr());
+        // SAFETY: both union fields are `bool`s at offset 0, and the driver writes `delay_cmd_submit`.
+        let delayed = unsafe { opts.__bindgen_anon_1.delay_cmd_submit };
+        SCRIPT.with_borrow_mut(|script| {
+            script.allocated = Some((opts.io_queue_size, opts.io_queue_requests, delayed));
+        });
         if SCRIPT.with_borrow(|script| script.no_qpair) {
             std::ptr::null_mut()
         } else {
@@ -731,9 +739,6 @@ unsafe impl Native for Scripted {
 
     unsafe fn process_admin_completions(ctrlr: *mut sys::spdk_nvme_ctrlr) -> i32 {
         record(Call::Admin, ctrlr.addr());
-        if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
-            polling();
-        }
         let (io, rc): (Vec<usize>, _) = SCRIPT.with_borrow_mut(|script| {
             let count = script.admin_runs_io.min(script.queued.len());
             (
@@ -772,6 +777,9 @@ unsafe impl Native for Scripted {
                 unsafe { payload.cast::<[u8; 4096]>().write(page) };
             }
             run_admin(callback, arg, raw);
+        }
+        if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
+            polling();
         }
         let rc = rc.unwrap_or(ready.len() as i32);
         answered(rc, Answer::Rc(rc))

@@ -1,18 +1,20 @@
 //! Namespace change notices that an attach's admin polls serve, over the scripted native double.
 
 use std::path::Path;
+use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
 use super::super::acceptance::DeviceAcceptance;
-use super::super::disk::{Disk, QuiesceStatus};
+use super::super::disk::{CommandToken, Disk, DmaRange, QuiesceStatus};
+use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, own, script_controller};
 use super::checks::IdentityPart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{
-    Call, Notices, SCRIPT, Script, Scripted, calls, notice_at_next_admin_poll,
+    Call, Notices, SCRIPT, Script, Scripted, calls, facts, notice_at_next_admin_poll,
 };
 use super::limits::NamespaceFacts;
 use super::native::Native;
@@ -129,7 +131,8 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
     };
     let trid = sys::spdk_nvme_transport_id::default();
     notice_at_next_admin_poll(|_| {});
-    // SAFETY: `Scripted::process_admin_completions` receives the opaque handle returned by `Scripted::connect`.
+    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted::process_admin_completions` receives the
+    // opaque handle returned by `Scripted::connect`.
     let polled = unsafe {
         Scripted::connect_options(&mut opts, *b"persisted-exhid!");
         let ctrlr = Scripted::connect(&trid, &opts);
@@ -152,63 +155,104 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
 
 /// When `change` is `Some`, the script holds list reads and the next admin poll serves the notice that applies
 /// `change`. The call log ends before `stop`.
-fn accepted_ebs(
-    bdf: &str,
-    change: Option<fn(&mut Script)>,
-) -> (
-    AttachFacts,
-    DeviceAcceptance,
-    Vec<Call>,
-    Notices,
-    Option<u8>,
-) {
+fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>) -> Accepted {
     let setup = recorded(DeviceKind::Ebs, bdf);
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().nsid = 2;
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![2]));
     if let Some(change) = change {
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
         notice_at_next_admin_poll(change);
     }
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    let disk = attach(&setup, &mut registration).unwrap();
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
+    let mut disk = attach(&setup, &mut registration).unwrap();
     let facts = disk.attach_facts().unwrap().clone();
     let record = disk.acceptance().clone();
-    let (log, notices, option) =
-        SCRIPT.with_borrow(|script| (calls(), script.notices, script.connected_list_option));
+    let (log, handles, notices, option, allocated) = SCRIPT.with_borrow(|script| {
+        (
+            calls(),
+            script.handles.clone(),
+            script.notices,
+            script.connected_list_option,
+            script.allocated,
+        )
+    });
+    disk.mark_verified(memory);
+    let device = DeviceRange::new(0, 4096).unwrap();
+    // SAFETY: `Scripted` records the payload address and never touches `memory`.
+    unsafe { disk.submit_read(CommandToken::from_raw(0), device, memory) }.unwrap();
+    let submitted = SCRIPT.with_borrow(|script| script.submits[0].ns);
     stop(disk, registration);
     assert!(free(&setup, bdf));
-    (facts, record, log, notices, option)
+    let read: Vec<usize> = (log.iter().zip(&handles))
+        .filter(|&(&call, _)| call == Call::NamespaceData)
+        .map(|(_, &handle)| handle)
+        .collect();
+    Accepted {
+        facts,
+        record,
+        log,
+        notices,
+        option,
+        allocated,
+        kept_second: read.len() == 2 && submitted == read[1] && read[0] != read[1],
+    }
+}
+
+struct Accepted {
+    facts: AttachFacts,
+    record: DeviceAcceptance,
+    log: Vec<Call>,
+    notices: Notices,
+    option: Option<u8>,
+    allocated: Option<(u32, u32, bool)>,
+    kept_second: bool,
 }
 
 #[test]
 fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of_the_attach_without_it()
  {
     let bdf = "0000:cd:02.0";
-    let (facts, record, log, notices, _) = accepted_ebs(bdf, None);
-    assert_eq!(notices, Notices::default());
-    let tail = [
-        Call::GetFeature,
-        Call::Admin,
-        Call::ControllerData,
-        Call::ActiveNamespace,
-        Call::Namespace,
-        Call::NamespaceData,
-        Call::NamespaceFacts,
-        Call::AllocQpair,
-        Call::RegisterTimeout,
+    let limits = facts().limits(CONFIG.queue_depth).unwrap();
+    let sized = Some((limits.io_queue_size, limits.io_queue_requests, true));
+    let quiet = accepted_ebs(bdf, None);
+    assert_eq!(quiet.notices, Notices::default());
+    assert_eq!(quiet.allocated, sized);
+    assert!(quiet.kept_second);
+    let second_read = |walk: usize| {
+        let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
+        calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
+        calls.extend([
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::AllocQpair,
+            Call::RegisterTimeout,
+        ]);
+        calls
+    };
+    assert!(quiet.log.ends_with(&second_read(1)), "{:?}", quiet.log);
+    let changes: [(Change, usize); 2] = [
+        (("alone", |_| {}), 1),
+        (
+            (
+                "with another ID added ahead of the recorded one",
+                |script| {
+                    script.active = Some(vec![1, 2]);
+                },
+            ),
+            2,
+        ),
     ];
-    assert!(log.ends_with(&tail), "{log:?}");
-    let changes: [Change; 2] = [
-        ("alone", |_| {}),
-        ("with another ID added", |script| {
-            script.active = Some(vec![1, 2]);
-        }),
-    ];
-    for (name, change) in changes {
-        let (noticed_facts, noticed_record, noticed_log, noticed, option) =
-            accepted_ebs(bdf, Some(change));
-        assert_eq!(option, Some(1), "{name}");
+    for ((name, change), walk) in changes {
+        let noticed = accepted_ebs(bdf, Some(change));
+        assert_eq!(noticed.option, Some(1), "{name}");
         assert_eq!(
-            noticed,
+            noticed.notices,
             Notices {
                 served: 1,
                 list_reads: 0,
@@ -216,25 +260,26 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
             },
             "{name}"
         );
-        assert_eq!(noticed_facts, facts, "{name}");
-        assert_eq!(noticed_record, record, "{name}");
-        assert_eq!(noticed_log, log, "{name}");
-        assert_eq!(
-            noticed_log
-                .iter()
-                .filter(|&&call| call == Call::Admin)
-                .count(),
-            1,
-            "{name}"
-        );
+        assert_eq!(noticed.facts, quiet.facts, "{name}");
+        assert_eq!(noticed.record, quiet.record, "{name}");
+        assert_eq!(noticed.allocated, sized, "{name}");
+        assert!(noticed.kept_second, "{name}");
+        let first = quiet.log.len() - second_read(1).len();
+        assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
+        assert_eq!(noticed.log[first..], second_read(walk), "{name}");
     }
 }
 
 #[test]
 fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qpair() {
-    let changes: [Change; 7] = [
+    let changes: [Change; 8] = [
         ("the ID leaves the active list", |script| {
             script.active = Some(vec![2]);
+        }),
+        ("the namespace departs as SPDK leaves it", |script| {
+            script.active = Some(Vec::new());
+            **script.namespace_data.as_mut().unwrap() = sys::spdk_nvme_ns_data::default();
+            script.facts.as_mut().unwrap().active = false;
         }),
         ("the lookup answers null", |script| {
             script.no_namespace = true
@@ -261,10 +306,10 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
                 max_queue_size: 0,
             });
         }),
-        ("the controller data is gone", |script| {
+        ("the Native contract's null controller data", |script| {
             script.controller = None
         }),
-        ("the namespace data is gone", |script| {
+        ("the Native contract's null namespace data", |script| {
             script.namespace_data = None;
         }),
     ];
@@ -279,15 +324,30 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         let refused = attach(&setup, &mut registration).err();
         let (log, notices) = SCRIPT.with_borrow(|script| (calls(), script.notices));
         let admin = log.iter().position(|&call| call == Call::Admin);
-        if refused != Some(SpdkAttachError::Identity(IdentityPart::Namespace))
-            || admin.map(|at| log[at + 1]) != Some(Call::ControllerData)
-            || log.last() != Some(&Call::Detach)
-            || log.contains(&Call::AllocQpair)
-            || notices.served != 1
-            || notices.list_reads != 0
-            || !free(&setup, &bdf)
-        {
-            wrong.push(format!("{name}: {refused:?} {log:?} {notices:?}"));
+        let held = [
+            refused == Some(SpdkAttachError::Identity(IdentityPart::Namespace)),
+            admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
+            log.last() == Some(&Call::Detach),
+            !log.contains(&Call::AllocQpair),
+            notices.served == 1 && notices.list_reads == 0,
+            free(&setup, &bdf),
+        ];
+        if held.contains(&false) {
+            let checks = [
+                "refused as Namespace",
+                "second read behind the poll",
+                "detach last",
+                "no qpair",
+                "one notice, no list read",
+                "address free",
+            ];
+            let failed: Vec<_> = (checks.iter().zip(held))
+                .filter(|&(_, held)| !held)
+                .map(|(check, _)| *check)
+                .collect();
+            wrong.push(format!(
+                "{name}: {failed:?} {refused:?} {log:?} {notices:?}"
+            ));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
