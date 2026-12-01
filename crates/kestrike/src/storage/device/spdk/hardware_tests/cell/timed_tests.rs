@@ -1026,6 +1026,19 @@ fn an_empty_step_that_reaches_the_barren_second_at_the_cycle_s_end_is_cut() {
     assert_eq!(ended, Ok(190), "a streak short of its second closes");
     assert_eq!(samples.len(), 4);
 
+    let issue = Some((polled + 1, since_us + 999_990));
+    let (ended, samples) = replied_under(long, until_us, issue, hit_then_refused);
+    assert_eq!(
+        ended,
+        Ok(190),
+        "a streak short of its second at the issue reading"
+    );
+    assert_eq!(samples.len(), 4);
+    let issue = Some((polled + 1, since_us + 1_000_000));
+    let (ended, samples) = replied_under(long, until_us, issue, hit_then_refused);
+    assert_eq!(ended, Err("starts-refused".to_owned()));
+    assert_eq!(samples.len(), 4);
+
     let whole = Some((polled, since_us + 1_000_000));
     let (ended, samples) = replied_under(long, until_us, whole, hit_then_refused);
     assert_eq!(ended, Err("starts-refused".to_owned()));
