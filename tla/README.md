@@ -828,13 +828,13 @@ the last generation (`Succeed`) and, as violated action properties, an
 `OtherDevice` refusal step that starts under no label (`RefuseOther`) and a
 decider that loses with the record one generation and one version past its
 read, which is the loser of two deciders on one read version (`Lose`). Each
-mutation removes one rule from its action and must
-violate its invariant or action property; a mutation case checks `TypeOK` and its named
-property alone. Each violation case, witness or mutation, names the action
-of its counterexample's last step in `ends` of its case in
-[check.py](check.py), and the runner refuses a counterexample that ends
-with another action. A witness's action stands in parentheses above, and a
-mutation's in the table's last column:
+mutation removes one rule from its action and must violate its invariant or
+action property; a mutation case checks `TypeOK` and its named property
+alone. Each violation case, witness or mutation, declares in its `ends`
+entry in [check.py](check.py) the action that takes its counterexample's
+last step, and the runner refuses a counterexample that ends with another
+action. The parentheses above give each witness's action, and the table's
+last column gives each mutation's:
 
 | Case | Rule removed | Violates | Last step |
 |---|---|---|---|
