@@ -11,8 +11,12 @@ macro_rules! accessors {
     };
 }
 
+pub mod bounds;
+pub mod input;
+pub mod judge;
 pub mod reader;
 pub mod samples;
 pub mod sha256;
 pub mod tape;
+pub mod targets;
 pub mod workload;

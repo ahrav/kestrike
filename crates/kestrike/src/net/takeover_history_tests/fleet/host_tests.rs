@@ -7360,7 +7360,7 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     assert_eq!(sent.phase, OwnerPhase::Standby);
     assert_eq!(sent.target, Some(target));
     assert_eq!(sent.entry, published.entry);
-    // The whole published status goes out under this process's id.
+    // The whole published status goes out under this process's run.
     let (pid, incarnation) = super::hosts::run(standby, at);
     let whole = crate::host::link::Status {
         pid,
@@ -10923,6 +10923,42 @@ fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampl
     assert!(fleet.rested(), "an empty inbox");
 }
 
+/// A fresh activation the host loop has yet to run keeps the fleet from rest, since it reads and writes its shard's
+/// records when it runs: on a started fleet with every episode healed, cell 0's activation marked refused for the
+/// first time, whose retry the loop still owes, holds the boundary, and so does a first activation that is due once
+/// a flip made another volume the record's active one. The fleet rests with the marker cleared and no flip made.
+#[test]
+fn a_fresh_activation_the_host_loop_has_yet_to_run_keeps_the_cycle_boundary_unsampled() {
+    let config = Config::large(1);
+    let mut fleet = settle_ready(&config);
+    fleet.start_hosts();
+    assert!(fleet.rested(), "a healed fleet");
+    let record = fleet.record_now(0);
+    let owner = fleet.cells[0].holder;
+    fleet.cells[0].fresh_unread = Some((fleet.round, record.active, owner));
+    assert!(fleet.fresh_first() && fleet.fresh_due().is_none());
+    assert!(
+        !fleet.rested(),
+        "a refused activation that waits for its retry"
+    );
+    fleet.cells[0].fresh_unread = None;
+    assert!(fleet.rested(), "no activation marked");
+    let spare = Some((fleet.cells[1].placement.volume, record.owner));
+    let flipped = crate::failover::flip::flipped(&ShardRecord { spare, ..record });
+    let flipped = flipped.expect("a flip to the spare");
+    let key = Key::Shard(record.shard);
+    let expect = (fleet.store.0.borrow().current(&key)).map(|item| item.version);
+    let write = Write::Exact {
+        expect: expect.expect("the seeded record"),
+        value: flipped.encode(),
+    };
+    let written = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(fleet.fresh_due(), Some(0), "the flip makes cell 0 due");
+    assert!(!fleet.fresh_first());
+    assert!(!fleet.rested(), "a first activation that is due");
+}
+
 /// A drawn-cycles boundary samples no tenure that named its exit and waits for its teardown (`Fleet::ending`). On the
 /// `large` fleet at its first boundary round, cell 0's tenure names `Rerun(Withdrawn)` with one GET to its shard in
 /// flight, so the turn that would tear it down waits for the GET: the host loop's queues are empty, and the boundary
@@ -11181,6 +11217,9 @@ fn a_boundary_waits_for_a_fired_episodes_heal_and_records_whether_the_script_had
 /// of one reads unworked, and the same spans with the run count of their sum read worked. A span's workload runs at
 /// the later of its work round and its boundary's round: a workload 200 rounds after its work round reads unworked
 /// beside a boundary sampled before the span's round and worked beside a boundary sampled in the workload's round.
+/// Every drawn span has its own row of holds: fifteen rows that each held on their tenure and sum to the run's count
+/// read unworked. A span's workload runs inside its span: beside a boundary sampled in its round, a workload at its
+/// span's last round reads worked and one at the next span's first round reads unworked.
 #[test]
 fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
     use super::cycles::{FIRST_ROUND, ROUNDS, SPAN_ROUNDS, WORK_ROUND, Work, worked};
@@ -11208,6 +11247,16 @@ fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
     assert!(!worked(&work), "{work:?}");
     work.bounded[1] = work.ran[1].0;
     assert!(worked(&work), "{work:?}");
+    let last = work.by_span.pop().expect("the last span's row");
+    work.held -= last[1];
+    assert!(!worked(&work), "{work:?}");
+    work.by_span.push(last);
+    work.held += last[1];
+    let end = first(1) + SPAN_ROUNDS;
+    (work.ran[1].0, work.bounded[1]) = (end - 1, end - 1);
+    assert!(worked(&work), "{work:?}");
+    (work.ran[1].0, work.bounded[1]) = (end, end);
+    assert!(!worked(&work), "{work:?}");
 }
 
 /// A background GET whose tenure dropped before its outcome counts interrupted. Bytes its client surfaced join the
