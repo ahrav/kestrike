@@ -3359,11 +3359,11 @@
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost"]}
           ],
           "hostile": {
-            "foreign": {"profile": "hostile:foreign-registrant", "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
-            "page-regressed": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 4},
-            "record-regressed": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 5},
-            "restart-lost-write": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 2},
-            "restart-stale-current-read": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}
+            "foreign": {"profile": "hostile:foreign-registrant", "verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"], "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
+            "page-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 4},
+            "record-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 5},
+            "restart-lost-write": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "credit": "unrun [a hostile profile earns no credit]", "situations": 2},
+            "restart-stale-current-read": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "credit": "unrun [a hostile profile earns no credit]", "situations": 1}
           },
           "witnesses": [
             "^fleet: scenarios: 1856 legal runs passed and 80 hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report$",

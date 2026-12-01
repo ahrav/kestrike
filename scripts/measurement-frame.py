@@ -70,12 +70,13 @@ predicate is true or false in every build without `test`. Only files git tracks 
 so a file above or beside the target that is not yet staged places nothing, and the check needs a git checkout; a
 tracked symbolic link declares nothing either, since the file it leads to is outside the revision. Outside this check's
 sight: a module file declared with a `#[path]` attribute that names a directory or stands under a `cfg_attr` whose
-predicate another option decides, a `mod.rs` that a `#[path]` attribute names, or a file declared from inside an inline
-module (each refused as undeclared, a `mod.rs` at a crate's root apart, which the root rule places), a declaration only
-a macro expansion produces, and a `cfg` predicate that no build satisfies for a reason other than `test`. Resolving a
-Rust source builds `crates/source-anchors` for the host once per process (`cargo build --release --package
-source-anchors --target host-tuple`, with no rustflags) and runs the built lister once per distinct source, so every
-command needs the Rust toolchain.
+predicate another option decides, a file that a `mod` line names beside such an attribute or beside one that holds
+without `test` with a value that is no string literal, a `mod.rs` that a `#[path]` attribute names, or a file declared
+from inside an inline module (each refused as undeclared, a `mod.rs` at a crate's root apart, which the root rule
+places), a declaration only a macro expansion produces, and a `cfg` predicate that no build satisfies for a reason other
+than `test`. Resolving a Rust source builds `crates/source-anchors` for the host once per process (`cargo build
+--release --package source-anchors --target host-tuple`, with no rustflags) and runs the built lister once per distinct
+source, so every command needs the Rust toolchain.
 
 `floors` prints the floor kind of each reported quantile for a stratum of N requests: with e = N * (1 - q)
 expected exceedances, e >= 10 reports the quantile, 1 <= e < 10 reports a Wilson rate marked `edge`, and e < 1 is
@@ -694,10 +695,11 @@ def manifest_roots(manifest):
     runs on every head, refuses a member's manifest, and a manifest of a workspace of its own that no per-head lane
     builds is outside this check's sight. A part Cargo would refuse leaves its own roots unnamed where it is read: one
     that is no TOML gives (False, False, no path, no name); a `lib` that is no table, or whose `path` is no string,
-    leaves `src/lib.rs` no root; a `bin` that is no array of tables, or a `path` in it that is no string, leaves no
-    path named and no name matched; a name that holds a `/` is no file's name and matches none; a name that two
-    tables of `bin` give matches none; and a package with no name of its own, which the match reads, leaves no name
-    matched. A Refusal where the interpreter has no TOML parser."""
+    leaves `src/lib.rs` no root; a `package` that is no table leaves no binary found by itself and no name matched;
+    a `bin` that is no array of tables, or a `path` in it that is no string, leaves no path named and no name
+    matched; a name that holds a `/` is no file's name and matches none; a name that two tables of `bin` give
+    matches none; and a package with no name of its own, which the match reads, leaves no name matched. A Refusal
+    where the interpreter has no TOML parser."""
     parser = toml_parser()
     if parser is None:
         raise Refusal("no TOML parser (tomllib, tomli or pip's vendored tomli) can read it")
@@ -708,7 +710,7 @@ def manifest_roots(manifest):
     lib, package, bins = data.get("lib", {}), data.get("package", {}), data.get("bin", [])
     library = isinstance(lib, dict) and (
         "path" not in lib or isinstance(lib["path"], str) and posixpath.normpath(lib["path"]) == "src/lib.rs")
-    auto = not (isinstance(package, dict) and package.get("autobins", True) is not True)
+    auto = isinstance(package, dict) and package.get("autobins", True) is True
     named, inferred = set(), set()
     if isinstance(bins, list) and all(isinstance(table, dict) and isinstance(table.get("path", ""), str)
                                       for table in bins):
@@ -738,8 +740,10 @@ def parent_gates(target, below=()):
     a file git tracks. A binary its manifest names with no path has its root where git tracks one file alone of those
     the name matches, and Cargo's search of `src/bin` passes an entry whose name starts with a dot, which is a root
     only where a binary names its path. A Refusal for any other file that no file above it declares, and for a file
-    that no line puts in a build without `test` while a file naming it by `#[path]` is unreadable or is itself
-    declared by no file."""
+    that no line puts in a build without `test` while a file of its directory that may name it cannot be read or
+    parsed, or a file naming it by an ungated `#[path]` line is itself declared by no file. A gated line settles its
+    own term: the file it declares is gated on that line, with no walk above the line's file, whatever places that
+    file."""
     folder, listed = target.parent, tracked(ROOT)
 
     def names(directory):
@@ -773,6 +777,8 @@ def parent_gates(target, below=()):
     parents = [parent for parent in (directory / "mod.rs", directory / "lib.rs", directory / "main.rs",
                                      directory.parent / f"{directory.name}.rs") if parent != target and held(parent)]
     for parent in parents:
+        if parent in below:
+            continue
         try:
             rows = rust_declarations(gate.read_file(parent, "source").decode(errors="replace"))
         except Refusal as error:

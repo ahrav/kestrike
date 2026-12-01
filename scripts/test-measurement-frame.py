@@ -798,7 +798,9 @@ pub fn real() {}
                           '#[path = "moved.rs"]\nmod stay;\n'
                           '#[path = "./dotted.rs"]\nmod here;\n#[path = "sub/../turned.rs"]\nmod back;\n'
                           '#[cfg_attr(unix, path = "on_unix.rs")]\n#[cfg_attr(not(unix), path = "elsewhere.rs")]\n'
-                          'mod split;\n',
+                          'mod split;\n'
+                          '#[cfg_attr(unix, path = "both.rs")]\n#[cfg_attr(test, path = "both.rs")]\nmod both;\n',
+            "src/both.rs": "pub fn real() {}\n",
             "src/on_unix.rs": "pub fn real() {}\n",
             "src/elsewhere.rs": "pub fn real() {}\n",
             "src/split.rs": "pub fn ghost() {}\n",
@@ -828,7 +830,9 @@ pub fn real() {}
             "src/shared_part.rs": "pub fn real() {}\n",
             "src/commented.rs": "pub fn real() {}\n",
             "src/spaced.rs": "pub fn real() {}\n",
-            "src/alone.rs": '#[path = "shared_part.rs"]\nmod early;\n#[path = "lone_part.rs"]\nmod lone;\n',
+            "src/alone.rs": '#[path = "shared_part.rs"]\nmod early;\n#[path = "lone_part.rs"]\nmod lone;\n'
+                            '#[cfg(test)]\n#[path = "probe_part.rs"]\nmod probe;\n',
+            "src/probe_part.rs": "pub fn ghost() {}\n",
             "src/stray.rs": '#[path = "shared_part.rs"]\nmod late;\n',
             "src/lone_part.rs": "pub fn ghost() {}\n",
             "src/sub/deep.rs": "pub fn ghost() {}\n",
@@ -838,6 +842,8 @@ pub fn real() {}
             "src/checks_part.rs": "pub fn ghost() {}\n",
             "src/ring_a.rs": '#[path = "ring_b.rs"]\nmod b;\n',
             "src/ring_b.rs": '#[path = "ring_a.rs"]\nmod a;\npub fn ghost() {}\n',
+            "scratch/lib.rs": "mod main;\npub fn ghost() {}\n",
+            "scratch/main.rs": "mod lib;\npub fn ghost() {}\n",
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -877,6 +883,10 @@ pub fn real() {}
                                  "producer src/duties_probe.rs is test code")
                 self.assertEqual(problem("src/checks_part.rs", "pub fn ghost"),
                                  "producer src/checks_part.rs is test code")
+                # A gated line settles its file by itself: the file that holds the line is declared by no file,
+                # and the walk above it, which would refuse, is not made.
+                self.assertEqual(problem("src/probe_part.rs", "pub fn ghost"),
+                                 "producer src/probe_part.rs is test code")
                 # A name in a comment or a literal, an attribute inside an inline module and a path with a
                 # directory declare nothing, and of two files that name each other neither is declared from above.
                 undeclared = [problem("src/duties_noted.rs", "pub fn ghost"),
@@ -885,7 +895,10 @@ pub fn real() {}
                               problem("src/lone_part.rs", "pub fn ghost"),
                               problem("src/worker.rs", "pub fn ghost"), problem("src/stay.rs", "pub fn ghost"),
                               problem("src/split.rs", "pub fn ghost"), problem("src/on_unix.rs", "pub fn real"),
-                              problem("src/elsewhere.rs", "pub fn real")]
+                              problem("src/elsewhere.rs", "pub fn real"), problem("src/both.rs", "pub fn real")]
+                # Two files that declare each other with `mod` lines, neither a crate root, are a ring too: the
+                # walk above one stops at the file it came through, and that file is declared by no other.
+                mutual = problem("scratch/main.rs", "pub fn ghost")
         self.assertEqual(undeclared, [
             "source src/duties_noted.rs: no `mod duties_noted;` line in src/lib.rs declares src/duties_noted.rs",
             "source src/duties_inner.rs: no `mod duties_inner;` line in src/lib.rs declares src/duties_inner.rs",
@@ -898,7 +911,12 @@ pub fn real() {}
             # A `path` whose predicate another option decides places no file, and neither does its line.
             "source src/split.rs: no `mod split;` line in src/lib.rs declares src/split.rs",
             "source src/on_unix.rs: no `mod on_unix;` line in src/lib.rs declares src/on_unix.rs",
-            "source src/elsewhere.rs: no `mod elsewhere;` line in src/lib.rs declares src/elsewhere.rs"])
+            "source src/elsewhere.rs: no `mod elsewhere;` line in src/lib.rs declares src/elsewhere.rs",
+            # So does a file that one `path` of its line names under another option and one under `test`: the
+            # line that may hold it in a build without `test` does not read as its gated declaration.
+            "source src/both.rs: no `mod both;` line in src/lib.rs declares src/both.rs"])
+        self.assertEqual(
+            mutual, "source scratch/main.rs: no `mod lib;` line in scratch/main.rs declares scratch/lib.rs")
 
     def test_a_manifest_that_places_a_target_elsewhere_makes_no_root_of_the_default_file(self):
         library = "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
@@ -937,7 +955,11 @@ pub fn real() {}
                 # A manifest that is no TOML, or whose tables have another type than Cargo reads, builds nothing.
                 ('[lib]\npath = live.rs\n', (library, binary)),
                 ('lib = "src/lib.rs"\n', (library, None)),
-                ('[lib]\npath = 7\n', (library, None))):
+                ('[lib]\npath = 7\n', (library, None)),
+                # A `package` that is no table finds no binary by itself, whatever it holds.
+                ("package = 7\n", (None, binary)),
+                ('package = "x"\n', (None, binary)),
+                ("[[package]]\nautobins = false\n", (None, binary))):
             with self.subTest(manifest), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
                 (root / "src").mkdir()
