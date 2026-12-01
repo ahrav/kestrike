@@ -1993,12 +1993,12 @@ fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
             run.control.describe()
         );
         assert_eq!(run.control.next_due(), None, "{fault:?}");
-        run.pick();
-        assert_eq!(run.delivered, tokens(&[1]), "{fault:?}");
-        assert_ne!(
-            run.statuses,
-            [Classification::Success],
-            "{fault:?}: a write that moved no bytes reports a failure"
+        let (done, _) = pick(&mut run.disk, 4);
+        assert_eq!(done.len(), 1, "{fault:?}");
+        assert_eq!(
+            (done[0].token, done[0].status, done[0].status.classify(LEN)),
+            (token(1), status, class),
+            "{fault:?}: a write that moved no bytes reports its failure"
         );
         assert!(
             run.control.device(0, CAPACITY as usize) == seeded(),
@@ -2010,17 +2010,7 @@ fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
 #[test]
 fn a_device_with_a_malformed_page_and_its_cache_bit_set_gates_a_success() {
     let arena = arena();
-    let config = SimConfig {
-        seed: 3,
-        capacity: CAPACITY,
-        queue_depth: 16,
-        max_transfer: 262_144,
-        form: StatusForm::Nvme,
-        mode: Mode::Modeled {
-            backing_len: TWO_MIB,
-        },
-        script: SCRIPT,
-    };
+    let config = config(StatusForm::Nvme, MODELED);
     let (mut disk, control) = sim_attached(config, media(CAPACITY), malformed_cd02());
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(LEN).unwrap();
