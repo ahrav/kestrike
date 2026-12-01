@@ -9,7 +9,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Mode, Row, run};
+use super::timed::{Bounds, Mode, Row, forward, run};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -314,7 +314,7 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
         plan,
         tape,
         slots,
-        clock,
+        clock: forward(clock),
         samples,
         opens,
         marker: std::marker::PhantomData,

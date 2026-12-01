@@ -208,6 +208,7 @@ struct Faults {
     refused_attach: Option<usize>,
     gone_from_us: Option<u64>,
     jump: Option<(u64, u64)>,
+    back_reading: Option<u64>,
     budget: Option<usize>,
 }
 
@@ -218,6 +219,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         refused_attach,
         gone_from_us,
         jump,
+        back_reading,
         budget,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
@@ -239,6 +241,11 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         let reading = log.len() as u64 + 1;
         if failed_reading == Some(reading) {
             return None;
+        }
+        if back_reading == Some(reading) {
+            let back = log.last().map_or(0, |last| last - 1);
+            log.push(back);
+            return Some(back);
         }
         let jumped = jump.filter(|&(at, _)| at == reading);
         now.set(now.get() + STEP_US + jumped.map_or(0, |(_, by_us)| by_us));
@@ -1647,3 +1654,29 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
 }
+}
+
+#[test]
+fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_instant_out_of_order() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let mut readings = vec![2, 3];
+    for phase in &phases {
+        readings.push(reading_of(&whole, phase.begin_us));
+        let command = phase.command_us.map(|at| reading_of(&whole, at));
+        readings.extend(command);
+        let end = reading_of(&whole, phase.end_us.unwrap());
+        readings.extend([end - 1, end, end + 1]);
+    }
+    for reading in readings {
+        let back = Faults {
+            back_reading: Some(reading),
+            ..Faults::default()
+        };
+        let cut = watched(&plan(), TAPE, &Scratch::new(), back);
+        assert_eq!(cut.ran.cut.as_deref(), Some("clock"), "reading {reading}");
+        assert_eq!(cut.log.len() as u64, reading, "reading {reading}");
+        assert_eq!((cut.starts, cut.attached), (cut.stops, false));
+        let (_, _, begun) = form(cut.ran.samples.text());
+        assert!(begun.len() <= phases.len(), "reading {reading}");
+    }
