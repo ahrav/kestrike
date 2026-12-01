@@ -94,7 +94,7 @@ fn checkpointed(
         capture: 9,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), dev.volume.metadata.area.block_write()),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -1546,7 +1546,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
         let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
         let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let reader = super::super::super::checkpoint::SlotReader::with_read_len(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
             shard(),
             (named, 0, ancestry),
@@ -1586,7 +1586,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     assert_eq!(planned.read_len, read_len);
     let index = storage.index().unwrap();
     let mut reader = super::super::super::checkpoint::SlotReader::with_read_len(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &layout,
         shard(),
         (named, 0, &[]),
@@ -2363,6 +2363,54 @@ fn a_warm_attach_on_the_earlier_layout_refuses_an_empty_checkpoint_at_the_root_g
         );
     }
     assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Root, Slot, encode};
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let wide = super::super::super::recovery::Layout {
+        unit: 8192,
+        metadata_units: layout.units,
+    };
+    let mut block = vec![0; 8192];
+    let root = Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    encode(
+        Crc32c::detect(),
+        wide,
+        FormatId([0x42; 16]),
+        &root,
+        Slot::A,
+        &mut block,
+    );
+    block[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    reseal(&mut block);
+    store.borrow_mut()[..8192].copy_from_slice(&block);
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(volume.readiness(), State::Loaded);
+            assert_eq!(resident(storage), 3, "the named checkpoint's entries load");
+            assert_eq!(
+                root_reads(control),
+                [(0, 4096), (4096, 4096)],
+                "one 4096-byte read for each root slot, at bytes 0 and 4096"
+            );
+            assert_eq!(writes(control), 0);
+        },
+    );
 }
 
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of

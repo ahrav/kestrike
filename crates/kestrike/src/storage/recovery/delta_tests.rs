@@ -11,6 +11,7 @@ use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
 
 pub(crate) const SESSION: u64 = (3 << 32) | 4;
+const ATOMIC: crate::storage::device::BlockWrite = crate::storage::device::BlockWrite::Atomic;
 
 pub(crate) fn shard() -> Shard {
     Shard::new(7).unwrap()
@@ -81,6 +82,33 @@ pub(crate) fn packed_at<'a>(
     while let Some(payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
         units.push(seal(crc, Block { lsn, ..first }, &payload));
+    }
+    units
+}
+
+pub(crate) fn packed_sectored(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    packed_sectored_from(first, 0, records)
+}
+
+pub(crate) fn packed_sectored_from(
+    first: u64,
+    seq: u64,
+    records: &[Record],
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let crc = Crc32c::detect();
+    let sealed = crate::storage::device::BlockWrite::Sealed;
+    let mut packer = Packer::under(sealed);
+    for (seq, record) in (seq..).zip(records) {
+        let (kind, body) = record.body().unwrap();
+        push(&mut packer, seq, (kind, &body));
+    }
+    packer.seal();
+    let mut units = Vec::new();
+    while let Some(payload) = packer.sealed.pop_front() {
+        let lsn = first + units.len() as u64;
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, sealed, block(lsn), &payload, &mut unit);
+        units.push(unit);
     }
     units
 }
@@ -192,9 +220,9 @@ fn a_record_wider_than_a_block_spans_consecutive_blocks_and_its_placement_names_
     let mut packer = Packer::default();
     let short = Record::Insert(wide(0, 0, 1));
     let (short_kind, short_body) = short.body().unwrap();
-    assert_eq!(Packer::plan(0, short_body.len()), Some((0, 1)));
+    assert_eq!(Packer::plan(ATOMIC, 0, short_body.len()), Some((0, 1)));
     push(&mut packer, 0, (short_kind, &short_body));
-    let placed = Packer::plan(packer.open.len(), body.len()).unwrap();
+    let placed = Packer::plan(ATOMIC, packer.open.len(), body.len()).unwrap();
     assert!(placed.0 >= 4 && placed.1 >= 5);
     push(&mut packer, 1, (kind, &body));
     packer.seal();

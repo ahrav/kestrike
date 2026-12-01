@@ -8,11 +8,9 @@
 //! interval, so no frame is a retransmission.
 
 use super::frame::{Header, Kind};
-use super::requests::{RequestId, RequestTable};
+use super::requests::RequestId;
 use super::serve::{GetOutcome, Manifest, ReadEnd};
-use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
-use super::served::Request;
-use crate::storage::EngineBudget;
+use super::serve_tests::{Core, ack, get, payload, session};
 
 type Chunk = Box<[u8]>;
 
@@ -84,11 +82,7 @@ struct Seen {
 /// ahead granted and both chunks delivered, two polls, then each ACK of `acks` followed by two
 /// polls.
 fn history(window: u32, grant: u32, acks: &[(u32, u32)]) -> (Seen, Vec<u8>) {
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    let mut core: Core<Chunk> =
-        Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-            .expect("premise: the budget holds the core");
-    core.read_ahead(1);
+    let mut core: Core<Chunk> = Core::reading_ahead(1);
     let request: Header = get(1, 0, grant);
     let GetOutcome::Read { id, .. } = core.get(session(window), &request, 0) else {
         panic!("premise: the GET opens a new request");

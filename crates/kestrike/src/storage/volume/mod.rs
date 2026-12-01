@@ -157,7 +157,7 @@ mod read_end_tests;
 #[cfg(test)]
 mod read_refused_submit_tests;
 #[cfg(test)]
-mod read_replay_tests;
+pub(crate) mod read_replay_tests;
 #[cfg(test)]
 mod read_share_tests;
 #[cfg(test)]
@@ -183,6 +183,14 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod sealed_older_root_tests;
+#[cfg(test)]
+mod sealed_older_slot_b_tests;
+#[cfg(test)]
+mod sealed_probe_states_tests;
+#[cfg(test)]
+mod sealed_sim_tests;
 #[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
@@ -214,6 +222,8 @@ pub use warm::WarmSource;
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
+#[cfg(test)]
+mod warm_encoding_tests;
 #[cfg(test)]
 mod warm_helper_panic_tests;
 #[cfg(test)]
@@ -250,7 +260,7 @@ pub(crate) use config::{
     TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_with,
 };
 pub use cpus::{CpuSet, MAX_CPUS};
-pub use fence::{Fenced, GateRefusal, GateStep};
+pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;

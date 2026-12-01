@@ -139,7 +139,8 @@ coded!(MetadataOutcome:
     wraps Unfenced, Unloadable
 );
 coded!(LoadRefusal:
-    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable
+    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
+    OtherEncoding
 );
 
 impl fmt::Display for OpenReason {

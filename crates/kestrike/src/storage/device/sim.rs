@@ -14,6 +14,7 @@
 //! Input past its capacity, or naming a command that cannot carry it, is refused with a typed [`ScriptRefusal`] that leaves the device unchanged, and every submit refusal is logged and counted with its [`Origin`].
 //! Two driving forms share one queue and one readiness rule: the seeded [`tick`](SimControl::tick) picks among ready commands with the device's own generator, and the selection seam lists each [`Stage`]'s ready set in acceptance order, the device's own count of the commands it accepted, as canonical [`Candidate`] descriptors, and applies one selected entry at a time.
 //! A posted completion is delivered only once its delivery gate opens: a tick, a direct post or an injection opens it at once, a selected post leaves it for a selected admission, and a pick delivers the open ones in posted order.
+//! With [`Delivery::Covered`], the device can deliver a write's success completion only after the flush step that covers the write ends.
 //! A length that differs from the memory range's is refused `InvalidRange`, as the device answers it; a token already outstanding breaks the caller's `Disk` precondition and panics.
 //!
 //! The control also scripts the media faults of the fault contract, each admitted before any effect: a misdirection or an omission applies inside one execution and sector damage inside one control call, so no observer or post sees a half-applied fault:
@@ -1259,8 +1260,8 @@ impl Core {
         let command = &self.pending[at];
         let (op, token) = (command.op, command.token);
         let taken = match op {
-            Operation::Write => self.take_write(at, len),
-            Operation::Read => None,
+            Operation::Write if len > 0 => self.take_write(at, len),
+            Operation::Write | Operation::Read => None,
         };
         self.move_bytes(at, len, flip);
         let (number, spilled) = taken?;
@@ -1318,7 +1319,7 @@ impl Core {
     }
 
     /// Lands the write at `at` sector by sector in place: each whole 512-byte sector keeps its preimage, takes its new bytes, or takes garbage, as a generator over `seed` and the sector's index chooses; the device's own generator is untouched, and nothing allocates unless the device records write attempts, when each run of changed sectors is copied into the record.
-    fn land(&mut self, at: usize, seed: u64) {
+    fn land(&mut self, at: usize, seed: u64) -> bool {
         let command = &self.pending[at];
         let memory = command.memory;
         let start = usize::try_from(command.device.start()).unwrap();
@@ -1329,39 +1330,36 @@ impl Core {
         let total = (0..sectors).filter(|&index| changed(index)).count() * SECTOR;
         let room =
             (self.cache.as_ref()).is_some_and(|cache| total <= cache.setting().journal_bytes);
+        let spilled = !room && self.cache.is_some() && total > 0;
         if room {
-            while let Some(oldest) = self
-                .cache
-                .as_mut()
-                .and_then(|cache| cache.write_back_for(total))
-            {
-                self.log(Event::WrittenBack(oldest));
-            }
             let mut run = None;
+            let mut number = None;
             for index in 0..=sectors {
                 match (index < sectors && changed(index), run) {
                     (true, None) => run = Some(index),
                     (false, Some(first)) => {
-                        let _ = self.journal(Uncovered {
+                        let record = Uncovered {
                             token,
                             ordinal,
                             start: start + first * SECTOR,
                             len: (index - first) * SECTOR,
                             first,
                             qualified: false,
-                        });
+                        };
+                        let taken = self.journal(record, number);
+                        number = number.or(taken.map(|(number, _)| number));
                         run = None;
                     }
                     _ => {}
                 }
             }
-        } else if self.cache.is_some() && total > 0 {
+        } else if spilled {
             for index in (0..sectors).filter(|&index| changed(index)) {
                 if let Some(cache) = self.cache.as_mut() {
                     cache.overwrite(start + index * SECTOR, SECTOR);
                 }
             }
-            self.log(Event::WrittenBack(token));
+            let _ = self.cache.as_mut().map(Cache::number);
         }
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
@@ -1386,6 +1384,7 @@ impl Core {
         if let Some(first) = changed {
             record_run(&mut self.attempts, &media, start, first..sectors);
         }
+        spilled
     }
 
     /// # Safety
@@ -1412,36 +1411,42 @@ impl Core {
             first: 0,
             qualified: self.qualified(command.device),
         };
-        self.journal(write)
+        self.journal(write, None)
     }
 
-    fn journal(&mut self, write: Uncovered) -> Option<(u64, bool)> {
+    fn journal(&mut self, write: Uncovered, number: Option<u64>) -> Option<(u64, bool)> {
         while let Some(token) = self.cache.as_mut()?.write_back_for(write.len) {
             self.log(Event::WrittenBack(token));
         }
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
-        let number = cache.take(write, &media[write.start..write.start + write.len]);
-        Some((number, cache.is_durable(number)))
+        Some(cache.take(write, &media[write.start..write.start + write.len], number))
     }
 
-    fn unmoved(&mut self, at: usize, op: Operation) -> Option<u64> {
+    fn unmoved(&mut self, op: Operation) -> Option<u64> {
         match op {
-            Operation::Write => self.take_write(at, 0).map(|(number, _)| number),
+            Operation::Write => self.cache.as_mut().map(Cache::number),
             Operation::Read => None,
         }
     }
 
-    fn settle(&mut self, now: u64) {
-        if self.halted {
-            return;
-        }
-        if (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
+    fn end_step(&mut self) {
+        let now = self.now;
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
         }
-        if (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
+    }
+
+    fn begin_step(&mut self) {
+        let now = self.now;
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
             self.log(Event::FlushBegan);
         }
+    }
+
+    fn settle(&mut self) {
+        self.end_step();
+        self.begin_step();
     }
 
     fn qualified(&self, device: DeviceRange) -> bool {
@@ -1465,15 +1470,9 @@ impl Core {
     }
 
     fn turn<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
-        let now = self.now;
-        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
-            self.log(Event::Flushed);
-        }
+        self.end_step();
         let result = act(self);
-        let now = self.now;
-        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
-            self.log(Event::FlushBegan);
-        }
+        self.begin_step();
         result
     }
 
@@ -1523,8 +1522,9 @@ impl Core {
         };
         let mut settled = BTreeSet::new();
         for write in &caught {
+            let seed = write_seed(seed, write.ordinal);
             // SAFETY: each waiting write in `caught` stays pending throughout its `cut_write` call.
-            unsafe { self.cut_write(write, write_seed(seed, write.ordinal), &mut settled) };
+            unsafe { self.cut_write(write, seed, &mut settled) };
         }
         let guard = self.store.borrow();
         let media: &[u8] = &guard;
@@ -1608,7 +1608,7 @@ impl Core {
                 (self.success(len), number)
             }
             Some(Fault::Status(status)) if status.classify(len) == Classification::Success => {
-                (status, self.unmoved(at, op))
+                (status, self.unmoved(op))
             }
             Some(Fault::Status(status)) => (status, None),
             Some(Fault::Short { units }) => {
@@ -1643,9 +1643,12 @@ impl Core {
                 (self.success(len), number)
             }
             Some(Fault::UnqualifiedLanding { seed }) => {
-                self.land(at, seed);
+                let spilled = self.land(at, seed);
                 self.pending[at].progress = Progress::Omitted(Omission::Episode);
                 self.log(Event::Landed { token, seed });
+                if spilled {
+                    self.log(Event::WrittenBack(token));
+                }
                 return None;
             }
             Some(Fault::Omit(class)) => {
@@ -1685,7 +1688,7 @@ impl Core {
             self.move_bytes(at, len, false);
             None
         } else {
-            let number = self.unmoved(at, op);
+            let number = self.unmoved(op);
             self.move_bytes(at, len, false);
             if let Some(attempt) = self
                 .attempts
@@ -1953,12 +1956,16 @@ impl SimControl {
     ///
     /// # Panics
     ///
-    /// When the device holds a pending command or a posted completion, whose ordinal the restart would orphan.
+    /// `rebase` panics if the device has pending commands or posted completions, or if its cache has a running or owed flush step.
     pub(crate) fn rebase(&self) {
         let mut core = self.0.borrow_mut();
         assert!(
             core.pending.is_empty() && core.posted.is_empty(),
             "a rebase with commands in flight"
+        );
+        assert!(
+            !core.cache.as_ref().is_some_and(Cache::has_step),
+            "a rebase with a flush step running or owed"
         );
         core.ordinals = 0;
         core.events.clear();
@@ -2268,6 +2275,7 @@ impl SimControl {
     }
 
     /// Sets the device clock to `now`, the time the test's turn controller reached.
+    /// When the device is running and has a cache, it checks whether to end a flush step before checking whether to begin one at `now`.
     ///
     /// # Panics
     ///
@@ -2276,7 +2284,7 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         assert!(now >= core.now, "the device clock moves only forward");
         core.now = now;
-        core.settle(now);
+        core.settle();
     }
 
     /// A delay whose time the clock reached leaves its command due, which the ready sets show.
@@ -2471,9 +2479,11 @@ impl SimControl {
 
     pub(crate) fn set_halted(&self, halted: bool) {
         let mut core = self.0.borrow_mut();
+        let resumed = core.halted && !halted;
         core.halted = halted;
-        let now = core.now;
-        core.settle(now);
+        if resumed {
+            core.settle();
+        }
     }
 
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
@@ -2531,12 +2541,17 @@ impl SimControl {
         core.quiesce = mode;
     }
 
-    pub(crate) fn land_attempt(&self, attempt: &Attempt) {
-        let mut core = self.0.borrow_mut();
-        attempt.land(&core.store);
-        if let Some(cache) = core.cache.as_mut() {
-            cache.overwrite(usize::try_from(attempt.start).unwrap(), attempt.bytes.len());
-        }
+    /// # Errors
+    ///
+    /// When `fits` rejects the attempt's range, `land_attempt` returns a `ScriptKind::Damage` refusal and leaves the media unchanged.
+    pub(crate) fn land_attempt(&self, attempt: &Attempt) -> Result<(), ScriptRefusal> {
+        let fits = (self.0.borrow()).fits(attempt.start, attempt.bytes.len() as u64);
+        fits.map_err(|reason| ScriptRefusal {
+            kind: ScriptKind::Damage,
+            reason,
+        })?;
+        self.write_device(usize::try_from(attempt.start).unwrap(), &attempt.bytes);
+        Ok(())
     }
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {

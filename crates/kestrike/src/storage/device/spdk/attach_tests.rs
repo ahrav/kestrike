@@ -211,6 +211,8 @@ pub(super) fn configure_binding<'l>(
     let expected = recorded_identity(binding).unwrap();
     // SAFETY: `Scripted` must treat the dangling handle as opaque and run callbacks on the calling thread; the
     // caller must mark `binding.bdf` attached before calling `configure_binding`.
+    // `configured` requires `disable_read_changed_ns_list_log_page` at 1 where the admin poll runs SPDK's notice
+    // handler.
     unsafe {
         SpdkDisk::<Scripted>::configured(
             NonNull::dangling(),
@@ -928,7 +930,12 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     )));
     match (recorded.kind, recorded.pci) {
         (DeviceKind::Ebs, _) => ACCEPTED,
-        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => [durable, NO_MECHANISM, SINGLE_REACH, NO_MECHANISM],
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => [
+            durable,
+            SupplyVerdict::Accepted(Mechanism::Sealed),
+            SINGLE_REACH,
+            NO_MECHANISM,
+        ],
         (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => [cached, cached, SINGLE_REACH, NO_MECHANISM],
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => [durable, ACCEPTED[1], SINGLE_REACH, NO_MECHANISM],
         (kind, pci) => panic!("{kind} on {pci:04x?} is no recorded row"),
@@ -966,6 +973,7 @@ fn local_cases() -> [Local; 7] {
         share_fits,
     };
     let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
+    let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
     let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
     )));
@@ -976,7 +984,7 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(false, false, false),
-            verdicts: [durable, NO_MECHANISM, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, sealed, SINGLE_REACH, NO_MECHANISM],
         },
         Local {
             name: "nvme cd01 with one 4096-byte block",
@@ -1278,7 +1286,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
     );
 }
 
-fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
+pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     let mut registration = registration;
@@ -1335,18 +1343,7 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
     );
     assert_eq!(
         order,
-        [
-            Call::ControllerData,
-            Call::Pci,
-            Call::ActiveNamespace,
-            Call::Namespace,
-            Call::NamespaceData,
-            Call::NamespaceFacts,
-            Call::GetFeature,
-            Call::Admin,
-            Call::AllocQpair,
-            Call::RegisterTimeout,
-        ],
+        EBS_ATTACH[2..],
         "the baseline's native call order of an ebs attach"
     );
     stop(disk, registration);
@@ -2550,12 +2547,12 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.lookups.clone()),
-        [7],
+        [7, 7],
         "the lookup names the recorded namespace"
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.cursors.clone()),
-        [3],
+        [3, 3],
         "the next call names the first active ID"
     );
     assert_eq!(disk.acceptance().identity().nsid, 7);
@@ -2598,7 +2595,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         SCRIPT.with_borrow(|script| script.submits.iter().map(|submit| submit.ns).collect());
     assert_eq!(
         named,
-        [namespace_handle(7); 2],
+        [namespace_handle(7) + 1; 2],
         "the read and the reservation command name the handle the lookup of namespace 7 answered"
     );
     stop(disk, registration);
@@ -2821,7 +2818,7 @@ fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_pers
     stop(disk, registration);
 }
 
-const EBS_ATTACH: [Call; 12] = [
+const EBS_ATTACH: [Call; 17] = [
     Call::ConnectOptions,
     Call::Connect,
     Call::ControllerData,
@@ -2832,6 +2829,11 @@ const EBS_ATTACH: [Call; 12] = [
     Call::NamespaceFacts,
     Call::GetFeature,
     Call::Admin,
+    Call::ControllerData,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
     Call::AllocQpair,
     Call::RegisterTimeout,
 ];

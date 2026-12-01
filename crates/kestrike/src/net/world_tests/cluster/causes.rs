@@ -63,6 +63,7 @@ pub(crate) enum Device {
     Link,
     /// The fault table row whose Kind cell reads this text.
     Table(&'static str),
+    /// A kind that `storage::device::fidelity_tests` lists in `EXCLUDED`.
     Excluded(&'static str),
 }
 
@@ -189,7 +190,7 @@ pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "reordering",
         Device::Link,
-        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, whose flows take separate paths and queues",
+        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, and so do consecutive stripes of one request's DATA fragments, whose flows take separate paths and queues",
         "the `native::burst` module documentation (source ports and flows); RFC 8085, UDP Usage Guidelines, section 3.3",
     ),
     drawn_row(

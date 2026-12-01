@@ -471,9 +471,7 @@ fn a_difference_without_a_cited_pin_fails_the_guard() {
 /// The device module's source, whose documentation holds the fault table.
 const SIM: &str = include_str!("sim.rs");
 
-/// Pairs of a kind of the device module documentation and the id of the
-/// [`DIFFERENCES`] row that documents it. The guard checks that each id
-/// identifies a row.
+/// `DOCUMENTED` pairs each kind with the ID of the [`DIFFERENCES`] row that documents it.
 const DOCUMENTED: [(&str, &str); 4] = [
     ("Short count", "short-transfer"),
     ("Misaligned command", "partial-sector-length"),

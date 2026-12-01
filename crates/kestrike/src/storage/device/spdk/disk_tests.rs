@@ -160,7 +160,6 @@ pub(super) struct Script {
     pub(super) facts: Option<NamespaceFacts>,
     /// Whether the qpair allocation fails.
     pub(super) no_qpair: bool,
-    pub(super) qpair_sizes: Option<(u32, u32)>,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     /// The IDs the active-namespace walk returns, in order.
@@ -171,8 +170,9 @@ pub(super) struct Script {
     pub(super) lookups: Vec<u32>,
     /// The previous ID each `next_active_namespace` call named, in call order.
     pub(super) cursors: Vec<u32>,
-    /// The handle address the last successful namespace lookup answered; `None` before the first one.
-    looked_up: Option<usize>,
+    /// `looked_up` records the returned handle address and the input controller address, in that order, for the last
+    /// successful namespace lookup.
+    looked_up: Option<(usize, usize)>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -195,12 +195,68 @@ pub(super) struct Script {
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
     pub(super) connected: Option<([u8; 16], String)>,
+    /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
+    pub(super) connected_list_option: Option<u8>,
+    /// The callback the next admin poll runs after the poll's own completions.
+    pub(super) polling: Option<Box<dyn FnOnce()>>,
+    /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
+    /// list and the read's late completion writes into the freed list.
+    pub(super) list_held: bool,
+    pub(super) notices: Notices,
+    /// The `io_queue_requests` default that each facts read writes into the qpair options.
+    pub(super) default_requests: u32,
+    /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
+    pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
+    /// The controller address the last successful connect answered.
+    pub(super) connected_ctrlr: Option<usize>,
+    /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
+    noticed: u32,
+    lookup_counts: BTreeMap<u32, usize>,
+    admin_polls: usize,
+    /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
+    pub(super) noticed_in: Vec<usize>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Notices {
+    pub(super) served: u32,
+    pub(super) list_reads: u32,
+    pub(super) freed_writes: u32,
+}
+
+/// Models one namespace change notice: counts it, counts a Changed Namespace List read when the last connect
+/// carried `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when
+/// [`Script::list_held`] holds that read, and then applies `change` to the script.
+fn serve_notice(change: impl FnOnce(&mut Script)) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.notices.served += 1;
+        script.noticed += 1;
+        script.noticed_in.push(script.admin_polls);
+        let option = script
+            .connected_list_option
+            .expect("a notice is served on a recorded connect");
+        if option == 0 {
+            script.notices.list_reads += 1;
+            if script.list_held {
+                script.notices.freed_writes += 1;
+            }
+        }
+        change(script);
+    });
+}
+
+pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(move || serve_notice(change)));
+    });
 }
 
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
 }
+
+static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Script {
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
@@ -218,7 +274,7 @@ impl Script {
     fn names_looked_up(&self, ns: *mut sys::spdk_nvme_ns, accessor: &str) {
         assert_eq!(
             Some(ns.addr()),
-            self.looked_up,
+            self.looked_up.map(|(handle, _)| handle),
             "`{accessor}` takes the handle of the last successful namespace lookup"
         );
     }
@@ -226,7 +282,7 @@ impl Script {
 
 /// The scripted lookup returns a distinct handle address for each `nsid`.
 pub(super) fn namespace_handle(nsid: u32) -> usize {
-    (1 << 32) + (usize::try_from(nsid).unwrap() << 12)
+    usize::try_from(nsid).unwrap() << 32
 }
 
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
@@ -403,14 +459,17 @@ pub(crate) struct Scripted;
 // stop, and the fixture writes only those bytes. Register reads
 // answer the scripted words or a disabled controller, the Identify reads
 // return null or a pointer into the script's boxed fixture, which stays in
-// place until a test replaces it outside a native call, and no method
-// dereferences a controller, namespace or qpair.
+// place until a test replaces it outside a native call or inside the
+// `Script::polling` callback of an admin poll, which runs after the driver's
+// last use of each pointer an earlier Identify read returned. Methods treat
+// controller, namespace and qpair pointers as opaque handles.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
         opts.host_id = [0xa5; 8];
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
+        opts.disable_read_changed_ns_list_log_page = 0;
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -428,10 +487,18 @@ unsafe impl Native for Scripted {
             .collect();
         SCRIPT.with_borrow_mut(|script| {
             script.connected = Some((opts.extended_host_id, address));
+            script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
         });
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
-            std::ptr::without_provenance_mut(super::disk::SCRIPTED_CTRLR)
+            let connect = CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let address = 0x10_0000 + (connect << 12);
+            assert!(
+                u32::try_from(address).is_ok(),
+                "a controller address stays below the namespace handles"
+            );
+            SCRIPT.with_borrow_mut(|script| script.connected_ctrlr = Some(address));
+            std::ptr::without_provenance_mut(address)
         } else {
             std::ptr::null_mut()
         }
@@ -552,8 +619,18 @@ unsafe impl Native for Scripted {
         let handle = SCRIPT.with_borrow_mut(|script| {
             script.lookups.push(nsid);
             let held = !script.no_namespace && (1..=script.namespace_count).contains(&nsid);
-            let handle = held.then(|| namespace_handle(nsid));
-            script.looked_up = handle.or(script.looked_up);
+            // Repeated successful lookups of the same `nsid` return distinct handles.
+            let count = script.lookup_counts.entry(nsid).or_insert(0);
+            let earlier = *count;
+            *count += 1;
+            assert!(
+                u32::try_from(earlier).is_ok(),
+                "a lookup's position fits 32 bits"
+            );
+            let handle = held.then(|| namespace_handle(nsid) + earlier);
+            if let Some(handle) = handle {
+                script.looked_up = Some((handle, ctrlr.addr()));
+            }
             handle
         });
         handle.map_or(std::ptr::null_mut(), std::ptr::without_provenance_mut)
@@ -576,13 +653,20 @@ unsafe impl Native for Scripted {
         opts: &mut sys::spdk_nvme_io_qpair_opts,
     ) -> NamespaceFacts {
         record(Call::NamespaceFacts, ctrlr.addr());
-        let facts = SCRIPT.with_borrow_mut(|script| {
+        let (facts, requests) = SCRIPT.with_borrow_mut(|script| {
             script.names_looked_up(ns, "namespace_facts");
+            assert_eq!(
+                Some(ctrlr.addr()),
+                script.looked_up.map(|(_, ctrlr)| ctrlr),
+                "`namespace_facts` takes the controller of the last successful namespace lookup"
+            );
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
-            facts
+            (facts, script.default_requests)
         });
+        *opts = sys::spdk_nvme_io_qpair_opts::default();
         opts.io_queue_size = facts.max_queue_size;
+        opts.io_queue_requests = requests;
         facts
     }
 
@@ -591,8 +675,10 @@ unsafe impl Native for Scripted {
         opts: &sys::spdk_nvme_io_qpair_opts,
     ) -> *mut sys::spdk_nvme_qpair {
         record(Call::AllocQpair, ctrlr.addr());
+        // SAFETY: both union fields are `bool`s at offset 0, and the driver writes `delay_cmd_submit`.
+        let delayed = unsafe { opts.__bindgen_anon_1.delay_cmd_submit };
         SCRIPT.with_borrow_mut(|script| {
-            script.qpair_sizes = Some((opts.io_queue_size, opts.io_queue_requests));
+            script.allocated = Some((opts.io_queue_size, opts.io_queue_requests, delayed));
         });
         if SCRIPT.with_borrow(|script| script.no_qpair) {
             std::ptr::null_mut()
@@ -755,6 +841,8 @@ unsafe impl Native for Scripted {
         record(Call::Admin, ctrlr.addr());
         let (io, rc): (Vec<usize>, _) = SCRIPT.with_borrow_mut(|script| {
             let count = script.admin_runs_io.min(script.queued.len());
+            script.noticed = 0;
+            script.admin_polls += 1;
             (
                 script.queued.drain(..count).collect(),
                 script.admin_rc.pop_front(),
@@ -770,6 +858,7 @@ unsafe impl Native for Scripted {
                 script.features.drain(..).collect()
             }
         });
+        let reaped = features.len();
         for (callback, arg, payload) in features {
             let (host_id, raw) =
                 SCRIPT.with_borrow(|script| (script.feature_host_id, script.feature_status));
@@ -792,7 +881,13 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
-        let rc = rc.unwrap_or(ready.len() as i32);
+        if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
+            polling();
+        }
+        let rc = rc.unwrap_or_else(|| {
+            let noticed = SCRIPT.with_borrow(|script| script.noticed);
+            (reaped + ready.len()) as i32 + noticed as i32
+        });
         answered(rc, Answer::Rc(rc))
     }
 
@@ -1946,5 +2041,46 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
             );
             assert_eq!(count(Call::Poll), 0, "{case:?}");
         }
+    }
+}
+
+#[test]
+fn the_double_answers_a_distinct_handle_for_every_namespace_id_and_lookup_position() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| script.namespace_count = u32::MAX);
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let mut handles = std::collections::BTreeSet::new();
+    let mut lookups = 0;
+    for nsid in [1, 2, 3, 4096, 4097, 1 << 20, u32::MAX] {
+        for _ in 0..4097 {
+            // SAFETY: `Scripted::namespace` treats the dangling controller handle as opaque.
+            handles.insert(unsafe { Scripted::namespace(ctrlr, nsid) }.addr());
+            lookups += 1;
+        }
+    }
+    assert_eq!(handles.len(), lookups);
+    assert!(!handles.contains(&0));
+}
+
+#[test]
+#[should_panic(
+    expected = "`namespace_facts` takes the controller of the last successful namespace lookup"
+)]
+fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_count = 1;
+    });
+    let opts = sys::spdk_nvme_ctrlr_opts::default();
+    let trid = sys::spdk_nvme_transport_id::default();
+    let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
+    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted` treats each handle as opaque.
+    unsafe {
+        let ctrlr = Scripted::connect(&trid, &opts);
+        let other = Scripted::connect(&trid, &opts);
+        assert!(!ctrlr.is_null() && !other.is_null() && ctrlr != other);
+        let ns = Scripted::namespace(ctrlr, 1);
+        Scripted::namespace_facts(other, ns, &mut defaults);
     }
 }

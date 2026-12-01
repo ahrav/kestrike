@@ -17,6 +17,7 @@ NoLateOldWrite == ~(o.succ # "none" /\ Writing(1) # {})
 NoSuccessorPublication == o.succ # "published"
 NoCancelWithTwoReads == ~(r.phase = "done" /\ Cardinality(r.cmds) = 2)
 NoCompleteRead == ~(r.phase = "done" /\ r.chunks = Chunks)
+NoFullRead == Cardinality(r.cmds) # 1 + Ahead
 NoLossAfterSubmit == ~(o.lost /\ Writing(1) # {})
 NoReadBesideUpload == ~(r.phase = "reading" /\ o.stage = "ready" /\ o.succ # "none")
 NoHeldUnknown == ~(c.outcome = "Unknown" /\ ~c.abandoned /\ ~c.closed /\ o.stage = "ended")

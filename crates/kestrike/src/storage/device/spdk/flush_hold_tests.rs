@@ -326,7 +326,12 @@ fn the_pick_submits_a_flush_on_the_attached_namespace_before_its_poll_once_a_wri
                 super::disk::SCRIPTED_QPAIR,
                 "the Flush runs on the allocated I/O qpair"
             );
-            assert_ne!(flush.ns, super::disk::SCRIPTED_CTRLR);
+            assert_ne!(
+                flush.ns,
+                script
+                    .connected_ctrlr
+                    .expect("the attach connected a controller")
+            );
             assert_ne!(
                 flush.arg, write.arg,
                 "the Flush runs on a callback context of its own"
@@ -1363,7 +1368,7 @@ fn the_hold_needs_the_named_kind_the_named_identity_and_a_reported_cache() {
         let _supplies = (row != EBS).then(|| assume_supplies(DeviceKind::Hdd));
         let mut disk = attach(&setup, &mut registration).unwrap();
         assert_eq!(hold(&mut disk), expected, "{bdf}");
-        let (queue, requests) = SCRIPT.with_borrow(|script| script.qpair_sizes.unwrap());
+        let (queue, requests, _) = SCRIPT.with_borrow(|script| script.allocated.unwrap());
         let kept = u32::from(expected == Hold::BehindFlush);
         assert_eq!(
             (queue, requests),

@@ -3556,6 +3556,20 @@ class Runbooks(unittest.TestCase):
             with self.subTest(mark):
                 self.assertIn(mark, text)
 
+    def test_a_committed_retirement_of_a_refused_format_keeps_a_sealed_or_unread_root_version_retained(self):
+        precondition = self.step("RB-blocker.md", "M3").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        exits = self.step("RB-retirement.md", 3).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        unread = self.step("RB-blocker.md", "M1").partition("whose version cannot be read")[2].partition(
+            "A `slot-unreadable`")[0]
+        for mark, text in (("it is not `0x8005`", precondition),
+                           ("whose root version is unread takes no step M3", precondition),
+                           ("read as `0x8005`, this build's sealed", exits),
+                           ("or could not read takes no exit", exits), ("the volume is retained", exits),
+                           ("Step M3 does not serve it", unread), ("the volume retained", unread)):
+            with self.subTest(mark):
+                self.assertIn(mark, text)
+
     def row(self, name, row):
         text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
         found = re.search(rf"^\| {row} \| (.*) \|$", text, re.M)
@@ -3641,6 +3655,22 @@ class Runbooks(unittest.TestCase):
         watch = self.step(name, "A1").partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
         with self.subTest("step A1"):
             self.assertIn("`VolumeImpaired` on a row that left `Replacing`", watch)
+
+    def test_a_committed_hold_runbook_releases_a_hold_beside_a_shard_record_of_shared_reach_alone(self):
+        name = "RB-correlated-hold.md"
+        read, release = self.step(name, 2), self.step(name, 4)
+        invariant = read.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        deviation = read.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        proof = release.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        # Before the release, the operator rereads the shard record and confirms `Reach::Shared`.
+        for part, mark in ((invariant, "and the shard record states shared reach (`Reach::Shared`)"),
+                           (deviation, "The shard record states single reach (`Reach::Instance` or "
+                                       "`Reach::Attached`): stop, release nothing and escalate to "
+                                       "`{escalation_owner}`"),
+                           (proof, "the shard record is one generation below the request and states shared "
+                                   "reach, read again now")):
+            with self.subTest(mark):
+                self.assertIn(mark, part)
 
     def test_a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked(self):
         name = "RB-correlated-hold.md"
@@ -5834,7 +5864,10 @@ class Runbooks(unittest.TestCase):
                      "(DIRECTORY-SCOPE, `Zone::release_outside` in `failover/zone_loop/plan.rs`)",
                      "behind the steps of the listed shards and the retirement of displaced volumes, on a write "
                      "they leave (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`)",
-                     "The release drops the entry exactly where `Census::released` does",
+                     "For a shard record of shared reach the release drops the entry exactly where "
+                     "`Census::released` does",
+                     "beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`), which "
+                     "`Reconciler::release` refuses with `SingleReach`",
                      "while its shard's record names a standby or holds the entry's `(g, owner, E)`",
                      "or while its host, another host than the owner, holds a live attach of the record's active "
                      "volume and does not read lost",
@@ -5860,13 +5893,14 @@ class Runbooks(unittest.TestCase):
                      "rule frees included",
                      "it bounds the kept ones from above and does not count them",
                      "that the census keeps",
-                     "An unlisted entry that the rule frees is no reason for a raise",
+                     "An unlisted entry beside a shard record of shared reach that the rule frees is no reason for a raise",
                      "Each tick that plans steps gives one unlisted entry a release step, and the turns run over "
                      "every unlisted entry in shard order, the kept ones included",
                      "over an unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn "
                      "(`Zone::release_outside` in `failover/zone_loop/plan.rs`)",
-                     "A turn on an entry the rule frees drops it, on a write the listed shards leave, and its "
-                     "place then admits a listed shard; a turn on a kept entry releases none",
+                     "A turn on an entry of a shared-reach shard that the rule frees drops it, on a write the listed "
+                     "shards leave, and its place then admits a listed shard; a turn on a kept entry releases none, "
+                     "and a turn on an entry beside a shard record of single reach is refused `SingleReach`",
                      "Read the census record and, for each unlisted entry, its shard record and that record's "
                      "active volume record, and count the entries the rule keeps",
                      "until the gate opens every unlisted entry stays, and the count is all of them",
