@@ -10,6 +10,7 @@
 //! wrong kind.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use super::record::{at, hashable, is, keys_are, mapping, word};
@@ -20,6 +21,7 @@ use crate::measurement_frame::{COMMIT, RecordKind, canonical, text as nonempty};
 use crate::python::{iterated, less, repr, same, truthy};
 use crate::text::{Text, text};
 
+/// The receipt uses `ENVELOPE` as its `envelope` member.
 pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     let mut envelope = Object::new();
     envelope.insert("version", Value::Integer(Integer::from(1_u64)));
@@ -34,10 +36,16 @@ const INPUTS: &str = "inputs file";
 
 /// The judges that derive each piece of evidence an inputs file names. [`judge`] writes a
 /// method's `Err` of either kind as that evidence's `missing` reason, with the refusal's sentence
-/// in the receipt, and goes on to the next call. It reads an `Ok` value as the judged entry: an
-/// entry with a truthy `missing` value reads as refused evidence, and a lane, package or comparison
-/// entry that is no object, like a truthy sizing entry that is no object, ends [`judge`] with a
-/// fault.
+/// in the receipt, and goes on to the next call. It reads an `Ok` value as the judged entry. A
+/// lane, package or comparison entry that holds a `missing` member of any value reads as refused
+/// evidence in each citation of it, with that value as the one reason; [`identities`] names the
+/// entry by a truthy `missing` value and by its own members otherwise, and a `missing` value that
+/// is no text ends [`judge`] with a fault where the reopen claim joins it as a reason. A lane,
+/// package or comparison entry that is no object, like a truthy sizing entry that is no object,
+/// ends [`judge`] with a fault.
+///
+/// Each `Ok` value nests within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: [`judge`]
+/// copies and digests it by recursion, once per level.
 pub trait Judges {
     /// The credit of the lane of `job` and `module` whose evidence `evidence` names, at `revision`.
     fn lane(
@@ -51,8 +59,10 @@ pub trait Judges {
     /// The package receipt of the campaign file `path`.
     fn package(&mut self, path: &Text) -> Result<Value, Refusal>;
 
-    /// The comparison of the campaign file `path`: an object of its report `receipt`, the campaign's
-    /// `revision` and its `patch`.
+    /// The comparison of the campaign file `path`: an object of three members. `receipt` is the
+    /// campaign's report, `revision` the commit the campaign's own `revision` object names and
+    /// `patch` that object's patch digest; `revision` and `patch` are scalars, each `null` where
+    /// the campaign names none.
     fn comparison(&mut self, path: &Text) -> Result<Value, Refusal>;
 
     /// The sizing evaluation of the inputs file `path`.
@@ -66,13 +76,15 @@ struct Lane<'v> {
 }
 
 /// The members of an inputs file that [`checked`] passed: `packages` and `comparisons` each hold
-/// a path under each name, and `sizing` is the path of a sizing inputs file where one is named.
+/// a path under each name, `sizing` is the path of a sizing inputs file where one is named, and
+/// `classes` holds each class of the record under its name, in document order.
 struct Checked<'v> {
     revision: &'v Text,
     lanes: Vec<Lane<'v>>,
     packages: Vec<(&'v Text, &'v Text)>,
     comparisons: Vec<(&'v Text, &'v Text)>,
     sizing: Option<&'v Text>,
+    classes: Vec<(&'v Text, &'v Object)>,
 }
 
 fn ok(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
@@ -122,16 +134,26 @@ fn ordered(mut values: Vec<Value>, what: &str) -> Result<Vec<Value>, Refusal> {
     Ok(values)
 }
 
+/// `class_objects` returns each class of `classes` under its name, in document order, and faults
+/// where a class is no object.
+fn class_objects(classes: &Object) -> Result<Vec<(&Text, &Object)>, Refusal> {
+    classes
+        .iter()
+        .map(|(name, class)| match class {
+            Value::Object(class) => Ok((name, class)),
+            _ => Err(fault("a class of the record")),
+        })
+        .collect()
+}
+
 /// `packages` returns the non-`null` package values of `classes` in document order, keeping the
 /// first occurrence under [`same`].
-fn packages(classes: &Object) -> Result<Vec<Value>, Refusal> {
+fn packages(classes: &[(&Text, &Object)]) -> Result<Vec<Value>, Refusal> {
     let mut values: Vec<Value> = Vec::new();
-    for (_, class) in classes.iter() {
-        let value = match class {
-            Value::Object(class) => class.get("package"),
-            _ => None,
-        }
-        .ok_or_else(|| fault("a class's package"))?;
+    for (_, class) in classes {
+        let value = class
+            .get("package")
+            .ok_or_else(|| fault("a class's package"))?;
         hashable(value, "a class's package")?;
         if *value != Value::Null && !values.iter().any(|held| same(held, value)) {
             values.push(value.clone());
@@ -142,14 +164,12 @@ fn packages(classes: &Object) -> Result<Vec<Value>, Refusal> {
 
 /// `framed` returns the name of each class of `classes` whose frame class is not `null`, in
 /// document order.
-fn framed(classes: &Object) -> Result<Vec<Value>, Refusal> {
+fn framed(classes: &[(&Text, &Object)]) -> Result<Vec<Value>, Refusal> {
     let mut names = Vec::new();
-    for (name, class) in classes.iter() {
-        let frame = match class {
-            Value::Object(class) => class.get("frame"),
-            _ => None,
-        }
-        .ok_or_else(|| fault("a class's frame class"))?;
+    for &(name, class) in classes {
+        let frame = class
+            .get("frame")
+            .ok_or_else(|| fault("a class's frame class"))?;
         if *frame != Value::Null {
             names.push(Value::String(name.clone()));
         }
@@ -204,11 +224,9 @@ fn lane(value: &Value) -> Option<Lane<'_>> {
     })
 }
 
-/// `checked` returns the members of `inputs` that the rules of [`check_inputs`] read, refusing at
-/// the first rule that fails. The sentence of the packages and comparisons rule lists the sorted
-/// allowed names, and sorting the packages faults where two of them do not order, whether or not
-/// the rule then passes.
-fn checked<'v>(inputs: &'v Value, record: &Object) -> Result<Checked<'v>, Refusal> {
+/// `checked` returns the members of `inputs` and the classes of `record` that [`check_inputs`]
+/// reads, refusing at the first rule that fails.
+fn checked<'v>(inputs: &'v Value, record: &'v Object) -> Result<Checked<'v>, Refusal> {
     let inputs = match inputs {
         Value::Object(held)
             if held
@@ -234,22 +252,27 @@ fn checked<'v>(inputs: &'v Value, record: &Object) -> Result<Checked<'v>, Refusa
     let lanes = required(lanes, || {
         Text::from("a lane is not {job, module, evidence}")
     })?;
-    let distinct = lanes.iter().enumerate().all(|(at, one)| {
-        lanes[..at]
-            .iter()
-            .all(|other| (other.job, other.module) != (one.job, one.module))
-    });
+    let mut seen = HashSet::new();
+    let distinct = lanes
+        .iter()
+        .all(|lane| seen.insert((lane.job, lane.module)));
     ok(distinct, || Text::from("two lanes name one job and module"))?;
     let classes = match record.get("classes") {
-        Some(Value::Object(classes)) => classes,
+        Some(Value::Object(classes)) => class_objects(classes)?,
         _ => return Err(fault("the record's classes")),
     };
-    let (allowed_packages, allowed_classes) = (packages(classes)?, framed(classes)?);
+    let (allowed_packages, allowed_classes) = (packages(&classes)?, framed(&classes)?);
     let named_paths = |key: &str, allowed: Vec<Value>| {
         let allowed = ordered(allowed, "the allowed names")?;
         let found = paths(inputs, key, &allowed);
-        let names = repr(&Value::Array(allowed));
-        required(found, || text!(key, " name paths of ", names, " only"))
+        required(found, || {
+            text!(
+                key,
+                " name paths of ",
+                repr(&Value::Array(allowed)),
+                " only"
+            )
+        })
     };
     let packages = named_paths("packages", allowed_packages)?;
     let comparisons = named_paths("comparisons", allowed_classes)?;
@@ -264,13 +287,29 @@ fn checked<'v>(inputs: &'v Value, record: &Object) -> Result<Checked<'v>, Refusa
         packages,
         comparisons,
         sizing,
+        classes,
     })
 }
 
+/// `check_inputs` applies the rules of an inputs file in order and stops at the first that fails:
+/// `inputs` is an object of keys among [`INPUT_KEYS`] that holds `revision`; the revision is 40
+/// lowercase hex digits; `lanes`, where present, is an array of objects of exactly `job`, `module`
+/// and `evidence`, the module `null` or a text of at least one code point and the others such
+/// texts; the lanes name each job and module once; `packages`, where present, is an object that
+/// holds a path under names among the non-`null` packages of the record's classes; `comparisons`,
+/// where present, is an object that holds a path under names among the classes whose frame class
+/// is not `null`; `sizing` is absent, `null` or a path. A path is a text of at least one code
+/// point. Each `packages` or `comparisons` refusal lists its allowed names in sorted order.
+///
 /// # Errors
 ///
 /// A refusal of kind [`Kind::Refused`](crate::hit_gate::Kind::Refused) under the subject
-/// `inputs file` for the first rule of [`checked`] that fails, or a fault of [`checked`].
+/// `inputs file` for the first rule that fails. After checking lane uniqueness, `check_inputs`
+/// reads the record's classes. It orders the allowed package names before checking `packages` and
+/// orders the allowed comparison names only after `packages` passes. It returns a fault of kind
+/// [`Kind::Fault`](crate::hit_gate::Kind::Fault) where `classes` is absent or no object, a class is
+/// no object or lacks `package` or `frame`, a package is an array or an object, or two allowed
+/// names do not order.
 pub fn check_inputs(inputs: &Value, record: &Object) -> Result<(), Refusal> {
     checked(inputs, record).map(|_| ())
 }
@@ -314,16 +353,26 @@ fn missing(entry: &Object) -> Option<&Value> {
 ///
 /// # Errors
 ///
-/// `identities` returns a fault when a lane, package or comparison entry is not an object, when a
+/// `identities` returns a fault when a package or comparison entry, or the last lane entry of a
+/// job and module, is not an object, `null` included, when a
 /// package without a truthy `missing` lacks `campaign_sha256`, when a comparison without a truthy
 /// `missing` lacks a `receipt` object containing `campaign_sha256`, or when a truthy sizing value
 /// is not an object.
 pub fn identities(evidence: &Evidence) -> Result<Object, Refusal> {
+    let mut standing = HashMap::new();
+    for (place, lane) in evidence.lanes.iter().enumerate() {
+        standing.insert((&lane.job, lane.module.as_ref()), place);
+    }
     let mut lanes = Object::new();
     for lane in &evidence.lanes {
+        // At the first lane of each job and module, the loop removes the pair from `standing` and
+        // writes the identity of the pair's last lane; the entries of its earlier lanes stay unread.
+        let Some(place) = standing.remove(&(&lane.job, lane.module.as_ref())) else {
+            continue;
+        };
         let module = lane.module.clone().map_or(Value::Null, Value::String);
         let lane_key = json::line(&Value::Array(vec![Value::String(lane.job.clone()), module]));
-        let fields = entry(&lane.entry, "a lane entry")?;
+        let fields = entry(&evidence.lanes[place].entry, "a lane entry")?;
         let identity = match missing(fields) {
             Some(missing) => missing.clone(),
             None => {
@@ -428,17 +477,13 @@ fn evidence(checked: &Checked<'_>, judges: &mut dyn Judges) -> Evidence {
     for &(name, path) in &checked.packages {
         packages.insert(name.clone(), judged(judges.package(path)));
     }
-    let mut files: Vec<(&Text, Value)> = Vec::new();
+    let mut files: BTreeMap<&Text, Value> = BTreeMap::new();
     let mut comparisons = Object::new();
     for &(name, path) in &checked.comparisons {
-        let place = match files.iter().position(|(judged, _)| *judged == path) {
-            Some(place) => place,
-            None => {
-                files.push((path, judged(judges.comparison(path))));
-                files.len() - 1
-            }
-        };
-        comparisons.insert(name.clone(), files[place].1.clone());
+        let shared = files
+            .entry(path)
+            .or_insert_with(|| judged(judges.comparison(path)));
+        comparisons.insert(name.clone(), shared.clone());
     }
     let sizing = checked.sizing.map(|path| judged(judges.sizing(path)));
     Evidence {
@@ -471,16 +516,15 @@ fn joined(reasons: &[Value]) -> Result<Text, Refusal> {
     Ok(Text::join("; ", texts))
 }
 
-/// `closed` returns the reasons the reopen claim of `record` stays closed: for each requirement in
+/// `closed` returns the reasons the claim `reopen` stays closed: for each requirement in
 /// document order, `no <key> record` where it is `null`, and for each record a truthy requirement
 /// lists whose [`lane_verdict`] is not `pass`, `<key> record <id> is uncredited: <reasons>`, with
 /// `; ` between reasons.
-fn closed(record: &Value, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<Value>, Refusal> {
-    let reopen = at(record, "reopen", "the record")?;
-    let requires = mapping(
-        at(reopen, "requires", "the reopen claim")?,
-        "the reopen requirements",
-    )?;
+fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<Value>, Refusal> {
+    let requires = match reopen.get("requires") {
+        Some(Value::Object(requires)) => requires,
+        _ => return Err(fault("the reopen requirements")),
+    };
     let mut closed = Vec::new();
     for (key, ids) in requires.iter() {
         if *ids == Value::Null {
@@ -602,7 +646,8 @@ fn receipt(
         at(preservation, "qualified", "the preservation")?,
         Value::Bool(true)
     );
-    let closed = closed(record, &evidence.lanes, &ctx.catalog)?;
+    let reopen = mapping(at(record, "reopen", "the record")?, "the reopen claim")?;
+    let closed = closed(reopen, &evidence.lanes, &ctx.catalog)?;
     let ids = identities(&evidence)?;
     let mut out = Object::new();
     out.insert("envelope", ENVELOPE.clone());
@@ -639,19 +684,13 @@ fn receipt(
     for key in ["assumptions", "excluded", "retention"] {
         out.insert(key, copied(record, key)?);
     }
-    let mut reopen = mapping(at(record, "reopen", "the record")?, "the reopen claim")?.clone();
+    let mut claim = reopen.clone();
     let verdict = if closed.is_empty() { "open" } else { "closed" };
-    reopen.insert("verdict", word(verdict));
-    reopen.insert("reasons", Value::Array(closed));
-    out.insert("reopen", Value::Object(reopen));
-    out.insert("evidence", Value::Object(ids.clone()));
-    let mut judged = Object::new();
-    let listed = mapping(at(record, "classes", "the record")?, "the record's classes")?;
-    for (name, class) in listed.iter() {
-        let class = match class {
-            Value::Object(class) => class,
-            _ => return Err(fault("a class of the record")),
-        };
+    claim.insert("verdict", word(verdict));
+    claim.insert("reasons", Value::Array(closed));
+    out.insert("reopen", Value::Object(claim));
+    let mut judgments = Object::new();
+    for &(name, class) in &inputs.classes {
         let found = classes(
             name,
             class,
@@ -662,13 +701,14 @@ fn receipt(
             inputs.revision,
             preserved,
         )?;
-        judged.insert(name.clone(), Value::Object(found));
+        judgments.insert(name.clone(), Value::Object(found));
     }
     let mut verdicts = Vec::new();
-    for (_, found) in judged.iter() {
+    for (_, found) in judgments.iter() {
         verdicts.push(at(found, "verdict", "a class judgment")?.clone());
     }
-    out.insert("classes", Value::Object(judged));
+    out.insert("evidence", Value::Object(ids));
+    out.insert("classes", Value::Object(judgments));
     let verdict = combine(&verdicts);
     out.insert("verdict", word(verdict));
     out.insert("accepted", Value::Bool(verdict == "pass" && !open_gates));
