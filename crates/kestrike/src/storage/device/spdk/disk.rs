@@ -649,13 +649,25 @@ thread_local! {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn hold_behind_flush(kind: DeviceKind, pci: (u16, u16)) -> impl Drop {
-    struct Holding(Option<(DeviceKind, (u16, u16))>);
+    struct Holding(
+        Option<(DeviceKind, (u16, u16))>,
+        std::marker::PhantomData<*const ()>,
+    );
     impl Drop for Holding {
         fn drop(&mut self) {
             HOLDING.set(self.0);
         }
     }
-    Holding(HOLDING.replace(Some((kind, pci))))
+    /// If `Holding` implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
+    const _: () = {
+        trait AmbiguousIfSend<A> {
+            fn item() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+        let _ = <Holding as AmbiguousIfSend<_>>::item;
+    };
+    Holding(HOLDING.replace(Some((kind, pci))), std::marker::PhantomData)
 }
 
 /// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
@@ -967,6 +979,17 @@ impl SpdkDisk<'_> {
     }
 }
 
+#[cfg(test)]
+impl SpdkDisk<'_, super::disk_tests::Scripted> {
+    pub(crate) fn certify_held(&mut self) {
+        self.staging().certify_held();
+    }
+
+    pub(crate) fn cover_staged(&mut self) {
+        self.staging().cover_staged();
+    }
+}
+
 impl<N: Native> SpdkDisk<'_, N> {
     fn staging(&mut self) -> &mut Staging {
         let Some(slots) = &mut self.slots else {
@@ -1007,8 +1030,8 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_staging<T>(&mut self, reach: impl FnOnce(&mut Staging) -> T) -> T {
-        reach(self.staging())
+    pub(crate) fn flush_hold(&mut self) -> staging::Hold {
+        self.staging().hold()
     }
 
     /// Makes the next quiesce that would read the registers run `stall` first.

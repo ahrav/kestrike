@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::attach_tests::{CONFIG, own};
 use super::disk::{SpdkAttachError, SpdkDisk, hold_behind_flush};
-use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls};
+use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, count};
 use super::limits::LimitsError;
 use super::outstanding_tests::arena;
 use super::staging::Hold;
@@ -59,15 +59,22 @@ fn attach<'l>(
     )
 }
 
-struct Page(Box<[u8; 4096]>);
+const SLOTS: usize = 16;
+
+struct Page(NonNull<u8>);
 
 impl Page {
     fn new() -> Self {
-        Self(Box::new([0; 4096]))
+        let backing = Box::leak(vec![0u8; SLOTS * LEN as usize].into_boxed_slice());
+        Self(NonNull::from(backing).cast())
     }
 
-    fn memory(&mut self) -> DmaRange {
-        DmaRange::new(NonNull::from(&mut *self.0).cast(), 0, LEN)
+    fn slot(&self, token: u64) -> DmaRange {
+        let index = usize::try_from(token).unwrap();
+        assert!(index < SLOTS, "token {token} has no slot");
+        let offset = index * LEN as usize;
+        let addr = NonNull::new(self.0.as_ptr().wrapping_add(offset)).unwrap();
+        DmaRange::new(addr, offset, LEN)
     }
 }
 
@@ -77,8 +84,14 @@ fn device(block: u64) -> DeviceRange {
 
 fn write(disk: &mut SpdkDisk<'_, Scripted>, page: &mut Page, token: u64) -> usize {
     // SAFETY: the scripted native layer never touches the page.
-    unsafe { disk.submit_write(CommandToken::from_raw(token), device(token), page.memory()) }
-        .unwrap();
+    unsafe {
+        disk.submit_write(
+            CommandToken::from_raw(token),
+            device(token),
+            page.slot(token),
+        )
+    }
+    .unwrap();
     SCRIPT.with_borrow(|script| script.submits.len() - 1)
 }
 
@@ -92,7 +105,13 @@ fn try_read(
     token: u64,
 ) -> Result<(), SubmitRefusal> {
     // SAFETY: the scripted native layer never touches the page.
-    unsafe { disk.submit_read(CommandToken::from_raw(token), device(token), page.memory()) }
+    unsafe {
+        disk.submit_read(
+            CommandToken::from_raw(token),
+            device(token),
+            page.slot(token),
+        )
+    }
 }
 
 fn pick(disk: &mut SpdkDisk<'_, Scripted>) -> Vec<(u64, u16)> {
@@ -116,11 +135,7 @@ fn stop(disk: &mut SpdkDisk<'_, Scripted>, mut registration: ArenaRegistration<'
 }
 
 fn hold(disk: &mut SpdkDisk<'_, Scripted>) -> Hold {
-    disk.with_staging(|staging| staging.hold())
-}
-
-fn flushes() -> usize {
-    calls().iter().filter(|&&call| call == Call::Flush).count()
+    disk.flush_hold()
 }
 
 fn finishing(counts: &[usize]) {
@@ -181,7 +196,7 @@ fn written_only_behind_a_covering_flush(bdf: &str, plant: Plant) {
     let mut disk = attach(&setup, &mut registration).unwrap();
     assert_eq!(hold(&mut disk), Hold::BehindFlush);
     let mut page = Page::new();
-    disk.mark_verified(page.memory());
+    disk.mark_verified(page.slot(0));
     let writes = [
         write(&mut disk, &mut page, 1),
         write(&mut disk, &mut page, 2),
@@ -190,7 +205,7 @@ fn written_only_behind_a_covering_flush(bdf: &str, plant: Plant) {
     let mut delivered = Vec::new();
     for turn in 0..4 {
         if plant == Plant::DeliverAhead {
-            disk.with_staging(|staging| staging.certify_held());
+            disk.certify_held();
         }
         let out = pick(&mut disk);
         for &(token, status) in &out {
@@ -200,7 +215,7 @@ fn written_only_behind_a_covering_flush(bdf: &str, plant: Plant) {
         }
         delivered.push(out);
         if turn == 1 && plant == Plant::CoverLater {
-            disk.with_staging(|staging| staging.cover_staged());
+            disk.cover_staged();
         }
     }
     assert_eq!(
@@ -208,7 +223,7 @@ fn written_only_behind_a_covering_flush(bdf: &str, plant: Plant) {
         [vec![], vec![], vec![(1, 0)], vec![(2, 0)]],
         "the write staged while the first Flush was outstanding is held for the second"
     );
-    assert_eq!(flushes(), 2);
+    assert_eq!(count(Call::Flush), 2);
     stop(&mut disk, registration);
 }
 
@@ -255,7 +270,7 @@ fn attached(
     };
     assert_eq!(hold(&mut disk), expected);
     let mut page = Page::new();
-    disk.mark_verified(page.memory());
+    disk.mark_verified(page.slot(0));
     case(&mut disk, &mut page);
     stop(&mut disk, registration);
 }
@@ -288,6 +303,12 @@ fn the_pick_submits_a_flush_on_the_attached_namespace_before_its_poll_once_a_wri
             let flush = flush.expect("one Flush submitted");
             let write = script.submits[written];
             assert_eq!((flush.ns, flush.qpair), (write.ns, write.qpair));
+            assert_eq!(
+                flush.qpair,
+                super::disk::SCRIPTED_QPAIR,
+                "the Flush runs on the allocated I/O qpair"
+            );
+            assert_ne!(flush.ns, super::disk::SCRIPTED_CTRLR);
             assert_ne!(
                 flush.arg, write.arg,
                 "the Flush runs on a callback context of its own"
@@ -305,7 +326,7 @@ fn a_flush_refused_for_want_of_a_request_leaves_the_writes_held_and_the_next_pic
         assert_eq!(pick(disk), [], "the refused Flush releases nothing");
         assert_eq!(disk.controller_event(), None);
         assert_eq!(pick(disk), [(1, 0)], "the next pick submits again");
-        assert_eq!(flushes(), 2);
+        assert_eq!(count(Call::Flush), 2);
     });
 }
 
@@ -327,7 +348,7 @@ fn a_flush_refused_on_a_failed_queue_pair_or_with_another_result_turns_the_drive
                 Err((RefusalReason::DeviceGone, Some(-rc))),
                 "{rc}"
             );
-            assert_eq!(flushes(), 1, "{rc}");
+            assert_eq!(count(Call::Flush), 1, "{rc}");
         });
     }
 }
@@ -414,7 +435,7 @@ fn a_flush_staged_inside_its_submit_turns_the_driver_gone() {
         SCRIPT.with_borrow_mut(|script| script.submit_inline = false);
         assert_eq!(pick(disk), []);
         assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
-        assert_eq!(flushes(), 1);
+        assert_eq!(count(Call::Flush), 1);
     });
 }
 
@@ -426,7 +447,7 @@ fn a_flush_that_never_completes_keeps_its_writes_held_on_a_running_driver() {
         for _ in 0..5 {
             assert_eq!(pick(disk), []);
         }
-        assert_eq!(flushes(), 1, "one Flush outstanding at most");
+        assert_eq!(count(Call::Flush), 1, "one Flush outstanding at most");
         assert_eq!(disk.controller_event(), None);
         read(disk, page, 2);
     });
@@ -462,7 +483,7 @@ fn a_read_and_a_failed_write_staged_behind_a_held_write_wait_for_its_flush_in_or
             "everything behind the held write waits with it"
         );
         assert_eq!(pick(disk), [(1, 0), (2, 0), (3, INTERNAL_ERROR)]);
-        assert_eq!(flushes(), 1);
+        assert_eq!(count(Call::Flush), 1);
     });
 }
 
@@ -474,7 +495,7 @@ fn a_failed_write_is_never_held() {
         SCRIPT.with_borrow_mut(|script| script.status.push_back(INTERNAL_ERROR));
         assert_eq!(pick(disk), [(1, INTERNAL_ERROR), (2, 0)]);
         assert_eq!(pick(disk), []);
-        assert_eq!(flushes(), 0);
+        assert_eq!(count(Call::Flush), 0);
     });
 }
 
@@ -555,7 +576,7 @@ fn the_table_builds_no_written_terminal_before_the_covering_flush() {
                 .map(|(token, _)| *token)
                 .collect::<Vec<_>>()
         );
-        assert_eq!(flushes(), 2);
+        assert_eq!(count(Call::Flush), 2);
     });
 }
 
@@ -586,13 +607,22 @@ fn a_stop_delivers_no_held_write_and_the_table_ends_it_and_those_behind_it_quies
                 table.quiesce(&mut out),
                 QuiesceProgress::Draining { outstanding: 3 }
             ));
+            assert_eq!(
+                table.driver().controller_event(),
+                gone.then_some(ControllerEvent::Reset),
+                "the gone row's failed poll turned the driver gone"
+            );
             assert!(out.is_empty(), "{out:?}");
-            let before = flushes();
+            let before = count(Call::Flush);
             assert_eq!(
                 table.quiesce(&mut out),
                 QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
             );
-            assert_eq!(flushes(), before, "a stopping driver submits no Flush");
+            assert_eq!(
+                count(Call::Flush),
+                before,
+                "a stopping driver submits no Flush"
+            );
             let mut ended: Vec<_> = out
                 .iter()
                 .map(|terminal| match terminal {
@@ -689,7 +719,7 @@ fn a_full_table_of_held_writes_learns_the_loss_at_its_next_poll(leave: Leave, bd
             out.is_empty(),
             "{leave:?}: a gone driver delivers no held write: {out:?}"
         );
-        assert_eq!(flushes(), 1, "{leave:?}");
+        assert_eq!(count(Call::Flush), 1, "{leave:?}");
         assert_eq!(
             refused_submit(table, arena),
             Refusal::DeviceLost,
@@ -759,6 +789,49 @@ fn a_full_table_on_a_driver_that_issues_no_flush_learns_a_gone_driver_as_on_the_
 }
 
 #[test]
+fn a_driver_gone_or_stopping_submits_no_flush_for_its_held_write() {
+    for (stopping, bdf) in [(false, "0000:c2:08.0"), (true, "0000:c2:08.1")] {
+        let setup = setup(HDD_CD02, bdf, 256);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
+        let _supplies = assume_supplies(DeviceKind::Hdd);
+        let mut disk = attach(&setup, &mut registration).unwrap();
+        let mut page = Page::new();
+        disk.mark_verified(page.slot(0));
+        write(&mut disk, &mut page, 1);
+        assert_eq!(pick(&mut disk), []);
+        assert_eq!(
+            count(Call::Flush),
+            0,
+            "the write staged in the poll after the pick's Flush step"
+        );
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+        assert_eq!(
+            try_read(&mut disk, &mut page, 2).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::DeviceGone)
+        );
+        assert!(
+            disk.lost_while_withholding(),
+            "the held write waits for a Flush"
+        );
+        if stopping {
+            assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        }
+        assert_eq!(pick(&mut disk), [], "stopping {stopping}");
+        assert_eq!(count(Call::Flush), 0, "stopping {stopping}");
+        if !stopping {
+            assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        }
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        registration
+            .device_stopped(disk.stop_proof().unwrap())
+            .unwrap();
+        assert!(disk.detach(&registration_tests::undone(registration)));
+    }
+}
+
+#[test]
 fn the_driver_reports_a_loss_only_while_gone_and_withholding_a_write_behind_a_flush() {
     let setup = setup(HDD_CD02, "0000:c2:07.4", 256);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -767,7 +840,7 @@ fn the_driver_reports_a_loss_only_while_gone_and_withholding_a_write_behind_a_fl
     let _supplies = assume_supplies(DeviceKind::Hdd);
     let mut disk = attach(&setup, &mut registration).unwrap();
     let mut page = Page::new();
-    disk.mark_verified(page.memory());
+    disk.mark_verified(page.slot(0));
     assert!(!disk.lost_while_withholding(), "Running, nothing held");
     write(&mut disk, &mut page, 1);
     assert_eq!(pick(&mut disk), []);
@@ -888,7 +961,7 @@ fn every_record_accepted_at_the_smallest_depth_still_submits_the_flush() {
         assert_eq!(pick(disk), []);
         assert_eq!(disk.witness().accepted, 1, "every record is accepted");
         assert_eq!(pick(disk), [(1, 0)]);
-        assert_eq!(flushes(), 1);
+        assert_eq!(count(Call::Flush), 1);
     });
     attached(HDD_CD02, "0000:c2:04.2", 256, true, |disk, page| {
         let depth = disk.geometry().queue_depth;
@@ -900,7 +973,7 @@ fn every_record_accepted_at_the_smallest_depth_still_submits_the_flush() {
         assert_eq!(disk.witness().accepted, depth as usize);
         let out = pick(disk);
         assert_eq!(out.len(), depth as usize);
-        assert_eq!(flushes(), 1);
+        assert_eq!(count(Call::Flush), 1);
     });
 }
 
@@ -950,7 +1023,7 @@ fn with_the_hold_off_no_attach_submits_a_flush() {
             assert_eq!(pick(disk), [(1, 0), (2, 0)], "row {row}");
             write(disk, page, 3);
             assert_eq!(pick(disk), [(3, 0)], "row {row}");
-            assert_eq!(flushes(), 0, "row {row}");
+            assert_eq!(count(Call::Flush), 0, "row {row}");
         });
     }
 }
@@ -1008,7 +1081,7 @@ fn a_failed_flush_fails_only_the_successful_writes_staged_before_its_submit() {
             [(4, 0)],
             "the write staged after the submit waits for the next Flush"
         );
-        assert_eq!(flushes(), 2);
+        assert_eq!(count(Call::Flush), 2);
     });
 }
 

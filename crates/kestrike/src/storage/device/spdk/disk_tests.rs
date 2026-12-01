@@ -431,7 +431,7 @@ unsafe impl Native for Scripted {
             script.connected_host_id = Some(opts.host_id);
         });
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
-            NonNull::dangling().as_ptr()
+            std::ptr::without_provenance_mut(super::disk::SCRIPTED_CTRLR)
         } else {
             std::ptr::null_mut()
         }
@@ -597,7 +597,7 @@ unsafe impl Native for Scripted {
         if SCRIPT.with_borrow(|script| script.no_qpair) {
             std::ptr::null_mut()
         } else {
-            NonNull::dangling().as_ptr()
+            std::ptr::without_provenance_mut(super::disk::SCRIPTED_QPAIR)
         }
     }
 
