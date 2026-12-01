@@ -637,22 +637,32 @@ fn restart_over_native<'l>(
     connect: impl FnOnce() -> crate::storage::device::connect::Connected<SpdkDisk<'l, Scripted>>,
     arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
 ) -> Run<'l> {
-    use crate::failover::single_reach::tests::{instance, restart_for};
+    let mapped = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    restart_over_native_at(store, connect, arena, mapped)
+}
+
+fn restart_over_native_at<'l>(
+    store: &crate::storage::store::sim::Shared,
+    connect: impl FnOnce() -> crate::storage::device::connect::Connected<SpdkDisk<'l, Scripted>>,
+    arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
+    (kind, pci): (DeviceKind, (u16, u16)),
+) -> Run<'l> {
+    use crate::failover::single_reach::tests::restart_for;
     use crate::host::fencer::{Fencer, Release};
     let gate = crate::host::HostGate::qualified();
     let mut fencer = Fencer::single_reach(
         &gate,
         &crate::bind::NvmeBinding {
-            kind: DeviceKind::Nvme,
-            pci: (0x1d0f, 0xcd01),
+            kind,
+            pci,
             ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
         },
         (connect, Box::new(|| Ok(()))),
         arena,
     )
-    .expect("nvme is recorded as single-reach");
+    .expect("the kind and identity are recorded as single-reach");
     let holder = crate::failover::restart::tests::restart().holder;
-    let run = restart_for(holder, instance())
+    let run = restart_for(holder, crate::storage::device::reach_of(kind, pci))
         .run(
             &mut crate::storage::store_tests::client(store),
             &crate::failover::restart::tests::sample(),
@@ -1129,4 +1139,50 @@ fn negative_control_a_restart_attach_that_takes_no_record_reach_reaches_the_devi
         )),
         "the refusal comes before the device lock"
     );
+}
+
+#[test]
+fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_attached_statement()
+{
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{restart_store, single};
+    let bdf = "0000:5d:19.2";
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = single(
+        crate::failover::restart::tests::shard_record(3),
+        Reach::Attached,
+    );
+    let store = restart_store(record);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let connect = || {
+        ready_reads(3);
+        let held = (crate::failover::assignment_tests::record(), Reach::Attached);
+        SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            held,
+            limits(),
+        )
+        .map(|disk| {
+            let own = disk.own();
+            (disk, own)
+        })
+        .map_err(crate::storage::device::connect::ConnectError::Attach)
+    };
+    let hdd = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let (run, disk) = restart_over_native_at(&store, connect, &arena, hdd);
+    assert_eq!(
+        run,
+        Ok(()),
+        "the driver states the Attached reach of its hdd device, which the record holds"
+    );
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store).attempts,
+        4
+    );
+    finish(disk.expect("the driver comes back"), registration);
 }
