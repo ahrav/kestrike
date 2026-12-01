@@ -2392,13 +2392,14 @@ fn a_failed_owner_file_removal_leaves_no_loadable_checkpoint() {
     assert_eq!(outcomes, [Outcome::Error]);
     stop(&mut rig, tenure).unwrap();
     let text = state::read(dir, state::OWNER).unwrap().unwrap();
-    assert_eq!(OwnerFile::parse(&text), None);
+    assert_eq!((OwnerFile::parse(&text), text.as_str()), (None, ""));
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
-        (Opened::Cold, "OwnerFile", true)
+        (Opened::Cold, "Open", false)
     );
+    assert!(!record.owner_file && !dir.join(state::OWNER).exists());
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -4515,4 +4516,39 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     mode(dir, 0o700);
     remove_store_with(dir, &free).unwrap();
     assert!(!store.exists());
+}
+
+#[test]
+fn an_empty_owner_file_reads_as_absent_and_the_cold_open_removes_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    stop(&mut rig, tenure).unwrap();
+    state::publish(dir, state::OWNER, b"").unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    let read = (record.open, record.reason_code.as_str());
+    assert_eq!(read, (Opened::Cold, "Open"));
+    assert_eq!((record.owner_file, record.fallback), (false, false));
+    assert!(
+        !dir.join(state::OWNER).exists(),
+        "the cold open removed the empty file"
+    );
+    stop(&mut rig, tenure).unwrap();
+
+    state::publish(dir, state::OWNER, b"\n").unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    let read = (record.open, record.reason_code.as_str());
+    assert_eq!(
+        read,
+        (Opened::Cold, "OwnerFile"),
+        "a file with bytes stands"
+    );
+    assert_eq!((record.owner_file, record.fallback), (true, true));
+    stop(&mut rig, tenure).unwrap();
 }

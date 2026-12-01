@@ -714,7 +714,7 @@ fn standing<'a, R: CellRig<'a>>(
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
     let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
         .map_err(|_| Refused::new("owner-file"))?;
-    Ok(bytes.map(|bytes| {
+    Ok(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| {
         let text = (bytes.len() <= state::OWNER_LIMIT)
             .then(|| std::str::from_utf8(&bytes).ok())
             .flatten();
