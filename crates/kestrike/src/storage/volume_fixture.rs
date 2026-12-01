@@ -431,13 +431,25 @@ pub(crate) fn attach_shaped<'s, 'a>(
     depth: u16,
     max_transfer: u32,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
+    attach_sized(storage, arena, depth, max_transfer, MEDIA)
+}
+
+/// [`attach_shaped`] over a simulated disk of `capacity` bytes.
+pub(crate) fn attach_sized<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    depth: u16,
+    max_transfer: u32,
+    capacity: u64,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
     let (disk, control) = sim_attached(
         SimConfig {
             queue_depth: u32::from(depth),
+            capacity,
             ..config(7, max_transfer)
         },
-        media(MEDIA),
-        facts(max_transfer),
+        media(capacity),
+        facts_for(capacity, max_transfer),
     );
     let tick = TickConfig {
         submit_burst: u32::from(depth),
