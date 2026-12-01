@@ -3,11 +3,11 @@
 //! comparison campaign through the measurement frame's report and a sizing inputs file through the
 //! sizing worksheet's evaluation.
 //!
-//! Each adapter reads the file its path names once, opened as given against the working directory,
-//! and both the digest it passes and the document it parses come from the bytes of that read. The
-//! manifest, its digest, the records and the worksheet's bytes are the context's, so each owning
-//! judge runs against the documents the acceptance record was checked with. The adapters trust each
-//! path their caller names and read it with the caller's authority.
+//! `package`, `comparison` and `sizing` each read the file their path names once, opened as given
+//! against the working directory, and both the digest each passes and the document it parses come
+//! from the bytes of that read. The manifest, its digest, the records and the worksheet's bytes are
+//! the context's, so each owning judge runs against the documents the acceptance record was checked
+//! with. The adapters trust each path their caller names and read it with the caller's authority.
 
 use super::{Context, Judges, LaneAdapter};
 use crate::hit_gate::binding::{got, object, read_named, under, within};
@@ -21,14 +21,19 @@ use crate::text::{Text, text};
 
 /// The judges of the acceptance receipt over the documents of one context.
 ///
+/// [`judge`](super::judge) checks the acceptance record against the context it is passed, and these
+/// judges derive the evidence from `ctx`, so the caller passes both the same `ctx`, with the `log`
+/// that [`context`](super::context) returned beside it.
+///
 /// The caller keeps the conditions each owning judge states, [`LaneAdapter::lane`]'s among them.
 /// [`mf::report`] and [`sw::evaluate`] start children: the root of `sources` is an absolute,
 /// resolved path, the caller is each child's only waiter until it is reaped, `SIGCHLD` stays at its
 /// default disposition or at a handler without `SA_NOCLDWAIT`, and `SIGPIPE` stays ignored until
 /// the call returns. `sources` and `constants` serve every call and belong to one checkout's root,
-/// and `constants` is fresh or bound to that root. Each `Ok` value nests within
-/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels; [`Judges::comparison`] holds the report's
-/// receipt one level below its result.
+/// and `constants` is fresh or bound to that root. The caller keeps each `Ok` value within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: an owning judge writes values of the
+/// documents it reads into its result, and [`Judges::comparison`] holds the report's receipt one
+/// level below its result.
 pub struct ExistingJudges<'j> {
     ctx: &'j Context,
     log: &'j Value,
@@ -40,12 +45,18 @@ pub struct ExistingJudges<'j> {
     counts: &'j [&'j str],
 }
 
-/// The digests of the recovery packages', the measurement frame's and the sizing worksheet's
-/// judges, which their receipts and output write as given.
+/// The digests of the three owning judges, each the lowercase hexadecimal SHA-256 text the caller
+/// gives, which the adapters pass on as text.
 #[derive(Clone, Debug)]
 pub struct Digests {
+    /// The recovery packages' judge, which the package receipt writes as `judge_sha256`.
     pub packages: Text,
+    /// The measurement frame's judge: the comparison receipt writes it as `judge_sha256`, and the
+    /// sizing evaluation compares it with the `judge_sha256` of the receipt a sizing inputs file
+    /// cites.
     pub frame: Text,
+    /// The sizing worksheet's judge, which the sizing output writes as `judge_sha256`, apart from
+    /// the context's `sizing_sha256`, the digest of the worksheet's bytes.
     pub worksheet: Text,
 }
 
@@ -102,44 +113,44 @@ impl Judges for ExistingJudges<'_> {
     fn package(&mut self, path: &Text) -> Result<Value, Refusal> {
         let data = read(path, "package campaign")?;
         let campaign = parse(&data, &text!("campaign ", path))?;
+        let campaign_sha256 = Text::from(hexdigest(&data));
+        drop(data);
         rp::judge(
             &self.ctx.document,
             &Text::from(self.ctx.manifest_sha256.as_str()),
             &campaign,
             self.profile_lane,
-            Some(&Text::from(hexdigest(&data))),
+            Some(&campaign_sha256),
             &self.digests.packages,
         )
     }
 
-    /// `comparison` is [`compared`] with the receipt [`mf::report`] gives, under the ids of the
-    /// context's catalog.
+    /// `comparison` reads `path` under `comparison campaign`, parses the bytes under
+    /// `campaign <path>` and passes [`mf::report`] the campaign, the SHA-256 of the bytes and the
+    /// ids of the context's catalog. It returns the object of `receipt`, the report's receipt, and
+    /// `revision` and `patch`, the `commit` and `patch_sha256` of the campaign's `revision`, each
+    /// `null` when that member is absent or the revision is absent or falsy. After [`mf::report`]
+    /// returns a receipt, `comparison` faults if the campaign is a non-object or its revision is a
+    /// truthy non-object. The ids are the catalog's text keys, which [`ObligationIds::of`] accepts.
     fn comparison(&mut self, path: &Text) -> Result<Value, Refusal> {
-        let Self {
-            ctx,
-            log,
-            sources,
-            profile_lane,
-            digests,
-            ..
-        } = self;
         compared(path, |campaign, campaign_sha256| {
-            let ids: Vec<Value> = ctx
+            let ids: Vec<Value> = self
+                .ctx
                 .catalog
                 .iter()
                 .map(|(id, _)| Value::String(id.clone()))
                 .collect();
             mf::report(
-                sources,
-                &ctx.records,
-                log,
+                self.sources,
+                &self.ctx.records,
+                self.log,
                 campaign,
                 campaign_sha256,
-                &ctx.document,
-                &Text::from(ctx.manifest_sha256.as_str()),
+                &self.ctx.document,
+                &Text::from(self.ctx.manifest_sha256.as_str()),
                 &ObligationIds::of(&ids)?,
-                *profile_lane,
-                &digests.frame,
+                self.profile_lane,
+                &self.digests.frame,
             )
         })
     }
@@ -151,12 +162,14 @@ impl Judges for ExistingJudges<'_> {
         let raw = read(path, "sizing inputs file")?;
         let worksheet = parse(&self.ctx.sizing, &Text::from("sizing worksheet"))?;
         let document = parse(&raw, path)?;
+        let inputs_sha256 = Text::from(hexdigest(&raw));
+        drop(raw);
         sw::evaluate(
             &worksheet,
             &self.ctx.records,
             &document,
             &Text::from(self.ctx.sizing_sha256.as_str()),
-            &Text::from(hexdigest(&raw)),
+            &inputs_sha256,
             &Text::from(self.ctx.manifest_sha256.as_str()),
             sw::Judges {
                 frame: &self.digests.frame,
@@ -177,20 +190,22 @@ fn read(path: &Text, what: &str) -> Result<Vec<u8>, Refusal> {
 /// passes the campaign and the SHA-256 of the bytes to `report`. It returns the object of
 /// `receipt`, the receipt `report` gives, and `revision` and `patch`, the `commit` and
 /// `patch_sha256` of the campaign's `revision`, each `null` where that member is absent or the
-/// revision is absent or not truthy.
+/// revision is absent or falsy.
 ///
 /// # Errors
 ///
 /// `compared` returns the refusal or fault of the read, the parse or `report` unchanged. Once
-/// `report` returns a receipt, `compared` returns a fault for a campaign that is no object and for
-/// a truthy revision that is no object.
+/// `report` returns a receipt, `compared` faults if the campaign is a non-object or its `revision`
+/// is a truthy non-object.
 fn compared(
     path: &Text,
     report: impl FnOnce(&Value, &Text) -> Result<Value, Refusal>,
 ) -> Result<Value, Refusal> {
     let data = read(path, "comparison campaign")?;
     let campaign = parse(&data, &text!("campaign ", path))?;
-    let receipt = report(&campaign, &Text::from(hexdigest(&data)))?;
+    let campaign_sha256 = Text::from(hexdigest(&data));
+    drop(data);
+    let receipt = report(&campaign, &campaign_sha256)?;
     let revision = under(
         got(object(&campaign, "campaign")?, "revision"),
         "campaign.revision",

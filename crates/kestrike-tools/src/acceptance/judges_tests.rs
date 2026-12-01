@@ -1,8 +1,9 @@
 //! Each credit holds an adapter's result equal to its owning judge's, called by the case with the
 //! context's documents, the parsed bytes of the adapter's file and their SHA-256, and holds that the
-//! adapter opened the file once. Each refusal row holds the opening words of a read's or a parse's
-//! refusal, which name the file as the adapter does.
+//! adapter opened the file once. Each refusal row holds the refusal of a read or a parse equal to
+//! `read_named`'s or `parse`'s under the name the adapter gives the file.
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,13 +12,14 @@ use super::{Digests, ExistingJudges, compared};
 use crate::acceptance::context_support::context;
 use crate::acceptance::lane_support::{Bench, adapter_at, directory, made};
 use crate::acceptance::{Context, Judges, LaneAdapter};
-use crate::hit_gate::run_support::{IDS, stand_in};
+use crate::hit_gate::binding::read_named;
+use crate::hit_gate::run_support::{IDS, at, stand_in};
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, ObligationIds, Refusal, parse};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::frame_support::Tree;
 use crate::measurement_frame::records_support::committed;
-use crate::measurement_frame::report_support::{Campaign, digest, manifest};
+use crate::measurement_frame::report_support::{Campaign, manifest};
 use crate::measurement_frame::test_support::Opens;
 use crate::measurement_frame::{self as mf, Sources};
 use crate::paths::tests::Scratch;
@@ -59,6 +61,32 @@ fn judges<'j>(
     adapter: LaneAdapter,
     digests: Digests,
 ) -> ExistingJudges<'j> {
+    counted(
+        ctx,
+        log,
+        sources,
+        profile_lane,
+        constants,
+        adapter,
+        digests,
+        &COUNTS,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of ExistingJudges::new"
+)]
+fn counted<'j>(
+    ctx: &'j Context,
+    log: &'j Value,
+    sources: &'j mut Sources,
+    profile_lane: &'j Lane<'j>,
+    constants: &'j mut Constants,
+    adapter: LaneAdapter,
+    digests: Digests,
+    counts: &'j [&'j str],
+) -> ExistingJudges<'j> {
     ExistingJudges::new(
         ctx,
         log,
@@ -67,8 +95,12 @@ fn judges<'j>(
         adapter,
         digests,
         constants,
-        &COUNTS,
+        counts,
     )
+}
+
+fn text(value: &str) -> Value {
+    Value::String(Text::from(value))
 }
 
 fn idle(top: &Path) -> Sources {
@@ -93,11 +125,13 @@ fn placed(parent: &Path, name: &str, data: &[u8]) -> (PathBuf, Text, Opens) {
     (path, named, Opens::of(&directory_path))
 }
 
-/// The control read in `once` shows that the watch reports an open made after the adapter's.
+/// The control reads make two opens in one window, so a watch that merges repeated opens fails
+/// `once`.
 fn once(opens: &mut Opens, path: &Path, name: &str) {
     assert_eq!(opens.opened(), [name], "the adapter opens its file once");
     fs::read(path).expect("the file reads");
-    assert_eq!(opens.opened(), [name], "the watch sees each open");
+    fs::read(path).expect("the file reads again");
+    assert_eq!(opens.opened(), [name, name], "the watch sees each open");
 }
 
 fn sha(data: &[u8]) -> Text {
@@ -162,6 +196,21 @@ fn lane_is_the_adapters_credit_under_the_pins_of_the_context() {
     }
 }
 
+fn unreadable(path: &Text, what: &str) -> Result<Value, Refusal> {
+    Err(read_named(&Value::String(path.clone()), what).expect_err("the path is unreadable"))
+}
+
+fn denying(
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &[Value],
+    _: &Text,
+    _: &Text,
+) -> Result<Vec<Text>, Text> {
+    Ok(vec![Text::from("test denial")])
+}
+
 fn package_campaign(c: &mut Campaigns, document: &Value) -> Vec<u8> {
     let mut run = Run::new("CR-1");
     run.document = Some(document.clone());
@@ -224,6 +273,43 @@ fn package_is_the_packages_judgment_of_the_bytes_read_under_the_contexts_manifes
         );
         assert_eq!(found, owned);
         assert_eq!(found.as_ref().err().map(Refusal::kind), kind);
+        if let Ok(receipt) = &found {
+            assert_eq!(at(receipt, "manifest_sha256"), &text(DIGEST));
+            assert_eq!(at(receipt, "campaign_sha256"), &Value::String(sha(&data)));
+            assert_eq!(at(receipt, "judge_sha256"), &text(PACKAGES));
+        }
+    }
+    ctx.document = document.clone();
+    let found = judges(
+        &ctx,
+        &Value::Null,
+        &mut sources,
+        &denying,
+        &mut constants,
+        adapter_at(&scratch, LONG),
+        digests(),
+    )
+    .package(&named);
+    once(&mut opens, &path, "campaign.json");
+    let owned = rp::judge(
+        &document,
+        &Text::from(DIGEST),
+        &campaign,
+        &denying,
+        Some(&sha(&data)),
+        &Text::from(PACKAGES),
+    );
+    assert_eq!(found, owned);
+    let receipt = found.expect("a receipt under a denying lane");
+    let Value::Array(repeats) = at(&receipt, "repeats") else {
+        panic!("the receipt lists its repeats");
+    };
+    assert_eq!(repeats.len(), 2);
+    for repeat in repeats {
+        assert_eq!(
+            at(repeat, "missing"),
+            &text("Refusal: uncredited: test denial")
+        );
     }
 }
 
@@ -231,15 +317,9 @@ fn package_is_the_packages_judgment_of_the_bytes_read_under_the_contexts_manifes
 fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revision() {
     let (records, log) = committed();
     let mut c = Campaign::new(records);
-    let revision = |key: &str| match &c.value {
-        Value::Object(campaign) => match campaign.get("revision") {
-            Some(Value::Object(revision)) => revision.get(key).cloned(),
-            _ => None,
-        },
-        _ => None,
-    };
-    let (commit, patch) = (revision("commit"), revision("patch_sha256"));
-    let Some(Value::String(candidate)) = &commit else {
+    let commit = at(at(&c.value, "revision"), "commit").clone();
+    let patch = at(at(&c.value, "revision"), "patch_sha256").clone();
+    let Value::String(candidate) = &commit else {
         panic!("the campaign names its commit");
     };
     let gate = format!(
@@ -255,7 +335,7 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
     let mut ctx = context();
     ctx.records = records.clone();
     ctx.document = manifest().clone();
-    ctx.manifest_sha256 = digest().to_string();
+    ctx.manifest_sha256 = UNPINNED.to_owned();
     ctx.catalog = Object::new();
     for id in IDS.iter() {
         let Value::String(id) = id else {
@@ -291,7 +371,7 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
                 &campaign,
                 &sha(&data),
                 manifest(),
-                digest(),
+                &Text::from(UNPINNED),
                 ids,
                 &lane,
                 &Text::from(FRAME),
@@ -302,10 +382,13 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
                 assert_eq!(name, "campaign.json", "{receipt:?}");
                 let unlisted = ObligationIds::of(&[]).expect("an empty set");
                 assert_ne!(owned(&unlisted), Ok(receipt.clone()));
+                assert_eq!(at(&receipt, "manifest_sha256"), &text(UNPINNED));
+                assert_eq!(at(&receipt, "campaign_sha256"), &Value::String(sha(&data)));
+                assert_eq!(at(&receipt, "judge_sha256"), &text(FRAME));
                 let mut expected = Object::new();
                 expected.insert("receipt", receipt);
-                expected.insert("revision", commit.clone().expect("a commit"));
-                expected.insert("patch", patch.clone().expect("a patch digest"));
+                expected.insert("revision", commit.clone());
+                expected.insert("patch", patch.clone());
                 assert_eq!(found, Ok(Value::Object(expected)));
             }
             Err(refusal) => {
@@ -323,7 +406,7 @@ type Forms = Result<(Value, Value), &'static str>;
 fn compared_reads_each_form_of_the_revision_behind_the_report() {
     let text = |value: &str| Value::String(Text::from(value));
     let null = || Ok((Value::Null, Value::Null));
-    let rows: [(&str, Forms); 9] = [
+    let rows: [(&str, Forms); 11] = [
         (
             r#"{"revision": {"commit": "c", "patch_sha256": "p"}}"#,
             Ok((text("c"), text("p"))),
@@ -345,6 +428,8 @@ fn compared_reads_each_form_of_the_revision_behind_the_report() {
             Err("campaign.revision is no object: list"),
         ),
         ("[1]", Err("campaign is no object: list")),
+        ("[]", Err("campaign is no object: list")),
+        ("false", Err("campaign is no object: False")),
     ];
     let receipt = text("receipt");
     for (campaign, expected) in rows {
@@ -399,8 +484,9 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
     let frame = word(about("measurement_frame_sha256"));
     let judge = word(about("sizing_worksheet_sha256"));
     let lane = stand_in;
+    let admitted = spaced(&inputs.document);
     let rows: [(Vec<u8>, Option<&str>); 2] = [
-        (spaced(&inputs.document), None),
+        (admitted.clone(), None),
         (
             b"{}".to_vec(),
             Some("malformed inputs file: its keys are not receipt and values"),
@@ -441,8 +527,72 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
         );
         assert_eq!(found, owned);
         match refusal {
-            None => assert!(found.is_ok(), "{found:?}"),
+            None => {
+                let out = found.as_ref().expect("the evaluation's output");
+                assert_eq!(at(out, "worksheet_sha256"), &text(WORKSHEET));
+                assert_eq!(at(out, "inputs_sha256"), &Value::String(sha(&data)));
+                assert_eq!(at(out, "judge_sha256"), &text(judge));
+                assert_eq!(at(out, "receipt_reasons"), &Value::Array(Vec::new()));
+            }
             Some(sentence) => assert_eq!(refused(&found), sentence),
+        }
+    }
+    let document = parse(&admitted, &Text::from("inputs")).expect("the inputs are JSON");
+    let scratch = Scratch::under(&inputs.scratch.0, "judges-sizing-arms");
+    let (path, named, mut opens) = placed(&scratch.0, "inputs.json", &admitted);
+    let mut ratio = COUNTS.to_vec();
+    ratio.push("ratio");
+    for (counts, manifest_sha256) in [
+        (&ratio[..], ctx.manifest_sha256.clone()),
+        (&COUNTS[..], UNPINNED.to_owned()),
+    ] {
+        let mut arm = context();
+        arm.records = held.clone();
+        arm.sizing = sheet_data.clone();
+        arm.sizing_sha256 = WORKSHEET.to_owned();
+        arm.manifest_sha256 = manifest_sha256.clone();
+        let found = counted(
+            &arm,
+            &Value::Null,
+            &mut sources,
+            &lane,
+            &mut constants,
+            adapter_at(&scratch.0, LONG),
+            Digests {
+                frame: Text::from(frame),
+                worksheet: Text::from(judge),
+                ..digests()
+            },
+            counts,
+        )
+        .sizing(&named);
+        once(&mut opens, &path, "inputs.json");
+        let mut evaluated = |counts: &[&str], manifest_sha256: &str| {
+            sw::evaluate(
+                &sheet,
+                &held,
+                &document,
+                &Text::from(WORKSHEET),
+                &sha(&admitted),
+                &Text::from(manifest_sha256),
+                sw::Judges {
+                    frame: &Text::from(frame),
+                    worksheet: &Text::from(judge),
+                },
+                &mut sources,
+                &mut constants,
+                counts,
+            )
+        };
+        let owned = evaluated(counts, &manifest_sha256);
+        let usual = evaluated(&COUNTS, word(about("manifest_sha256")));
+        assert_eq!(found, owned);
+        assert_ne!(found, usual);
+        if counts.len() == ratio.len() {
+            refused(&found);
+        } else {
+            let reasons = at(found.as_ref().expect("an output"), "receipt_reasons");
+            assert_ne!(reasons, &Value::Array(Vec::new()));
         }
     }
 }
@@ -483,22 +633,10 @@ const UNREADABLE: [(&str, &str, &str); 6] = [
     ),
 ];
 
-fn package(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
-    judges.package(path)
-}
-
-fn comparison(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
-    judges.comparison(path)
-}
-
-fn sizing(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
-    judges.sizing(path)
-}
-
 const ADAPTERS: [(&str, Adapter); 3] = [
-    ("package", package),
-    ("comparison", comparison),
-    ("sizing", sizing),
+    ("package", |judges, path| judges.package(path)),
+    ("comparison", |judges, path| judges.comparison(path)),
+    ("sizing", |judges, path| judges.sizing(path)),
 ];
 
 #[test]
@@ -529,21 +667,38 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
     for ((subject, adapter), (recorded, name, script)) in ADAPTERS.iter().cycle().zip(UNREADABLE) {
         assert!(recorded.starts_with(subject));
         let script = script.replace("{dir}", &dir);
+        let library = script.replace("\\u0378", "\u{378}");
         let path = Text::from(format!("{dir}/{name}"));
-        let found = refused(&adapter(&mut first, &path));
+        let found = adapter(&mut first, &path);
         let what = &script[..script.find(" '").expect("a quote")];
-        let library = format!("{what} {} is unreadable: ", path.repr());
+        assert_eq!(found, unreadable(&path, what));
+        let found = refused(&found);
         assert!(found.starts_with(&library), "{found}");
         assert_eq!(found.starts_with(&script), name == ACUTE, "{found}");
     }
     let shown = bad.display().to_string();
-    for ((_, adapter), opening) in ADAPTERS.iter().zip([
-        format!("campaign {shown} is not JSON: "),
-        format!("campaign {shown} is not JSON: "),
-        format!("{shown} is not JSON: "),
-    ]) {
-        let found = refused(&adapter(&mut first, &bad_path));
-        assert!(found.starts_with(&opening), "{found}");
+    let working = env::current_dir().expect("the working directory");
+    let up = working
+        .components()
+        .skip(1)
+        .map(|_| "..")
+        .collect::<Vec<_>>();
+    let relative = format!("{}{shown}", up.join("/"));
+    assert!(Path::new(&relative).is_relative(), "{relative}");
+    let relative_path = Text::from(relative.as_str());
+    for (path, spelled) in [(&bad_path, &shown), (&relative_path, &relative)] {
+        for ((_, adapter), label) in ADAPTERS.iter().zip([
+            format!("campaign {spelled}"),
+            format!("campaign {spelled}"),
+            spelled.clone(),
+        ]) {
+            let found = adapter(&mut first, path);
+            assert!(
+                refused(&found).starts_with(&format!("{label} is not JSON: ")),
+                "{found:?}"
+            );
+            assert_eq!(found, parse(b"{", &Text::from(label.as_str())));
+        }
     }
     let mut unparsed = context();
     unparsed.sizing = b"{".to_vec();
@@ -557,13 +712,18 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         digests(),
     );
     for path in [&good_path, &bad_path] {
-        let found = refused(&sizing(&mut second, path));
+        let found = second.sizing(path);
         assert!(
-            found.starts_with("sizing worksheet is not JSON: "),
-            "{found}"
+            refused(&found).starts_with("sizing worksheet is not JSON: "),
+            "{found:?}"
         );
+        assert_eq!(found, parse(b"{", &Text::from("sizing worksheet")));
     }
     let absent = Text::from(format!("{dir}/absent.json"));
-    let found = refused(&sizing(&mut second, &absent));
-    assert!(found.starts_with("sizing inputs file '"), "{found}");
+    let found = second.sizing(&absent);
+    assert!(
+        refused(&found).starts_with("sizing inputs file '"),
+        "{found:?}"
+    );
+    assert_eq!(found, unreadable(&absent, "sizing inputs file"));
 }
