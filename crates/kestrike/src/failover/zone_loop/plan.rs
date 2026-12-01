@@ -51,7 +51,7 @@
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
 //!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
 //!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
-//!   entry as the census holds it, and `Reconciler::release` drops it exactly where `Census::released` does
+//!   entry as the census holds it, and `Reconciler::release` drops it for a `Shared` shard where `Census::released` does
 //!   (CENSUS-COVERS in `failover::standbys`). The census keeps the entry while the shard's record names a standby
 //!   or holds the entry's `(g, owner, E)`, or while the entry's host, another host than the owner, holds a live
 //!   attach of the active volume and does not read `Lost`. A census holds one entry per shard, so the kept entries
