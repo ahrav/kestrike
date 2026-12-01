@@ -175,7 +175,7 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);

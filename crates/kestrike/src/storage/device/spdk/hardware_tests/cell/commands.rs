@@ -368,9 +368,23 @@ pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
         .ok_or_else(|| "the host's boot id".to_owned())
         .and_then(|boot| custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))));
     match cleared {
-        Ok((_, Stopped::Clean)) => true,
+        Ok((_, Stopped::Clean)) => took_cleared(dir),
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) | Err(why) => {
             eprintln!("cell: {why}");
+            false
+        }
+    }
+}
+
+fn took_cleared(dir: &Path) -> bool {
+    let removed = super::exercise::ordinals(dir, "took").and_then(|taken| {
+        (taken.into_iter())
+            .try_for_each(|ordinal| state::remove(dir, &record_name("took", ordinal)))
+    });
+    match removed {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("cell: the took records: {:?}", error.kind());
             false
         }
     }

@@ -705,6 +705,18 @@ fn the_owner_of_the_last_start_clears_its_own_mark_on_a_refusal_ahead_of_its_att
     assert!(!custody_held(dir, BOOT));
 }
 
+#[test]
+fn a_rerun_of_an_owner_whose_mark_was_cleared_leaves_a_later_mark_of_the_boot() {
+    let scratch = marked_by_start(true);
+    let dir = scratch.path();
+    assert!(mark_cleared(dir, Some(BOOT.to_owned())));
+    let took = super::exercise::record_name("took", 1);
+    assert_eq!(state::read(dir, &took).unwrap(), None);
+    super::measure::mark(dir, BOOT).unwrap();
+    assert!(!refused_cleared(dir, 1, Some(BOOT.to_owned())));
+    assert!(custody_held(dir, BOOT));
+}
+
 fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
