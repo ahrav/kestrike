@@ -1726,3 +1726,33 @@ fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
     assert_eq!(counted.0, 0);
     assert!(script.outcomes.is_empty(), "the directory sync was reached");
 }
+
+#[test]
+fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let opening = cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let (theirs, _) = cycle.ledger();
+    let mut foreign = theirs.clone();
+    foreign.header.seed += 1;
+    let peer = opening.clone();
+    let scene = Scene {
+        pattern: &pattern,
+        open: &opening,
+        clean: true,
+        event: Event::Successor,
+        peer: Some((&peer, &foreign)),
+        start_us: Some(0),
+    };
+    let (ledger, mut book) = cycle.ledger();
+    let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+    let mut counted = Counted(0);
+    let refused = check(&scene, (ledger, &mut book), Some(&mut counted), &mut || Some(9));
+    assert_eq!(
+        refused,
+        Err("the peer's ledger is of another seed or key count".to_owned())
+    );
+    assert_eq!(counted.0, 0);
+    assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
+}

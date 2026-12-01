@@ -490,6 +490,17 @@ pub(crate) fn check(
     if !follows(pattern, &ledger) {
         return Err("the ledger's lines are not the pattern's".to_owned());
     }
+    let history = Case {
+        pattern,
+        ledger: &ledger,
+        open,
+        clean: scene.clean,
+        answers: &[],
+        event: scene.event,
+        peer: scene.peer,
+        boundary: None,
+    };
+    history.history()?;
     let admitted = admitted(open, scene.clean, scene.event);
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
