@@ -102,10 +102,14 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
 pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<NvmeBinding, SpdkAttachError> + 'a>;
 
 pub trait Connect<D> {
+    const TAKES_ADMITTED: bool;
+
     fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D>;
 }
 
 impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
+    const TAKES_ADMITTED: bool = false;
+
     fn connect(self, _: Option<NvmeBinding>) -> Connected<D> {
         self()
     }
@@ -114,6 +118,8 @@ impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
 pub struct Admitted<F>(pub F);
 
 impl<D, F: FnOnce(NvmeBinding) -> Connected<D>> Connect<D> for Admitted<F> {
+    const TAKES_ADMITTED: bool = true;
+
     fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D> {
         match admitted {
             Some(entry) => (self.0)(entry),
@@ -321,7 +327,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Some(connect) = connect else {
             return Ok(());
         };
-        match connect.connect(self.admitted.take()) {
+        let admitted = self.admitted.take();
+        if admitted.is_some() && !C::TAKES_ADMITTED {
+            return Err(Start::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding,
+            )));
+        }
+        match connect.connect(admitted) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
                 self.state = State::Unready(*disk);

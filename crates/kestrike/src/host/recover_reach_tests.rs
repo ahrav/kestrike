@@ -92,17 +92,33 @@ fn recovered<'a>(
     let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
+    let recovery = match role {
+        Role::Fresh => {
+            let connect = super::fencer::Admitted(move |_| Ok((disk, own)));
+            recovered_through(store, (role, record), connect, arena)
+        }
+        _ => recovered_through(store, (role, record), move || Ok((disk, own)), arena),
+    };
+    (recovery, control)
+}
+
+fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
+    store: &Shared,
+    (role, record): (Role, ShardRecord),
+    connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk> {
     let log = fresh_tests::Log::default();
     let mut local = local_for(role, store, &log);
     let gate = HostGate::qualified();
     let fencer = single_fencer(
         &gate,
         &mapped_at(record.reach),
-        (move || Ok((disk, own)), admitted()),
+        (connect, admitted()),
         arena,
     )
     .expect("nvme is recorded as single-reach");
-    let recovery = recover(
+    recover(
         &gate,
         (role, Reached::of(&record, execution_bytes())),
         (&inputs(), &[]),
@@ -114,8 +130,7 @@ fn recovered<'a>(
         },
         fencer,
         Box::new(ZeroClock),
-    );
-    (recovery, control)
+    )
 }
 
 fn tenure<'a>(recovery: Recovery<'a, TestPlatform, SimDisk>) -> Tenure<'a, TestPlatform, SimDisk> {
@@ -1081,10 +1096,10 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
             &gate,
             &mapped_at(Reach::Attached),
             (
-                move || {
+                super::fencer::Admitted(move |_| {
                     called.set(true);
                     Ok((disk, own))
-                },
+                }),
                 Box::new(|reach| {
                     let config = crate::storage::SpdkConfig {
                         queue_depth: 8,
@@ -1411,4 +1426,50 @@ fn the_single_reach_result_s_field_is_private_and_the_tenure_s_parts_stay_inside
         let planted = source.replace(declared, widened_to);
         assert_eq!(widened(&planted).len(), 1, "{widened_to}");
     }
+}
+
+#[test]
+fn a_fencer_whose_admission_returned_an_entry_refuses_a_connector_that_takes_none() {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for};
+    use crate::storage::SpdkAttachError;
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let store = fresh_store(single(fresh_tests::shard_record(0), Reach::Instance));
+    let (disk, control) = disk_over(&device, Some(Reach::Instance), own);
+    let connected = Rc::new(std::cell::Cell::new(false));
+    let called = Rc::clone(&connected);
+    let mut fencer = single_fencer(
+        &gate,
+        &mapped_at(Reach::Instance),
+        (
+            move || {
+                called.set(true);
+                Ok((disk, own))
+            },
+            admitted(),
+        ),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    let refused = fresh_for(Reach::Instance)
+        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Attach(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "the connector takes no entry, so it cannot compare the admitted one"
+    );
+    assert!(!connected.get(), "the connector stays uncalled");
+    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert_eq!(medium(&control), 0);
+    assert_eq!(
+        shard_now(&store).attempts,
+        1,
+        "the connect stands behind the bump"
+    );
 }
