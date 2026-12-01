@@ -38,7 +38,8 @@
 //! a held lock's directory aside, and the next acquisition of the same
 //! address then takes its lock in a new directory while the first holder
 //! keeps its own. The caller keeps each `<bdf>.lock` entry bound to the same
-//! file while any guard holds that lock, including under maintenance that
+//! file from the time acquisition opens the entry until acquisition returns a
+//! guard and while any guard holds that lock, including under maintenance that
 //! runs as the directory's owner. A binder and a driver share a lock directory
 //! only when its owner matches each caller's `/proc/thread-self` owner. Each
 //! process must satisfy the owner check even when a capability grants it

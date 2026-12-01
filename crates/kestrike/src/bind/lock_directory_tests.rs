@@ -465,6 +465,7 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     let first = |token: &str| body.iter().position(|at| *at == token);
     let read = first("overflow_uid");
     if count(&body, &["overflow_uid", "("]) != 1
+        || count(&body, &["overflow_uid", "(", ")", "?"]) != 1
         || read >= first("open_directory")
         || read >= first("DirBuilder")
     {
@@ -550,6 +551,10 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             "if owner == overflow_uid()? {",
             "let _ = overflow_uid();\n        if owner == overflow_uid()? {".to_owned(),
         ),
+        (
+            "if owner == overflow_uid()? {",
+            "if owner == overflow_uid().unwrap_or(0) {".to_owned(),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -575,6 +580,8 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 "held is not the open_directory descriptor of dir".to_owned(),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
+                "the overflow user ID is not read once ahead of the directory's open and creation"
+                    .to_owned(),
                 "the overflow user ID is not read once ahead of the directory's open and creation"
                     .to_owned(),
                 "the overflow user ID is not read once ahead of the directory's open and creation"
