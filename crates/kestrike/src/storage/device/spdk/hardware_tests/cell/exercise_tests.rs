@@ -1514,9 +1514,11 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
     assert_eq!(waited, Ok(Ok(true)));
 }
 
-/// The standalone `start` at ordinal 2 marks a tenure boundary: the earlier clean stop belongs to the preceding tenure.
+/// A matching start record alone preserves the preceding clean stop; a matching tenure record beside it ends the
+/// search with no clean stop.
 #[test]
-fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
+fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_record_ends_the_search()
+{
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     let first = cycle.filled(&mut rig, End::Clean);
@@ -1531,6 +1533,10 @@ fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
         );
     }
     cycle.publish("start", 2, &start);
+    assert!(clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
+    cycle.publish("tenure", 2, "3\n");
+    assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err());
+    cycle.publish("tenure", 2, "2\n");
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }
 

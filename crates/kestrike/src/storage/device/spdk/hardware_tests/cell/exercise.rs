@@ -340,6 +340,10 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
     Ok(std::fs::metadata(proc.join("self/ns/time"))?.ino() == PROC_TIME_INIT_INO)
 }
 
+/// `clean` reads whether the tenure before `ordinal` ended in a clean stop: the judged open's owner-file note, or
+/// the end record of the latest earlier start whose open was not refused. A start with neither an open record nor a
+/// tenure record lets the search continue; a start with a tenure record and no open record ends the search with
+/// `false`.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -349,6 +353,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     };
     let mut before = listed("open")?;
     before.extend(listed("start")?);
+    before.extend(listed("tenure")?);
     before.retain(|&before| before < ordinal);
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
@@ -356,10 +361,24 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
         match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => {}
             Some(_) => return Ok(end_status(dir, before)? == Some(0)),
-            None => return started(dir, before, base).map(|_| false),
+            None => {
+                started(dir, before, base)?;
+                if entered(dir, before)? {
+                    return Ok(false);
+                }
+            }
         }
     }
     Ok(false)
+}
+
+fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
+    let name = record_name("tenure", ordinal);
+    match state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))? {
+        None => Ok(false),
+        Some(text) if text == format!("{ordinal}\n") => Ok(true),
+        Some(_) => Err(format!("{name} is no record")),
+    }
 }
 
 /// The drain budget is one quarter of the command limit.
