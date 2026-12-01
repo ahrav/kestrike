@@ -276,8 +276,9 @@ pub(crate) fn objects() -> u8 {
 /// charges both of its outcomes: the host's restart, and a takeover of each shard the host holds by that shard's
 /// standby, since a held restart reads the whole host unhealthy to its standbys. The model names each such shard's
 /// standby its owner and keeps the restarted host as a possible one (`shadow`): a later restart of that host charges
-/// the shard too, and later losses, pauses, isolations and stalls go to other hosts and shards. `lose`, `restart`
-/// and the stall debit take a target that `targets` admitted. The ledger and the draw order are part of what `IDENTITY_TAG` stands for.
+/// the shard too, and later restarts beside a store outage, losses, pauses, isolations and stalls go to other hosts
+/// and shards. `lose`, `restart` and the stall debit take a target that `targets` admitted. The ledger and the draw
+/// order are part of what `IDENTITY_TAG` stands for.
 struct Ledger {
     owner: Vec<usize>,
     standby: Vec<Option<usize>>,
@@ -467,8 +468,9 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|&m| ledger.restartable(m))
             .map(|m| m as u64)
             .collect(),
+        // The outage reaches the host's owner processes, so the host owns a shard and its owner is known.
         Kind::RestartOutage => members
-            .filter(|&m| ledger.held(m) > 0 && ledger.restartable(m))
+            .filter(|&m| ledger.held(m) > 0 && !ledger.uncertain_host(m) && ledger.restartable(m))
             .map(|m| m as u64)
             .collect(),
         // An unknown bump reply holds the restart, and the held host's standbys may take its shards over.

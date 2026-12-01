@@ -1388,6 +1388,8 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     assert!(rig.control().is_none(), "the driver is stopped");
     assert_eq!(rig.contained, 0);
     assert!(store.is_dir(), "a fault keeps the soak store");
+    let writes = || arena.report(crate::storage::PoolKind::ReceiveWrite);
+    assert_eq!(writes().free, writes().count, "the write's buffer is back");
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
@@ -1396,6 +1398,11 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     );
     assert_eq!(rig.contained, 1);
     assert!(store.is_dir(), "an unproven stop keeps the soak store");
+    assert_eq!(
+        writes().free + 1,
+        writes().count,
+        "the held table keeps its buffer"
+    );
 }
 
 #[test]
@@ -1921,4 +1928,28 @@ fn a_driver_that_fails_to_start_behind_the_removal_leaves_a_cold_device() {
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
     assert!(rig.media.borrow()[..] == whole[..]);
     assert_eq!((rig.stops, rig.contained), (stops, 0));
+}
+
+#[test]
+fn a_warm_tenure_retires_its_owner_file_as_a_fill_is_prepared() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(record.open, Opened::Warm);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let standing = || state::read(scratch.path(), state::OWNER).unwrap().is_some();
+    ops.prepare(request(Op::Get, 0));
+    assert!(standing(), "a get keeps the owner file");
+    ops.prepare(request(Op::Fill, KEYS + 1));
+    assert!(!standing(), "a fill's preparation removes the owner file");
+    drop(ops);
+    assert!(tenure.marks.retired);
+    stop(&mut rig, tenure).unwrap();
 }

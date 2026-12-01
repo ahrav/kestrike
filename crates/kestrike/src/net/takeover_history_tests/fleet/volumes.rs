@@ -360,8 +360,7 @@ impl Fleet<'_> {
             }
         }
         if let Some(serving) = live[at].take() {
-            // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
-            let counted = !self.rising_at(at) && !super::awaits_teardown(&serving);
+            let counted = !self.rising_at(at);
             self.cells[at].close(&serving, counted);
         }
         let shard = self.cells[at].placement.shard;
@@ -913,10 +912,12 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit, refusal) => {
                 // A bump whose reply was unknown may have committed. The drawn cycles release such a hold by the
                 // named standby's takeover: the zone's running hosts read a record the incarnation moved, so each
-                // agent's nomination names the record's current tenure. A restart cell releases its hold by its
-                // script's later restart, and its judgment admits no tenure of the cell's shard but that restart's
-                // (`oracles::RESTART_MINTED`): its hosts keep the record they read before the bump, so a standby's
-                // nomination names the earlier attempt and no takeover commits.
+                // agent's nomination names the record's current tenure. Every other scenario's hosts keep the
+                // record they read before the bump, so a standby's nomination names the earlier attempt and its
+                // takeover does not commit. The restart cell whose bump committed releases its hold by its script's
+                // later restart: its judgment admits a tenure of the cell's shard from the owner's restarts or from
+                // a standby's takeover that read the attempt the held restart read (`oracles::superseding`), and a
+                // takeover from the bumped attempt is neither (`oracles::RESTART_MINTED`).
                 let cycles = self.config.scenario == super::hosts::Scenario::Cycles;
                 if cycles && self.record_now(at) != before {
                     match self.config.planted(super::Plant::UnreadBump) {
@@ -1183,19 +1184,23 @@ impl Fleet<'_> {
         at: usize,
     ) -> Result<(), Stopped> {
         self.drain(live)?;
-        // A replaced tenure whose `Rerun` or `Deposed` exit waited for a GET's outcome ends through `serve::teardown`,
-        // and each open loss drops its watch of the shard. The fresh activation is the shard's next process. A
-        // tenure the activation drops during its bring-up closes uncounted.
-        match live[at].take() {
-            Some(serving) if super::awaits_teardown(&serving) => {
+        // A replaced tenure whose `Rerun`, `Deposed` or `Retire` exit waited for a GET's outcome ends through
+        // `serve::teardown` while its host runs, and each open loss drops its watch of the shard. The fresh
+        // activation is the shard's next process. On a paused host the ended tenure's process runs no teardown,
+        // and the cell's holder, read here ahead of the activation's change of it, may be such a host while the
+        // record's owner runs: that tenure closes uncounted with its watches dropped, as a host crash and the run's
+        // end close one. A tenure the activation drops during its bring-up closes uncounted.
+        if let Some(serving) = live[at].take() {
+            let ended = super::awaits_teardown(&serving);
+            if ended && self.stepping(at) {
                 self.tear_down(at, serving);
-                self.release_watches(at);
-            }
-            Some(serving) => {
+            } else {
                 let counted = !self.rising_at(at);
                 self.cells[at].close(&serving, counted);
             }
-            None => {}
+            if ended {
+                self.release_watches(at);
+            }
         }
         let record = self.record_now(at);
         let member = self.member_of(record.owner).expect("a running owner");

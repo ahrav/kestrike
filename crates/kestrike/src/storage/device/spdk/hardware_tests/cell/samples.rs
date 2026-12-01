@@ -38,6 +38,13 @@ fn listed(op: Op, outcome: Outcome) -> bool {
     )
 }
 
+pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
+    match written {
+        Ok(()) => cut,
+        Err(rows) => Cut::new(format!("{}; {}", cut.what, rows.what)),
+    }
+}
+
 fn digits(value: u64) -> u64 {
     u64::from(value.checked_ilog10().unwrap_or(0)) + 1
 }
@@ -66,12 +73,9 @@ impl Samples {
         }
     }
 
-    fn admit(&mut self, bytes: u64) -> Result<(), Cut> {
+    fn fits(&self, bytes: u64) -> Result<u64, Cut> {
         match self.bytes.checked_add(bytes) {
-            Some(total) if total <= self.limit => {
-                self.bytes = total;
-                Ok(())
-            }
+            Some(total) if total <= self.limit => Ok(total),
             _ => Err(Cut::new(format!(
                 "samples: the file would pass {} bytes",
                 self.limit
@@ -85,7 +89,7 @@ impl Samples {
                 "samples: a line above {LINE_LIMIT} bytes"
             )));
         }
-        self.admit(line.len() as u64 + 1)?;
+        self.bytes = self.fits(line.len() as u64 + 1)?;
         self.text.push_str(line);
         self.text.push('\n');
         Ok(())
@@ -127,13 +131,23 @@ impl Samples {
             let (op, outcome) = (op.word(), outcome.word());
             return Err(Cut::new(format!("samples: a row of {op} {outcome}")));
         }
-        self.admit(row_bytes(&sample))?;
+        let total = self.fits(row_bytes(&sample))?;
+        let short = |_| Cut::new("samples: no memory for a row");
+        self.staged.try_reserve(1).map_err(short)?;
+        self.bytes = total;
         self.staged.push(sample);
         Ok(())
     }
 
-    pub(crate) fn rows(&mut self) {
-        for sample in self.staged.drain(..) {
+    pub(crate) fn staged_bytes(&self) -> usize {
+        self.staged.capacity() * std::mem::size_of::<Sample>()
+    }
+
+    pub(crate) fn rows(&mut self) -> Result<(), Cut> {
+        let owed = (self.bytes as usize).saturating_sub(self.text.len());
+        let short = |_| Cut::new("samples: no memory for the rows");
+        self.text.try_reserve(owed).map_err(short)?;
+        for sample in std::mem::take(&mut self.staged) {
             let _ = writeln!(
                 self.text,
                 "[{},{},{},\"{}\",{},{},\"{}\"]",
@@ -147,10 +161,11 @@ impl Samples {
             );
         }
         debug_assert_eq!(self.text.len() as u64, self.bytes);
+        Ok(())
     }
 
     pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
-        self.rows();
+        self.rows()?;
         if let Some(phase) = self.open {
             self.line(&format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}"))?;
             self.open = None;
