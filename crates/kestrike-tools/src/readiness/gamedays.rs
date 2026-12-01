@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     BUDGETS, Context, GAMEDAY, GAMEDAY_ACTIONS, GAMEDAY_BOUNDS, GAMEDAY_KEYS, GAMEDAY_MODES,
-    GAMEDAY_PREREQUISITES, GAMEDAY_SAFETY, GAMEDAYS, HOST_GUARD, HOST_STOPS, MODE_KINDS, PINS,
+    GAMEDAY_PREREQUISITES, GAMEDAY_SAFETY, GAMEDAYS, HOST_GUARD, HOST_STOPS, MODE_KINDS,
     RESTORATIONS, RUNBOOK_INDEX, SUBJECT, TBD, filled, need,
 };
 use crate::gameday::{self, package_digest};
@@ -420,6 +420,9 @@ fn budget_units() -> String {
 /// [`GAMEDAY_SAFETY`], a tabletop grades no floor item, each runbook read finds the runbook invalidator
 /// on every item, and each item holds the invalidators required by the package's run.
 ///
+/// `ctx.packages` holds the entries [`check_gameday_catalog`] returned for the same `ctx`, or `None`
+/// when that check finds the catalog's bytes absent.
+///
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
@@ -428,12 +431,9 @@ fn budget_units() -> String {
 /// nests deeper than 988 levels.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
-        let path = (PINS.iter().find(|(key, ..)| *key == PIN))
-            .map(|(_, path, _)| path)
-            .ok_or_else(|| fault("the pins hold no game-day catalog"))?;
         let absent = text!(
             "the game-day catalog ",
-            path,
+            gameday::CATALOG,
             " is absent, so no budget value is set"
         );
         let mut reasons = Object::new();
@@ -448,17 +448,8 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
         .collect::<Result<Vec<_>, _>>()?;
     let mut items = BTreeMap::new();
     for item in &listed_items {
-        match held(item, "id", "an item")? {
-            Value::String(id) => {
-                items.insert(id, *item);
-            }
-            Value::Array(_) | Value::Object(_) => {
-                return Err(fault(
-                    "an item of the readiness record has a list or an object as its id",
-                ));
-            }
-            _ => {}
-        }
+        let id = text_of(held(item, "id", "an item")?, "an item's id")?;
+        items.insert(id, *item);
     }
     for (name, entry) in packages.iter() {
         let entry = object_of(entry, "a package")?;
@@ -482,7 +473,11 @@ fn check_items<'a>(
     let cited = Value::String(cite.clone());
     let mut citing = Vec::new();
     for item in listed_items {
-        if python::equal(held(item, "source", "an item")?, &cited) {
+        let source = held(item, "source", "an item")?;
+        if !matches!(source, Value::Null | Value::String(_)) {
+            return Err(fault("an item's source is neither null nor a text"));
+        }
+        if python::equal(source, &cited) {
             citing.push(*item);
         }
     }
@@ -529,8 +524,10 @@ fn check_class_rows(
     };
     let cited = Value::String(cite.clone());
     let holds = |cites: &Value| match cites {
-        Value::Array(cites) => Ok(cites.iter().any(|other| python::same(other, &cited))),
-        _ => Err(fault("a class row's evidence cell is no list")),
+        Value::Array(cites) if cites.iter().all(|other| matches!(other, Value::String(_))) => {
+            Ok(cites.iter().any(|other| python::same(other, &cited)))
+        }
+        _ => Err(fault("a class row's evidence cell is no list of texts")),
     };
     for (class, row) in rows.iter() {
         let Value::Object(evidence) =
@@ -540,10 +537,7 @@ fn check_class_rows(
         };
         let mut cites_it = false;
         for (_, cites) in evidence.iter() {
-            if holds(cites)? {
-                cites_it = true;
-                break;
-            }
+            cites_it |= holds(cites)?;
         }
         let grades_it = classes.contains(class);
         required!(!cites_it || grades_it, SUBJECT; "class ", class, " cites ", cite,
@@ -565,7 +559,10 @@ fn check_floors(
     items: &BTreeMap<&Text, &Object>,
     grades: &[&Text],
 ) -> Result<(), Refusal> {
-    let floor = |id: &Text| held(item_of(items, id)?, "floor", "an item");
+    let floor = |id: &Text| match held(item_of(items, id)?, "floor", "an item")? {
+        floor @ (Value::Null | Value::String(_)) => Ok(floor),
+        _ => Err(fault("an item's floor is neither null nor a text")),
+    };
     let mut floored = BTreeSet::new();
     for clause in clause_list(held(entry, "hypothesis", "a package")?)? {
         if matches!(held(clause, "bound", "a clause")?, Value::Null) {
@@ -612,8 +609,10 @@ fn check_invalidators(
     grades: &[&Text],
 ) -> Result<(), Refusal> {
     let labels = |id: &Text| match held(item_of(items, id)?, "invalidators", "an item")? {
-        Value::Array(labels) => Ok(labels),
-        _ => Err(fault("an item's invalidators are no list")),
+        Value::Array(labels) if labels.iter().all(|label| matches!(label, Value::String(_))) => {
+            Ok(labels)
+        }
+        _ => Err(fault("an item's invalidators are no list of texts")),
     };
     let labelled =
         |labels: &[Value], label| labels.iter().any(|held| python::same(held, &value(label)));
@@ -624,6 +623,10 @@ fn check_invalidators(
         }
     }
     let runbooks = held(entry, "runbooks", "a package")?;
+    if !matches!(runbooks, Value::Array(listed) if listed.iter().all(|runbook| matches!(runbook, Value::String(_))))
+    {
+        return Err(fault("a package's runbooks are no list of texts"));
+    }
     let Value::Object(oracle) = held(entry, "oracle", "a package")? else {
         return Err(fault("a package's oracle is no object"));
     };
@@ -655,17 +658,12 @@ fn check_invalidators(
     };
     let owed: &[&str] = match held(injection, "profile", "an injection")? {
         Value::Null => &["guardrail"],
-        _ => &["guardrail", "manifest"],
+        Value::String(_) => &["guardrail", "manifest"],
+        _ => return Err(fault("an injection's profile is neither null nor a text")),
     };
     let mut unlabeled = Vec::new();
     for id in grades {
         let labels = labels(id)?;
-        if labels
-            .iter()
-            .any(|label| matches!(label, Value::Array(_) | Value::Object(_)))
-        {
-            return Err(fault("an item's invalidators hold a list or an object"));
-        }
         if !owed.iter().all(|label| labelled(labels, label)) {
             unlabeled.push(*id);
         }
@@ -700,10 +698,12 @@ fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, 
         );
     }
     let mut open_budgets = Vec::new();
-    if matches!(held(pins, PIN, "the pin map")?, Value::Null) {
-        open_budgets.push(value(
+    match held(pins, PIN, "the pin map")? {
+        Value::Null => open_budgets.push(value(
             "pin gamedays_sha256 is null, so the record pins no budget value",
-        ));
+        )),
+        Value::String(_) => {}
+        _ => return Err(fault("the pin gamedays_sha256 is neither null nor a text")),
     }
     for (budget, amount) in budgets.iter() {
         if matches!(amount_of(amount)?, Value::Null) {
@@ -795,10 +795,9 @@ fn digest_of(
 
 /// `document_depth` returns the nesting depth of the document [`package_digest`] hashes for `entry`.
 /// The entry, the run rule, the budget collection and the profile part sit one level below the
-/// document, and each budget a clause names sits one level below the collection. A member that
-/// [`package_digest`] cannot read counts as a scalar, and that function returns its [`Unfound`].
-///
-/// [`Unfound`]: gameday::Unfound
+/// document, and each budget a clause names sits one level below the collection. A truthy object
+/// profile row counts with the manifest parts its digest reads, any other row by its own depth, and
+/// every other member [`package_digest`] cannot read counts as a scalar.
 fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -> usize {
     let named = |table: Option<&Value>, key: Option<&Value>| match (table, key) {
         (Some(Value::Object(table)), Some(Value::String(key))) => {
@@ -847,12 +846,12 @@ fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -
         }
         row => row.map_or(0, depth),
     };
-    let parts = [
-        depth_of_object(&entry.without("judge")),
-        depth(rule),
-        used,
-        profile_part,
-    ];
+    let retained = (entry.iter())
+        .filter(|(key, _)| *key != "judge")
+        .map(|(_, member)| depth(member))
+        .max()
+        .unwrap_or_default();
+    let parts = [1 + retained, depth(rule), used, profile_part];
     1 + parts.into_iter().max().unwrap_or_default()
 }
 
@@ -875,14 +874,6 @@ fn depth(value: &Value) -> usize {
         }
     }
     deepest
-}
-
-fn depth_of_object(object: &Object) -> usize {
-    1 + object
-        .iter()
-        .map(|(_, member)| depth(member))
-        .max()
-        .unwrap_or_default()
 }
 
 fn fault(words: &str) -> Refusal {

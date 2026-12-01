@@ -229,8 +229,9 @@ fn recorded_value(row: &Value) -> Option<Value> {
     ]))
 }
 
-/// A recorded `refusal` is a refusal of the same sentence, a recorded `fault` of any class a fault,
-/// and a recorded value the same value.
+/// A row that carries `differs` is a fault of the library over a recorded script result that is no
+/// fault. Otherwise a recorded `refusal` is a refusal of the same sentence, a recorded `fault` of any
+/// class a fault, and a recorded value the same value.
 fn assert_outcome(row: &Value) {
     let name = name(row);
     let found = outcome(row);
@@ -279,7 +280,7 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     let counts = [
         ("check_fis", 18),
         ("check_gameday_catalog", 163),
-        ("check_gamedays", 136),
+        ("check_gamedays", 143),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -349,6 +350,7 @@ fn differences(left: &Value, right: &Value) -> usize {
             .zip(right)
             .map(|(left, right)| differences(left, right))
             .sum(),
+        (Value::String(left), Value::String(right)) if left == right => 0,
         (left, right) => usize::from(json::dump(left) != json::dump(right)),
     }
 }
@@ -372,7 +374,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 220);
+    assert_eq!(controlled, 228);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -1383,7 +1385,7 @@ fn each_fault_row_faults_where_the_recorded_run_raised() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some() || members(row).get("differs").is_some())
         .collect();
-    assert_eq!(faults.len(), 65);
+    assert_eq!(faults.len(), 73);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
@@ -1450,16 +1452,16 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         .filter(|row| members(row).get("differs").is_some())
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 10);
+    assert_eq!(differing.len(), 18);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{named}: {refusal}");
     }
     assert_eq!(
-        outcome(row(
+        recorded_value(row(
             "the gamedays over an uncited item whose id is a number"
         )),
-        recorded_value(row("the base context")).ok_or_else(|| Refusal::fault(Text::new()))
+        recorded_value(row("the base context"))
     );
 }
