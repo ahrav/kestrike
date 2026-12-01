@@ -149,6 +149,7 @@ impl Shape {
         })
     }
 
+    /// `admitted` returns the cold plan's layout. A shape with a warm guard must also pass the warm plan's checks.
     pub(crate) fn admitted(&self) -> Result<Layout, String> {
         let (layout, ..) = self.plan(false)?;
         if self.guard()?.is_some() {
@@ -157,6 +158,7 @@ impl Shape {
         Ok(layout)
     }
 
+    /// `prefix` returns the metadata prefix length in bytes. It propagates errors from `admitted` and returns `"bytes: the metadata prefix"` if the byte length exceeds `u64::MAX`.
     pub(crate) fn prefix(&self) -> Result<u64, String> {
         let prefix = self.admitted()?.units.checked_mul(IO_UNIT as u64);
         prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
