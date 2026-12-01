@@ -3,6 +3,7 @@
 //! mask, and `drop` restores it, so a process that inherited a non-default
 //! action keeps it once the loop ends.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(test)]
@@ -35,7 +36,10 @@ impl Serving {
             expect(unused_mut, reason = "only the test build records the limit")
         )]
         let mut serving = Self::installed();
-        eprintln!("owner serving until {limit:?} or SIGTERM");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "owner serving until {limit:?} or SIGTERM"
+        );
         #[cfg(test)]
         {
             serving.start = Instant::now();
