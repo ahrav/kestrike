@@ -582,11 +582,11 @@ unsafe impl Native for Scripted {
     }
 
     unsafe fn namespace_facts(
-        ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: *mut sys::spdk_nvme_ns,
+        _: *mut sys::spdk_nvme_ctrlr,
+        ns: *mut sys::spdk_nvme_ns,
         opts: &mut sys::spdk_nvme_io_qpair_opts,
     ) -> NamespaceFacts {
-        record(Call::NamespaceFacts, ctrlr.addr());
+        record(Call::NamespaceFacts, ns.addr());
         let (facts, requests) = SCRIPT.with_borrow_mut(|script| {
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());

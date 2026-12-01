@@ -21,7 +21,7 @@ use super::native::Native;
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock};
 use crate::native::{ArenaRegistration, Environment, registration_tests};
-use crate::storage::ReservationLimits;
+use crate::storage::{Provenance, ReservationLimits};
 
 /// The serial an operator states for an instance storage device.
 const STATED: &str = "AWS1F2E3D4C5B6A7980";
@@ -100,65 +100,105 @@ fn free(setup: &Setup, bdf: &str) -> bool {
 
 #[test]
 fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
-    for (index, kind) in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd]
-        .into_iter()
-        .enumerate()
-    {
-        let bdf = format!("0000:cd:01.{index}");
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let entries = ["qualification", "fresh", "restart"];
+    let each = |kind| entries.iter().map(move |&entry| (kind, entry));
+    for (index, (kind, entry)) in kinds.into_iter().flat_map(each).enumerate() {
+        let bdf = format!("0000:cf:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(kind, &bdf);
+        let record = crate::failover::assignment_tests::record();
+        if entry != "qualification" {
+            SCRIPT.with_borrow_mut(|script| script.feature_host_id = record.pair().exhid.bytes());
+        }
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
-        let attached = attach(&setup, &mut registration);
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attached = match entry {
+            "fresh" => SpdkDisk::<Scripted>::attach(
+                setup.host(),
+                &setup.lock,
+                &crate::bind::authority_tests::Placement,
+                &mut registration,
+                CONFIG,
+                limits,
+            ),
+            "restart" => SpdkDisk::<Scripted>::attach_restart(
+                setup.host(),
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                record,
+                limits,
+            ),
+            _ => attach(&setup, &mut registration),
+        };
         assert_eq!(
             calls()[..2],
             [Call::ConnectOptions, Call::Connect],
-            "{kind}"
+            "{kind} {entry}"
         );
         assert_eq!(
             SCRIPT.with_borrow(|script| script.connected_list_option),
             Some(1),
-            "{kind}"
+            "{kind} {entry}"
         );
         match (kind, attached) {
             (DeviceKind::Ebs, Ok(disk)) => stop(disk, registration),
-            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {}
-            (kind, other) => panic!("{kind}: {other:?}"),
+            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
+                let log = calls();
+                let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
+                assert_eq!(
+                    (
+                        count(Call::GetFeature),
+                        count(Call::Admin),
+                        count(Call::ControllerData)
+                    ),
+                    (0, 0, 1),
+                    "{kind} {entry}: {log:?}"
+                );
+            }
+            (kind, other) => panic!("{kind} {entry}: {other:?}"),
         }
-        assert!(free(&setup, &bdf), "{kind}");
+        assert!(free(&setup, &bdf), "{kind} {entry}");
     }
 }
 
+/// When `disable_read_changed_ns_list_log_page` is 0 at connect, `Scripted` counts a list read. It counts a write to
+/// the freed list only when [`Script::list_held`] is set.
 #[test]
 fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_the_freed_list() {
-    SCRIPT.take();
-    script_controller(SERIAL, 9);
-    SCRIPT.with_borrow_mut(|script| script.list_held = true);
-    let mut opts = sys::spdk_nvme_ctrlr_opts {
-        disable_read_changed_ns_list_log_page: 1,
-        ..Default::default()
-    };
-    let trid = sys::spdk_nvme_transport_id::default();
-    notice_at_next_admin_poll(|_| {});
-    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted::process_admin_completions` receives the
-    // opaque handle returned by `Scripted::connect`.
-    let polled = unsafe {
-        Scripted::connect_options(&mut opts, Some(*b"persisted-exhid!"));
-        let ctrlr = Scripted::connect(&trid, &opts);
-        Scripted::process_admin_completions(ctrlr)
-    };
-    assert_eq!(polled, 0);
-    assert_eq!(opts.disable_read_changed_ns_list_log_page, 0);
-    assert_eq!(
-        SCRIPT.with_borrow(|script| (script.connected_list_option, script.notices)),
-        (
-            Some(0),
-            Notices {
-                served: 1,
-                list_reads: 1,
-                freed_writes: 1,
-            }
-        )
-    );
+    for held in [true, false] {
+        SCRIPT.take();
+        script_controller(SERIAL, 9);
+        SCRIPT.with_borrow_mut(|script| script.list_held = held);
+        let mut opts = sys::spdk_nvme_ctrlr_opts {
+            disable_read_changed_ns_list_log_page: 1,
+            ..Default::default()
+        };
+        let trid = sys::spdk_nvme_transport_id::default();
+        notice_at_next_admin_poll(|_| {});
+        // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted::process_admin_completions` receives the
+        // opaque handle returned by `Scripted::connect`.
+        let polled = unsafe {
+            Scripted::connect_options(&mut opts, Some(*b"persisted-exhid!"));
+            let ctrlr = Scripted::connect(&trid, &opts);
+            Scripted::process_admin_completions(ctrlr)
+        };
+        assert_eq!(polled, 0, "held {held}");
+        assert_eq!(opts.disable_read_changed_ns_list_log_page, 0, "held {held}");
+        assert_eq!(
+            SCRIPT.with_borrow(|script| (script.connected_list_option, script.notices)),
+            (
+                Some(0),
+                Notices {
+                    served: 1,
+                    list_reads: 1,
+                    freed_writes: u32::from(held),
+                }
+            ),
+            "held {held}"
+        );
+    }
 }
 
 /// The `io_queue_requests` default a notice sets, distinct from the 4096 the noticed attaches start with.
@@ -209,10 +249,13 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let submitted = SCRIPT.with_borrow(|script| script.submits[0].ns);
     stop(disk, registration);
     assert!(free(&setup, bdf));
-    let read: Vec<usize> = (log.iter().zip(&handles))
-        .filter(|&(&call, _)| call == Call::NamespaceData)
-        .map(|(_, &handle)| handle)
-        .collect();
+    let on = |wanted: Call| -> Vec<usize> {
+        (log.iter().zip(&handles))
+            .filter(|&(&call, _)| call == wanted)
+            .map(|(_, &handle)| handle)
+            .collect()
+    };
+    let (read, facts_on) = (on(Call::NamespaceData), on(Call::NamespaceFacts));
     let polled = (answers.iter())
         .filter(|&&(at, _)| log[at] == Call::Admin)
         .map(|&(_, answer)| answer)
@@ -220,13 +263,14 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     Accepted {
         facts,
         record,
-        log,
         notices,
         option,
         allocated,
         lookups,
         polled,
         kept_second: read.len() == 2 && submitted == read[1] && read[0] != read[1],
+        facts_on_own_lookup: facts_on == read,
+        log,
     }
 }
 
@@ -240,6 +284,8 @@ struct Accepted {
     lookups: Vec<u32>,
     polled: Vec<Answer>,
     kept_second: bool,
+    /// Each facts read used the handle from its corresponding lookup.
+    facts_on_own_lookup: bool,
 }
 
 #[test]
@@ -252,6 +298,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
     assert_eq!(quiet.lookups, [2, 2]);
     assert_eq!(quiet.polled, [Answer::Rc(1)]);
     assert!(quiet.kept_second);
+    assert!(quiet.facts_on_own_lookup);
     let started = accepted_ebs(bdf, None, |script| {
         script.default_requests = START_REQUESTS;
     });
@@ -310,6 +357,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         assert_eq!(noticed.lookups, [2, 2], "{name}");
         assert_eq!(noticed.polled, [Answer::Rc(1)], "{name}");
         assert!(noticed.kept_second, "{name}");
+        assert!(noticed.facts_on_own_lookup, "{name}");
         let first = quiet.log.len() - second_read(1).len();
         assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
         assert_eq!(noticed.log[first..], second_read(walk), "{name}");
@@ -318,7 +366,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
 
 #[test]
 fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qpair() {
-    let changes: [Change; 10] = [
+    let changes: [Change; 17] = [
         ("the ID leaves the active list", |script| {
             script.active = Some(vec![2]);
         }),
@@ -364,10 +412,31 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         ("the boundary alone changes", |script| {
             script.facts.as_mut().unwrap().boundary = 256;
         }),
+        ("the active flag alone clears", |script| {
+            script.facts.as_mut().unwrap().active = false;
+        }),
+        ("the sector size alone changes", |script| {
+            script.facts.as_mut().unwrap().sector_size = 4096;
+        }),
+        ("the facts' sector count alone changes", |script| {
+            script.facts.as_mut().unwrap().sectors += 1;
+        }),
+        ("the metadata size alone changes", |script| {
+            script.facts.as_mut().unwrap().metadata_size = 8;
+        }),
+        ("the protection type alone changes", |script| {
+            script.facts.as_mut().unwrap().protection_type = 1;
+        }),
+        ("the queue size alone changes", |script| {
+            script.facts.as_mut().unwrap().max_queue_size = 128;
+        }),
+        ("one controller Identify byte alone changes", |script| {
+            script.controller.as_mut().unwrap().fr[0] ^= 1;
+        }),
     ];
     let mut wrong = Vec::new();
     for (index, (name, change)) in changes.into_iter().enumerate() {
-        let bdf = format!("0000:cd:{:02x}.{}", 3 + index / 8, index % 8);
+        let bdf = format!("0000:ce:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
         notice_at_next_admin_poll(change);
@@ -515,6 +584,67 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         );
         assert!(free(&setup, &bdf), "{name}");
     }
+}
+
+#[test]
+fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_its_namespace_once()
+{
+    let bdf = "0000:cd:06.0";
+    let setup = recorded(DeviceKind::Ebs, bdf);
+    SCRIPT.with_borrow_mut(|script| script.list_held = true);
+    let mappings = setup.lock.mappings().unwrap();
+    let provenance = Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let inspected = SpdkDisk::<Scripted>::inspect(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        mappings.nvme.as_ref().unwrap(),
+        ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        calls(),
+        [
+            Call::ConnectOptions,
+            Call::Connect,
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::AllocQpair,
+            Call::RegisterTimeout,
+        ]
+    );
+    let connected = SCRIPT.with_borrow(|script| {
+        let extended = script.connected.as_ref().map(|(extended, _)| *extended);
+        (
+            script.connected_list_option,
+            script.connected_host_id,
+            extended,
+            script.lookups.clone(),
+        )
+    });
+    assert_eq!(connected, (Some(1), Some([0; 8]), Some([0; 16]), vec![1]));
+    notice_at_next_admin_poll(|_| {});
+    stop(inspected.into_disk(), registration);
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.notices),
+        Notices {
+            served: 1,
+            list_reads: 0,
+            freed_writes: 0,
+        }
+    );
+    assert!(free(&setup, bdf));
 }
 
 #[test]
