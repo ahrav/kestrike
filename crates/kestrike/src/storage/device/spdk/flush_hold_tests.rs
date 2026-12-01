@@ -752,6 +752,36 @@ fn a_full_table_learns_a_flush_staged_inside_its_submit_at_its_poll_and_its_writ
     );
 }
 
+#[test]
+fn a_full_table_learns_a_loss_its_service_call_found_and_its_writes_end_quiesced() {
+    table_case("0000:c2:08.2", |table, arena| {
+        let held = fill(table, arena);
+        let mut out = Vec::with_capacity(8);
+        table.poll(&mut out);
+        assert!(out.is_empty(), "each write waits for its Flush: {out:?}");
+        let handle = table.driver().statistics();
+        handle.request();
+        table.service_disk();
+        assert_eq!(
+            refused_submit(table, arena),
+            Refusal::TableFull { abandoned: 0 },
+            "the log-page submit leaves the driver running"
+        );
+        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+        table.service_disk();
+        assert_eq!(
+            table.driver().controller_event(),
+            Some(ControllerEvent::Reset)
+        );
+        assert_eq!(
+            refused_submit(table, arena),
+            Refusal::DeviceLost,
+            "the service call turned the full table lost"
+        );
+        quiesced(table, &held);
+    });
+}
+
 /// `BASE_LOG` specifies the native calls the bound case expects from its fill through the driver's stop.
 const BASE_LOG: &[Call] = &[
     Call::Submit,

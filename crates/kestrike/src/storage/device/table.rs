@@ -1218,6 +1218,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+            if matches!(self.admission, Admission::Open) && self.disk.lost_while_withholding() {
+                self.lose();
+            }
         }
     }
 
