@@ -749,6 +749,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `ctrlr` using the second read's default qpair options and the first read's limits; the two reads' facts are
     /// equal.
     ///
+    /// When `exhid` is `None`, the driver submits I/O through the first lookup's handle and allocates the qpair with
+    /// the first read's default qpair options and limits.
+    ///
     /// # Safety
     ///
     /// When `exhid` is `Some`, the connection options for `ctrlr` carry that
