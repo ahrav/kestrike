@@ -707,6 +707,13 @@ pub(crate) fn media(capacity: u64) -> Media {
     Rc::new(RefCell::new(vec![0; usize::try_from(capacity).unwrap()]))
 }
 
+/// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
+/// substitute from then on.
+pub(crate) fn substitute(media: &Media, with: &Media) {
+    let bytes = with.borrow().clone();
+    *media.borrow_mut() = bytes;
+}
+
 pub(crate) fn sim(config: SimConfig) -> (SimDisk, SimControl) {
     sim_over(config, media(config.capacity))
 }

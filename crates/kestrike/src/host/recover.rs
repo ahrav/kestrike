@@ -56,9 +56,9 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
+use crate::storage::Labeled;
 use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::Labeled;
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,

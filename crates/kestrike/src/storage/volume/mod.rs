@@ -56,8 +56,6 @@ pub use authority::{
 };
 #[cfg(test)]
 mod bootstrap_tests;
-#[cfg(test)]
-mod label_tests;
 pub(crate) mod checkpoint;
 mod clock;
 #[cfg(test)]
@@ -87,6 +85,8 @@ mod ended_read_sweep_tests;
 #[cfg(test)]
 mod expired_report_tests;
 mod fence;
+#[cfg(test)]
+mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]

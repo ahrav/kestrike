@@ -205,7 +205,8 @@ pub fn label_pending(
     let committed = read
         .label
         .is_some_and(|label| label.state == LabelState::Committed);
-    if Target::of(read) != target || read.attempts == 0 || read.reach == Reach::Shared || committed {
+    if Target::of(read) != target || read.attempts == 0 || read.reach == Reach::Shared || committed
+    {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {

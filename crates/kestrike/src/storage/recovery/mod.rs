@@ -108,6 +108,8 @@ mod io_share_tests;
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
+#[cfg(test)]
+pub(crate) mod label_tests;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -117,8 +119,6 @@ mod persisted;
 #[cfg(test)]
 mod persisted_tests;
 mod root;
-#[cfg(test)]
-pub(crate) mod label_tests;
 #[cfg(test)]
 mod root_tests;
 #[cfg(test)]
@@ -162,8 +162,8 @@ pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
-    Decision, Labeled, Probe, Probed, Root, Wide, beside, candidates, decide_under, encode_in, probe,
-    warm_gate_under,
+    Decision, Labeled, Probe, Probed, Root, Wide, beside, candidates, decide_under, encode_in,
+    probe, warm_gate_under,
 };
 #[cfg(test)]
 pub(crate) use root::{decode, decode_written, encode};

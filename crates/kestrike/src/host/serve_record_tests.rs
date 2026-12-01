@@ -42,6 +42,7 @@ struct Timed {
     outage: Rc<Cell<(u64, u64)>>,
     latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
+    fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
 
 impl Store for Timed {
@@ -59,7 +60,10 @@ impl Store for Timed {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.inner.write(key, write)
+        match self.fail.borrow_mut().pop_front().flatten() {
+            Some(outcome) => outcome,
+            None => self.inner.write(key, write),
+        }
     }
 
     fn namespace(&self) -> Namespace {
@@ -113,7 +117,9 @@ impl World {
     }
 
     fn over(store: Shared) -> Self {
-        crate::failover::takeover::tests::rewrite(&store, single_reach);
+        if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
+            crate::failover::takeover::tests::rewrite(&store, single_reach);
+        }
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
@@ -121,6 +127,7 @@ impl World {
             outage: Rc::new(Cell::new((0, 0))),
             latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
+            fail: Rc::default(),
         };
         Self {
             store,
@@ -2077,3 +2084,6 @@ fn a_naming_read_of_a_shared_record_renews_no_record_basis_window() {
         "the same naming read of single reach renews the window"
     );
 }
+
+#[path = "serve_label_tests.rs"]
+mod label_tests;

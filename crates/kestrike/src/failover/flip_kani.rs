@@ -37,12 +37,12 @@ mod verification {
         ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, Reach, ShardRecord,
         TenureBinding,
     };
-    use crate::storage::FormatId;
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
         binding_of_either_instance, host, shard, shard_record, target,
     };
     use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::storage::FormatId;
 
     /// A tenure writer of the shard record.
     #[derive(Clone, Copy, PartialEq, Eq)]

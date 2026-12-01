@@ -2207,3 +2207,48 @@ fn disk_candidates_name_their_stage_ordinal_and_operation() {
     drop(buffers);
     assert!(arena.release().is_ok());
 }
+
+#[test]
+fn a_write_held_at_the_owner_s_stop_never_lands_behind_the_next_attach() {
+    let arena = arena();
+    let (mut disk, control) = modeled(23);
+    let media = control.shared_media();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let range = DeviceRange::new(u64::from(LEN), 4096).unwrap();
+    control.write_host(buffer.offset(), &[0x44; 4096]);
+    submit(&mut disk, Operation::Write, 1, range, &buffer).unwrap();
+    control.hold(token(1));
+    control.tick(4);
+    stop(&mut disk, &control);
+    let at = LEN as usize;
+    let unwritten =
+        |media: &super::sim::Media| media.borrow()[at..at + 4096].iter().all(|b| *b == 0);
+    assert!(unwritten(&media), "premise: the held write had not landed");
+    let (mut next, next_control) = super::sim::sim_over(
+        config(
+            24,
+            Mode::Modeled {
+                backing_len: TWO_MIB,
+            },
+        ),
+        std::rc::Rc::clone(&media),
+    );
+    control.release(token(1));
+    for _ in 0..2 {
+        control.tick(8);
+        next_control.tick(8);
+        let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+        submit(&mut next, Operation::Read, 2, range, &read).unwrap();
+        next_control.tick(1);
+        assert_eq!(pick(&mut next, 1).0.len(), 1);
+        assert!(
+            unwritten(&media),
+            "a write held at the owner's stop never lands behind the next attach"
+        );
+        drop(read);
+    }
+    stop(&mut next, &next_control);
+    drop(buffer);
+    drop((disk, control, next, next_control));
+    assert!(arena.release().is_ok());
+}

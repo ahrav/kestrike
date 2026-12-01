@@ -1,0 +1,417 @@
+use std::rc::Rc;
+
+use super::super::{PLANT, Plant};
+use super::{BUFFER, Serving, Tenure, World, key, own, shard_now, start_up, tenure_over, turn};
+use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::host::renewal::Renewal;
+use crate::host::serve::Rising;
+use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
+use crate::host::{Exit, HostGate};
+use crate::storage::device::sim::{Media, SimControl, media, sim_attached, substitute};
+use crate::storage::gate_fixture::arena_with;
+use crate::storage::store::{Outcome, Refusal};
+use crate::storage::volume_fixture::{MEDIA, config_for, facts};
+use crate::storage::warm_sim::storage;
+use crate::storage::{EngineBudget, FormatId, Labeled, MetadataOutcome, Operation, Readiness};
+
+#[derive(Debug)]
+pub(super) struct Run {
+    pub(super) rising: Rising,
+    pub(super) outcome: MetadataOutcome,
+    pub(super) format: Option<FormatId>,
+    pub(super) label: Option<Label>,
+    pub(super) writes: usize,
+    pub(super) readiness: Readiness,
+}
+
+fn labeled(record: &ShardRecord) -> Labeled {
+    match record.label {
+        None => Labeled::Unlabeled,
+        Some(label) if label.state == LabelState::Pending => Labeled::Pending(label.id),
+        Some(label) => Labeled::Committed(label.id),
+    }
+}
+
+fn label(state: LabelState, id: FormatId) -> Option<Label> {
+    Some(Label { state, id })
+}
+
+pub(super) fn bring_up_over(device: &Media, held: Option<Label>, fail: &[Option<Outcome>]) -> Run {
+    bring_up_after(device, (held, 0), fail)
+}
+
+pub(super) fn bring_up_after(
+    device: &Media,
+    (held, attempts): (Option<Label>, u32),
+    fail: &[Option<Outcome>],
+) -> Run {
+    let world = World::new();
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        label: held,
+        attempts,
+        ..record
+    });
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let read = crate::storage::store_tests::client(&world.store)
+        .read::<ShardRecord>(key())
+        .expect("the bumped record");
+    tenure.authority = tenure.authority.labeled(labeled(read.value()));
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    renewal.enroll(Some(read));
+    world.timed.fail.borrow_mut().extend(fail.iter().copied());
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world))
+}
+
+fn rise_to_end(
+    owner: &mut Serving<'_, '_, '_>,
+    control: &SimControl,
+    gate: &HostGate,
+    renewal: &mut Renewal<'_>,
+    world: &World,
+) -> Run {
+    for _ in 0..4_000 {
+        let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        if rising != Rising::Initializing {
+            return Run {
+                rising,
+                outcome: owner.volume_metadata_outcome(),
+                format: owner.volume_format_id(),
+                label: shard_now(&world.store).1.label,
+                writes: control.accepted(Operation::Write),
+                readiness: owner.readiness(),
+            };
+        }
+    }
+    panic!("the bring-up never ended");
+}
+
+pub(super) fn other_device() -> Media {
+    let other = media(MEDIA);
+    let run = bring_up_over(&other, None, &[]);
+    assert_eq!(
+        run.rising,
+        Rising::Live,
+        "premise: the other device formats"
+    );
+    other
+}
+
+fn held(run: &Run) -> bool {
+    matches!(run.rising, Rising::Short(Exit::Held { .. }))
+}
+
+fn unchanged(device: &Media, run: impl FnOnce() -> Run) -> Run {
+    let before = device.borrow().clone();
+    let run = run();
+    assert_eq!(run.writes, 0, "a refusal writes nothing to the device");
+    assert!(
+        *device.borrow() == before,
+        "a refusal leaves the device as it was"
+    );
+    run
+}
+
+fn enrolled(run: &Run) -> FormatId {
+    let id = run.label.map(|label| label.id);
+    assert_eq!(run.format, id, "the roots carry the label's ID: {run:?}");
+    assert_eq!(run.rising, Rising::Live, "{run:?}");
+    assert_eq!(
+        run.label.map(|label| label.state),
+        Some(LabelState::Committed),
+        "the label commits before Live"
+    );
+    id.expect("an enrolled label")
+}
+
+fn other_device_refused(held: Option<Label>) {
+    let other = other_device();
+    let run = unchanged(&other, || bring_up_over(&other, held, &[]));
+    assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
+    assert!(held_short(&run), "{held:?}: {run:?}");
+    assert_eq!(run.label, held, "a refusal writes no label");
+}
+
+fn held_short(run: &Run) -> bool {
+    held(run) && run.readiness != Readiness::Live
+}
+
+#[test]
+fn a_blank_device_under_no_label_enrolls_pending_ahead_of_its_format_and_commits_before_live() {
+    let device = media(MEDIA);
+    let run = bring_up_over(&device, None, &[]);
+    enrolled(&run);
+}
+
+fn the_format_takes_the_pending_label_s_id() {
+    let device = media(MEDIA);
+    let run = bring_up_over(&device, None, &[]);
+    assert_eq!(
+        run.format,
+        run.label.map(|label| label.id),
+        "the format takes the pending label's ID"
+    );
+}
+
+#[test]
+fn a_format_writes_the_id_its_pending_label_recorded() {
+    the_format_takes_the_pending_label_s_id();
+}
+
+#[test]
+#[should_panic(expected = "the format takes the pending label's ID")]
+fn negative_control_a_format_that_draws_its_own_id() {
+    let _plant = Planted::new(Plant::FormatDrawsItsOwnId);
+    the_format_takes_the_pending_label_s_id();
+}
+
+fn a_refused_commit_holds_short_of_live() {
+    let device = media(MEDIA);
+    let run = bring_up_over(
+        &device,
+        None,
+        &[None, Some(Outcome::NotCommitted(Refusal::Condition))],
+    );
+    assert!(
+        held_short(&run),
+        "a refused commit holds the bring-up short of Live: {run:?}"
+    );
+    assert_eq!(
+        run.label.map(|label| label.state),
+        Some(LabelState::Pending)
+    );
+}
+
+#[test]
+fn a_refused_or_unanswered_commit_holds_the_bring_up_short_of_live() {
+    a_refused_commit_holds_short_of_live();
+    let device = media(MEDIA);
+    let run = bring_up_over(&device, None, &[None, Some(Outcome::Unknown)]);
+    assert!(held_short(&run), "{run:?}");
+}
+
+#[test]
+#[should_panic(expected = "a refused commit holds the bring-up short of Live")]
+fn negative_control_a_commit_behind_live() {
+    let _plant = Planted::new(Plant::CommitBehindLive);
+    a_refused_commit_holds_short_of_live();
+}
+
+#[test]
+fn a_refused_or_unanswered_pending_write_holds_with_no_device_write() {
+    for answer in [Outcome::NotCommitted(Refusal::Condition), Outcome::Unknown] {
+        let device = media(MEDIA);
+        let run = unchanged(&device, || bring_up_over(&device, None, &[Some(answer)]));
+        assert!(held_short(&run), "{answer:?}: {run:?}");
+        assert_eq!(run.label, None, "{answer:?}");
+        assert_eq!(run.outcome, MetadataOutcome::Unformatted, "{answer:?}");
+        let rerun = bring_up_after(&device, (None, 1), &[]);
+        enrolled(&rerun);
+    }
+}
+
+struct Planted;
+
+impl Planted {
+    fn new(plant: Plant) -> Self {
+        PLANT.with(|cell| cell.set(Some(plant)));
+        Self
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        PLANT.with(|cell| cell.set(None));
+    }
+}
+
+fn formatted() -> (Media, FormatId) {
+    let device = media(MEDIA);
+    let run = bring_up_over(&device, None, &[]);
+    let id = enrolled(&run);
+    (device, id)
+}
+
+fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
+    let device = media(MEDIA);
+    substitute(&device, own);
+    if let Some(with) = substituted {
+        substitute(&device, &with);
+    }
+    device
+}
+
+fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&Run)) {
+    let pending = held.map(|label| label.id);
+    let run = bring_up_after(&cut_with(own, None), (held, 1), &[]);
+    own_ends(&run);
+    let blank = bring_up_after(&cut_with(own, Some(media(MEDIA))), (held, 1), &[]);
+    match held.map(|label| label.state) {
+        Some(LabelState::Committed) => {
+            assert_eq!(blank.outcome, MetadataOutcome::BlankDevice, "{held:?}");
+            assert_eq!(
+                blank.writes, 0,
+                "a blank device under a committed label is refused unwritten"
+            );
+            assert!(held_short(&blank), "{blank:?}");
+        }
+        _ => {
+            let id = enrolled(&blank);
+            assert_ne!(Some(id), pending, "a blank device enrolls a newly drawn ID");
+        }
+    }
+    let other = cut_with(own, Some(other_device()));
+    let run = unchanged(&other, || bring_up_after(&other, (held, 1), &[]));
+    assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
+    assert!(held_short(&run), "{run:?}");
+    assert_eq!(run.label, held, "a refusal writes no label");
+}
+
+#[test]
+fn every_cut_of_the_enrollment_ends_as_stated_with_the_own_a_blank_and_another_device() {
+    let unanswered = media(MEDIA);
+    each_device_at_the_cut(&unanswered, None, |run| {
+        enrolled(run);
+    });
+    let id = FormatId([0x37; 16]);
+    let pending = label(LabelState::Pending, id);
+    each_device_at_the_cut(&media(MEDIA), pending, |run| {
+        assert_ne!(
+            enrolled(run),
+            id,
+            "a newly drawn ID replaces the pending one"
+        );
+    });
+    let (both, own) = formatted();
+    let half = cut_with(&both, None);
+    half.borrow_mut()[4096..8192].fill(0);
+    let pending = label(LabelState::Pending, own);
+    each_device_at_the_cut(&half, pending, |run| {
+        assert_eq!(
+            enrolled(run),
+            own,
+            "the open resets over the own root and commits"
+        );
+    });
+    each_device_at_the_cut(&both, pending, |run| {
+        assert_eq!(
+            enrolled(run),
+            own,
+            "the pending arm resets over and commits"
+        );
+    });
+    let committed = label(LabelState::Committed, own);
+    each_device_at_the_cut(&both, committed, |run| {
+        assert_eq!(enrolled(run), own, "the committed arm's compare matches");
+    });
+}
+
+#[test]
+fn a_device_with_other_roots_ends_other_device_under_every_label_state() {
+    let id = FormatId([0x41; 16]);
+    for held in [
+        None,
+        label(LabelState::Pending, id),
+        label(LabelState::Committed, id),
+    ] {
+        other_device_refused(held);
+    }
+}
+
+fn live_from(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+) -> Run {
+    let mut tenure = tenure;
+    let world = World::over(store.clone());
+    let mut client = crate::storage::store_tests::client(store);
+    let mut renewal = Renewal::new(&mut client);
+    renewal.enroll(tenure.enrolled.take());
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world))
+}
+
+#[test]
+fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::host::recover::{Recovery, Role, survey};
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::storage::store::sim::Arm;
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = fresh_store(single(
+            crate::failover::fresh::tests::shard_record(0),
+            reach,
+        ));
+        let device = media(MEDIA);
+        let arena = arena_with(16, 9);
+        for _ in 0..5 {
+            store.schedule(Arm::Pass);
+        }
+        store.schedule(Arm::Timeout { commit: true });
+        let (unknown, _) = recovered(&store, (&device, true), &arena);
+        assert!(matches!(unknown, Recovery::Ended(_)), "{reach:?}");
+        let record = crate::failover::restart::tests::shard_now(&store);
+        assert_eq!(record.attempts, 1, "{reach:?}: the unknown bump committed");
+        assert_eq!(record.label, None, "{reach:?}");
+        let holder = *crate::host::recover_tests::inputs().holder();
+        let (role, ..) = survey(
+            &mut crate::storage::store_tests::client(&store),
+            crate::storage::store_tests::shard(),
+            &holder,
+        )
+        .unwrap();
+        assert_eq!(role, Role::Restart, "{reach:?}");
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        let restarted = tenure(recovery);
+        assert!(
+            restarted.authority.warm().is_none(),
+            "the restart builds no warm source"
+        );
+        let bumped = restarted.enrolled.clone().expect("the bump's read");
+        assert_eq!(bumped.value().attempts, 2, "{reach:?}");
+        let run = live_from(restarted, &control, &store);
+        let id = enrolled(&run);
+        let after = crate::failover::restart::tests::shard_now(&store);
+        assert_eq!(after.label, label(LabelState::Committed, id), "{reach:?}");
+        assert_eq!(
+            (after.generation, after.owner, after.attempts),
+            (bumped.value().generation, bumped.value().owner, 2),
+            "the label writes keep the bump's tenure"
+        );
+    }
+}

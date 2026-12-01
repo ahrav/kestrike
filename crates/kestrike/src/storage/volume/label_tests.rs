@@ -73,7 +73,11 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
         (MetadataOutcome::BlankDevice, 0)
     );
     assert!(*store.borrow() == before, "the media unchanged");
-    for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT), Labeled::Shared] {
+    for label in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Shared,
+    ] {
         assert_eq!(
             opened(&media(MEDIA), label),
             (MetadataOutcome::Unformatted, 0),
