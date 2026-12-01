@@ -1677,7 +1677,30 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(cut.writes[1] < whole.writes[1], "{:?}", cut.writes);
     assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
-}
+
+    let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
+    let scratch = Scratch::new();
+    let refill_write = Faults {
+        jump: Some((zeroing + 3, late)),
+        ..Faults::default()
+    };
+    let cut = watched(&limited, TAPE, &scratch, refill_write);
+    assert_eq!(cut.ran.cut.as_deref(), Some("limit"));
+    let (_, _, begun) = form(cut.ran.samples.text());
+    assert_eq!(names(&begun), PHASES[..4]);
+    assert_eq!(begun[3].end_us, phases[3].end_us);
+    assert!(cut.ran.samples.whole());
+    let before = whole.writes.len() - 2;
+    assert_eq!(whole.writes[before], whole.writes[0], "the two zeroings");
+    assert_eq!(cut.writes[..before], whole.writes[..before]);
+    assert_eq!(cut.writes[before..], [1]);
+    let drivers = whole.starts - 1;
+    assert_eq!(
+        (cut.starts, cut.stops, cut.attached),
+        (drivers, drivers, false)
+    );
+    assert_eq!(cut.ran.opens.len(), whole.ran.opens.len() - 1);
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
 }
 
 #[test]
@@ -1704,3 +1727,4 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
         let (_, _, begun) = form(cut.ran.samples.text());
         assert!(begun.len() <= phases.len(), "reading {reading}");
     }
+}
