@@ -91,8 +91,8 @@ fn open_on(path: &Path, os: &str, arch: &str) -> io::Result<File> {
 /// `limit` bytes. `file` attempts the open only if `path` resolves to a regular file during the
 /// metadata check, and `open_regular` checks the type of the opened file again. If the opened
 /// file reports a length above `limit`, `file` returns `Err` before reading. `file` then reads at
-/// most one byte more than the reported length and returns `Err` if that byte arrives, for a file
-/// that grows after reporting its length.
+/// most one byte more than the reported length and returns `Err` if that byte arrives: the file
+/// grew after reporting its length, or its file system reports a length below its content.
 pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let longer = || io::Error::other(format!("the file is longer than {limit} bytes"));
     let read = fs::metadata(path)
@@ -109,14 +109,14 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     read.map_err(|error| error.to_string())
 }
 
-/// `filled` reads up to one extra byte to detect growth past the reported `length`.
+/// `filled` reads up to one extra byte to detect a source that yields more than `length` bytes.
 fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
     let read = source
         .take(length.saturating_add(1))
         .read_to_end(&mut bytes)?;
     match read as u64 > length {
         true => Err(io::Error::other(
-            "the file grew past the length it reported",
+            "the file yields more bytes than the length it reported",
         )),
         false => Ok(bytes),
     }

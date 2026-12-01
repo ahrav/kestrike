@@ -77,8 +77,9 @@ regular file that is shorter than the span. DEVICE and every directory of its pa
 starts: fio makes the missing directories of the path, with mode 0700, before it fails on an absent
 file, and no option of the job file prevents that.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
-and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1, and so is a
-file that grows past the length it reported.
+and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
+file that yields more bytes than the length it reported, whether it grew or its file system reports
+no length.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard output
 empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of
 the arguments, with standard output empty. Exit 3 where a write of the lines or the duplication of
