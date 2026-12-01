@@ -5,7 +5,7 @@ use super::acceptance::{
 use std::mem::offset_of;
 
 use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
-use super::identify_fixture::{EBS, Fields, facts};
+use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
 use crate::bind::kind_guard_tests::{test_source, workspace};
@@ -62,13 +62,27 @@ fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
 }
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
+const ACCEPTED_S1: SupplyVerdict = ACCEPTED[0];
+const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
 
 #[test]
-fn no_mechanism_is_every_verdict_of_nvme_and_hdd_and_none_of_ebs() {
+fn no_mechanism_is_s3_and_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-        assert_eq!(SUPPLIES.map(|supply| mechanism(kind, supply)), [None; 4]);
+        assert_eq!(
+            SUPPLIES.map(|supply| mechanism(kind, supply)),
+            [
+                Some(Mechanism::CompletionWithoutVolatileCache),
+                Some(Mechanism::IdentifyAtomicUnit),
+                None,
+                None,
+            ]
+        );
         let record = form(kind, EBS);
-        assert_eq!(record.verdicts(), [NO_MECHANISM; 4], "{kind}");
+        assert_eq!(
+            record.verdicts(),
+            [ACCEPTED_S1, ACCEPTED_S2, NO_MECHANISM, NO_MECHANISM],
+            "{kind}"
+        );
         assert!(record.unsupplied(), "{kind}");
     }
     let record = form(DeviceKind::Ebs, EBS);
@@ -330,7 +344,12 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                 let expected = match (kind, unit) {
                     (DeviceKind::Ebs, None) => [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]],
                     (DeviceKind::Ebs, Some(_)) => ACCEPTED,
-                    (DeviceKind::Nvme | DeviceKind::Hdd, _) => [NO_MECHANISM; 4],
+                    (DeviceKind::Nvme | DeviceKind::Hdd, None) => {
+                        [ineligible, ineligible, NO_MECHANISM, NO_MECHANISM]
+                    }
+                    (DeviceKind::Nvme | DeviceKind::Hdd, Some(_)) => {
+                        [ACCEPTED_S1, ACCEPTED_S2, NO_MECHANISM, NO_MECHANISM]
+                    }
                 };
                 assert_eq!(record.verdicts(), expected, "{kind}");
             }
@@ -450,6 +469,245 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
         ebs.verdicts(),
         [malformed, malformed, ACCEPTED[2], ACCEPTED[3]]
     );
+}
+
+fn local_under(
+    kind: DeviceKind,
+    row: [Option<Mechanism>; 4],
+    facts: &AttachFacts,
+) -> DeviceAcceptance {
+    DeviceAcceptance::with_row(
+        kind,
+        row,
+        "0000:00:1f.0".to_owned(),
+        "Amazon EC2 NVMe Instance Storage".to_owned(),
+        (0x1d0f, 0xcd01),
+        facts,
+        true,
+    )
+}
+
+#[test]
+fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
+    let row = [
+        Some(Mechanism::CompletionWithoutVolatileCache),
+        Some(Mechanism::IdentifyAtomicUnit),
+        Some(Mechanism::NvmeReservations),
+        Some(Mechanism::ControlPlaneListing),
+    ];
+    let accepted = row.map(|mechanism| SupplyVerdict::Accepted(mechanism.unwrap()));
+    let below = facts(NVME_CD01);
+    let at_floor = facts(Fields {
+        awun: 7,
+        awupf: 7,
+        ..NVME_CD01
+    });
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let record = local_under(kind, row, &below);
+        let mut expected = accepted;
+        expected[1] = NO_MECHANISM;
+        assert_eq!(record.verdicts(), expected, "{kind}");
+        assert!(record.unsupplied(), "{kind}");
+        let record = local_under(kind, row, &at_floor);
+        assert_eq!(record.verdicts(), accepted, "{kind}");
+        assert!(!record.unsupplied(), "{kind}");
+    }
+}
+
+/// On `nvme` and `hdd` a derived unit below 4096 bytes reads `NoMechanism`
+/// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
+/// stays unsupplied.
+#[test]
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_s2() {
+    let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
+    let cached = derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    ));
+    let mut mismatched = facts(NVME_CD01);
+    mismatched.identity.serial = "AWS0000000000000000F".to_owned();
+    let disagreeing = derive(DeriveRefusal::Atomics(AtomicsRefusal::UnitsDisagree {
+        standard: 32,
+        vendor: 16,
+    }));
+    let malformed = derive(DeriveRefusal::Ineligible(ProfileRefusal::Malformed(
+        IdentifyMalformed::SectorSize(8),
+    )));
+    let cases = [
+        (
+            "hdd 8061: 16 KiB",
+            facts(HDD_8061),
+            Some((32, UnitSource::Both)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "eight blocks: 4 KiB",
+            facts(Fields {
+                awun: 7,
+                awupf: 7,
+                ..NVME_CD01
+            }),
+            Some((8, UnitSource::Standard)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "one 4096-byte block",
+            facts(Fields {
+                lbads: 12,
+                ..NVME_CD01
+            }),
+            Some((1, UnitSource::OneBlock)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "nvme cd01: one 512-byte block",
+            facts(NVME_CD01),
+            Some((1, UnitSource::OneBlock)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "four blocks: 2 KiB",
+            facts(Fields {
+                awun: 3,
+                awupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "a normal unit of 8 blocks over a power-fail unit of 4: 2 KiB",
+            facts(Fields {
+                awun: 7,
+                awupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "a namespace normal unit of 8 blocks over a power-fail unit of 4: 2 KiB",
+            facts(Fields {
+                nsfeat: 2,
+                nawun: 7,
+                nawupf: 3,
+                ..NVME_CD01
+            }),
+            Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "seven vendor blocks: 3,584 bytes",
+            facts(Fields {
+                nsfeat: 0x10,
+                vendor: Some((6, 6, 0)),
+                ..HDD_8061
+            }),
+            Some((7, UnitSource::Vendor)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "64 blocks: 32 KiB",
+            facts(Fields {
+                awun: 63,
+                awupf: 63,
+                ..NVME_CD01
+            }),
+            Some((64, UnitSource::Standard)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "32 vendor blocks: 16 KiB",
+            facts(Fields {
+                nsfeat: HDD_8061.nsfeat & !2,
+                ..HDD_8061
+            }),
+            Some((32, UnitSource::Vendor)),
+            [ACCEPTED_S1, ACCEPTED_S2],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "hdd cd02: a write cache",
+            facts(HDD_CD02),
+            None,
+            [cached, cached],
+            [cached, cached],
+        ),
+        (
+            "a write cache beside another vendor unit",
+            facts(Fields {
+                vwc: 1,
+                vendor: Some((15, 7, 31)),
+                ..HDD_8061
+            }),
+            None,
+            [cached, cached],
+            [cached, cached],
+        ),
+        (
+            "mismatched serial",
+            mismatched,
+            None,
+            [derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)); 2],
+            [derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)); 2],
+        ),
+        (
+            "another vendor unit",
+            facts(Fields {
+                vendor: Some((15, 7, 31)),
+                ..HDD_8061
+            }),
+            None,
+            [ACCEPTED_S1, disagreeing],
+            [ACCEPTED_S1, disagreeing],
+        ),
+    ];
+    for (name, facts, unit, local, ebs) in cases {
+        for kind in KINDS {
+            let record = record(kind, &facts, true);
+            let expected = match kind {
+                DeviceKind::Ebs => [
+                    ebs[0],
+                    ebs[1],
+                    SupplyVerdict::Accepted(Mechanism::NvmeReservations),
+                    SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
+                ],
+                DeviceKind::Nvme | DeviceKind::Hdd => {
+                    [local[0], local[1], NO_MECHANISM, NO_MECHANISM]
+                }
+            };
+            assert_eq!(record.verdicts(), expected, "{name} on {kind}");
+            assert_eq!(
+                record.unsupplied(),
+                kind != DeviceKind::Ebs,
+                "{name} on {kind}"
+            );
+            let Observation::Read(atomic) = *record.atomic().reading() else {
+                panic!("{name}: the pages decode");
+            };
+            assert_eq!(atomic.unit, unit, "{name} on {kind}");
+        }
+    }
+    let undecodable = facts(Fields {
+        lbads: 8,
+        ..NVME_CD01
+    });
+    for kind in KINDS {
+        let record = record(kind, &undecodable, true);
+        assert_eq!(
+            record.verdicts()[..2],
+            [malformed, malformed],
+            "malformed on {kind}"
+        );
+    }
 }
 
 /// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the

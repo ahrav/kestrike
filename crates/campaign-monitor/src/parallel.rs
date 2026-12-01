@@ -70,8 +70,16 @@ pub(crate) fn runs<'a, I: Sync, T: Send>(
 
 /// Drops `items` in the contiguous runs [`runs`] would form, each on its
 /// own scoped thread, so freeing a large array of rows spreads across
-/// threads; fewer than twice `least` items drop on the calling thread. A
-/// run whose thread fails to start drops on the calling thread.
+/// threads; fewer than twice `least` items drop on the calling thread.
+/// Every thread it started has ended when it returns. A run whose thread
+/// fails to start drops on the calling thread, once the threads that did
+/// start have ended.
+///
+/// # Panics
+///
+/// With the panic of a run's drop, once every thread it started has
+/// ended: that of a run the calling thread dropped, or else the first of
+/// a thread's.
 pub(crate) fn drop_in_runs<T: Send>(mut items: Vec<T>, least: usize) {
     let threads = (items.len() / least.max(1)).clamp(1, THREADS);
     if threads == 1 {
@@ -80,14 +88,34 @@ pub(crate) fn drop_in_runs<T: Send>(mut items: Vec<T>, least: usize) {
     let run = items.len().div_ceil(threads);
     let mut runs = Vec::with_capacity(threads);
     while items.len() > run {
-        runs.push(items.split_off(items.len() - run));
+        runs.push(Some(items.split_off(items.len() - run)));
     }
-    runs.push(items);
-    std::thread::scope(|scope| {
-        for run in runs {
-            let _ = Builder::new().spawn_scoped(scope, move || drop(run));
-        }
+    runs.push(Some(items));
+    let panicked = std::thread::scope(|scope| {
+        // Each thread takes its run out of the run's slot. A closure whose
+        // thread the OS refused holds only the slot's reference, so its
+        // drop frees nothing and the starts drop no run.
+        //
+        // Each handle is kept and joined, so a thread has ended before its
+        // handle goes. A handle that drops unjoined detaches its thread,
+        // and a detach beside the thread's exit can read the thread's
+        // descriptor in the C library after that exit freed it.
+        let started: Vec<_> = runs
+            .iter_mut()
+            .filter_map(|run| {
+                Builder::new()
+                    .spawn_scoped(scope, move || drop(run.take()))
+                    .ok()
+            })
+            .collect();
+        let ended: Vec<_> = started.into_iter().map(ScopedJoinHandle::join).collect();
+        ended.into_iter().find_map(Result::err)
     });
+    // A run whose thread did not start is still in its slot and drops here.
+    drop(runs);
+    if let Some(panic) = panicked {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +139,52 @@ mod tests {
             drop_in_runs((0..count).map(|_| Counted).collect(), 100);
             assert_eq!(DROPPED.load(Ordering::Relaxed), count);
         }
+    }
+
+    /// A scope stops waiting for a thread once the thread's closure has
+    /// returned, and a join returns once the thread has ended. The
+    /// destructor of a thread-local runs between the two, so here it holds
+    /// each run's thread past its closure and then counts the thread's
+    /// end. Every run's thread has ended when `drop_in_runs` returns: a
+    /// handle that dropped unjoined would detach a thread that may still
+    /// be exiting.
+    #[test]
+    fn dropping_in_runs_returns_once_each_run_s_thread_has_ended() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        const RUNS: usize = 4;
+        const LEAST: usize = 100;
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        struct Ending;
+        impl Drop for Ending {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(20));
+                ENDED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static ENDING: Ending = {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+                Ending
+            };
+        }
+        struct Dropped;
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                ENDING.with(|_| ());
+            }
+        }
+        drop_in_runs((0..RUNS * LEAST).map(|_| Dropped).collect(), LEAST);
+        let (started, ended) = (STARTED.load(Ordering::SeqCst), ENDED.load(Ordering::SeqCst));
+        assert_eq!(
+            started, RUNS,
+            "premise: each run dropped on a thread of its own"
+        );
+        assert_eq!(
+            ended, started,
+            "the drop returned before each run's thread had ended"
+        );
     }
 
     #[test]
