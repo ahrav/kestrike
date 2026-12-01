@@ -6514,10 +6514,13 @@ class Runbooks(unittest.TestCase):
         # For duties with no capture policy a due publication sets `roll_due`, and ROLL-START starts no roll for
         # them, so the publication stays due: the row sends such an owner to no roll's conditions. An owner with a
         # capture policy and a roll cap publishes in its roll unless a placement condition suppressed that Publish.
+        # The row also reads the suffix backlog and the ancestry gauge, which tell a refused suffix reservation's
+        # closed log from an open one and the reservation's two causes apart.
         _, _, _, read, procedure = self.guide_row("RB-route-recovery.md", "publication-stuck")
         with self.subTest("the reads of the row"):
-            self.assertEqual(read, "`entries.publication_due`, `entries.checkpoint_age_us`, `entries.roll_due`, "
-                                   "`entries.roll_active`, `entries.captures.refused`")
+            self.assertEqual(read, "`entries.publication_due`, `entries.suffix.blocks`, `entries.pressure.ancestry`, "
+                                   "`entries.checkpoint_age_us`, `entries.roll_due`, `entries.roll_active`, "
+                                   "`entries.captures.refused`")
         due = procedure.partition("`entries.roll_due` true:")[2].partition("Both false:")[0]
         anchor = "step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
         for mark in ("the tenure also stands at a bound, which the deploy guide's `handoff-due` row reads "
@@ -7381,20 +7384,26 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("Procedure, the count while the sealed read is blocked"):
             self.assertIn("record the alarm record in its place and escalate with it", cells[4])
 
-    def test_the_committed_recovery_guide_names_no_row_that_reports_a_chain_that_stays_at_its_cap(self):
-        # `publication-stuck` reads the suffix log's own signal, which a log that is not open never raises, and an
-        # owner whose suffix open was refused at the chain's cap holds a closed log. So no row reports a chain that
-        # does not shorten: the row names the fields to compare across reports, and its escalation.
+    def test_the_committed_recovery_guide_says_which_row_reports_a_chain_that_stays_at_its_cap(self):
+        # A full chain refuses the next tenure's suffix reservation. A tenure with a capture policy then holds a
+        # closed log and owes the Publish that reopens it, which its entry reports, so `publication-stuck` follows it;
+        # an owner with no capture policy stops and this row alone reports it; and an open log raises the field from
+        # its own capacity, so no row follows a full chain under it. The row names the fields to compare across
+        # reports, and its escalation.
         cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-recovery.md"), "chain-at-cap")
         assert cells is not None
-        with self.subTest("Procedure, no row follows a chain that does not shorten"):
+        with self.subTest("Procedure, no promise that `publication-stuck` follows every chain that does not shorten"):
             self.assertNotIn("`publication-stuck` if it does not", cells[4])
         for mark in ("`publication_due` in `storage/recovery/suffix.rs`", "`settle` in `host/duties.rs`",
-                     "`{escalation_owner}`"):
+                     "`{escalation_owner}`",
+                     "`publication-stuck` fires when the state lasts six reports",
+                     "this row alone reports it",
+                     "no row reports a chain that stays at its cap under an open log"):
             with self.subTest("Procedure", mark=mark):
                 self.assertIn(mark, cells[4])
-        with self.subTest("Read first, the fields that show whether a publication can run"):
-            self.assertIn("`entries.checkpoint_age_us`", cells[3])
+        for field in ("`entries.checkpoint_age_us`", "`entries.publication_due`", "`entries.suffix.blocks`"):
+            with self.subTest("Read first, whether a publication is owed and can run", field=field):
+                self.assertIn(field, cells[3])
 
     def test_the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request(self):
         # The status counts each read shard's active volume by its health whatever the row's state, and the plan

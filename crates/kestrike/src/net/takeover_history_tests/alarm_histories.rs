@@ -18,6 +18,13 @@
 //!
 //! Each history's firings must equal its expected list, one entry per firing, so a missing row, an extra row and a
 //! second firing of a row each fail it, and its published records must be the ones its script names.
+//!
+//! A sixth history serves the tenure at the full chain under the production serving duties (`host::Duties`) with a
+//! capture policy, where the five above hold no duties. The duties run the tenure's open, whose suffix reservation
+//! the full chain refuses, and publish each status through their link; the status's entry is the one
+//! `Owner::report_entry` builds over `Duties::observed`, and the driver seals each as one report. While every
+//! capture start is refused, the tenure owes its publication and the history fires `chain-at-cap` and
+//! `publication-stuck`; its twin, whose capture publishes, fires `chain-at-cap` alone.
 
 use super::*;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -55,8 +62,8 @@ impl Driver {
     }
 
     /// The driver's part of an entry: the client's alarm, the client's tally gain over the tenure's baseline and
-    /// the volume's recovery status. The driver holds no capture count, possibly-named set, suffix signal or roll
-    /// flag, so those parts read unavailable.
+    /// the volume's recovery status. The driver holds no capture count, possibly-named set, owed publication or
+    /// roll flag, so those parts read unavailable.
     fn observed(&self) -> Observed {
         let tally = self.client.outcomes();
         Observed {
@@ -323,4 +330,140 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
             );
         }
     }
+}
+
+/// Serves the tenure of C's takeover of a shard whose chain stands at its cap under the production serving duties,
+/// with a capture policy whose starts admit at most `slot_bound` storage slots and a link, until `limit` statuses
+/// carried an entry. The tenure's clock moves, so its authority reports as a fleet tenure's does, and the duties
+/// take the fleet's periods and the world's suffix bounds. They publish a status every [`STATUS_VIEWS`] view
+/// periods. The driver seals each status's entry as one report of C. Returns the driver, whether the tenure's log
+/// was open at the end and how many suffixes the stored record named then.
+fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usize) {
+    use crate::host::duties::capture_tests::policy_bounded;
+    use crate::host::duties::step_tests::NEVER;
+    let host = c_host();
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Full);
+    world.set_moving_clock(honest(0));
+    let mut driver = Driver::new(&world);
+    let (taken, _) = take_over(&world, &mut driver, host, (None, &[]));
+    driver.recovery.complete();
+    let link: &'static crate::host::Link = Box::leak(Box::default());
+    let linked = crate::host::duties::Linked {
+        link,
+        run: crate::host::link::tests::run(1),
+        status_us: STATUS_VIEWS * super::fleet::DUTY_VIEW_US,
+        recovery: Some(driver.recovery),
+    };
+    let taken = taken.expect("the takeover");
+    let ended = serve(
+        &mut world,
+        taken,
+        Source::Named,
+        |world, serving, outcome| {
+            assert_eq!(outcome, MetadataOutcome::Open, "a warm load");
+            // The capture's helpers run on this thread, so a pass takes the same turns in every run.
+            let _inline = Inline::set();
+            let log = crate::storage::store::sim::MemLog::default();
+            let client = StoreClient::open(world.records.clone(), log);
+            let duties = crate::host::Duties::new(
+                (
+                    &crate::host::HostGate::qualified(),
+                    crate::failover::reconcile::StandbyGate::qualified(),
+                ),
+                crate::host::Lane::inline(
+                    client.expect("the duties' store client"),
+                    serving.storage,
+                ),
+                crate::host::duties::tests::records_for(host),
+                None,
+                suffix_bounds(),
+                super::fleet::duty_periods(&world.bounds),
+            );
+            let budget = crate::storage::EngineBudget::unlimited();
+            let Ok(duties) = duties.capturing(policy_bounded(NEVER, slot_bound), budget) else {
+                panic!("the duties take the capture policy");
+            };
+            let mut duties = duties.linked(linked);
+            while driver.sealed.len() < limit {
+                let now = serving.step();
+                let exit = duties.turn(&mut serving.owner, now);
+                assert_eq!(exit, None, "the tenure keeps serving");
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    driver.publish(host, entry);
+                }
+            }
+            let open = serving.storage.with_suffix(|log| log.is_open()) == Ok(true);
+            let record = restart_tests::shard_now_of(&world.records, world.shard);
+            (open, record.ancestry.as_slice().len())
+        },
+    );
+    (driver, ended.0, ended.1)
+}
+
+/// The status period of [`duties_at_a_full_chain`], in view periods. The row's window counts reports, and the
+/// capture pass of this world, its walk, its paced unit writes and its Publish, outlasts six view periods: with a
+/// status every view period the twin reads the publication owed on seven reports and fires the row. At four view
+/// periods a status the pass ends inside the window.
+const STATUS_VIEWS: u64 = 4;
+
+/// The entries `driver` sealed, one a report.
+fn sealed_entries(driver: &Driver) -> Vec<VolumeEntry> {
+    (driver.sealed.iter())
+        .map(|record| match record {
+            Sealing::Report { entries, .. } if entries.len() == 1 => entries[0],
+            other => panic!("a record other than a one-entry report: {other:?}"),
+        })
+        .collect()
+}
+
+/// A tenure the production serving duties run at a full chain owes the Publish that reopens its log. While every
+/// capture start is refused, each status reads `publication_due` true beside a full ancestry gauge and an
+/// unavailable suffix backlog, and the history fires `chain-at-cap` and `publication-stuck`, once each. Its twin,
+/// whose capture publishes, opens its log over a record that names the tenure's suffix alone and fires
+/// `chain-at-cap` once, on the reports before the Publish, and no `publication-stuck`.
+#[test]
+fn a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publication_is_held() {
+    use crate::failover::records::MAX_CHAIN;
+    use crate::failover::report::alarm_tests::window_of;
+    let shipped = catalog();
+    let limit = 2 * window_of("publication-stuck") + 4;
+    let (held, open, chain) = duties_at_a_full_chain(1, limit);
+    assert_eq!((open, chain), (false, MAX_CHAIN), "the held publication");
+    assert_eq!(
+        listed(&held.fired(&shipped)),
+        ["chain-at-cap", "publication-stuck"],
+        "the held publication"
+    );
+    let entries = sealed_entries(&held);
+    for entry in &entries {
+        let read = (
+            entry.publication_due,
+            entry.pressure.ancestry,
+            entry.suffix.blocks,
+        );
+        let owed = (Some(true), Gauge::known(4, 4), Gauge::Unavailable);
+        assert_eq!(read, owed, "{entry:?}");
+    }
+    let refused = entries.last().and_then(|entry| entry.captures.refused);
+    assert!(
+        refused >= Some(1),
+        "the capture starts are refused: {refused:?}"
+    );
+    let (published, open, chain) = duties_at_a_full_chain(1 << 12, limit);
+    assert_eq!((open, chain), (true, 1), "the committed publication");
+    let entries = sealed_entries(&published);
+    let owed = (entries.iter()).take_while(|entry| entry.publication_due == Some(true));
+    let owed = owed.count();
+    assert!(
+        (1..window_of("publication-stuck")).contains(&owed),
+        "the Publish commits inside the window: {owed}"
+    );
+    for entry in &entries[owed..] {
+        assert_eq!(entry.publication_due, Some(false), "{entry:?}");
+    }
+    assert_eq!(
+        listed(&published.fired(&shipped)),
+        ["chain-at-cap"],
+        "the committed publication"
+    );
 }

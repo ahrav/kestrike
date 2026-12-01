@@ -6319,7 +6319,9 @@ fn duty_listing_hold_us() -> u64 {
 /// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing every [`DUTY_LISTING_US`], a store deadline of
 /// one microsecond and a listing deadline of [`DUTY_LISTING_DEADLINE_US`], which `Periods::new` admits under the
 /// fleet's bounds.
-fn duty_periods(bounds: &crate::failover::bounds::Bounds) -> crate::host::duties::Periods {
+pub(super) fn duty_periods(
+    bounds: &crate::failover::bounds::Bounds,
+) -> crate::host::duties::Periods {
     let deadlines = (1, DUTY_LISTING_DEADLINE_US);
     let periods =
         crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, DUTY_LISTING_US, deadlines);
