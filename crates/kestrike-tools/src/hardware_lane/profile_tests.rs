@@ -418,6 +418,10 @@ fn an_uncredited_role_names_its_first_failure() {
         "role a uncredited: None",
     );
     alone(&["1632: a first_failure"], "role a uncredited: t::a");
+    alone(
+        &["1632: a first_failure of false"],
+        "role a uncredited: False",
+    );
 }
 
 #[test]
@@ -427,7 +431,11 @@ fn a_role_that_ran_other_cases_or_counts_writes_both_lists_of_pairs() {
         "role a ran [('t::a', 2)], declared [('t::a', 1)]",
     );
     alone(
-        &["1634: a listed of 0", "1634: an ignored unequal to listed"],
+        &[
+            "1634: a listed of 0",
+            "1634: an ignored unequal to listed",
+            "1634: a listed and an ignored of 2 beside an executed of 1",
+        ],
         "role a ran [('t::a', 1)], declared [('t::a', 1)]",
     );
     alone(
@@ -446,12 +454,17 @@ fn a_role_that_ran_other_cases_or_counts_writes_both_lists_of_pairs() {
         "role owner ran [('t::killed', None)], declared [('t::killed', 1)]",
     );
     assert!(agreed("1634: an executed of 1.0 and a listed of true count as 1").is_empty());
+    assert!(agreed("1634: a kill of null still makes a kill role").is_empty());
 }
 
 #[test]
 fn a_role_from_a_modified_tree_is_named() {
     alone(
-        &["1636: a modified tree", "1636: no dirty"],
+        &[
+            "1636: a modified tree",
+            "1636: no dirty",
+            "1636: a dirty of 0",
+        ],
         "role b ran from a modified tree",
     );
 }
@@ -487,6 +500,8 @@ fn roles_without_one_evidence_digest_are_named() {
             "1649: one evidence digest differs",
             "1649: an entry without evidence",
             "1649: an evidence without a digest",
+            "1649: no entry holds evidence",
+            "1649: every digest is null",
         ],
         sentence,
     );
@@ -513,6 +528,21 @@ fn roles_under_different_episodes_are_named() {
 }
 
 #[test]
+fn the_sets_hold_the_one_section_of_each_role_declared_or_not() {
+    assert_eq!(
+        agreed("1643: an undeclared role's one section joins the sets"),
+        [
+            "role c is not declared",
+            "the roles ran under different episodes"
+        ]
+    );
+    alone(
+        &["1643: the sections of a role with two receipts join no set"],
+        "role a has 2 receipts",
+    );
+}
+
+#[test]
 fn roles_under_different_revisions_are_named() {
     alone(
         &["1654: another revision"],
@@ -533,6 +563,18 @@ fn receipts_of_another_revision_than_the_caller_names_are_named() {
     alone(
         &["1657: 1.0 ahead of 1"],
         &format!("the receipts name revision ['1.0'], not {}", "c".repeat(40)),
+    );
+    assert_eq!(
+        agreed("1657: the revisions are written sorted"),
+        [
+            "the roles ran under different revisions".to_owned(),
+            format!(
+                "the receipts name revision ['{}', '{}'], not {}",
+                "c".repeat(40),
+                "d".repeat(40),
+                "c".repeat(40)
+            ),
+        ]
     );
     let reasons = agreed("1657: no revision recorded");
     assert_eq!(
@@ -561,6 +603,12 @@ fn roles_with_different_dependencies_are_named() {
     alone(
         &["1661: another dependency list"],
         "the roles built different dependencies",
+    );
+    assert_eq!(
+        agreed("1661: a key order alone differs")
+            .last()
+            .map(String::as_str),
+        Some("the roles built different dependencies")
     );
 }
 
@@ -612,6 +660,14 @@ fn each_fault_site_names_the_member_read_and_the_kind_found() {
     let items = "stands where items are read";
     let hashed = "stands where a key or a set member is read";
     for (id, fault) in [
+        (
+            "fault 1607: a hardware that is null behind the envelope",
+            format!("a receipt's `hardware`: null {keyed}"),
+        ),
+        (
+            "fault 1638: an untracked entry that is no string",
+            "an untracked entry: an integer stands where a string is read".to_owned(),
+        ),
         (
             "fault 1606: a receipt that is an array",
             format!("a receipt: an array {keyed}"),

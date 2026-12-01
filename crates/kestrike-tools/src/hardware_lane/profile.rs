@@ -213,22 +213,68 @@ fn judged_role(
     Ok(())
 }
 
-/// `written` counts distinct `write` outputs for `key` across `sections`, passing null to `write` when a
-/// section lacks `key`.
-fn written(sections: &[&Object], key: &str, write: fn(&Value) -> String) -> usize {
-    let mut seen: Vec<String> = Vec::new();
+fn distinct_by<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Object) -> T) -> usize {
+    let mut seen: Vec<T> = Vec::new();
     for section in sections {
-        let line = write(got(section, key));
-        if !seen.contains(&line) {
-            seen.push(line);
+        let value = read(section);
+        if !seen.contains(&value) {
+            seen.push(value);
         }
     }
     seen.len()
 }
 
+/// `shares_one_evidence` holds where every recorded case of `sections` holds an `evidence` object
+/// whose `sha256` is one value that is not null, and at least one case stands.
+fn shares_one_evidence(sections: &[&Object]) -> Result<bool, Text> {
+    let mut digests = Vec::new();
+    for section in sections {
+        for case in objects(
+            section.get("cases").unwrap_or(&NO_CASES),
+            "the receipt's `cases`",
+            "a recorded case",
+        )? {
+            digests.push(match case.get("evidence") {
+                Some(Value::Object(evidence)) => evidence.get("sha256"),
+                _ => None,
+            });
+        }
+    }
+    let shared = shape::distinct(digests.iter().copied())
+        .map_err(|fault| shaped("a recorded case's evidence `sha256`", &fault))?;
+    Ok(shared == 1
+        && !digests
+            .iter()
+            .any(|digest| matches!(digest, None | Some(Value::Null))))
+}
+
+/// `other_revisions` returns the reason for `sections` whose distinct `revision` values, an absent one
+/// as null, are other than `revision` alone: each written by [`str_of`], sorted by code point.
+fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
+    let mut revisions: Vec<&Value> = Vec::new();
+    for section in sections {
+        let recorded = got(section, "revision");
+        if !revisions.iter().any(|kept| same(kept, recorded)) {
+            revisions.push(recorded);
+        }
+    }
+    if matches!(revisions.as_slice(), [only] if is_text(only, revision)) {
+        return None;
+    }
+    let mut named: Vec<Text> = revisions.into_iter().map(str_of).collect();
+    named.sort();
+    let named = Value::Array(named.into_iter().map(Value::String).collect());
+    Some(text!(
+        "the receipts name revision ",
+        repr(&named),
+        ", not ",
+        revision
+    ))
+}
+
 /// `judge_profile` returns the reasons `receipts` fail to credit `profile`, named `profile_name`, under
 /// `platforms` and `manifest_sha256`. An empty list means the profile earns credit. Supplying `revision`
-/// also requires each section to record that revision.
+/// requires the sections of the roles with one receipt, where any stands, to record that revision alone.
 ///
 /// The reasons come in this order: one for each receipt outside the profile, in `receipts` order; one for
 /// each undeclared role named by a section, in the order the roles first appear; for each declared role
@@ -243,11 +289,11 @@ fn written(sections: &[&Object], key: &str, write: fn(&Value) -> String) -> usiz
 /// `judge_profile` returns `Err(Text)` for a non-object receipt; a non-object `hardware` in a receipt
 /// whose `envelope` equals [`ENVELOPE`]; a section's `role` that is an array or an object; a non-object
 /// profile, or `roles` absent or no object; for a declared role with one receipt, a non-object
-/// declaration, `cases` absent or without items, a non-object declared case or one without `id` or
-/// `expected`, and recorded `cases` without items or containing a non-object; under a truthy
-/// `evidence`, recorded `cases` without items or containing a non-object in any section of a role with
-/// one receipt; an evidence digest, an `episode` or a `revision` that is an array or an object; and each
-/// fault of [`recorded_defects`], [`judge_order`] and [`unmatched_acknowledgements`].
+/// declaration, `cases` absent or of a kind with no items, a non-object declared case or one without
+/// `id` or `expected`, and recorded `cases` of a kind with no items or containing a non-object; under a
+/// truthy `evidence`, an evidence digest that is an array or an object; an `episode` or a `revision`
+/// that is an array or an object; and each fault of [`stray_untracked`], [`recorded_defects`],
+/// [`judge_order`] and [`unmatched_acknowledgements`].
 pub fn judge_profile(
     platforms: &Value,
     profile_name: &Text,
@@ -293,42 +339,14 @@ pub fn judge_profile(
         .collect();
     reasons.extend(judge_order(profile, &sections)?);
     let evidence = got(profile, "evidence");
-    if truthy(evidence) {
-        let mut digests = Vec::new();
-        for section in &sections {
-            for case in objects(
-                section.get("cases").unwrap_or(&NO_CASES),
-                "the receipt's `cases`",
-                "a recorded case",
-            )? {
-                digests.push(match case.get("evidence") {
-                    Some(Value::Object(evidence)) => evidence.get("sha256"),
-                    _ => None,
-                });
-            }
-        }
-        let shared = shape::distinct(digests.iter().copied())
-            .map_err(|fault| shaped("a recorded case's evidence `sha256`", &fault))?;
-        if shared != 1
-            || digests
-                .iter()
-                .any(|digest| matches!(digest, None | Some(Value::Null)))
-        {
-            reasons.push(text!(
-                "the roles do not share one ",
-                str_of(evidence),
-                " evidence file"
-            ));
-        }
+    if truthy(evidence) && !shares_one_evidence(&sections)? {
+        reasons.push(text!(
+            "the roles do not share one ",
+            str_of(evidence),
+            " evidence file"
+        ));
     }
-    let mut rows: Vec<Option<&Text>> = Vec::new();
-    for section in &sections {
-        let row = recorded_row(section);
-        if !rows.contains(&row) {
-            rows.push(row);
-        }
-    }
-    if rows.len() > 1 {
+    if distinct_by(&sections, recorded_row) > 1 {
         reasons.push(Text::from("the roles ran under different platform rows"));
     }
     for field in ["episode", "revision"] {
@@ -341,32 +359,18 @@ pub fn judge_profile(
     if let Some(revision) = revision
         && !sections.is_empty()
     {
-        let mut revisions: Vec<&Value> = Vec::new();
-        for section in &sections {
-            let recorded = got(section, "revision");
-            if !revisions.iter().any(|kept| same(kept, recorded)) {
-                revisions.push(recorded);
-            }
-        }
-        if !matches!(revisions.as_slice(), [only] if is_text(only, revision)) {
-            let mut named: Vec<Text> = revisions.into_iter().map(str_of).collect();
-            named.sort();
-            let named = Value::Array(named.into_iter().map(Value::String).collect());
-            reasons.push(text!(
-                "the receipts name revision ",
-                repr(&named),
-                ", not ",
-                revision
-            ));
-        }
+        reasons.extend(other_revisions(&sections, revision));
     }
-    if written(&sections, "toolchain", json::line_sorted) > 1 {
+    let line_of = |key: &'static str, write: fn(&Value) -> String| {
+        distinct_by(&sections, move |section| write(got(section, key)))
+    };
+    if line_of("toolchain", json::line_sorted) > 1 {
         reasons.push(Text::from("the roles ran under different toolchains"));
     }
-    if written(&sections, "dependencies", json::line) > 1 {
+    if line_of("dependencies", json::line) > 1 {
         reasons.push(Text::from("the roles built different dependencies"));
     }
-    if written(&sections, "build_environment", json::line_sorted) > 1 {
+    if line_of("build_environment", json::line_sorted) > 1 {
         reasons.push(Text::from(
             "the roles built under different build environments",
         ));
