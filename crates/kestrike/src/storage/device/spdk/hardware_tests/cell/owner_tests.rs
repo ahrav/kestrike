@@ -3222,7 +3222,7 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
     let fills: Vec<Request> = (0..shape().keys).map(small).collect();
     let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
     let mut whole = None;
-    for passes in [u32::MAX, 0, 1] {
+    for passes in [u32::MAX, 0, 1, 2] {
         zero(&mut rig, dir, &shape()).unwrap();
         let storages = Storages::default();
         let (_, mut tenure) = opened(&mut rig, dir, &storages);
@@ -3245,7 +3245,8 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
             continue;
         };
         assert_eq!(stopped, Err(Cut::new("limit")), "{passes} passes");
-        assert_eq!(wrote * units, all * passes as usize, "{passes} passes");
+        let written = passes.saturating_sub(1) as usize;
+        assert_eq!(wrote * units, all * written, "{passes} passes");
         assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, dir, &storages);

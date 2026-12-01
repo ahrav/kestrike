@@ -826,10 +826,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
-        if unit > 0 {
-            // A refusal ends the unit writes.
-            admit()?;
-        }
+        // A refusal ends the unit writes.
+        admit()?;
         volume
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
