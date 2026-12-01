@@ -541,8 +541,14 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "The table holds (D - 1) * E + 1 entries",
             "Every split of two sizes is taken.",
             "reports a lat_ns whose min is above its max, whose mean is more than 1 ns below its min \
-             or above its max",
+             or more than 1 ns above its max",
             "or whose max is above N times the mean less N - 1 times the min",
+            "a mean in another form than digits, a point and six digits is refused",
+            "A latency maximum the judge uses as a grace is held to N times the mean less the \
+             minimum above the minimum, so on a side of many samples a runtime can be stretched \
+             inside that bound with three members of the summary changed; the check does not \
+             authenticate an output",
+            "its fio version reads exactly fio-3.32",
             "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
             "lat_ns.mean is read in the six decimals that fio prints",
             "whose undriven side reports a request or a latency sample",

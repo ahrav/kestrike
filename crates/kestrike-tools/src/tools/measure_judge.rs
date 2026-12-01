@@ -42,7 +42,7 @@ total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 en
 E are the largest and the second largest distance of a size from the least size, counted in steps
 of the greatest common divisor of those distances. Every split of two sizes is taken.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
-refused. measure-judge fio refuses, each by one rule:
+refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
   counted up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its
   slack over its seconds. The slack is two largest blocks for a byte rate over a split of several
@@ -53,9 +53,13 @@ refused. measure-judge fio refuses, each by one rule:
   driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
   seconds;
 - a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
-  its max, whose mean is more than 1 ns below its min or above its max, or whose max is above N
-  times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the mean, or
-  above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints;
+  its max, whose mean is more than 1 ns below its min or more than 1 ns above its max, or whose max
+  is above N times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the
+  mean, or above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints, and a
+  mean in another form than digits, a point and six digits is refused. A latency maximum the judge
+  uses as a grace is held to N times the mean less the minimum above the minimum, so on a side of
+  many samples a runtime can be stretched inside that bound with three members of the summary
+  changed; the check does not authenticate an output;
 - a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
