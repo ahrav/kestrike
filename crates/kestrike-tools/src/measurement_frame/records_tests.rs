@@ -18,6 +18,8 @@ use crate::measurement_frame::{FIXED, RECORDS_PATH};
 use crate::paths::tests::Scratch;
 use crate::python::equal;
 
+const MAIN_THREAD_STACK: usize = 8 << 20;
+
 fn string(value: &Value) -> &Text {
     match value {
         Value::String(text) => text,
@@ -957,30 +959,37 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
 
 #[test]
 fn repository_path_follows_links_nested_to_the_depth_and_refuses_one_more() {
-    let scratch = Scratch::new("records-depth");
-    let root = scratch.0.join("tree");
-    fs::create_dir(&root).expect("the root is made");
-    fs::write(root.join("a.rs"), "a").expect("the file is written");
-    let chain = |name: &str, links: usize| {
-        for index in 0..links {
-            let target = if index + 1 == links {
-                "a.rs".to_owned()
-            } else {
-                format!("{name}{}", index + 1)
+    std::thread::Builder::new()
+        .stack_size(MAIN_THREAD_STACK)
+        .spawn(|| {
+            let scratch = Scratch::new("records-depth");
+            let root = scratch.0.join("tree");
+            fs::create_dir(&root).expect("the root is made");
+            fs::write(root.join("a.rs"), "a").expect("the file is written");
+            let chain = |name: &str, links: usize| {
+                for index in 0..links {
+                    let target = if index + 1 == links {
+                        "a.rs".to_owned()
+                    } else {
+                        format!("{name}{}", index + 1)
+                    };
+                    symlink(target, root.join(format!("{name}{index}"))).expect("the link is made");
+                }
+                Text::from(format!("{name}0").as_str())
             };
-            symlink(target, root.join(format!("{name}{index}"))).expect("the link is made");
-        }
-        Text::from(format!("{name}0").as_str())
-    };
-    let deep = chain("deep", crate::paths::DEPTH);
-    assert_eq!(repository_path(&root, &deep), Ok(root.join("a.rs")));
-    let past = chain("past", crate::paths::DEPTH + 1);
-    let problem = repository_path(&root, &past).expect_err("a problem");
-    let expected = format!(
-        "path past0 does not resolve: links nest more than {} deep at ",
-        crate::paths::DEPTH
-    );
-    assert!(problem.to_string().starts_with(&expected), "{problem}");
+            let deep = chain("deep", crate::paths::DEPTH);
+            assert_eq!(repository_path(&root, &deep), Ok(root.join("a.rs")));
+            let past = chain("past", crate::paths::DEPTH + 1);
+            let problem = repository_path(&root, &past).expect_err("a problem");
+            let expected = format!(
+                "path past0 does not resolve: links nest more than {} deep at ",
+                crate::paths::DEPTH
+            );
+            assert!(problem.to_string().starts_with(&expected), "{problem}");
+        })
+        .expect("the thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 #[test]
