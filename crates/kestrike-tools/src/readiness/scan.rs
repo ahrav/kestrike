@@ -58,54 +58,54 @@ pub enum Block {
 /// comment block opens on a line that starts with `<!--` behind at most three spaces where the text
 /// from that `<!--`'s dashes on holds no `-->`, and closes on the next line that holds `-->` anywhere.
 pub fn blocked(content: &str) -> Vec<(usize, &str, Option<Block>)> {
+    walk(content).collect()
+}
+
+fn walk(content: &str) -> impl Iterator<Item = (usize, &str, Option<Block>)> {
     let mut fence: Option<&str> = None;
     let mut comment = false;
-    let mut found = Vec::new();
-    for (number, line) in LINE_END.split(content).enumerate() {
-        if comment {
-            comment = !line.contains("-->");
-            found.push((number, line, Some(Block::Comment)));
-            continue;
-        }
-        let marker = FENCE.captures(line).map(|found| {
-            let (_, [run, rest]) = found.extract();
-            (run, rest)
-        });
-        if let Some(open) = fence {
-            if let Some((run, rest)) = marker
-                && run.as_bytes()[0] == open.as_bytes()[0]
-                && run.len() >= open.len()
-                && rest.trim_matches([' ', '\t']).is_empty()
-            {
-                fence = None;
+    LINE_END
+        .split(content)
+        .enumerate()
+        .map(move |(number, line)| {
+            if comment {
+                comment = !line.contains("-->");
+                return (number, line, Some(Block::Comment));
             }
-            found.push((number, line, Some(Block::Fence)));
-            continue;
-        }
-        if let Some((run, rest)) = marker
-            && !(run.starts_with('`') && rest.contains('`'))
-        {
-            fence = Some(run);
-            found.push((number, line, Some(Block::Fence)));
-            continue;
-        }
-        if let Some(opener) = COMMENT.find(line)
-            && !line[opener.end() - 2..].contains("-->")
-        {
-            comment = true;
-            found.push((number, line, Some(Block::Comment)));
-            continue;
-        }
-        found.push((number, line, None));
-    }
-    found
+            let marker = FENCE.captures(line).map(|captures| {
+                let (_, [run, rest]) = captures.extract();
+                (run, rest)
+            });
+            if let Some(open) = fence {
+                if let Some((run, rest)) = marker
+                    && run.as_bytes()[0] == open.as_bytes()[0]
+                    && run.len() >= open.len()
+                    && rest.trim_matches([' ', '\t']).is_empty()
+                {
+                    fence = None;
+                }
+                return (number, line, Some(Block::Fence));
+            }
+            if let Some((run, rest)) = marker
+                && !(run.starts_with('`') && rest.contains('`'))
+            {
+                fence = Some(run);
+                return (number, line, Some(Block::Fence));
+            }
+            if let Some(opener) = COMMENT.find(line)
+                && !line[opener.end() - 2..].contains("-->")
+            {
+                comment = true;
+                return (number, line, Some(Block::Comment));
+            }
+            (number, line, None)
+        })
 }
 
 /// `(number, line)` for each line that [`blocked`] gives with no block, so the lines that open and
 /// close a block are left out with the lines between them.
 pub fn visible(content: &str) -> Vec<(usize, &str)> {
-    blocked(content)
-        .into_iter()
+    walk(content)
         .filter_map(|(number, line, block)| block.is_none().then_some((number, line)))
         .collect()
 }
@@ -113,12 +113,13 @@ pub fn visible(content: &str) -> Vec<(usize, &str)> {
 /// `(number, anchor, level)` for each anchor the visible lines of `content` define, in line order.
 ///
 /// A line led by a whole `<a id="...">` or `<a name="...">` open tag, behind quote and list markers,
-/// defines its id or name at level 0; an id or name that is empty or holds `&` or U+0000 defines
-/// nothing. A line [`heading`] reads defines the heading's slug at its level: the text behind the run
+/// defines its id or name at level 0; the open tag may hold further attributes and may end in `/>`,
+/// and an id or name that is empty or holds `&` or U+0000 defines nothing. A line [`heading`] reads
+/// defines the heading's slug at its level: the text behind the run
 /// of `#`, stripped of Unicode white space and U+001C to U+001F, without a closing run of `#` that
 /// stands first or behind a space or a tab and stripped again, each link replaced by its text,
-/// lowercased, with every character other than a letter, a number, `_`, `-` and a space removed (a
-/// decimal digit Unicode assigned after 13.0 removed as well) and each space read as `-`. A slug
+/// lowercased, with each character outside `python::WORD`, `-` and the space removed, and each
+/// space read as `-`. A slug
 /// already given to an earlier heading takes the suffix `-N`, `N` counted for its base until the
 /// result is new. Anchors of level 0 stand outside that count.
 pub fn marks(content: &str) -> Vec<(usize, String, u8)> {
@@ -146,8 +147,12 @@ pub fn anchors(content: &str) -> BTreeSet<String> {
 /// run of one to six `#` behind at most three spaces, followed by a space, a tab, the line's end, or one
 /// line feed that ends `line`. The returned end stands before that space, tab or line feed.
 pub fn heading(line: &str) -> Option<(usize, u8)> {
-    let run = HEADING.captures(line)?.get(1)?;
-    Some((run.end(), u8::try_from(run.len()).ok()?))
+    let run = HEADING
+        .captures(line)?
+        .get(1)
+        .expect("every match of HEADING sets its group 1, which stands outside each alternative");
+    let level = u8::try_from(run.len()).expect("group 1 of HEADING holds one to six #");
+    Some((run.end(), level))
 }
 
 fn slug(words: &str, seen: &mut HashMap<String, usize>) -> String {
