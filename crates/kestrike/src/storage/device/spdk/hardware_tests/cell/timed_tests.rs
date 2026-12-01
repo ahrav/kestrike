@@ -550,6 +550,24 @@ fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() 
 }
 
 #[test]
+fn a_fill_queued_behind_a_miss_starts_ahead_of_a_row_with_no_usable_offset() {
+    let rows = [row(Some(0), Op::Get, 5), row(None, Op::Get, 6)];
+    let open = Mode::Open {
+        begin_us: 0,
+        until_us: None,
+    };
+    let (ended, samples, _) = ran(&rows, open, bounds(1), &[]);
+    assert_eq!(ended, Err("a row past the clock".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.key, sample.outcome))
+        .collect();
+    assert_eq!(
+        read,
+        [(Op::Get, 5, Outcome::Miss), (Op::Fill, 5, Outcome::Acked)]
+    );
+}
+
+#[test]
 fn an_outcome_at_once_read_at_the_cut_is_recorded_and_names_the_deadline() {
     for filling in [false, true] {
         let cut = Bounds {
