@@ -902,9 +902,9 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
 
 #[test]
 fn each_single_reach_check_reports_its_label_and_store_class() {
-    use crate::failover::single_reach::tests::single_exit_samples;
+    use crate::failover::single_reach::tests::{VARIANTS, single_exit_samples, variant};
     use crate::failover::single_reach::{Refused, SingleReachCheck as C};
-    let mut seen = 0;
+    let mut seen = std::collections::BTreeSet::new();
     for (check, _) in single_exit_samples() {
         let (label, store) = match &check {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
@@ -936,9 +936,13 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
         };
         let refusal = RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop);
         assert_eq!((refusal.check, refusal.store), (label, store), "{check:?}");
-        seen += 1;
+        seen.insert(variant(&check));
     }
-    assert_eq!(seen, single_exit_samples().len());
+    assert_eq!(
+        seen,
+        (0..VARIANTS).collect(),
+        "the samples hold every variant of SingleReachCheck"
+    );
 }
 
 /// A restart refused at a check other than a step of the lineage arm reads `kind = restart`. The arm refuses under

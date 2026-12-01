@@ -13,6 +13,13 @@
 //!   bump and the live statement at `E = 1`
 //!   (`tests::each_pair_of_reach_and_statement_ends_with_the_sequences_code`,
 //!   `tests::a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump`).
+//! - ReachBeforeConnect: each sequence hands the shard record's reach to the device seam's start, which ends with
+//!   `SingleReachCheck::Attach` before the device lock and the connect when the mapped device's reach differs
+//!   (`storage::device::spdk::reach_tests::a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock`).
+//! - AdmitBeforeBump: the fresh sequence checks the seam's build and evaluates attach admission before its bump.
+//!   Attach admission uses only reads of the mappings and the assignment. On refusal, the fresh sequence returns the
+//!   attach's code at `E = 0`
+//!   (`tests::an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure`).
 //! - FenceBeforeFill: each sequence returns success only after every coverage page holds a fence of its session
 //!   (`tests::the_restart_crash_table_reaches_fb_again_from_the_e_it_reads`).
 //! - EndsWithItsCode: a refusal ends the incarnation with its code; the next start runs the fresh sequence at `E = 0`
@@ -23,7 +30,12 @@
 //!   a checkpoint, so `E` stays 0 and every start refuses again
 //!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
 //!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
-//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`).
+//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). That refusal parks the incarnation under the
+//!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
+//!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
+//!   checkpoint whose session belongs to another generation or whose epoch is zero, odd, or greater than `2E`
+//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`).
 
 use sha2::{Digest, Sha256};
 
@@ -41,6 +53,7 @@ use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
 };
 use crate::failover::retire::{Role, Target, Trigger};
+use crate::host::Acquired;
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
@@ -74,11 +87,13 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn start(&mut self) -> Result<(), Start>;
+    fn admit(&mut self) -> Result<(), Start>;
+
+    fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
     fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed>;
 
-    fn mint(&self, session: &Session, own: Pair) -> Option<Fenced>;
+    fn mint(&self, session: &Session, own: Pair, reach: Reach) -> Option<Fenced>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +165,7 @@ impl Restart<'_> {
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut impl Device,
-    ) -> Result<(Restarted, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
@@ -165,6 +180,9 @@ impl Restart<'_> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(refuse(SingleReachCheck::SuffixOnly));
         }
+        if !possible(&record) {
+            return Err(refuse(SingleReachCheck::Named));
+        }
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
         connect(device, own, record.reach).map_err(refuse)?;
@@ -176,7 +194,7 @@ impl Restart<'_> {
             recovery: Some(target),
         };
         let fenced = device
-            .mint(&session, own)
+            .mint(&session, own, record.reach)
             .ok_or(bumped(SingleReachCheck::Mint))?;
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
@@ -186,7 +204,7 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
-        Ok((restarted, committed.value().label))
+        Ok((Acquired::new(restarted), committed.value().label))
     }
 }
 
@@ -195,6 +213,17 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
         instance: holder.instance,
         execution,
     }
+}
+
+/// A checkpoint the record names is possible when its capturing session is of the record's generation with an even
+/// epoch in `2..=2E`. A record that names no checkpoint passes.
+fn possible(record: &ShardRecord) -> bool {
+    record.checkpoint.is_none_or(|named| {
+        let epoch = u64::from(named.session as u32);
+        named.session >> 32 == record.generation.get()
+            && epoch % 2 == 0
+            && (2..=2 * u64::from(record.attempts)).contains(&epoch)
+    })
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
@@ -260,7 +289,7 @@ fn connect(device: &mut impl Device, own: Pair, reach: Reach) -> Result<(), Sing
     if built != Statement::SingleReach {
         return Err(SingleReachCheck::Statement(built));
     }
-    device.start().map_err(SingleReachCheck::from)?;
+    device.start(reach).map_err(SingleReachCheck::from)?;
     let ready = device.ready(own);
     #[cfg(test)]
     let ready = match tests::planted(tests::Plant::AcceptsUnready) {
@@ -312,7 +341,7 @@ impl Fresh {
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
-    ) -> Result<(Activated, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let record = *shard.value();
         let read = Target::of(&record);
@@ -369,7 +398,7 @@ impl Fresh {
         device: &mut impl Device,
         (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
         own: Pair,
-    ) -> Result<(Activated, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
         let read = Target::of(shard.value());
         let built = device.built();
         if built != Statement::SingleReach {
@@ -378,6 +407,10 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
+        device.admit().map_err(|start| Refused {
+            check: start.into(),
+            recovery: Some(read),
+        })?;
         #[cfg(test)]
         if tests::planted(tests::Plant::ConnectBeforeBump) {
             let _ = connect(device, own, shard.value().reach);
@@ -391,7 +424,7 @@ impl Fresh {
         };
         connect(device, own, shard.value().reach).map_err(refuse)?;
         let fenced = device
-            .mint(&session, own)
+            .mint(&session, own, shard.value().reach)
             .ok_or(refuse(SingleReachCheck::Mint))?;
         let confirmed = self
             .confirm(client, own_target, &committed)
@@ -413,7 +446,7 @@ impl Fresh {
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
         };
-        Ok((activated, confirmed.value().label))
+        Ok((Acquired::new(activated), confirmed.value().label))
     }
 
     fn confirm<S: Store, L: WatermarkLog>(

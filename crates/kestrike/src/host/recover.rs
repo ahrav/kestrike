@@ -83,6 +83,48 @@ pub enum Role {
     Retired,
 }
 
+/// The result of a single-reach sequence, which [`recover`] alone turns into a serving authority, in the tenure that
+/// holds the driver the sequence's fencer released. The field is private to this module, so a caller reads the
+/// result and builds no authority from it:
+///
+/// ```compile_fail,E0308
+/// # use kestrike::failover::bounds::Bounds;
+/// # use kestrike::failover::restart::Restarted;
+/// # use kestrike::host::Acquired;
+/// # use kestrike::storage::{ServingAuthority, ServingClock};
+/// fn authority(acquired: Acquired<Restarted>, bounds: Bounds, clock: Box<dyn ServingClock>) {
+///     let _ = ServingAuthority::restarted(bounds, clock, acquired);
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::fresh::Activated;
+/// # use kestrike::host::Acquired;
+/// fn result(acquired: Acquired<Activated>) -> Activated {
+///     acquired.0
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Acquired<T>(T);
+
+impl<T> Acquired<T> {
+    pub(crate) fn new(result: T) -> Self {
+        Self(result)
+    }
+
+    pub fn result(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::Deref for Acquired<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reached(Option<(Reach, Execution)>);
 
@@ -92,6 +134,13 @@ impl Reached {
             Reach::Shared => Self(None),
             reach => Self(Some((reach, execution))),
         }
+    }
+
+    /// The selector of a test whose store holds no decodable shard record: the reservation sequences, whose own
+    /// first read reports the store's state.
+    #[cfg(test)]
+    pub(crate) fn unread() -> Self {
+        Self(None)
     }
 
     fn single(self) -> Option<(Reach, Execution)> {
@@ -320,15 +369,15 @@ where
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
-                .map(|(restarted, _label)| serving(inputs, clock, restarted))
+                .map(|(acquired, _label)| serving(inputs, clock, acquired.0))
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Fresh, Some(single)) => contain(|| {
             inputs::single_fresh(inputs, single)
                 .run(client, local, &mut fencer)
-                .map(|(activated, _label)| {
+                .map(|(acquired, _label)| {
                     let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), clock, activated);
+                        ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
                     (authority, fencing, false)
                 })
                 .map_err(|refused| single_exit(&refused, role))
@@ -967,6 +1016,7 @@ pub(crate) fn single_exit(
         | C::Origin
         | C::Local(_)
         | C::EnrollRefused(_) => parked(),
+        C::Named if refused.recovery.is_some_and(|target| target.attempts > 0) => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)

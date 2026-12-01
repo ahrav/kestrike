@@ -455,6 +455,45 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         record: crate::failover::record::LocalRecord,
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
+        Self::restart_reaching(
+            host,
+            lock,
+            registration,
+            config,
+            (record, None),
+            reservation_limits,
+        )
+    }
+
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
+    /// `reach_of` classifies the mapped device entry as another reach, it returns `AdmissionError::Binding` before
+    /// the device lock and the native connect.
+    pub fn attach_single_restart(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, reach): (
+            crate::failover::record::LocalRecord,
+            crate::failover::records::Reach,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        let held = (record, Some(reach));
+        Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
+    }
+
+    fn restart_reaching(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, reach): (
+            crate::failover::record::LocalRecord,
+            Option<crate::failover::records::Reach>,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
@@ -472,6 +511,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }) else {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         };
+        if reach
+            .is_some_and(|reach| crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach)
+        {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         let mut disk = Self::connect_locked(
             host,
             lock,

@@ -658,9 +658,10 @@ fn restart_over_native<'l>(
         &gate,
         &crate::bind::NvmeBinding {
             kind: DeviceKind::Nvme,
+            pci: (0x1d0f, 0xcd01),
             ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
         },
-        connect,
+        (connect, Box::new(|| Ok(()))),
         arena,
     )
     .expect("nvme is recorded as single-reach");
@@ -1039,4 +1040,97 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
         Ok(()),
         "a rollback that detaches releases the device lock"
     );
+}
+
+/// A restart whose shard record holds `Instance` over the hdd identity row of `Attached` reach the mappings file
+/// now records, through the attach that takes the record's reach when `single` holds and the plain one otherwise. It
+/// returns the run's result, the native calls from the connect on, and a later try of the device lock.
+fn remapped_restart(
+    single: bool,
+) -> (
+    Result<(), crate::failover::single_reach::SingleReachCheck>,
+    Vec<Call>,
+    Result<(), std::io::ErrorKind>,
+) {
+    use crate::failover::single_reach::tests::{instance, restart_store};
+    let bdf = if single {
+        "0000:5d:19.0"
+    } else {
+        "0000:5d:19.1"
+    };
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = crate::failover::single_reach::tests::single(
+        crate::failover::restart::tests::shard_record(3),
+        instance(),
+    );
+    let store = restart_store(record);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let before = calls().len();
+    let connect = || {
+        ready_reads(3);
+        let held = (crate::failover::assignment_tests::record(), instance());
+        let (host, lock) = (setup.host(), &setup.lock);
+        let attached = match single {
+            true => SpdkDisk::<Scripted>::attach_single_restart(
+                host,
+                lock,
+                &mut registration,
+                CONFIG,
+                held,
+                limits(),
+            ),
+            false => SpdkDisk::<Scripted>::attach_restart(
+                host,
+                lock,
+                &mut registration,
+                CONFIG,
+                held.0,
+                limits(),
+            ),
+        };
+        attached
+            .map(|disk| {
+                let own = disk.own();
+                (disk, own)
+            })
+            .map_err(crate::storage::device::connect::ConnectError::Attach)
+    };
+    let (run, disk) = restart_over_native(&store, connect, &arena);
+    let log = calls()[before..].to_vec();
+    if let Some(disk) = disk {
+        finish(disk, registration);
+    }
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store),
+        record,
+        "the record stays: no bump"
+    );
+    let relock = if single {
+        relocked(&setup, bdf)
+    } else {
+        Ok(())
+    };
+    (run, log, relock)
+}
+
+#[test]
+fn a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock() {
+    let (run, log, relock) = remapped_restart(true);
+    assert_eq!(
+        run,
+        Err(crate::failover::single_reach::SingleReachCheck::Attach(
+            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding)
+        ))
+    );
+    assert_eq!(log, Vec::<Call>::new(), "no native call");
+    assert_eq!(relock, Ok(()), "no device lock was taken");
+}
+
+#[test]
+#[should_panic(expected = "no native call")]
+fn negative_control_a_restart_attach_that_takes_no_record_reach_connects_a_remapped_device() {
+    let (_, log, _) = remapped_restart(false);
+    assert_eq!(log, Vec::<Call>::new(), "no native call");
 }
