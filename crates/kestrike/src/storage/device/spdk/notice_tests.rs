@@ -81,6 +81,23 @@ fn free(setup: &Setup, bdf: &str) -> bool {
     !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
 }
 
+const READS: [Call; 4] = [
+    Call::ControllerData,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceFacts,
+];
+
+fn names_the_connected_controller(wanted: &[Call]) -> bool {
+    let log = calls();
+    SCRIPT.with_borrow(|script| {
+        let connected = script.connected_ctrlr;
+        let mut named =
+            (log.iter().zip(&script.handles)).filter(|&(call, _)| wanted.contains(call));
+        connected.is_some() && named.all(|(_, &handle)| Some(handle) == connected)
+    })
+}
+
 #[test]
 fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
@@ -211,6 +228,8 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     let mut disk = attach(&setup, &mut registration).unwrap();
+    assert!(names_the_connected_controller(&READS));
+    assert!(names_the_connected_controller(&[Call::AllocQpair]));
     let facts = disk.attach_facts().unwrap().clone();
     let record = disk.acceptance().clone();
     let (log, handles, notices, option, allocated, lookups, answers) =
@@ -426,6 +445,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         let admin = log.iter().position(|&call| call == Call::Admin);
         let held = [
             refused == Some(SpdkAttachError::Identity(IdentityPart::Namespace)),
+            names_the_connected_controller(&READS),
             admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
             log.last() == Some(&Call::Detach),
             log.iter().filter(|&&call| call == Call::Detach).count() == 1,
@@ -440,6 +460,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         if held.contains(&false) {
             let checks = [
                 "refused as Namespace",
+                "reads name the connected controller",
                 "second read behind the poll",
                 "detach last",
                 "one detach",
@@ -692,6 +713,26 @@ fn the_double_answers_a_distinct_handle_for_every_namespace_id_and_lookup_positi
     let distinct: HashSet<usize> = handles.iter().copied().collect();
     assert_eq!(distinct.len(), handles.len());
     assert!(!distinct.contains(&0));
+}
+
+#[test]
+#[should_panic(
+    expected = "`namespace_facts` takes the controller of the last successful namespace lookup"
+)]
+fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named() {
+    SCRIPT.take();
+    script_controller(SERIAL, 9);
+    let opts = sys::spdk_nvme_ctrlr_opts::default();
+    let trid = sys::spdk_nvme_transport_id::default();
+    let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
+    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted` treats each handle as opaque.
+    unsafe {
+        let ctrlr = Scripted::connect(&trid, &opts);
+        let other = Scripted::connect(&trid, &opts);
+        assert!(!ctrlr.is_null() && !other.is_null() && ctrlr != other);
+        let ns = Scripted::namespace(ctrlr, 1);
+        Scripted::namespace_facts(other, ns, &mut defaults);
+    }
 }
 
 #[test]

@@ -206,6 +206,8 @@ pub(super) struct Script {
     pub(super) connected_host_id: Option<[u8; 8]>,
     /// The controller address the last successful namespace lookup named.
     looked_up_on: Option<usize>,
+    /// The controller address the last successful connect answered.
+    pub(super) connected_ctrlr: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +245,8 @@ pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'stat
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
 }
+
+static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Script {
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
@@ -475,7 +479,14 @@ unsafe impl Native for Scripted {
             script.connected_host_id = Some(opts.host_id);
         });
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
-            NonNull::dangling().as_ptr()
+            let connect = CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let address = 0x10_0000 + (connect << 12);
+            assert!(
+                u32::try_from(address).is_ok(),
+                "a controller address stays below the namespace handles"
+            );
+            SCRIPT.with_borrow_mut(|script| script.connected_ctrlr = Some(address));
+            std::ptr::without_provenance_mut(address)
         } else {
             std::ptr::null_mut()
         }
