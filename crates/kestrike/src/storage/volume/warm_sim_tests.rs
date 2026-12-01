@@ -31,8 +31,8 @@ use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, bootstrap, config_for, facts, read_back,
-    receive_all, settle,
+    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, attach_under, bootstrap, config_for, facts,
+    read_back, receive_all, settle,
 };
 use super::super::super::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, ReserveError, Storage, Volume,
@@ -56,8 +56,49 @@ use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
 
 /// The predecessor's tenure: generation 3 at `E = 4`, so its session is `(3, 8)` and a takeover's `(3, 10)`.
-pub(super) fn predecessor_session() -> crate::storage::Session {
+pub(in crate::storage::volume) fn predecessor_session() -> crate::storage::Session {
     session_at(3, 3)
+}
+
+/// The suffix limits of a simulated tenure: a block seals at the next delta stage, and under the fixture's
+/// one-sample clock no record stalls.
+pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits {
+    flush_ns: 0,
+    queue_blocks: 8,
+    oldest_ns: 1 << 40,
+    uncertified: 16,
+};
+
+/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
+pub(in crate::storage::volume) fn cold<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let store = media(MEDIA);
+    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
+    bootstrap(&mut volume, &control);
+    Device { volume, control }
+}
+
+/// [`cold`] with the tenure's suffix log open under [`SUFFIX_LIMITS`] over the blocks `[0, end)` of [`layout`]'s
+/// delta region.
+pub(in crate::storage::volume) fn tenure<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    end: u64,
+) -> Device<'s, 'a> {
+    let dev = cold(storage, buffers);
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end,
+    };
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    dev
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
@@ -1490,20 +1531,14 @@ fn cold_tenure() -> (Shared, Media, u64) {
     bootstrap(&mut volume, &control);
     let mut dev = Device { volume, control };
     let session = predecessor_session().get();
-    let limits = SuffixLimits {
-        flush_ns: 0,
-        queue_blocks: 8,
-        oldest_ns: 1 << 40,
-        uncertified: 16,
-    };
     let own = Suffix {
         session,
         start: 0,
         certified: 0,
         end: 8,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true), "the cold tenure's suffix opens");
     fill(
         &storage,
@@ -1836,14 +1871,8 @@ fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
             certified: 0,
             end: 8,
         };
-        let limits = SuffixLimits {
-            flush_ns: 0,
-            queue_blocks: 8,
-            oldest_ns: 1 << 40,
-            uncertified: 16,
-        };
-        let opened = storage
-            .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+        let open = (SUFFIX_LIMITS, &layout());
+        let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
         assert_eq!(opened, Ok(true), "the target's suffix opens");
         control.record_attempts();
         fill(
