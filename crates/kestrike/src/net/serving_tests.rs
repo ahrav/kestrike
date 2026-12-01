@@ -148,7 +148,11 @@ fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::si
     (previous, mask)
 }
 
-fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<libc::sigset_t>) {
+/// # Safety
+///
+/// `action` and `mask` are the storage one call of `recording_at_sigpipe` returned, unchanged, and the caller
+/// runs on the thread that made that call.
+unsafe fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<libc::sigset_t>) {
     // SAFETY: `action` is the storage `sigaction` filled for SIGPIPE, and a null old action is valid.
     assert_eq!(
         unsafe { libc::sigaction(libc::SIGPIPE, action.as_ptr(), std::ptr::null_mut()) },
@@ -370,7 +374,8 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
             });
             let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
             if let Some((action, mask)) = &piped {
-                set_sigpipe(action, mask);
+                // SAFETY: `action` and `mask` refer to the unchanged pair that `recording_at_sigpipe` returned on this thread.
+                unsafe { set_sigpipe(action, mask) };
             }
             let (refusal, serving) = started.unwrap_or_else(|panic| {
                 panic!(
