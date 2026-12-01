@@ -40,7 +40,10 @@ pub unsafe trait Native {
     /// `trid` and `opts` are valid, fully sized structures, `opts` filled by
     /// [`connect_options`](Self::connect_options). The SPDK environment is initialized, the caller does not
     /// connect concurrently from another thread, and no other driver of this process holds the controller at
-    /// `trid`.
+    /// `trid`. When this implementation's admin poll runs SPDK's notice handler, the caller must set
+    /// `opts.disable_read_changed_ns_list_log_page` to 1 after `connect_options`: SPDK
+    /// then skips the Changed Namespace List read when an admin poll processes a Namespace Attribute Changed notice,
+    /// a read whose late completion can write into a freed list.
     unsafe fn connect(
         trid: &sys::spdk_nvme_transport_id,
         opts: &sys::spdk_nvme_ctrlr_opts,
@@ -132,8 +135,10 @@ pub unsafe trait Native {
     ///
     /// The caller must meet the requirements of `spdk_nvme_ctrlr_get_ns` and
     /// serialize this call with other walks, lookups, and polls on `ctrlr`.
-    /// The caller passes the returned handle to `namespace_facts` before any
-    /// other accessor.
+    /// The caller passes the returned handle to `namespace_facts` before a
+    /// read, write or reservation command names it, and may pass it to
+    /// `namespace_data` ahead of `namespace_facts`: `spdk_nvme_ns_get_data`
+    /// accepts the handle until `ctrlr` is reset or detached.
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns;
 
     /// `spdk_nvme_ns_get_data`.
