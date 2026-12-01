@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use super::{Cited, Context, PINS};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::edits_support::apply;
+use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
 use crate::text::Text;
@@ -15,15 +15,30 @@ pub(crate) const CONTEXT_FILE: &str = "context_recorded.json";
 pub(crate) const CONTEXT: &str = include_str!("context_recorded.json");
 pub(crate) const ROWS: &str = include_str!("record_recorded.json");
 
-static RECORDED: LazyLock<Object> = LazyLock::new(|| object(CONTEXT));
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    LazyLock::force(&ROWS_FILE);
+    object(CONTEXT).unwrap_or_else(|why| panic!("{why}"))
+});
 
 static ROWS_FILE: LazyLock<Object> =
     LazyLock::new(|| admitted_rows(ROWS, CONTEXT).unwrap_or_else(|why| panic!("{why}")));
 
-fn object(text: &str) -> Object {
-    match json::parse_unique(text).expect("a recorded document is JSON with distinct keys") {
-        Value::Object(document) => document,
-        other => panic!("a recorded document is an object, not {other:?}"),
+fn object(text: &str) -> Result<Object, String> {
+    match json::parse_unique(text) {
+        Ok(Value::Object(document)) => Ok(document),
+        Ok(other) => Err(format!("a recorded document is an object, not {other:?}")),
+        Err(why) => Err(format!(
+            "a recorded document is JSON with distinct keys: {why:?}"
+        )),
+    }
+}
+
+fn head(document: &Object) -> Result<&Object, String> {
+    match document.get("recorded") {
+        Some(Value::Object(head)) => Ok(head),
+        other => Err(format!(
+            "a recorded document holds an object recorded, not {other:?}"
+        )),
     }
 }
 
@@ -35,29 +50,38 @@ fn text_of(value: Option<&Value>) -> Option<&str> {
 }
 
 /// `admitted_rows` returns the rows object when its `recorded` member names [`CONTEXT_FILE`], the
-/// SHA-256 of the bytes of `context` and the commit that `context` records. A field mismatch yields an
-/// error naming the first mismatched field in that order.
+/// SHA-256 of the bytes of `context` and the commit that `context` records, a full lowercase
+/// hexadecimal object name. A field mismatch yields an error naming the first mismatched field in that
+/// order, and a document that fails to parse yields an error as well.
 pub(crate) fn admitted_rows(rows: &str, context: &str) -> Result<Object, String> {
-    let rows = object(rows);
-    let head = rows
-        .get("recorded")
-        .map(members)
-        .ok_or("the rows name no context")?;
-    let recorded = object(context);
-    let commit = text_of(members(recorded.get("recorded").expect("a recorded head")).get("commit"));
+    let rows = object(rows)?;
+    let named = head(&rows)?;
     let digest = python::hexdigest(context.as_bytes());
-    let named = [
-        ("context", Some(CONTEXT_FILE)),
-        ("context_sha256", Some(digest.as_str())),
-        ("commit", commit),
-    ];
-    for (key, expected) in named {
-        if text_of(head.get(key)) != expected {
+    for (key, expected) in [
+        ("context", CONTEXT_FILE),
+        ("context_sha256", digest.as_str()),
+    ] {
+        if text_of(named.get(key)) != Some(expected) {
             return Err(format!(
                 "the rows file names another {key}: {:?}",
-                head.get(key)
+                named.get(key)
             ));
         }
+    }
+    let recorded = object(context)?;
+    let commit = text_of(head(&recorded)?.get("commit"))
+        .filter(|commit| {
+            commit.len() == 40
+                && commit
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or("the recorded context names no commit")?;
+    if text_of(named.get("commit")) != Some(commit) {
+        return Err(format!(
+            "the rows file names another commit: {:?}",
+            named.get("commit")
+        ));
     }
     Ok(rows)
 }
@@ -116,19 +140,26 @@ pub(crate) fn edited_documents(row: &Value) -> [Value; 2] {
     }
     let mut context = member("context").clone();
     if let Some(edits) = row.get("files") {
-        apply(&mut context, edits);
+        let files = members(&context)
+            .get("files")
+            .expect("the context holds files");
+        let mut wrapper = Object::new();
+        wrapper.insert("files", files.clone());
+        let mut wrapper = Value::Object(wrapper);
+        apply(&mut wrapper, edits);
+        let files = members(&wrapper)
+            .get("files")
+            .expect("the edits keep files");
+        let Value::Object(context) = &mut context else {
+            panic!("the context is an object");
+        };
+        context.insert("files", files.clone());
     }
     [record, context]
 }
 
 fn texts(value: &Value) -> BTreeSet<Text> {
-    items(value)
-        .iter()
-        .map(|item| match item {
-            Value::String(text) => text.clone(),
-            other => panic!("a text, not {other:?}"),
-        })
-        .collect()
+    items(value).iter().map(string).cloned().collect()
 }
 
 fn built(context: &Value, root: PathBuf) -> Context {
@@ -147,7 +178,12 @@ fn built(context: &Value, root: PathBuf) -> Context {
                 .unwrap_or_else(|| panic!("{key} is a key of the pins"));
             let data = match data {
                 Value::Null => None,
-                Value::String(text) => Some(text.as_bytes().to_vec()),
+                Value::String(text) => Some(
+                    text.to_str()
+                        .unwrap_or_else(|| panic!("the file {key} is UTF-8"))
+                        .as_bytes()
+                        .to_vec(),
+                ),
                 other => panic!("a file is a text or null, not {other:?}"),
             };
             (*key, data)

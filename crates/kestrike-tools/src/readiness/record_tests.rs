@@ -2,6 +2,7 @@ use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::json::Integer;
+use crate::measurement_frame::edits_support::{name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::record_support::{
     CONTEXT, ROWS, admitted_rows, alarms, context, edited, edited_documents, packages, record,
@@ -17,10 +18,6 @@ fn row_text<'a>(row: &'a Object, key: &str) -> &'a Text {
         Some(Value::String(text)) => text,
         other => panic!("the row's {key} is a text, not {other:?}"),
     }
-}
-
-fn name(row: &Value) -> String {
-    row_text(members(row), "name").to_string()
 }
 
 fn of(function: &str) -> Vec<&'static Value> {
@@ -57,8 +54,8 @@ fn arguments(row: &Value) -> &[Value] {
     )
 }
 
-/// A recorded `refusal` is a refusal of the same sentence, a recorded `fault` a fault, and a recorded
-/// `value` of null a pass.
+/// A recorded `refusal` is a refusal of the same sentence, a recorded `fault` of `KeyError` a fault, and a
+/// recorded `value` of null a pass.
 fn assert_outcome(row: &Value, found: &Result<(), Refusal>) {
     let name = name(row);
     let expected = expected(row);
@@ -67,10 +64,10 @@ fn assert_outcome(row: &Value, found: &Result<(), Refusal>) {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
             assert_eq!(refusal.sentence(), sentence, "{name}");
         }
-        (None, Some(_), Err(refusal)) => {
+        (None, Some(Value::String(class)), Err(refusal)) if *class == "KeyError" => {
             assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}")
         }
-        (None, None, Ok(())) => {
+        (None, None, Ok(())) if expected.len() == 1 => {
             assert_eq!(
                 expected.get("value"),
                 Some(&Value::Null),
@@ -111,7 +108,7 @@ fn a_null_pin_is_an_open_item_and_never_a_match() {
 #[test]
 fn each_check_pins_row_gives_the_recorded_outcome() {
     let rows = of("check_pins");
-    assert_eq!(rows.len(), 46);
+    assert_eq!(rows.len(), 51);
     for row in rows {
         assert_outcome(row, &checked(row));
     }
@@ -149,7 +146,9 @@ fn each_pin_digests_row_yields_the_recorded_digests_and_stops_where_recorded() {
                 assert_eq!(refusal.kind(), Kind::Refused, "{name}");
                 assert_eq!(refusal.sentence(), sentence, "{name}");
             }
-            (Some(refusal), None, Some(_)) => assert_eq!(refusal.kind(), Kind::Fault, "{name}"),
+            (Some(refusal), None, Some(Value::String(class))) if *class == "KeyError" => {
+                assert_eq!(refusal.kind(), Kind::Fault, "{name}")
+            }
             (end, ..) => panic!("{name}: ended with {end:?} against {expected:?}"),
         }
     }
@@ -203,7 +202,7 @@ fn each_refusal_row_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 29);
+    assert_eq!(controlled, 33);
 }
 
 #[test]
@@ -227,10 +226,10 @@ fn answer(row: &Value) -> bool {
     }
 }
 
-fn the_text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
+fn argument(row: &Value) -> &Value {
+    match arguments(row) {
+        [argument] => argument,
+        other => panic!("{} holds one argument, not {other:?}", name(row)),
     }
 }
 
@@ -254,7 +253,7 @@ fn each_predicate_row_gives_the_recorded_answer() {
             "{function} fails somewhere"
         );
         for row in rows {
-            assert_eq!(predicate(&arguments(row)[0]), answer(row), "{}", name(row));
+            assert_eq!(predicate(argument(row)), answer(row), "{}", name(row));
         }
     }
 }
@@ -277,14 +276,11 @@ fn each_pattern_row_tells_the_recorded_whole_match() {
             "{pattern} fails somewhere"
         );
         for row in rows {
-            assert_eq!(
-                whole(the_text(&arguments(row)[0])),
-                answer(row),
-                "{}",
-                name(row)
-            );
+            assert_eq!(whole(string(argument(row))), answer(row), "{}", name(row));
         }
     }
+    assert!(is_name(&Text::from("a-b-c")));
+    assert!(is_requirement(&Text::from("R11")));
 }
 
 #[test]
@@ -298,8 +294,8 @@ fn casefold_gives_the_recorded_interpreters_text() {
     for row in of("casefold") {
         let folded = expected(row).get("value").expect("a folded text");
         assert_eq!(
-            &casefold(the_text(&arguments(row)[0])),
-            the_text(folded),
+            &casefold(string(argument(row))),
+            string(folded),
             "{}",
             name(row)
         );
@@ -313,7 +309,7 @@ fn same_person_gives_the_recorded_answer() {
             panic!("{} holds two handles", name(row));
         };
         assert_eq!(
-            same_person(the_text(a), the_text(b)),
+            same_person(string(a), string(b)),
             answer(row),
             "{}",
             name(row)
@@ -339,18 +335,29 @@ fn the_folds_table_holds_the_recorded_interpreters_folds() {
     assert_eq!(items(table.get("folds").expect("the folds")).len(), 1490);
     assert_eq!(FOLDS.len(), 1490);
     assert_eq!(casefold(&Text::from("\u{2c2f}")), Text::from("\u{2c2f}"));
+    assert_eq!(
+        python::hexdigest(include_bytes!("folds_recorded.json")),
+        "1762f506f62f2f7cd874e7f37170793c74d080be144195a07623c12f7470a7bf"
+    );
 }
 
 #[test]
 fn need_and_need_index_give_the_recorded_sentences() {
     for function in ["need", "need_index"] {
         for row in of(function) {
-            let arguments = arguments(row);
-            let condition = matches!(arguments[0], Value::Bool(true));
-            let message = the_text(&arguments[1]).clone();
-            let found = match (function, arguments.get(2)) {
+            let (condition, message, what) = match arguments(row) {
+                [Value::Bool(condition), Value::String(message)] => (*condition, message, None),
+                [
+                    Value::Bool(condition),
+                    Value::String(message),
+                    Value::String(what),
+                ] if function == "need" => (*condition, message, Some(what.to_string())),
+                other => panic!("{}: {other:?} is no argument list of {function}", name(row)),
+            };
+            let message = message.clone();
+            let found = match (function, what) {
                 ("need", None) => need(condition, || message, SUBJECT),
-                ("need", Some(what)) => need(condition, || message, &the_text(what).to_string()),
+                ("need", Some(what)) => need(condition, || message, &what),
                 _ => need_index(condition, || message),
             };
             assert_outcome(row, &found);
@@ -392,6 +399,7 @@ fn pairs(values: &[(&str, &str)]) -> Value {
 fn keyed<'a>(members: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
     let mut object = Object::new();
     for (key, value) in members {
+        assert!(object.get(key).is_none(), "{key} stands once");
         object.insert(key, value);
     }
     Value::Object(object)
@@ -612,48 +620,40 @@ fn a_rows_file_that_names_another_context_digest_or_commit_is_refused() {
         assert!(admitted_rows(&other, CONTEXT).is_err(), "{to} is refused");
     }
     assert!(admitted_rows(ROWS, &format!("{CONTEXT} ")).is_err());
-}
-
-#[test]
-fn every_row_names_a_function_a_case_runs() {
-    let functions = [
-        "check_pins",
-        "pin_digests",
-        "filled",
-        "distinct_texts",
-        "applicable",
-        "runbook_slug",
-        "dated",
-        "REQUIREMENT",
-        "NAME",
-        "SLUG",
-        "casefold",
-        "same_person",
-        "need",
-        "need_index",
-    ];
-    for row in rows() {
-        let function = row_text(members(row), "function").to_string();
+    for named in ["null", "5", &format!("\"{}\"", "g".repeat(40))] {
+        let context = CONTEXT.replacen(&format!("\"{commit}\""), named, 1);
+        let rows = ROWS
+            .replacen(&digest, &python::hexdigest(context.as_bytes()), 1)
+            .replacen(&format!("\"{commit}\""), named, 1);
         assert!(
-            functions.contains(&function.as_str()),
-            "{} names {function}",
-            name(row)
+            admitted_rows(&rows, &context).is_err(),
+            "a commit of {named} in both documents is refused"
         );
     }
+    let context = format!("{CONTEXT}\n");
+    let rows = ROWS.replacen(&digest, &python::hexdigest(context.as_bytes()), 1);
+    assert!(admitted_rows(&rows, &context).is_ok());
+    let truncated = &CONTEXT[..CONTEXT.len() / 2];
+    assert!(admitted_rows(ROWS, truncated).is_err());
+    let rows = ROWS.replacen(&digest, &python::hexdigest(truncated.as_bytes()), 1);
+    assert!(admitted_rows(&rows, truncated).is_err());
+    assert!(admitted_rows(&ROWS[..ROWS.len() / 2], CONTEXT).is_err());
+    assert!(admitted_rows("[]", CONTEXT).is_err());
+    assert!(admitted_rows("{\"recorded\": 5}", CONTEXT).is_err());
 }
 
 #[test]
 fn the_rows_file_holds_the_recorded_count_of_each_function() {
     let counts = [
-        ("check_pins", 46),
-        ("pin_digests", 45),
+        ("check_pins", 51),
+        ("pin_digests", 50),
         ("filled", 18),
         ("distinct_texts", 13),
-        ("applicable", 15),
+        ("applicable", 19),
         ("runbook_slug", 17),
-        ("dated", 22),
-        ("REQUIREMENT", 19),
-        ("NAME", 15),
+        ("dated", 46),
+        ("REQUIREMENT", 21),
+        ("NAME", 17),
         ("SLUG", 9),
         ("casefold", 14),
         ("same_person", 14),
@@ -783,4 +783,126 @@ fn each_fold_is_its_own_fold_and_starts_at_a_scalar() {
         );
         assert_eq!(&casefold(to), to, "the fold of {from:x} folds to itself");
     }
+}
+
+#[test]
+fn each_recorded_source_folds_to_its_recorded_target() {
+    let table = match json::parse(include_str!("folds_recorded.json")) {
+        Ok(Value::Object(table)) => table,
+        other => panic!("the folds table is an object, not {other:?}"),
+    };
+    let folds = items(table.get("folds").expect("the folds"));
+    assert_eq!(folds.len(), 1490);
+    for fold in folds {
+        let [from, Value::Array(to)] = items(fold) else {
+            panic!("a fold is a code point and a list: {fold:?}");
+        };
+        let from = code_point(from);
+        assert!(char::from_u32(from).is_some(), "{from:x} is a scalar");
+        let source = Text::from_code_points([from]).expect("a scalar is a text");
+        let target = Text::from_code_points(to.iter().map(code_point)).expect("a target");
+        assert_eq!(casefold(&source), target, "{from:x}");
+    }
+}
+
+#[test]
+fn a_present_file_is_hashed_as_its_raw_bytes() {
+    let table = [("a", "a.json", None)];
+    let digest = |data: Option<Vec<u8>>, pin: &str| {
+        let mut pins = Object::new();
+        pins.insert("a", text(pin));
+        let files = [("a", data)];
+        pin_digests(&Value::Object(pins), &files, &table).collect::<Vec<_>>()
+    };
+    let cases = [
+        (
+            vec![0xff],
+            "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89",
+        ),
+        (
+            Vec::new(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+    ];
+    for (data, expected) in &cases {
+        let found = digest(Some(data.clone()), expected);
+        assert!(
+            matches!(found.as_slice(), [Ok(("a", Some(found)))] if found == expected),
+            "{data:?}: {found:?}"
+        );
+    }
+    let absent = digest(None, cases[1].1);
+    let [Err(refusal)] = absent.as_slice() else {
+        panic!("a file that is none is refused: {absent:?}");
+    };
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from("malformed readiness record: pin a names a.json, which is absent")
+    );
+}
+
+#[test]
+fn a_null_pin_of_an_ungated_entry_without_its_file_is_a_fault() {
+    let table = [("a", "a.json", None)];
+    let mut pins = Object::new();
+    pins.insert("a", Value::Null);
+    let pins = Value::Object(pins);
+    let faulted: Vec<_> = pin_digests(&pins, &[], &table).collect();
+    assert!(
+        matches!(faulted.as_slice(), [Err(refusal)] if refusal.kind() == Kind::Fault),
+        "{faulted:?}"
+    );
+    let refused: Vec<_> = pin_digests(&pins, &[("a", None)], &table).collect();
+    assert!(
+        matches!(refused.as_slice(), [Err(refusal)] if refusal.kind() == Kind::Refused),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_table_that_repeats_a_key_names_it_once_and_walks_it_twice() {
+    let twice = [("a", "a.json", Some("gate")), ("a", "a.json", Some("gate"))];
+    let mut one = Object::new();
+    one.insert("a", Value::Null);
+    let walked: Vec<_> = pin_digests(&Value::Object(one), &[("a", None)], &twice).collect();
+    assert!(
+        matches!(walked.as_slice(), [Ok(("a", None)), Ok(("a", None))]),
+        "{walked:?}"
+    );
+    let refused: Vec<_> = pin_digests(&Value::Null, &[], &twice).collect();
+    let [Err(refusal)] = refused.as_slice() else {
+        panic!("null pins are refused: {refused:?}");
+    };
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from("malformed readiness record: pins are not ['a']")
+    );
+}
+
+#[test]
+fn the_walk_polls_nothing_behind_its_first_error() {
+    let mut polled = 0;
+    let items = [Ok(1), Err(2), Ok(3), Err(4)]
+        .into_iter()
+        .inspect(|_| polled += 1);
+    let mut walk = through_first_error(items);
+    assert_eq!(walk.next(), Some(Ok(1)));
+    assert_eq!(walk.next(), Some(Err(2)));
+    assert_eq!(walk.next(), None);
+    assert_eq!(walk.next(), None);
+    drop(walk);
+    assert_eq!(polled, 2);
+    let mut polled = 0;
+    let items = [Ok::<_, ()>(1), Ok(2)].into_iter().inspect(|_| polled += 1);
+    assert_eq!(through_first_error(items).count(), 2);
+    assert_eq!(polled, 2);
+}
+
+#[test]
+fn the_runbooks_paths_and_the_read_limit_hold_their_values() {
+    use crate::readiness::{INPUT_LIMIT, README, RUNBOOKS};
+    assert_eq!(RUNBOOKS, "docs/runbooks/failover/");
+    assert_eq!(README, format!("{RUNBOOKS}README.md"));
+    assert_eq!(INPUT_LIMIT, 1_048_576);
 }

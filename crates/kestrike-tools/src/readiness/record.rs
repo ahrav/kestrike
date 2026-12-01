@@ -1,6 +1,8 @@
 //! The readiness record's vocabulary, patterns and predicates, and the check of its pins against the
-//! pinned files' bytes. The `*_KEYS` arrays and `KEYS` list a record's keys in code point order. A check
-//! reads the pinned files' bytes through the [`Context`] its caller builds.
+//! pinned files' bytes. An array that stands for a set (the `*_KEYS` arrays, `KEYS`, and each list of
+//! pairs in `GAMEDAY_BOUNDS`) holds it in code point order; every other array keeps the order in which
+//! the checks read or report it. A check reads the pinned files' bytes through the [`Context`] its
+//! caller builds.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ use crate::measurement_frame::EVIDENCE;
 use crate::python;
 use crate::text::{Text, is_space, text};
 
+/// The subject a refusal of the readiness record names, as [`need`]'s `what`.
 pub const SUBJECT: &str = "readiness record";
 
 pub const KEYS: [&str; 13] = [
@@ -631,12 +634,16 @@ pub fn casefold(text: &Text) -> Text {
     folded
 }
 
+/// Handles compare under the recorded Unicode 13.0.0 folding, so a code point assigned later keeps
+/// itself on both sides.
 pub fn same_person(a: &Text, b: &Text) -> bool {
     casefold(&a.strip()) == casefold(&b.strip())
 }
 
-/// Readiness checks use these inputs alongside the record. The caller must ensure that each parsed
-/// member comes of the bytes `files` holds for its pin.
+/// The inputs a readiness check reads beside the record. [`check_pins`] holds `files` to the record's
+/// pins. The caller parses `acceptance`, `fis` and `gamedays` from the bytes `files` holds under their
+/// pins, derives `acceptance_cited` from `acceptance` and `packages` from `gamedays`, and reads
+/// `catalog` directly from the obligation catalog.
 #[derive(Clone, Debug)]
 pub struct Context {
     /// Each pin's key in the order of [`PINS`], with its file's bytes, or `None` where the file is absent.
@@ -650,7 +657,7 @@ pub struct Context {
     pub fis: Value,
     /// The parsed game-day catalog, or `None` where its file is absent.
     pub gamedays: Option<Value>,
-    /// The full readiness check populates `packages` with game-day catalog entries keyed by id.
+    /// The game-day catalog's entries by id, or `None` until the caller sets them from `gamedays`.
     pub packages: Option<Object>,
     /// The repository root that runbook files resolve against.
     pub root: PathBuf,
@@ -668,8 +675,8 @@ pub struct Cited {
 /// file's bytes for any other, ending at the first refusal.
 ///
 /// The walk refuses `pins` that are no object of exactly the keys of `table`, then for each entry in
-/// turn a null pin for an ungated entry and a non-null pin whose file is `None`. A `files` that holds no
-/// member for an entry's key is a fault at that entry.
+/// turn a null pin for an ungated entry and a non-null pin whose file is `None`. The walk looks up each
+/// key in `files` when it reaches the entry; a missing or duplicate key causes a fault at that entry.
 pub fn pin_digests<'a>(
     pins: &'a Value,
     files: &'a [(&'static str, Option<Vec<u8>>)],
@@ -687,17 +694,21 @@ pub fn pin_digests<'a>(
             .zip(values)
             .map(move |(entry, value)| digest(entry, value, files))
     });
-    head.err()
-        .map(Err)
-        .into_iter()
-        .chain(walk)
-        .scan(false, |stopped, item| {
-            if *stopped {
-                return None;
-            }
-            *stopped = item.is_err();
-            Some(item)
-        })
+    through_first_error(head.err().map(Err).into_iter().chain(walk))
+}
+
+fn through_first_error<T, E>(
+    mut items: impl Iterator<Item = Result<T, E>>,
+) -> impl Iterator<Item = Result<T, E>> {
+    let mut stopped = false;
+    std::iter::from_fn(move || {
+        if stopped {
+            return None;
+        }
+        let item = items.next();
+        stopped = !matches!(item, Some(Ok(_)));
+        item
+    })
 }
 
 /// The member of `pins` under each key of `table`, in its order, where the keys of `pins` and of
@@ -707,8 +718,7 @@ fn keyed<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Ve
         return None;
     };
     let named: BTreeSet<&str> = table.iter().map(|(key, ..)| *key).collect();
-    let held: BTreeSet<&Text> = pins.iter().map(|(key, _)| key).collect();
-    if held.len() != named.len() || !named.iter().all(|key| pins.get(key).is_some()) {
+    if pins.len() != named.len() {
         return None;
     }
     table.iter().map(|(key, ..)| pins.get(key)).collect()
@@ -718,6 +728,7 @@ fn keyed<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Ve
 fn sorted_keys(table: &[(&str, &str, Option<&str>)]) -> String {
     let mut keys: Vec<&str> = table.iter().map(|(key, ..)| *key).collect();
     keys.sort_unstable();
+    keys.dedup();
     python::repr(&Value::Array(
         keys.into_iter()
             .map(|key| Value::String(Text::from(key)))
