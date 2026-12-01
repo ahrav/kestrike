@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{Evidence, Readings, evidence};
 use crate::paths::DEPTH;
-use crate::paths::tests::{MAIN_THREAD_STACK, Scratch};
+use crate::paths::tests::{Scratch, on_main_thread_stack};
 use crate::red_green::reasons::tests::{leg, options};
 use crate::red_green::reasons::{NO_EVIDENCE, base_reason, head_reason};
 use crate::text::{Text, text};
@@ -624,32 +624,27 @@ fn an_attempt_output_under_a_write_lease_is_read_once_the_lease_breaks() {
 /// An announcement through links nested past `DEPTH` is an error, where a chain of `DEPTH` links resolves.
 #[test]
 fn an_announcement_through_links_nested_past_the_depth_is_an_error() {
-    std::thread::Builder::new()
-        .stack_size(MAIN_THREAD_STACK)
-        .spawn(|| {
-            let scratch = Scratch::new("red-green-evidence");
-            let receipt = scratch.0.join("local-1-1");
-            fs::create_dir_all(receipt.join(format!("l{}", DEPTH + 1))).expect("made");
-            for at in 0..=DEPTH {
-                symlink(format!("l{}", at + 1), receipt.join(format!("l{at}"))).expect("linked");
-            }
-            let announce =
-                |link: &str| Text::from_os(receipt.join(link).join("artifact.json").as_os_str());
-            let within = evidence(&receipt, &Text::from("1"), "base", Some(&announce("l1")));
-            assert_eq!(
-                within.expect("a chain of DEPTH links resolves"),
-                Evidence::Absent
-            );
-            let error = evidence(&receipt, &Text::from("1"), "base", Some(&announce("l0")))
-                .expect_err("a chain past DEPTH is refused");
-            assert!(
-                error
-                    .to_string()
-                    .starts_with(&format!("links nest more than {DEPTH} deep at ")),
-                "{error}"
-            );
-        })
-        .expect("the thread starts")
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    on_main_thread_stack(|| {
+        let scratch = Scratch::new("red-green-evidence");
+        let receipt = scratch.0.join("local-1-1");
+        fs::create_dir_all(receipt.join(format!("l{}", DEPTH + 1))).expect("made");
+        for at in 0..=DEPTH {
+            symlink(format!("l{}", at + 1), receipt.join(format!("l{at}"))).expect("linked");
+        }
+        let announce =
+            |link: &str| Text::from_os(receipt.join(link).join("artifact.json").as_os_str());
+        let within = evidence(&receipt, &Text::from("1"), "base", Some(&announce("l1")));
+        assert_eq!(
+            within.expect("a chain of DEPTH links resolves"),
+            Evidence::Absent
+        );
+        let error = evidence(&receipt, &Text::from("1"), "base", Some(&announce("l0")))
+            .expect_err("a chain past DEPTH is refused");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("links nest more than {DEPTH} deep at ")),
+            "{error}"
+        );
+    });
 }
