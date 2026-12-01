@@ -587,7 +587,7 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
 in `status.json` for a shard whose owner entry reads `foreign-format` (index id `RB-unsupported-volume`, which no
 alarm row names). The section rests on the root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on
 this tree), on the sealed root's encoding `SECTORED` beside it (`0x8005`), and on the root area of `failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes
-either changes what step M1 reads.
+any of them changes what step M1 reads.
 
 What it means: the volume was formatted by a build of another root encoding, its device reports a persistence unit
 this build does not admit, a root block's version field is damaged, or the read of a root slot failed. The host
@@ -639,8 +639,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
   fails is a torn landing: it reads as an invalid root, the slot holds no root, and the cold attach decides over
   the other slot, so the entry reads neither `unsupported` nor the mismatch of another recorded layout for it. Two
-  slots that both read so, on a volume whose longer layouts' slot B positions hold no whole root (the item after
-  the next), end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and the soak then
+  slots that both read so, on a volume whose longer layouts' slot B positions hold no whole root (the item that
+  begins "Before a sealed cold attach writes"), end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and the soak then
   format the volume (`turn_up` in `host/serve.rs`). A whole root of another version or of another
   recorded layout, whose crc checks, refuses with no write: as the `Foreign` and `Unsupported` items above state
   for another version, and `MetadataOutcome::FormatMismatch` for another recorded layout. Rows
@@ -663,12 +663,13 @@ The code tells a volume of another format from a damaged one by the root pair:
   with the checkpoint still named. A block at or above the certified end that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`): the entry reads
-  `entries.load_refusal` `other-encoding`, which tells this device's changed verdict apart from a failed
-  checkpoint's `stale-write`. This refusal holds at this head as every unloadable warm state does: the
+  `entries.load_refusal` `other-encoding`, which names a block whose bytes verify under the encoding of the other
+  verdict, apart from a failed checkpoint's `stale-write`. A device verdict that changed between attaches is one
+  cause of such a block; the check observes the block's encoding and reads no earlier verdict. This refusal holds at this head as every unloadable warm state does: the
   readiness is withheld, the bring-up ends held with the checkpoint still named and the shard record unchanged,
-  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone, and a suffix whose failed blocks lie at or above the certified end, verify
-  under neither encoding and have no later block of their suffix that passed its checks, load warm without those
-  records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
+  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone loads warm whatever its unit 0 reads, since unit 0 holds counts alone. A
+  suffix whose failed blocks lie at or above the certified end, verify under neither encoding and come after every
+  block of their suffix that passed its checks loads warm without those blocks' records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
   no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
   crc matches as well.
 - On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
@@ -799,7 +800,7 @@ While the remedy is open, the operator does not:
   `TBD - BLOCKS EXECUTION`: no production binary prints them. For an entry that reads `unsupported`, or
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
-  it, and that build's declared `recovery block` version beside this build's (`Family::RecoveryBlock` in
+  it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
   `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). The tool that prints a
   build's format set reads `TBD - BLOCKS EXECUTION`. A changed digest alone shows a deploy: every rebuild changes
   it, also one that keeps the root version.
@@ -848,9 +849,11 @@ While the remedy is open, the operator does not:
   unread, since the report carries neither and the command that shows an incarnation's metadata outcome reads
   `TBD - BLOCKS EXECUTION`. Step M3 does not serve a `slot-unreadable` entry: it shows no other format. An entry
   that reads `unsupported` or `unloadable` with
-  `stale-write` on a volume last served by a build of this build's `recovery block` version: the cause is damage to
-  this build's own format; `unsupported` names a root block's version field, and `unloadable` a slot, which the
-  recovery guide's row `load-refused` covers: escalate to `{escalation_owner}` with the label. Where the last
+  `stale-write` on a volume last served by a build that writes this build's `recovery block` version: the cause is
+  damage to this build's own format or, on an `nvme` or `hdd` device, a block-write verdict that changed between
+  attaches (the sealed items of the section); `unsupported` names a root block's version field, and `unloadable` a
+  slot, which the recovery guide's row `load-refused` covers. Read the device's persistence unit where it can be
+  read, and escalate to `{escalation_owner}` with the label and both readings. Where the last
   serving build or its format set cannot be read, an `unsupported` or `unloadable` entry has an unknown cause:
   record that and escalate with both readings. An `entries.ended` `fault` beside any `entries.metadata` label, or
   whose exit text names no `RootArea` or `Layout` with a unit above 16384 bytes: another setup fault, which this
@@ -878,7 +881,7 @@ While the remedy is open, the operator does not:
   reads `RetirementRequested` beside such an entry, apart from them every `foreign-format` entry whose root version
   step M1 read as `0x8005` or could not read, which step M3 does not serve, and apart from both every shard whose entry reads `unsupported`,
   `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
-  `recovery block` version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
+  `recovery block` write version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
   build's version is unread: the tool that prints a build's format set reads `TBD - BLOCKS EXECUTION` (step M1), so
   until it exists the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
