@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-938",
+  "kind": "contract-change",
+  "pull_request": 938,
+  "changed": "verification/obligations.json gains the record warm-cycles-expose-no-entry-of-a-torn-row-unit of the job long-run, for the worker case cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11: seeded warm cycles whose at-rest damage tears one checkpoint row unit, a header claim_header admits over a payload whose crc32c differs from the header's chunk checksum. The record warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary gains the torn tests and the exposure and loss-report controls in its tests and controls. No existing invariant or rule text changes, and no line a production build compiles changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-cycles-expose-no-entry-of-a-torn-row-unit",
+    "reason": "Its invariant states the new contract: every run tears exactly one checkpoint row unit, passes its four verdicts and its quiescent conservation, and counts 0 failed units at each recovery before the tear and 1 at each recovery after it; after each recovery whose load opened no object with its row on the torn unit is resident, under the safety rule a recovery exposed an entry of a row unit whose payload fails its chunk checksum, and the loss report counts exactly the injected row units under the containment rule the recovery's loss report differs from the injected row units. The record holds no control of its own: the rules' controls run in the workspace lane under warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary, and the planted break i4-unit-chunk-crc fails the case by both rules. Limit: the damage is at rest, written by the harness, and changes the cache version of one row."
+  }
+}
