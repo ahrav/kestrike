@@ -32,7 +32,7 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
-    pub(crate) sectored: AtomicBool,
+    pub(crate) block_write: std::sync::atomic::AtomicU8,
 }
 
 /// A pool-gate holder's view of every slot's position word and the shared words.

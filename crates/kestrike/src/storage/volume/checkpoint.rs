@@ -66,11 +66,11 @@ pub(crate) struct Encoded {
 impl Encode {
     /// Runs the encode, then empties the cut on this thread: it frees the side list and the chunks the walk left
     /// unused, and the terminal returns the chunks the walk filled. A refused stage frees the kept unit buffers here.
-    pub(super) fn run(mut self, crc: (Crc32c, BlockWrite)) -> Encoded {
+    pub(super) fn run(mut self, seal: (Crc32c, BlockWrite)) -> Encoded {
         let mut budget = self.budget;
         let staged = match budget.charge(self.input) {
             Ok(()) => StagedCheckpoint::encode(
-                crc,
+                seal,
                 self.reservation,
                 (&self.cut, &mut self.kept),
                 &budget,
@@ -186,7 +186,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `encode`, undispatched, while the volume is lost or closed, its readiness stops metadata work, or the
     /// metadata is not open; while the pool's job bound is reached; or when the pool cannot start.
     pub(crate) fn encode(&mut self, encode: Encode) -> Result<(), Box<Encode>> {
-        let crc = (self.crc, self.metadata.area.block_write());
+        let seal = (self.crc, self.metadata.area.block_write());
         let helpers = match self.metadata_admits() {
             true => self.capture_helpers(),
             false => None,
@@ -197,7 +197,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !helpers.reserve(Charge::default()) {
             return Err(Box::new(encode));
         }
-        helpers.dispatch(Charge::default(), Job::Encode(Box::new(encode), crc));
+        helpers.dispatch(Charge::default(), Job::Encode(Box::new(encode), seal));
         Ok(())
     }
 

@@ -62,19 +62,15 @@ pub(crate) fn stamped(block: &[u8], id: WriteId) -> bool {
 }
 
 pub(crate) const fn room(header: usize) -> usize {
-    UNIT_LEN - header - TAGS
-}
-
-/// Moves the payload of `unit`, which lies contiguous in the [`room`] bytes after the `header`-byte record header, into the bytes the sector identities leave. The call leaves the identity bytes for [`stamp`].
-///
-/// # Panics
-///
-/// `spread` panics when `header >= SECTOR`.
-pub(crate) fn spread(unit: &mut [u8; UNIT_LEN], header: usize) {
     assert!(
         header < SECTOR,
         "the record header lies in the first sector"
     );
+    UNIT_LEN - header - TAGS
+}
+
+/// `spread` redistributes the contiguous [`room`] bytes of payload after the record header, leaving the first `TAG` bytes of each sector after the first for [`stamp`].
+pub(crate) fn spread(unit: &mut [u8; UNIT_LEN]) {
     for sector in (1..SECTORS).rev() {
         let from = SECTOR * sector - (sector - 1) * TAG;
         let len = SECTOR - TAG;
@@ -83,15 +79,7 @@ pub(crate) fn spread(unit: &mut [u8; UNIT_LEN], header: usize) {
 }
 
 /// [`gather`] restores the contiguous [`room`] payload bytes after the header and zeroes the final `TAGS` bytes of the unit.
-///
-/// # Panics
-///
-/// `gather` panics when `header >= SECTOR`.
-pub(crate) fn gather(unit: &mut [u8; UNIT_LEN], header: usize) {
-    assert!(
-        header < SECTOR,
-        "the record header lies in the first sector"
-    );
+pub(crate) fn gather(unit: &mut [u8; UNIT_LEN]) {
     for sector in 1..SECTORS {
         let from = SECTOR * sector + TAG;
         let len = SECTOR - TAG;

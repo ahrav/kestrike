@@ -557,11 +557,12 @@ impl<P: Platform> Storage<P> {
         self.with_suffix(super::recovery::suffix::SuffixLog::require)
     }
 
-    pub(crate) fn block_write(&self) -> super::device::BlockWrite {
+    pub(crate) fn block_write(&self) -> Option<super::device::BlockWrite> {
         let words = self.pool().journal_words();
-        match words.sectored.load(Ordering::Acquire) {
-            true => super::device::BlockWrite::Sealed,
-            false => super::device::BlockWrite::Atomic,
+        match words.block_write.load(Ordering::Acquire) {
+            0 => None,
+            1 => Some(super::device::BlockWrite::Atomic),
+            _ => Some(super::device::BlockWrite::Sealed),
         }
     }
 
@@ -577,7 +578,9 @@ impl<P: Platform> Storage<P> {
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
-        capture.suffix.seals(self.block_write());
+        if let Some(write) = self.block_write() {
+            capture.suffix.seals(write);
+        }
         let result = f(&mut capture.suffix);
         pool.suffix_wake(&capture.suffix);
         Ok(result)

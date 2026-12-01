@@ -502,7 +502,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         };
         unit[start + written..].fill(0);
         if write == BlockWrite::Sealed {
-            sector::spread(unit, start);
+            sector::spread(unit);
             sector::stamp(unit, checkpoint.write(at as u32));
         }
         encode_header(
@@ -2124,7 +2124,7 @@ impl Context {
                 let Ok(mut whole) = <[u8; UNIT_LEN]>::try_from(bytes) else {
                     return Err(UnitDamage::Chunk { unit });
                 };
-                sector::gather(&mut whole, start);
+                sector::gather(&mut whole);
                 gathered = whole;
                 &gathered[start..]
             }

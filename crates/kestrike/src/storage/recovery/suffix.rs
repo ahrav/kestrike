@@ -156,7 +156,6 @@ pub struct SuffixLog {
     /// count: set by [`inherits`](Self::inherits).
     inherited: bool,
     session: u64,
-    write: Option<BlockWrite>,
     /// The tenure's first LSN, the open block's, the reserved end and the capacity.
     start: u64,
     head: u64,
@@ -208,16 +207,14 @@ impl SuffixLog {
         valid
     }
 
-    pub fn seals(&mut self, write: BlockWrite) -> bool {
+    pub fn seals(&mut self, write: BlockWrite) {
         let unused = self.session == 0
             && self.sealed.is_empty()
             && self.outstanding.is_none()
             && self.packer.empty();
-        if unused && Some(write) != self.write {
-            self.write = Some(write);
+        if unused && write != self.packer.write() {
             self.packer = Packer::under(write);
         }
-        unused
     }
 
     /// Sets the first LSN, head, durable prefix and certified end of a log that never opened to `start` and returns
@@ -284,7 +281,8 @@ impl SuffixLog {
     /// Closes admission and drops the open block with every record in it; the sealed blocks keep draining through
     /// [`take_within`](Self::take_within) and [`written`](Self::written). The log stays required.
     pub fn close(&mut self) {
-        (self.open, self.opened, self.packer) = (None, None, Packer::default());
+        let packer = Packer::under(self.packer.write());
+        (self.open, self.opened, self.packer) = (None, None, packer);
     }
 
     /// Raises the capacity to `min(floor, start) + J` for `floor`, the floor a settled record names.
@@ -472,13 +470,13 @@ impl SuffixLog {
         let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;
         debug_assert_eq!(change.frame(&mut self.spans), Some(frame));
         let (kind, len) = frame.parts();
-        let room = self.packer.room();
-        let (span, _) = Packer::plan(room, 0, len).ok_or(SuffixRefusal::Body)?;
+        let write = self.packer.write();
+        let (span, _) = Packer::plan(write, 0, len).ok_or(SuffixRefusal::Body)?;
         if span >= limits.queue_blocks || span as u64 >= j.min(limits.uncertified) {
             return Err(SuffixRefusal::Body);
         }
         let (offset, _) =
-            Packer::plan(room, self.packer.open.len(), len).ok_or(SuffixRefusal::Body)?;
+            Packer::plan(write, self.packer.open.len(), len).ok_or(SuffixRefusal::Body)?;
         let last = self.head + offset as u64;
         if last >= self.exhausted(j) {
             return Err(SuffixRefusal::Exhausted);
@@ -586,8 +584,7 @@ impl SuffixLog {
             session: self.session,
             lsn: front.lsn,
         };
-        let write = self.write.unwrap_or(BlockWrite::Atomic);
-        seal_under(crc, write, block, &front.payload, unit);
+        seal_under(crc, self.packer.write(), block, &front.payload, unit);
         self.outstanding = Some(front.lsn);
         Some(front.lsn)
     }

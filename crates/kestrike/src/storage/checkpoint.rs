@@ -444,13 +444,13 @@ impl StagedCheckpoint {
     /// `Reserve` when no slot can be reserved, `Memory` when `budget` or the allocator cannot hold the units, `Encode`
     /// when an entry cannot be encoded.
     pub fn new(
-        crc: (Crc32c, BlockWrite),
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         (checkpoint, entries): (Checkpoint, &[CaptureEntry]),
         budget: &EngineBudget,
     ) -> Result<Self, StageRefusal> {
         let counted = Counted::of(entries);
-        Self::stage(crc, possible, checkpoint, (entries, counted), budget)
+        Self::stage(seal, possible, checkpoint, (entries, counted), budget)
     }
 
     /// Builds the stage `reservation` holds a slot for from `cut`, the cut the reservation was taken over: checks
@@ -471,7 +471,7 @@ impl StagedCheckpoint {
     ///
     /// When `cut` holds another row count than the reservation was placed for.
     pub fn encode(
-        crc: (Crc32c, BlockWrite),
+        seal: (Crc32c, BlockWrite),
         reservation: Reservation,
         (cut, kept): (&Cut, &mut Units),
         budget: &EngineBudget,
@@ -487,7 +487,7 @@ impl StagedCheckpoint {
             slot_units,
             ..
         } = reservation;
-        match Self::encoded(crc, checkpoint, (cut, counted), (slot_units, budget), kept) {
+        match Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept) {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
@@ -503,7 +503,7 @@ impl StagedCheckpoint {
     /// The units of `members` as checkpoint `checkpoint` in a slot of `slot_units` units, in the buffers of `kept`
     /// first, checked with the kept buffers against `budget`, and their unverified flags.
     fn encoded<M: Members + ?Sized>(
-        crc: (Crc32c, BlockWrite),
+        seal: (Crc32c, BlockWrite),
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
         (slot_units, budget): (u32, &EngineBudget),
@@ -524,12 +524,11 @@ impl StagedCheckpoint {
                 return Err(StageRefusal::Memory);
             }
         }
-        let units = encode_counted(crc, checkpoint, (members, counted), slot_units, kept).map_err(
-            |refusal| match refusal {
+        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
+            .map_err(|refusal| match refusal {
                 EncodeRefusal::Memory => StageRefusal::Memory,
                 refusal => StageRefusal::Encode(refusal),
-            },
-        )?;
+            })?;
         let mut verified = Vec::new();
         verified
             .try_reserve_exact(units.len())
@@ -539,7 +538,7 @@ impl StagedCheckpoint {
     }
 
     fn stage<M: Members + ?Sized>(
-        crc: (Crc32c, BlockWrite),
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
@@ -550,7 +549,7 @@ impl StagedCheckpoint {
             .placement(checkpoint, counted.rows)
             .map_err(StageRefusal::Reserve)?;
         let (units, verified) = Self::encoded(
-            crc,
+            seal,
             checkpoint,
             (members, counted),
             (slot_units, budget),

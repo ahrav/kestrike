@@ -1244,3 +1244,49 @@ fn a_never_formatted_sealed_device_reads_the_same_blocks_and_formats_on_request_
         );
     }
 }
+
+#[test]
+fn the_block_write_verdict_is_stored_by_the_attach_that_wins_and_by_no_query_or_refused_attach() {
+    use super::super::portable::scripted::ScriptedClock;
+    use super::super::volume_fixture::{DEPTH, TICK};
+    let (arena, storage) = (root_arena(), plain(2));
+    let store = media(MEDIA);
+    assert_eq!(storage.block_write(), None);
+    {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        let (disk, _control) = over(&store);
+        super::Volume::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*ScriptedClock::trusted(),
+            &ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+        )
+        .expect("the sealed facts pass the attach's checks");
+        assert_eq!(storage.block_write(), None, "a query stores no verdict");
+    }
+    let (disk, _control) = over(&store);
+    let _volume = attach(&storage, &arena, disk);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Atomic));
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (disk, _control) = over(&store);
+    super::Volume::attach_charge(
+        &storage,
+        &arena,
+        &disk,
+        &*ScriptedClock::trusted(),
+        &ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+    )
+    .expect("the sealed facts pass the attach's checks");
+    let refused = attach_under(&storage, &arena, &store, ServingAuthority::fixture());
+    assert!(matches!(refused, Err(AttachError::AlreadyAttached)));
+    assert_eq!(
+        storage.block_write(),
+        Some(BlockWrite::Atomic),
+        "a query and a refused attach of the other verdict leave the word"
+    );
+}

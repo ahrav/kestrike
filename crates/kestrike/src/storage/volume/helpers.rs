@@ -190,14 +190,14 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             }),
             Spent::default(),
         ),
-        Job::Encode(encode, crc) => (
+        Job::Encode(encode, seal) => (
             contain(|| {
                 #[cfg(test)]
                 assert!(
                     !ENCODE_PANIC.with(std::cell::Cell::get),
                     "a planted encode panic"
                 );
-                Output::Encoded(Box::new(encode.run(crc)))
+                Output::Encoded(Box::new(encode.run(seal)))
             }),
             Spent::default(),
         ),

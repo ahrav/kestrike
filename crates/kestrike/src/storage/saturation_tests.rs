@@ -808,11 +808,11 @@ fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
         })
         .find(|record| {
             let len = len(record);
-            Packer::plan(crate::storage::recovery::delta::room(), open, len)
+            Packer::plan(crate::storage::device::BlockWrite::Atomic, open, len)
                 .unwrap()
                 .0
                 == 1
-                && Packer::plan(crate::storage::recovery::delta::room(), 0, len)
+                && Packer::plan(crate::storage::device::BlockWrite::Atomic, 0, len)
                     .unwrap()
                     .0
                     == 0
@@ -822,9 +822,13 @@ fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     assert_eq!(log.append(0, &spilling), Err(SuffixRefusal::Queue));
     assert_eq!(format!("{log:?}"), state, "the refusal changes nothing");
     assert_eq!(
-        Packer::plan(crate::storage::recovery::delta::room(), open, len(&small))
-            .unwrap()
-            .0,
+        Packer::plan(
+            crate::storage::device::BlockWrite::Atomic,
+            open,
+            len(&small)
+        )
+        .unwrap()
+        .0,
         0
     );
     log.append(0, &small).unwrap();

@@ -8,6 +8,7 @@ use super::capture::CaptureEntry;
 use super::checkpoint::{Counted, UNIT_LEN, UnitDamage, encode_counted};
 use super::checkpoint_tests::{Fed, checkpoint};
 use super::delta::{BlockHole, Head, Packer, Record, decode, open, room, room_under};
+use super::delta_replay::{Hole, patch};
 use super::delta_tests::{SESSION, block, packed, packed_sectored, wide};
 use super::layout::Slot;
 use super::persisted::Area;
@@ -142,13 +143,23 @@ fn root_collision() -> Result<(), String> {
         incarnation: 1,
         ..reset(OLD)
     };
-    let new = root_block(SEALED, &reset(9));
+    let later = Root {
+        sequence: 7,
+        ..reset(OLD)
+    };
+    let new = root_block(SEALED, &later);
     let landing = |high: u32| mixed(&root_block(SEALED, &older(high)), &new, 7);
     let target = computed(&landing(0));
     let high = forced(|high| stored(&root_block(SEALED, &older(high))), target);
     let (old, torn) = (root_block(SEALED, &older(high)), landing(high));
     assert_eq!(read_root(SEALED, &old), Ok((FORMAT, older(high))));
-    assert_eq!(read_root(SEALED, &new), Ok((FORMAT, reset(9))));
+    assert_eq!(read_root(SEALED, &new), Ok((FORMAT, later)));
+    assert_eq!(tags(&old)[6], (OLD, 0));
+    assert_eq!(
+        tags(&torn)[6],
+        (OLD, 7),
+        "the identities differ in the sequence"
+    );
     assert!(torn != old && torn != new);
     assert_eq!(stored(&torn), computed(&torn), "the mix keeps the crc");
     match read_root(SEALED, &torn) {
@@ -171,14 +182,18 @@ fn inserts(first: u64, fifth: u64) -> Vec<Record> {
         .collect()
 }
 
-fn delta_collision() -> Result<(), String> {
+fn delta_images() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let older = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
     let new = packed_sectored(9, &inserts(5, 2))[0].to_vec();
     let differ = (older(0).iter().zip(&older(1))).rposition(|(a, b)| a != b);
     assert!(differ.is_some_and(|at| (SECTOR + TAG..2 * SECTOR).contains(&at)));
     let landing = |high: u32| mixed(&new, &older(high), 1);
     let high = forced(|high| chunk(&landing(high)).1, chunk(&new).0);
-    let (old, torn) = (older(high), landing(high));
+    (older(high), new.clone(), landing(high))
+}
+
+fn delta_collision() -> Result<(), String> {
+    let (old, new, torn) = delta_images();
     let (was, now) = (read_block(SEALED, 1, &old), read_block(SEALED, 9, &new));
     assert!(was.is_ok() && now.is_ok() && was != now);
     assert!(torn != old && torn != new);
@@ -249,10 +264,8 @@ fn a_reader_that_skips_the_sector_identity_reads_each_mix_that_keeps_the_crc() {
         let failed = collision().unwrap_err();
         let expected = format!("a whole-sector mix of {message} was read");
         assert!(failed.starts_with(&expected), "{failed}");
-        assert!(
-            !failed.contains("Invalid") && !failed.contains("Chunk"),
-            "{failed}"
-        );
+        let read = ["Ok((FormatId(", ": true", "(None, Warm([CaptureEntry"];
+        assert!(read.iter().any(|read| failed.contains(read)), "{failed}");
     }
 }
 
@@ -266,9 +279,13 @@ fn tags(block: &[u8]) -> Vec<(u64, u64)> {
 #[test]
 fn every_sector_of_a_sealed_root_unit_and_block_carries_the_identity_its_header_holds() {
     let word = |block: &[u8], at: usize| u64::from_le_bytes(block[at..at + 8].try_into().unwrap());
-    let root = root_block(SEALED, &reset(9));
-    assert_eq!(tags(&root), [(9, 0); 7]);
-    assert_eq!((word(&root, 40), word(&root, 48)), (9, 0));
+    let sequenced = Root {
+        sequence: 5,
+        ..reset(9)
+    };
+    let root = root_block(SEALED, &sequenced);
+    assert_eq!(tags(&root), [(9, 5); 7]);
+    assert_eq!((word(&root, 40), word(&root, 48)), (9, 5));
     let units = slot(6, &single(13, 3), SEALED);
     for (at, unit) in units.iter().enumerate() {
         let identity = (SESSION, 6 << 32 | at as u64);
@@ -296,7 +313,7 @@ fn a_sealed_delta_block_holds_112_fewer_payload_bytes_and_a_widest_record_still_
     };
     let (_, body) = replace.body().expect("the widest record has a body");
     for write in [BlockWrite::Atomic, SEALED] {
-        assert_eq!(Packer::plan(room_under(write), 0, body.len()), Some((4, 5)));
+        assert_eq!(Packer::plan(write, 0, body.len()), Some((4, 5)));
     }
     let records = [replace];
     let blocks = packed_sectored(3, &records);
@@ -342,7 +359,7 @@ fn spread_and_gather_move_the_payload_around_the_sector_identities() {
         *byte = 1 + (at % 251) as u8;
     }
     let whole = unit.clone();
-    spread(&mut unit, HEADER);
+    spread(&mut unit);
     let id = WriteId {
         session: u64::MAX,
         sequence: u64::MAX,
@@ -355,9 +372,15 @@ fn spread_and_gather_move_the_payload_around_the_sector_identities() {
         unit[SECTOR + TAG..2 * SECTOR],
         whole[SECTOR..2 * SECTOR - TAG]
     );
-    unit[2 * SECTOR] ^= 1;
-    assert!(!stamped(&unit[..], id));
-    gather(&mut unit, HEADER);
+    for sector in 1..UNIT_LEN / SECTOR {
+        for byte in [0, 7, 8, 15] {
+            unit[sector * SECTOR + byte] ^= 1;
+            assert!(!stamped(&unit[..], id), "sector {sector} byte {byte}");
+            unit[sector * SECTOR + byte] ^= 1;
+        }
+    }
+    assert!(stamped(&unit[..], id));
+    gather(&mut unit);
     assert_eq!(unit, whole);
 }
 
@@ -411,53 +434,81 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
     }
 }
 
-#[test]
-fn a_sealed_suffix_replays_its_blocks_and_a_tail_block_of_two_writes_is_the_tail() {
-    use super::delta_replay::{Hole, patch};
+fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, Vec<Hole>) {
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout as Prefix, Suffix};
-    let (a, b) = (wide(0, 0, 1), wide(1, 8, 1));
-    let first = packed_sectored(0, &[Record::Insert(a.clone())]);
-    let packed_second = super::delta_tests::packed_sectored_from;
-    let second = packed_second(1, 1, &[Record::Insert(b.clone())]);
-    let earlier = packed_second(9, 1, &[Record::Insert(wide(2, 16, 1))]);
-    let torn = mixed(&second[0][..], &earlier[0][..], 3);
     let prefix = Prefix {
         units: FIRST_SLOT_UNIT + (1 << 20),
         slots: 0,
         slot_units: 0,
         entries: 0,
     };
-    let replayed = |write: BlockWrite, tail: &[u8]| {
-        let suffix = Suffix {
-            session: SESSION,
-            start: 0,
-            certified: 1,
-            end: 2,
-        };
-        let (live, report, _) = patch(
-            write,
-            (Crc32c::detect(), super::delta_tests::shard(), SESSION),
-            (&prefix, &super::delta_replay_tests::limits()),
-            0,
-            &[suffix],
-            |lsn, unit| {
-                unit.copy_from_slice(if lsn == 0 { &first[0][..] } else { tail });
-                true
-            },
-        )
-        .unwrap();
-        (live, report.tails, report.damage)
+    let suffix = Suffix {
+        session: SESSION,
+        start: 9,
+        certified: 9,
+        end: 10,
     };
+    let (live, report, _) = patch(
+        write,
+        (Crc32c::detect(), super::delta_tests::shard(), SESSION),
+        (&prefix, &super::delta_replay_tests::limits()),
+        0,
+        &[suffix],
+        |_, unit| {
+            unit.copy_from_slice(block);
+            true
+        },
+    )
+    .unwrap();
+    (live, report.tails, report.damage)
+}
+
+fn inserted(records: &[Record]) -> Vec<CaptureEntry> {
+    records
+        .iter()
+        .map(|record| match record {
+            Record::Insert(entry) => entry.clone(),
+            other => panic!("an insert: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_sealed_suffix_replays_its_block_and_a_mix_of_two_writes_that_keeps_the_crc_is_its_tail() {
+    let (_, new, torn) = delta_images();
     assert_eq!(
-        replayed(SEALED, &second[0][..]),
-        (vec![a.clone(), b], vec![], vec![])
+        replayed(SEALED, &new),
+        (inserted(&inserts(5, 2)), vec![], vec![])
     );
-    let tail = vec![Hole {
-        lsn: 1,
-        cause: BlockHole::Chunk,
-    }];
-    assert_eq!(replayed(SEALED, &torn), (vec![a], tail, vec![]));
-    let (live, _, damage) = replayed(BlockWrite::Atomic, &second[0][..]);
+    let hole = |cause| Hole { lsn: 9, cause };
+    assert_eq!(
+        replayed(SEALED, &torn),
+        (vec![], vec![hole(BlockHole::Chunk)], vec![])
+    );
     let key = BlockHole::Header(HeaderMismatch::Key);
-    assert_eq!((live, damage), (vec![], vec![Hole { lsn: 0, cause: key }]));
+    assert_eq!(
+        replayed(BlockWrite::Atomic, &new),
+        (vec![], vec![hole(key)], vec![])
+    );
+    let _planted = super::sealed_tests::skips_identity();
+    let (live, tails, damage) = replayed(SEALED, &torn);
+    assert!(
+        tails.is_empty() && damage.is_empty(),
+        "{tails:?} {damage:?}"
+    );
+    assert!(
+        live.len() == 5 && live != inserted(&inserts(5, 2)),
+        "{live:?}"
+    );
+}
+
+#[test]
+fn a_sealed_root_of_another_recorded_layout_whose_crc_checks_keeps_its_refusal() {
+    let mut block = root_block(SEALED, &reset(9));
+    block[16..24].copy_from_slice(&8u64.to_le_bytes());
+    block[2048..2056].copy_from_slice(&4u64.to_le_bytes());
+    super::sealed_tests::reseal(&mut block);
+    assert_eq!(read_root(SEALED, &block), Err(Undecodable::ForeignLayout));
+    block[3000] ^= 1;
+    assert_eq!(read_root(SEALED, &block), Err(Undecodable::Invalid));
 }
