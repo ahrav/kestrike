@@ -126,7 +126,7 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
 }
 
 fn well_formed(boot: &[u8]) -> bool {
-    let word = |byte: &u8| byte.is_ascii_hexdigit() || *byte == b'-';
+    let word = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte) || *byte == b'-';
     boot.len() == 36 && boot.iter().all(word)
 }
 

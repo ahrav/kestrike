@@ -93,7 +93,13 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         "{unstopped}"
     );
     let later = "7a3b0c2d-0000-4000-8000-000000000002";
-    for malformed in ["", "6f2a9a1c", "not a boot's id of thirty-six bytes."] {
+    let upper = "6F2A9A1C-0000-4000-8000-000000000001";
+    for malformed in [
+        "",
+        "6f2a9a1c",
+        "not a boot's id of thirty-six bytes.",
+        upper,
+    ] {
         std::fs::write(state.join("cell-unstopped"), malformed).unwrap();
         let kept = marked(&state, later).unwrap_err();
         assert!(

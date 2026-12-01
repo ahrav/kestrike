@@ -1016,7 +1016,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
 
 #[test]
 fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
-    let storage = plan().shape.storage().unwrap();
+    let storage = plan().shape.storage(false).unwrap();
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
