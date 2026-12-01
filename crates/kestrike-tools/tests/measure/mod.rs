@@ -357,11 +357,32 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-#[test]
-fn a_write_to_a_pipe_with_no_reader_exits_3() {
+fn unread_pipe() -> std::io::PipeWriter {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
     drop(reader);
-    let run = tape_to(Stdio::from(writer));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, 0) };
+        assert!(polled >= 0, "{}", std::io::Error::last_os_error());
+        if state.revents & libc::POLLERR != 0 {
+            return writer;
+        }
+        assert!(Instant::now() < deadline, "a reader of the pipe stays open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_write_to_a_pipe_with_no_reader_exits_3() {
+    let run = tape_to(Stdio::from(unread_pipe()));
     assert_eq!(run.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&run.stderr).contains("not written whole"));
 }
@@ -846,6 +867,8 @@ fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
                 "super" => !submodule || word(before) == "::" || behind_path(index),
                 "include" | "include_str" | "include_bytes" | "cfg_attr" | "cfg_select"
                 | "target_os" | "target_family" | "target_vendor" | "target_env" => true,
+                "env" => word(after) != "::" || word(step(after, 1)) != "consts",
+                "time" | "Instant" | "SystemTime" | "UNIX_EPOCH" => true,
                 "cfg" => {
                     let predicate = if word(after) == "!" {
                         step(after, 1)
@@ -1018,6 +1041,16 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "#[cfg(any(test, target_arch = \"aarch64\"))]",
         "let big = cfg!(target_endian = \"big\");",
         "let checked = cfg!(overflow_checks);",
+        "let span = std::env::var(\"SPAN\");",
+        "let args = std::env::args();",
+        "use std::env;",
+        "use std::env::{self, consts};",
+        "use std::env as environment;",
+        "let began = std::time::Instant::now();",
+        "use std::time as clock;",
+        "let began = Instant::now();",
+        "let now = SystemTime::now();",
+        "let since = now.duration_since(UNIX_EPOCH);",
         "macro_rules! root { ($v:tt ($c:tt)) => { $c::json::Value } }\npub type Outside = root!(pub(crate));",
         "macro_rules! up { ($s:tt) => { $s::$s::json::Value } }\npub type Outside2 = up!(super);",
         "macro_rules! ahead { ($c:ident) => { $c::json::Value } }",
@@ -1077,6 +1110,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for visible in [
         "let tested = cfg!(test);",
+        "let os = std::env::consts::OS;",
+        "use std::env::consts::{ARCH, OS};",
         "accessors!(copied {} borrowed {});",
         "let rows = vec![format!(\"{}\", 1)];",
         "if !(a && b) { return !(c); }",
@@ -1155,6 +1190,67 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
+    let mut files = 0;
+    for path in walked(&package.join("src"))? {
+        let name = walked_name(package, &path)?;
+        if !name.ends_with(".rs") || sealed.contains(&name) {
+            continue;
+        }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        if types.iter().any(|name| text.contains(name.as_str())) {
+            impls::outside(&text, types).map_err(|refusal| format!("{name}: {refusal}"))?;
+        }
+        files += 1;
+    }
+    Ok(files)
+}
+
+#[test]
+fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
+    let types = vec!["Workload".to_owned()];
+    let refused = |line: usize, name: &str| Err(format!("line {line}: an impl of {name}"));
+    let late = "type W = Later;\ntype Later = Workload;\nimpl W {}\n";
+    assert_eq!(impls::outside(late, &types), Ok(()));
+    let early = "type Later = Workload;\ntype W = Later;\nimpl W {}\n";
+    assert_eq!(impls::outside(early, &types), refused(3, "W"));
+    let import = "use crate::measure::workload::Workload;\n";
+    let nested = format!("{import}mod fixture {{ pub struct Workload; }}\nimpl Workload {{}}\n");
+    assert_eq!(impls::outside(&nested, &types), Ok(()));
+    let plain = format!("{import}impl Workload {{}}\n");
+    assert_eq!(impls::outside(&plain, &types), refused(2, "Workload"));
+    let marker = "trait Marker<const N: usize> {}\n";
+    let sealed_type = "crate::measure::workload::Workload";
+    let braced = format!("{marker}impl Marker<{{ 1 }}> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&braced, &types), Ok(()));
+    let bare = format!("{marker}impl Marker<1> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&bare, &types), refused(2, "Workload"));
+    let dir = scratch();
+    let src = dir.join("src");
+    fs::create_dir(&src).expect("the directory is made");
+    let made = |name: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(src.join(name))
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+    };
+    made("elsewhere.inc");
+    let unread = impls_outside(&dir, &[], &types);
+    made("plain.rs");
+    let read = impls_outside(&dir, &[], &types);
+    for name in ["elsewhere.inc", "plain.rs"] {
+        fs::remove_file(src.join(name)).expect("the file is removed");
+    }
+    for path in [&src, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+    assert_eq!(unread, Ok(0));
+    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    assert_eq!(read, Err(refusal.to_owned()));
+}
+
 #[test]
 fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let top = package().join("../..");
@@ -1165,19 +1261,11 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
         types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
-    let mut files = 0;
-    for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
-        let name = walked_name(&package(), &path).unwrap_or_else(|reason| panic!("{reason}"));
-        if !name.ends_with(".rs") || sealed.contains(&name) {
-            continue;
-        }
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        if types.iter().any(|name| text.contains(name.as_str())) {
-            assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
-        }
-        files += 1;
-    }
-    assert!(files > sealed.len(), "{files} files read");
+    let files = impls_outside(&package(), &sealed, &types);
+    assert!(
+        files.as_ref().is_ok_and(|files| *files > sealed.len()),
+        "{files:?}"
+    );
     let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
     let line = json.lines().count() + 1;
     for (planted, at, name) in [

@@ -307,6 +307,20 @@ fn a_usage_fault_exits_2_with_no_output() {
 }
 
 #[test]
+fn the_usage_text_states_each_byte_limit() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for limit in [
+        "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
+        "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+    ] {
+        assert!(flat.contains(limit), "{limit}: {text}");
+    }
+}
+
+#[test]
 fn the_sealed_listing_holds_both_roots() {
     let roots: Vec<String> = super::sealed()
         .into_iter()
@@ -324,8 +338,7 @@ fn the_sealed_listing_holds_both_roots() {
 
 #[test]
 fn samples_to_a_pipe_with_no_reader_exits_3() {
-    let (reader, writer) = std::io::pipe().expect("the pipe is made");
-    drop(reader);
+    let writer = super::unread_pipe();
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let run = Command::new(BINARY)
         .arg(package().join("../.."))
