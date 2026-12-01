@@ -453,6 +453,7 @@ fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
             version,
             intact: true,
             at_us,
+            ..
         } if Some(*version) == fill => Some(*at_us),
         _ => None,
     }

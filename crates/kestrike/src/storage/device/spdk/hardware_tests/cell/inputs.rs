@@ -56,7 +56,7 @@ the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 2:
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
-const MAX_RECORD: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Inputs {

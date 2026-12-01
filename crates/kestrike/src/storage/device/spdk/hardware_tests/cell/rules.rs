@@ -70,15 +70,7 @@ impl Opening {
             _ => return None,
         };
         let (generation, session) = (number("generation")?, number("session")?);
-        let agree = match (generation, session) {
-            (Some(generation), Some(session)) => {
-                Session::is_activated(session) && generation == session >> 32
-            }
-            (None, None) => open == Opened::Refused,
-            _ => false,
-        };
-        agree.then_some(())?;
-        Some(Self {
+        let opening = Self {
             open,
             reason_code: object.get("reason_code")?.as_str()?.to_owned(),
             generation,
@@ -87,13 +79,25 @@ impl Opening {
             run: object.get("run")?.as_str()?.to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
-        })
+        };
+        opening.consistent().then_some(opening)
+    }
+
+    pub(crate) fn consistent(&self) -> bool {
+        match (self.generation, self.session) {
+            (Some(generation), Some(session)) => {
+                Session::is_activated(session) && generation == session >> 32
+            }
+            (None, None) => self.open == Opened::Refused,
+            _ => false,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
     Hit {
+        key: u64,
         version: u64,
         intact: bool,
         at_us: Option<u64>,
@@ -111,8 +115,9 @@ impl Answer {
         at_us: Option<u64>,
     ) -> Self {
         Self::Hit {
+            key,
             version,
-            intact: bytes == pattern.content(key, version),
+            intact: pattern.intact(key, version, bytes),
             at_us,
         }
     }
@@ -249,8 +254,26 @@ impl Case<'_> {
             return Err("the ledger's lines are not the pattern's".to_owned());
         }
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
-        if self.open.open != Opened::Refused && self.answers.len() != keys {
+        let counted = match self.open.open {
+            Opened::Refused => self.answers.len() <= keys,
+            _ => self.answers.len() == keys,
+        };
+        if !counted {
             return Err("the answers are not one for each key of the pattern".to_owned());
+        }
+        let slotted = (self.answers.iter().enumerate()).all(|(slot, answer)| match answer {
+            Answer::Hit { key, .. } => *key == slot as u64,
+            _ => true,
+        });
+        if !slotted {
+            return Err("a hit stands in the slot of another key".to_owned());
+        }
+        let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
+        if !opens.into_iter().all(Opening::consistent) {
+            return Err("an open record's generation and session disagree".to_owned());
+        }
+        if (header.run.as_str(), header.cycle) != (self.open.run.as_str(), self.open.cycle) {
+            return Err("the open record and ledger are of two runs or cycles".to_owned());
         }
         let activated =
             |ledger: &Ledger| (ledger.lines.iter()).all(|line| Session::is_activated(line.session));
@@ -269,6 +292,15 @@ impl Case<'_> {
             }
             if !activated(theirs) {
                 return Err("a peer ledger line names a session no tenure activated".to_owned());
+            }
+            let based = theirs
+                .lines
+                .first()
+                .map_or(Ok(self.pattern.clone()), |line| {
+                    self.pattern.clone().starting_at(line.version)
+                })?;
+            if !follows_acts(&based.acts(), theirs) {
+                return Err("the peer ledger's lines are not a pattern's".to_owned());
             }
         }
         Ok(())
