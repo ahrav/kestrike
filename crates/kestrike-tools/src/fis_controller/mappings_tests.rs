@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record};
+use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record, version};
 use crate::fixtures::close;
 use crate::json::{self, Value};
 use crate::rust_text::code;
@@ -100,7 +100,8 @@ fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
 /// `read_closing` rejects a rewrite if the modification-time nanoseconds differ. When size and
 /// modification time match, `read_closing` rejects a rewrite if the change time differs.
 /// An attempt isolates its arm's member when the two checks differ in that member alone, with equal
-/// `ctime()` and `ctime_nsec()`.
+/// `ctime()` and `ctime_nsec()`. A `ctime` change can trigger refusal even if `version` ignores the
+/// field the arm changes.
 #[test]
 fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let scratch = scratch();
@@ -202,6 +203,12 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
                 ],
                 expected,
                 "the {arm} arm changes its member alone of the size and the modification time"
+            );
+            let (was, now) = (version(first), version(second));
+            assert_eq!(
+                [now.0 != was.0, now.1 != was.1, now.2 != was.2],
+                expected,
+                "the {arm} arm: `version` holds the member the arm changes"
             );
             if (second.ctime(), second.ctime_nsec()) == (first.ctime(), first.ctime_nsec()) {
                 isolated = true;
