@@ -626,7 +626,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     }
 }
 
-fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<(), &'static str> {
+pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<(), &'static str> {
     let named = file.captured.named;
     if shape.guard().ok().flatten().is_none() {
         return Err("Guard");
@@ -892,7 +892,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
+    use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
     let end = shape.prefix().map_err(Cut::new)?;
     let cap = rig.cap();
     if cap != shape.bytes {
@@ -906,6 +906,13 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
+    }
+    let profile = match disk.attach_facts() {
+        Some(facts) => PersistenceProfile::derive(facts).map_err(|refusal| format!("{refusal:?}")),
+        None => Err("NoAttachFacts".to_owned()),
+    };
+    if let Err(refusal) = profile {
+        return Err(Cut::new(format!("profile {refusal}")).behind(rig.stop_driver(disk)));
     }
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
@@ -997,7 +1004,7 @@ fn mount_root(root: &File) -> std::io::Result<bool> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: `statx` returned zero, so the kernel wrote every field of the record `found` holds.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     if found.stx_attributes_mask & root == 0 {
@@ -1083,7 +1090,7 @@ fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
     let (from, to) = (name(from)?, name(to)?);
     let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from.as_ptr()` and `to.as_ptr()` must point to readable NUL-terminated strings throughout the `renameat2` call.
+    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
     match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
         0 => Ok(()),
         _ => Err(std::io::Error::last_os_error()),
@@ -1095,7 +1102,7 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     let meta = root.metadata()?;
     let born = meta.created()?.duration_since(std::time::UNIX_EPOCH);
     let born = born.map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    let line = format!("{} {} {}\n", meta.dev(), meta.ino(), born.as_nanos());
+    let line = format!("{} {}\n", meta.ino(), born.as_nanos());
     Ok((meta.dev(), line))
 }
 
