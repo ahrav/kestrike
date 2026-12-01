@@ -42,10 +42,11 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         eprintln!("the umask case is passed over: root opens a directory without its read bit");
         return;
     }
+    super::adopting();
     let tree = Tree::new(&format!(
         "umask 022\nread -r stat < /proc/$$/stat\n\
-         printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\ni=0\n\
-         while [ ! -e \"$MARK.go\" ] && [ $i -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done\n{COPY}"
+         printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\n\
+         read -r line < \"$MARK.gate\" && [ \"$line\" = go ] || exit 9\n{COPY}"
     ));
     let mut command = tree.command();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes
@@ -56,8 +57,10 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
             Ok(())
         });
     }
+    let gate = super::Gate::at(&tree.marked(".gate"));
+    let _judge;
     let child = started(&mut command);
-    let _judge = Judge::published(&tree.mark);
+    _judge = Judge::published(&tree.mark);
     let tops = tree.left();
     assert_eq!(tops.len(), 1, "{tops:?}");
     let status = fs::symlink_metadata(&tops[0]).expect("the top's status");
@@ -85,7 +88,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         held.iter().all(|flags| flags & path != 0),
         "each descriptor of the top is opened with O_PATH: {held:?}"
     );
-    fs::write(tree.marked(".go"), "").expect("the judge is released");
+    gate.release();
     let run = finished(child);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),

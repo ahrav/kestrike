@@ -143,6 +143,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_ring_tests;
+#[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
 mod expected_identity_tests;
@@ -160,6 +162,8 @@ mod identity;
 #[cfg(test)]
 mod identity_tests;
 mod kind;
+#[cfg(test)]
+pub(crate) mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
 mod lock;
@@ -206,6 +210,8 @@ mod restore_second_read_tests;
 mod restore_target_tests;
 mod rings;
 #[cfg(test)]
+mod rings_closing_tests;
+#[cfg(test)]
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
@@ -251,8 +257,8 @@ pub use binder::{
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
-pub(crate) use identity::ControllerIdentity;
 pub use identity::{Controller, IdentityError};
+pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};

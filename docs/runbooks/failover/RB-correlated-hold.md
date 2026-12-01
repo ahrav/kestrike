@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
 | Entry conditions | One of the entry points below. |
 | Global abort | On the release path, before and at step 4: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. At any step: the volume's contents matter to a rehearsal. The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
 | Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. The release command's access: `TBD - BLOCKS EXECUTION`. |
-| Decision authority | `{oncall}` requests; `{approver}`, a different person, approves the release. |
+| Decision authority | `{oncall}` for the read-only steps of a volume lost alone and an exhausted generation, steps A1 and X1. The decision of step X2 reads `TBD - BLOCKS EXECUTION`, as its effect does: no code or owner ruling names an exit for a shard at its last generation or who decides it, and `{oncall}` escalates to `{escalation_owner}`. For the release, `{oncall}` requests and `{approver}`, a different person, approves. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED; the effect of step X2 reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the release step. |
-| Verification | A release: the receipt reads `held: false, released: true`, and the shard row moves from `ReplacementHeld` to `Replacing`. A release whose replacement stays at `Open`, `Issued` or `Created` past `{replacement_wait}` (step 5's deviation): the receipt reads `released: true`, the row reads `Replacing`, and the escalation is acknowledged. A hold that stays, by the diagnosis, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with no release write issued: the receipt reads as before, `held: true`, the shard row still reads `ReplacementHeld`, and the diagnosis and the escalation are recorded. A release write whose outcome stays unknown (step 4's deviation) verifies as neither: the escalation is acknowledged with the receipt versions read. A stop with no receipt, or with an unheld one whose request's generation is one above the shard record's (step 2's deviation): the read that shows it, the shard row as before, and the recorded stop. A receipt at or below the shard record's generation, or more than one above it (step 2's deviation): the receipt and the record as read, no release write issued, and the escalation acknowledged. A volume lost alone: the shard row leaves `Replacing` and reads `Initial`, the state of a record at `E = 0` on the new volume; or the row reads `ReplacementHeld`, which opens step 1; or the row stays `Replacing`, a confirmed loss with no replacement, or `LossUnconfirmed`, unresolved evidence, past `{replacement_wait}` and step A1's escalation is acknowledged with which of the two it read. An exhausted generation: the shard row reads `ReplacementExhausted`, nothing is provisioned and the escalation is recorded, with the generation confirmed or marked not confirmed. |
+| Verification | A release: the receipt reads `held: false, released: true`, and the shard row moves from `ReplacementHeld` to `Replacing`. A release whose replacement stays at `Open`, `Issued` or `Created` past `{replacement_wait}` (step 5's deviation): the receipt reads `released: true`, the row reads `Replacing`, and the escalation is acknowledged. A hold that stays, by the diagnosis, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with no release write issued: the receipt reads as before, `held: true`, the shard row still reads `ReplacementHeld`, and the diagnosis and the escalation are recorded. A release write whose outcome stays unknown (step 4's deviation) verifies as neither: the escalation is acknowledged with the receipt versions read. A stop with no receipt, or with an unheld one whose request's generation is one above the shard record's (step 2's deviation): the read that shows it, the shard row as before, and the recorded stop. A receipt at or below the shard record's generation, or more than one above it (step 2's deviation): the receipt and the record as read, no release write issued, and the escalation acknowledged. A volume lost alone: the shard row leaves `Replacing` and reads `Initial`, the temporary state of a record at `E = 0` on the new volume, or, once the new owner's bump raised `E` to 1 (`Fresh::run` in `failover/fresh.rs`), a state the plan reaches past its `E = 0` test: `Protected`, `StandbyUnknown`, `OwnerUnknown`, `Enrolling`, `NoCandidate` or `Closed` (`assess` in `failover/zone_loop/plan.rs`); or the row reads `ReplacementHeld`, which opens step 1; or the row reads `ReplacementExhausted`, which opens step X1; or the row reads `VolumeImpaired`, which `assess` returns ahead of its `E = 0` test where the new active volume reads impaired and which opens [an impaired volume](RB-hold-device.md#an-impaired-volume); or the row reads `RetirementRequested`, which `assess` returns ahead of the receipt and of the volume's health and which opens [RB-retirement](RB-retirement.md); or, past `{replacement_wait}`, the row reads `Replacing` at `Open` or `Issued`, a confirmed loss whose replacement has not completed, `Replacing` at `Created`, a created volume whose attach, naming as the spare or flip has not completed, or `LossUnconfirmed`, unresolved evidence, and step A1's escalation is acknowledged with which of the three it read. At `Issued` the receipt records no outcome of its create, so a volume can stand under the attempt's token: the escalation carries the zone's listing of the volumes under that token, as step 5's Deviation reads it, and the record states the create's outcome as unknown. For `Created` the escalation goes to `{escalation_owner}` with the row and the `describe-volumes` reply. The one state left, `Unobserved`, is a tick that did not read the shard: read the next status, and the row's `source` as the `shard-silent` row of the telemetry guide does. An exhausted generation: the shard row reads `ReplacementExhausted`, nothing is provisioned and the escalation is recorded, with the generation confirmed or marked not confirmed. |
 | Escalation | `{escalation_provider}` for the zone's volumes; `{escalation_owner}` for the release, for an exhausted generation and for a lone loss whose replacement does not complete. |
 | Entry points | `replacement-held` (page); blocker `CorrelatedHold`; `replacement-exhausted` and `volume-lost` (page, through the recovery and device guides). |
-| Evidence | Each volume's EC2 status, the receipt before and after, both persons' names, in `{evidence_store}`. |
+| Evidence | Each volume's EC2 status, the receipt before and after, both persons' names, in `{evidence_store}`; for a volume lost alone and an exhausted generation, the shard rows, the record read and the escalation record, and for step X1 the item's `ver` where the record was not decoded and the gauge with its tick where it refuted the row. |
 
 Why the release is IRREVERSIBLE: a released receipt stays unheld for every later attempt of its replacement
 (`failover/loss.rs`, CORRELATED-HOLD), and the replacement's owner activates by the fresh path at `E = 0`, a cold
@@ -31,7 +31,12 @@ before its provider call until `Reconciler::release_hold`, the operator's write 
 (`failover/loss.rs`, `failover/reconcile.rs`). `add_spare` and `flip` refuse while the receipt holds the volume.
 
 A displaced volume that a crash left recorded active and named by no shard counts beside every later loss of the
-zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md).
+zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md). A volume
+that a create left `Provisioning` with no receipt to record it counts the same way, also beside the loss of its
+own shard, whose pending receipt it can latch: that runbook retires it first and then comes here for the release.
+A volume whose own shard's receipt reads `Open` or `Issued` at the volume's token is no such volume. It is that
+receipt's create in flight, RB-volume-unnamed stops for it, and the release of that receipt, where it is the
+pending receipt step 2 admits, does not wait for it.
 
 ### Step 1: List the zone's impaired and lost volumes
 
@@ -295,7 +300,9 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
   unresolved evidence, escalate to `{escalation_provider}` with the zone's volumes and to `{escalation_owner}`
   with the rows, and record which of the two the row read. A row stays at `Open` while the replacements in flight
   stand at their bound (`replacements_inflight_max`), and on this tree no production path issues a create, so
-  every confirmed lone loss ends at this escalation. `ReplacementExhausted`: go to
+  every confirmed lone loss ends at this escalation. `VolumeImpaired` on a row that left `Replacing`: the new
+  active volume reads impaired, and `assess` returns that row ahead of its `E = 0` test; go to
+  [an impaired volume](RB-hold-device.md#an-impaired-volume). `ReplacementExhausted`: go to
   [an exhausted generation](#an-exhausted-generation).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -315,18 +322,25 @@ replacement can follow, and `ReconcileError::Exhausted` asks an operator to diag
 - **Action:** read the record and compare `g` with `2^32 - 2`, the last generation a replacement can activate
   (`decide` in `failover/loss.rs` names a replacement at `g + 1` only below `2^32 - 1`). Take the generation from
   the record: the row's `target` in `status.json` is the census slot's and reads `null` for a shard with no slot,
-  which an exhausted shard can be. The command that decodes the record reads `TBD - BLOCKS EXECUTION`, and the
-  zone's gauge of the highest generation (`zones.budgets.generation`) lives only in the sealed status, whose
-  reader is blocked as well. Until one of the two exists this step confirms nothing beyond the row: record the
-  row and the item's `ver`, mark the generation not confirmed, and go to step X2's escalation.
+  which an exhausted shard can be. The command that decodes the record reads `TBD - BLOCKS EXECUTION`, and only
+  that read confirms `g`. The zone's gauge `zones.budgets.generation` lives only in the sealed status, whose
+  reader is blocked as well, and it is the highest generation over the shards the tick read, capped at
+  `2^32 - 2` (`shard` and `finish` in `failover/report/status/build.rs`): it names no shard. Once its reader
+  exists, a gauge below `2^32 - 2` on the row's tick refutes the row (the Deviation), and a gauge at `2^32 - 2`
+  shows that some shard the tick read stands there, which is this shard only in a zone of one shard. Until the
+  decoder exists this step confirms nothing beyond the row: record the row and the item's `ver`, mark the
+  generation not confirmed, and go to step X2's escalation.
 - **Expected invariant:** the record's `g` is `2^32 - 2` or above; the volume stays recorded active; nothing is
   provisioned.
 - **Timeout:** none.
-- **Deviation:** the record's `g` is below `2^32 - 2`: the row and the record disagree. Read the next status; if
-  the row still reads `ReplacementExhausted`, escalate to `{escalation_owner}` with the record and the row.
+- **Deviation:** the record's `g` is below `2^32 - 2`, or the gauge sealed on the row's tick reads below it: the
+  row and the read disagree. Read the next status; if the row still reads `ReplacementExhausted`, escalate to
+  `{escalation_owner}` with the row and the record or the gauge.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the record.
+- **Evidence:** the record where the decoder read it; until then the row and the item's `ver`, with the
+  generation marked not confirmed; for the Deviation, the row and the record or the gauge with the tick it was
+  sealed on.
 
 ### Step X2: Exit of an exhausted shard
 

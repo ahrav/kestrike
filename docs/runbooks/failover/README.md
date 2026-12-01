@@ -380,6 +380,14 @@ gated steps take a gate (`StandbyGate`, `OperatorRelease`) whose constructor is
 test-only. Six of its write steps take no gate (`Reconciler::create_shard`,
 `provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
 the service calls none of them. So every step here that drives a reconciler
-write reads `TBD - BLOCKS EXECUTION` until a change adds its command, which for
-a gated step is the change that opens the production gate.
-[RB-activation](RB-activation.md) lists the conditions that change must meet.
+write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
+gated step that is the change that opens the production gate. Four of the six
+writes that take no gate pair a volume with a shard on their caller's word:
+`retire`, `retire_spare`, `add_spare` and `create_shard`. For a step that
+drives one of them it is any change that gives that write a caller outside
+the zone loop's actuation, an operator's retire command among them, whether
+or not it opens a gate.
+[RB-activation](RB-activation.md) lists the conditions each of those changes
+must meet, and its
+[step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)
+holds each such caller. No step here drives `add_spare` or `create_shard`.

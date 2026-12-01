@@ -9,6 +9,13 @@
 //! replacement's blank media and reservation table and attaches cold. The operator's `release_hold` is a harness
 //! action.
 //!
+//! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one, and no tenure
+//! of a fleet run does (`Fleet::capturing` is empty unless a test fills it). A restart or a takeover over a
+//! replacement therefore builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
+//! activation's does: the bring-up formats a volume no tenure formatted and rewrites the roots of one that a tenure
+//! did, and the tenure serves an empty index. Each tenure rises from the source it carries (`Fleet::opened`), and
+//! the replacement's cold start is counted once, by the first tenure that serves it ([`VolumeLog::cold`]).
+//!
 //! The fleet takes each shard's blocker from the loop's status rows: `VolumeImpaired` for a retained impaired volume,
 //! `CorrelatedHold` for a latched receipt and `DeviceFailureHold` for a shard whose restart or takeover holds at a
 //! device step of a stalled or lost volume.
@@ -27,7 +34,7 @@ use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, V
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::super::{Event, Source};
+use super::super::Event;
 use super::hosts::Up;
 use super::reconcile::{Aim, Ending};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
@@ -140,18 +147,27 @@ pub(crate) struct CrashPoint {
     pub(crate) receipt: Option<Phase>,
 }
 
-/// The recovery a held restart or takeover reports: its kind and refusal, as the production mapping of the
-/// refusal gives them, the start of the incarnation that last held, on the host agents' clock
+/// The recovery a held restart, takeover or fresh activation reports: its kind and refusal, as the production mapping
+/// of the refusal gives them, the start of the incarnation that last held, on the host agents' clock
 /// ([`Fleet::detector_now`]) at the round it held, and the member's recovery attempts on the cell's volume since its
 /// host booted ([`Cell::attempt`](super::Cell::attempt)). `refusal` is `None` for a sequence that succeeded while its
 /// fencer still held a command (DEVICE-FAILURE-HOLD in `host::recover`): that attempt stays running, so its status
 /// names no check and holds its recovery slot.
+///
+/// `kind` is the sequence the held incarnation ran, which the report's label names. `activation` says which model
+/// step the hold belongs to, and the two differ for a retry: a fresh activation that ended after its own bump
+/// retries in the restart role, so its retry's hold reports kind `Restart` and is still the activation's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Held {
     pub(crate) kind: RecoveryKind,
     pub(crate) refusal: Option<RecoveryRefusal>,
     pub(crate) started_us: u64,
     pub(crate) attempts: u32,
+    /// Whether the hold is a fresh activation's or its retry's ([`Fleet::activate_fresh`]): the replacement never
+    /// attached. While the record still names that replacement active and the member's host owner, the hold's rerun
+    /// is the activation's retry, which brings the tenure up cold ([`Fleet::rerun_held`]), and a crash of the
+    /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
+    pub(crate) activation: bool,
 }
 
 impl Held {
@@ -163,15 +179,38 @@ impl Held {
             refusal,
             started_us: 0,
             attempts: 1,
+            activation: false,
         }
     }
 
-    /// The hold of a production fresh activation whose `Ended` carries `refusal`, as [`Held::of_restart`] builds a
-    /// restart's.
-    pub(crate) fn of_fresh(refusal: Option<RecoveryRefusal>) -> Self {
+    /// The hold of a `host::recover` incarnation whose role read returned `role` and whose `Ended` carries
+    /// `refusal`, as [`Held::of_restart`] builds a restart's. Its kind is the sequence `host::recover` runs for
+    /// `role`: the restart for `Role::Restart` and the fresh first acquisition for `Role::Fresh`.
+    ///
+    /// # Panics
+    ///
+    /// When `role` is a waiting or retired role: `host::recover` runs no sequence for one, and only a sequence ends
+    /// `Exit::Held`.
+    pub(crate) fn of_role(role: crate::host::Role, refusal: Option<RecoveryRefusal>) -> Self {
+        let kind = match role {
+            crate::host::Role::Restart => RecoveryKind::Restart,
+            crate::host::Role::Fresh => RecoveryKind::Fresh,
+            waiting => {
+                panic!("an incarnation that read {waiting:?} ran no sequence and holds nothing")
+            }
+        };
         Self {
-            kind: RecoveryKind::Fresh,
+            kind,
             ..Self::of_restart(refusal)
+        }
+    }
+
+    /// The hold of a fresh activation's incarnation, or of its retry's: [`Held::of_role`] with the mark that the
+    /// hold is an activation's ([`Held::activation`]).
+    pub(crate) fn of_activation(role: crate::host::Role, refusal: Option<RecoveryRefusal>) -> Self {
+        Self {
+            activation: true,
+            ..Self::of_role(role, refusal)
         }
     }
 
@@ -211,7 +250,8 @@ pub(crate) struct VolumeLog {
     pub(crate) lost: Vec<u32>,
     /// Each stall's shard, the versions its shard record held when the stall began and, once the stall closed, the
     /// versions it held then, in stall order: the stall's window opens at the next version and ends at the closing
-    /// count. A stall closes when the restart after its clearing serves, or when its shard stalls again.
+    /// count. A stall closes when a tenure serves its shard over a volume that is up after its clearing, by a
+    /// restart, a takeover or a first activation, or when its shard stalls again.
     pub(crate) stall_versions: Vec<(u32, usize, Option<usize>)>,
     /// Status rows that newly named `VolumeImpaired` for a shard.
     pub(crate) retained: u32,
@@ -235,7 +275,9 @@ pub(crate) struct VolumeLog {
     /// Each retirement request the operator served through RB-retirement exit B ([`Fleet::serve_retirement`]), by
     /// shard, with the shard's flip requests until then and whether the displaced volume's retirement committed.
     pub(crate) served_retirements: Vec<(u32, usize, bool)>,
-    /// The shards whose owner activated by the fresh path and attached cold.
+    /// The shard of each replacement volume a tenure served, counted once a replacement by the first tenure that
+    /// served it: the fresh activation's, or the restart's or the takeover's that followed an activation whose
+    /// tenure a crash dropped while it rose. That tenure attached cold.
     pub(crate) cold: Vec<u32>,
     /// Fresh activations that refused, by check.
     pub(crate) fresh_refused: Vec<String>,
@@ -359,8 +401,7 @@ impl Fleet<'_> {
             }
         }
         if let Some(serving) = live[at].take() {
-            // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
-            let counted = !self.rising_at(at) && !super::awaits_teardown(&serving);
+            let counted = !self.rising_at(at);
             self.cells[at].close(&serving, counted);
         }
         let shard = self.cells[at].placement.shard;
@@ -404,7 +445,8 @@ impl Fleet<'_> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        let ended = super::owners::incarnate(cell, self.round, ground.0, &mut client, sources);
+        let (ended, role, _) =
+            super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources);
         slots.put_back(member, ground.0);
         // A restart over a device that completes no reservation command acquires no tenure. A failed role read, or
         // a role that names another owner, is the shard's blocker; an incarnation that ended `Exit::Held` holds with
@@ -414,7 +456,8 @@ impl Fleet<'_> {
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
-                    self.held(at, member, Held::of_restart(refusal));
+                    let role = role.expect("the role an ended incarnation read");
+                    self.held(at, member, Held::of_role(role, refusal));
                 }
                 self.queue_rerun(at, member, &exit, true);
             }
@@ -581,15 +624,17 @@ impl Fleet<'_> {
         double.provider.calls
     }
 
-    /// Keeps the hold of a restart or takeover of cell `at` by `member` whose incarnation ended `Exit::Held`, with its
-    /// refusal's class, or with no refusal for a sequence that succeeded while its fencer kept a command. `member`'s next report carries the held entry, from which the loop's status names the shard's
-    /// blocker; a hold other than `RecordedHolder` while the volume is stalled or lost also joins the cell's device
-    /// holds, which the survey's device-hold guard reads, and any other hold ends the member's earlier device hold.
-    /// Records that `member`'s incarnation for cell `at` held with `recovery`, started at this round on the host
-    /// agents' clock, as one more recovery attempt of the member on the cell.
+    /// Keeps the hold of a restart, takeover or fresh activation of cell `at` by `member` whose incarnation ended
+    /// `Exit::Held`, with its refusal's class, or with no refusal for a sequence that succeeded while its fencer kept
+    /// a command, as one more recovery attempt of the member on the cell, started at this round on the host agents'
+    /// clock. `member`'s next report carries the held entry, from which the loop's status names the shard's blocker.
+    /// A hold other than `RecordedHolder` joins the cell's device holds, which the survey's device-hold guard reads,
+    /// while the volume is stalled or lost, and a hold with no refusal joins them on any device state, since its
+    /// fencer keeps a command; any other hold ends the member's earlier device hold. A fleet with no reconciler keeps
+    /// no device hold.
     /// Under `UnrefusedHold` the planted cell keeps no hold whose incarnation carries no refusal.
-    /// A hold of kind `Fresh` sets the boundary of the activation's retry (`Cell::fresh_from`) to the count of the
-    /// shard record's versions committed so far.
+    /// An activation's hold ([`Held::activation`]), of either kind, sets the boundary of the activation's retry
+    /// (`Cell::fresh_from`) to the count of the shard record's versions committed so far.
     pub(super) fn held(&mut self, at: usize, member: usize, recovery: Held) {
         if recovery.refusal.is_none() && self.config.planted_at(super::Plant::UnrefusedHold, at) {
             self.planted = true;
@@ -599,14 +644,17 @@ impl Fleet<'_> {
         self.held_returns.remove(&(at, member));
         let check = recovery.status().recovery(0).check;
         let recorded = check == Some(crate::failover::report::RecoveryCheck::RecordedHolder);
-        // The member's device hold follows its latest hold, as its held entry does.
-        let device_hold = self.repairs() && !recorded && self.cells[at].device != Device::Up;
+        // The member's device hold follows its latest hold, as its held entry does. The zone loop reads a held entry
+        // that names no check as a device hold, whatever the volume's state.
+        let kept = recovery.refusal.is_none();
+        let device_hold =
+            self.repairs() && !recorded && (self.cells[at].device != Device::Up || kept);
         match device_hold {
             true => self.cells[at].device_holds.insert(member),
             false => self.cells[at].device_holds.remove(&member),
         };
         let started_us = self.detector_now();
-        if recovery.kind == RecoveryKind::Fresh {
+        if recovery.activation {
             self.cells[at].fresh_from = self.cells[at].history(&self.store).len();
         }
         let cell = &mut self.cells[at];
@@ -786,10 +834,15 @@ impl Fleet<'_> {
     /// one extended Report through the host's device double. Every other ended incarnation gives its slot back. An
     /// exit that names a rerun and a failed role read queue the next incarnation under either record
     /// ([`Fleet::queue_rerun`]). A tenure it acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`,
-    /// a returning host's restart, carried to its accounting.
+    /// a returning host's restart, carried to its accounting. The tenure rises from the source it carries: warm
+    /// where the record the restart read names a checkpoint, and cold over a replacement volume, whose record names
+    /// none, where the bring-up writes the roots and the tenure retains nothing.
     ///
-    /// A host that does not run starts no incarnation. An incarnation ends the hold its process kept from an
-    /// earlier one as it starts, and replaces a next incarnation or a tenure's rerun still queued for the process
+    /// A host that does not run starts no incarnation. While another holder's tenure of the cell is live, the
+    /// incarnation starts once every GET in flight to the cell has its outcome ([`Fleet::drain_cell`], whose stall
+    /// or refused decision stops the run), so a GET settles under the tenure it was sent to before
+    /// [`Fleet::depose_other`] moves that tenure. An incarnation ends the hold its process kept from an earlier one
+    /// as it starts, and replaces a next incarnation or a tenure's rerun still queued for the process
     /// ([`Fleet::drop_queued`]).
     ///
     /// # Panics
@@ -806,6 +859,14 @@ impl Fleet<'_> {
         if self.hosts[member].up != Up::Running {
             return Ok(Restarted::Held);
         }
+        // A live tenure of the cell is another holder's, which this incarnation deposes when it ends or acquires
+        // under a record that names its host. That tenure keeps serving the GETs in flight to it until each has its
+        // outcome, as before a takeover (`Fleet::take_over`): the incarnation starts once they settled. A park that
+        // ended in a turn of that wait frees its slot before this incarnation takes one.
+        if live[at].is_some() {
+            self.drain_cell(live, at)?;
+            self.free_unparked(slots);
+        }
         // A hold belongs to the incarnation that returned `Exit::Held` and ends as the next one starts.
         let cell = &mut self.cells[at];
         cell.held.retain(|(of, _)| *of != member);
@@ -819,7 +880,8 @@ impl Fleet<'_> {
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
         let mut before = self.record_now(at);
         let from = self.cells[at].world.reservation.borrow().log.len();
-        // No turn runs between the host loop's last freeing of ended parks' slots and this take.
+        // No turn runs between the last freeing of ended parks' slots, the host loop's or the one behind this
+        // incarnation's wait for its cell's GETs, and this take.
         assert!(
             self.unparked.is_empty(),
             "a restart takes a slot with an ended park's slot still taken: {:?}",
@@ -895,10 +957,12 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit, refusal) => {
                 // A bump whose reply was unknown may have committed. The drawn cycles release such a hold by the
                 // named standby's takeover: the zone's running hosts read a record the incarnation moved, so each
-                // agent's nomination names the record's current tenure. A restart cell releases its hold by its
-                // script's later restart, and its judgment admits no tenure of the cell's shard but that restart's
-                // (`oracles::RESTART_MINTED`): its hosts keep the record they read before the bump, so a standby's
-                // nomination names the earlier attempt and no takeover commits.
+                // agent's nomination names the record's current tenure. Every other scenario's hosts keep the
+                // record they read before the bump, so a standby's nomination names the earlier attempt and its
+                // takeover does not commit. The restart cell whose bump committed releases its hold by its script's
+                // later restart: its judgment admits a tenure of the cell's shard from the owner's restarts or from
+                // a standby's takeover that read the attempt the held restart read (`oracles::superseding`), and a
+                // takeover from the bumped attempt is neither (`oracles::RESTART_MINTED`).
                 let cycles = self.config.scenario == super::hosts::Scenario::Cycles;
                 if cycles && self.record_now(at) != before {
                     match self.config.planted(super::Plant::UnreadBump) {
@@ -949,7 +1013,8 @@ impl Fleet<'_> {
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
-                    self.held(at, member, Held::of_restart(refusal));
+                    let role = role.expect("the role an ended incarnation read");
+                    self.held(at, member, Held::of_role(role, refusal));
                 }
                 return Ok(Restarted::Held);
             }
@@ -995,7 +1060,7 @@ impl Fleet<'_> {
             from: before.attempts,
             returned,
         };
-        self.queue_rise(live, at, (risen, Source::Named), then)?;
+        self.queue_rise(live, at, risen, then)?;
         Ok(Restarted::Rising)
     }
 
@@ -1093,9 +1158,20 @@ impl Fleet<'_> {
         at: usize,
         record: &crate::failover::records::ShardRecord,
     ) -> bool {
-        (self.cells[at].fresh_unread).is_some_and(|(round, volume, member)| {
-            self.round > round
-                && record.active == volume
+        (self.cells[at].fresh_unread).is_some_and(|(round, ..)| self.round > round)
+            && self.fresh_stands(at, record)
+    }
+
+    /// Whether cell `at`'s marker of a due fresh activation (`Cell::fresh_unread`) still stands for a retry, in
+    /// whichever round the retry falls due: `record` names the marker's replacement active and its member owner,
+    /// and every version committed since the marker's boundary names that member ([`Fleet::fresh_unbroken`]).
+    pub(super) fn fresh_stands(
+        &self,
+        at: usize,
+        record: &crate::failover::records::ShardRecord,
+    ) -> bool {
+        (self.cells[at].fresh_unread).is_some_and(|(_, volume, member)| {
+            record.active == volume
                 && self.member_of(record.owner) == Some(member)
                 && self.fresh_unbroken(at, member)
         })
@@ -1120,8 +1196,7 @@ impl Fleet<'_> {
     ) {
         let versions = self.cells[at].history(&self.store).len();
         let cell = &mut self.cells[at];
-        let fresh =
-            |(of, held): &(usize, Held)| *of == marker.2 && held.kind == RecoveryKind::Fresh;
+        let fresh = |(of, held): &(usize, Held)| *of == marker.2 && held.activation;
         if !cell.held.iter().any(fresh) {
             cell.fresh_from = versions;
         }
@@ -1131,11 +1206,16 @@ impl Fleet<'_> {
     /// The owner's fresh activation on cell `at`'s replacement volume: the cell moves to the replacement's blank
     /// media and empty reservation table and drops each status a wait published on the volume it displaces
     /// (`Cell::published`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
-    /// cold and sweeps, with no object counted as retained. An activation that ends `Exit::Held`, as
-    /// `host::recover` ends a fresh success whose fencer still holds a command, holds with recovery kind `Fresh`
-    /// ([`Fleet::held`]), and its rerun is the activation's retry. A retry after a failed role read, an exit that
-    /// names a rerun or a hold keeps the installed media, reservation table and local record; a retry that follows
-    /// the activation's bump reads the restart role, and its tenure attaches cold as the activation's would.
+    /// cold and sweeps, with no object counted as retained. An incarnation of the activation that ends `Exit::Held`
+    /// holds as the activation's ([`Held::of_activation`], [`Fleet::held`]), with the recovery kind of the sequence
+    /// its role read chose, and its rerun is the activation's retry. A first activation reads the fresh role and
+    /// holds with kind `Fresh`, as `host::recover` ends a fresh success whose fencer still holds a command. A retry
+    /// that follows the activation's bump reads the restart role and holds with kind `Restart`, at a kept command or
+    /// at a restart's refusal that carries a recovery hint. A retry after a failed role read, an exit that names a
+    /// rerun or a hold keeps the installed media, reservation table and local record, and its tenure attaches cold as
+    /// the activation's would, whichever role it read. The first tenure that serves the replacement counts its cold
+    /// start (`Cell::cold_start_due`): this one, or a later restart's or takeover's when a crash drops this one while
+    /// it rises.
     ///
     /// A first activation ends what the displaced volume's processes left: the cell's holds and, through
     /// [`Fleet::end_displaced`], each next incarnation and each tenure's rerun queued for the cell, which are
@@ -1154,19 +1234,23 @@ impl Fleet<'_> {
         at: usize,
     ) -> Result<(), Stopped> {
         self.drain(live)?;
-        // A replaced tenure whose `Rerun` or `Deposed` exit waited for a GET's outcome ends through `serve::teardown`,
-        // and each open loss drops its watch of the shard. The fresh activation is the shard's next process. A
-        // tenure the activation drops during its bring-up closes uncounted.
-        match live[at].take() {
-            Some(serving) if super::awaits_teardown(&serving) => {
+        // A replaced tenure whose `Rerun`, `Deposed` or `Retire` exit waited for a GET's outcome ends through
+        // `serve::teardown` while its host runs, and each open loss drops its watch of the shard. The fresh
+        // activation is the shard's next process. On a paused host the ended tenure's process runs no teardown,
+        // and the cell's holder, read here ahead of the activation's change of it, may be such a host while the
+        // record's owner runs: that tenure closes uncounted with its watches dropped, as a host crash and the run's
+        // end close one. A tenure the activation drops during its bring-up closes uncounted.
+        if let Some(serving) = live[at].take() {
+            let ended = super::awaits_teardown(&serving);
+            if ended && self.stepping(at) {
                 self.tear_down(at, serving);
-                self.release_watches(at);
-            }
-            Some(serving) => {
+            } else {
                 let counted = !self.rising_at(at);
                 self.cells[at].close(&serving, counted);
             }
-            None => {}
+            if ended {
+                self.release_watches(at);
+            }
         }
         let record = self.record_now(at);
         let member = self.member_of(record.owner).expect("a running owner");
@@ -1209,7 +1293,7 @@ impl Fleet<'_> {
                 cell.attempts.clear();
                 // The waits that published these statuses ran on the volume the replacement displaces.
                 cell.published.get_mut().clear();
-                cell.cold = true;
+                (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
                 let cell = &mut self.cells[at];
@@ -1245,23 +1329,25 @@ impl Fleet<'_> {
         // the drain above takes a slot, so the take finds that slot whether or not a park of the owner ended in the
         // drain. The loop frees an ended park's slot at its next pass (`Fleet::free_unparked`).
         let ground = slots.take(member);
-        let incarnation = {
+        let (incarnation, role, _) = {
             let double = (self.zones.iter_mut()).find(|double| double.zone == zone);
             let double = double.expect("a repairing fleet's zone double");
             let sources = (&mut records, double, &mut refusals);
             let cell = (&self.cells[at], of, local.pair());
-            super::owners::incarnate(cell, self.round, ground.0, &mut client, sources)
+            super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources)
         };
         drop(client);
         let (tenure, control, now) = match incarnation {
             super::owners::Incarnation::Tenure(tenure, control, now) => (tenure, control, now),
-            // A held activation holds as a held restart does, and the held process's rerun retries the activation
-            // over the installed replacement (`Fleet::rerun_held`). An exit that names a rerun keeps the activation
-            // due, as a failed role read does; any other exit ends the replacement's activation.
+            // A held activation holds as a held restart does, with the kind of the sequence its role read chose, and
+            // the held process's rerun retries the activation over the installed replacement (`Fleet::rerun_held`).
+            // An exit that names a rerun keeps the activation due, as a failed role read does; any other exit ends
+            // the replacement's activation.
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Held { .. }, refusal) => {
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
-                self.held(at, member, Held::of_fresh(refusal));
+                let role = role.expect("the role an ended incarnation read");
+                self.held(at, member, Held::of_activation(role, refusal));
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {
@@ -1293,7 +1379,7 @@ impl Fleet<'_> {
         let lost_at = self.cells[at].lost_at.unwrap_or(self.round);
         let risen = self.rise(live, ground, (at, local.pair()), (*tenure, control, now));
         let then = super::owners::Then::Fresh { lost_at };
-        self.queue_rise(live, at, (risen, Source::Cold), then)
+        self.queue_rise(live, at, risen, then)
     }
 
     /// The replacement crash-table cell's effect: the `n`-th write of the lost shard's receipt, shard record or new

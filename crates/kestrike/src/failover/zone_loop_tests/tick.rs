@@ -28,6 +28,12 @@ fn class(part: &ZonePart, class: Class) -> u32 {
     part.classes[at]
 }
 
+/// The part's four source flags: reports, instances, volumes, store.
+fn sources(part: &ZonePart) -> [bool; 4] {
+    let flags = part.flags;
+    [flags.reports, flags.instances, flags.volumes, flags.store]
+}
+
 fn tick(fixture: &mut Fixture, now_us: u64) -> Tick {
     for number in 1..=fixture.hosts {
         fixture.publish(number, &[]);
@@ -671,10 +677,6 @@ fn a_tick_without_its_directory_reads_each_shard_silent_with_no_blocker() {
 fn a_loop_that_starts_without_its_directory_reads_no_source() {
     use crate::failover::report::status::BLOCKERS;
     use crate::failover::zone_loop::sources::Unreachable;
-    let sources = |part: &ZonePart| {
-        let flags = part.flags;
-        [flags.reports, flags.instances, flags.volumes, flags.store]
-    };
     let mut unread = Fixture::new(3, 2);
     let mut read = Fixture::new(3, 2);
     let listed = tick(&mut read, START).part;
@@ -691,6 +693,36 @@ fn a_loop_that_starts_without_its_directory_reads_no_source() {
         };
         assert_eq!(twin, controls::sources_unread(), "tick {at}");
     }
+}
+
+/// `instances-unread`: a tick whose instance listing fails while its reports, volumes and store read gives the zone
+/// part's instance flag false and its other three source flags true, and the same tick of a loop whose listing
+/// answers gives the instance flag true. Over the row's window of statuses the row fires once on the parts of the
+/// failed listing and stays silent on the others.
+#[test]
+fn a_failed_instance_listing_reads_the_instance_flag_alone_false() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let mut unread = Fixture::new(3, 2);
+    let mut read = Fixture::new(3, 2);
+    warm(&mut unread, 12);
+    warm(&mut read, 12);
+    unread.world.faults.instances = true;
+    let (mut failed, mut listed) = (Vec::new(), Vec::new());
+    for at in 0..window_of("instances-unread") as u64 {
+        let now_us = START + (200 + at * 10) * S;
+        let fault = tick(&mut unread, now_us).part;
+        let clean = tick(&mut read, now_us).part;
+        let twin = Twin {
+            fault: fault.flags.instances,
+            clean: clean.flags.instances,
+        };
+        assert_eq!(twin, controls::instances_unread(), "tick {at}");
+        assert_eq!(sources(&fault), [true, false, true, true], "tick {at}");
+        failed.push(fault);
+        listed.push(clean);
+    }
+    assert_eq!(fired_on_parts("instances-unread", &failed), 1);
+    assert_eq!(fired_on_parts("instances-unread", &listed), 0);
 }
 
 /// A forged report left in place counts once however many ticks poll it, and a different forged report of the same

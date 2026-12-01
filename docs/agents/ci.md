@@ -881,8 +881,9 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, an item without it whose package's oracle reads the
-runbook index, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it of a rehearsal that lists a
+runbook or of a package whose oracle reads the runbook index, a package item
+without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a
@@ -2034,14 +2035,21 @@ require:
   bit, since such a user can rename the parent's entries. It checks the
   scratch parent itself and no directory above it. Another user can replace
   the parent where that user owns a directory above it, where a directory
-  above it gives that user write access without the sticky bit, or where that
-  user owns a link on the parent's path, so name a scratch parent whose path
-  only the starter and root can replace. It holds the scratch
+  above it gives that user write access without the sticky bit, or where a
+  link on the parent's path stands in a directory that user can write and,
+  if that directory is sticky, that user owns the link or the directory. A
+  link is replaced through the directory that holds it, so name a scratch
+  parent whose path only the starter and root can replace. It holds the scratch
   tree it made open and requires a directory of the effective user with no
-  group or other bit there, so the scratch parent must create directories that
-  report that user and the mode 0700 the replay asks for: an NFS export that
-  squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. Where the fresh tree cannot be opened, the replay
+  group or other bit there. It asks for mode 0700, and that check passes a
+  mode the starter's umask narrows. The copy into the tree then needs the
+  owner's write and search bits, which 0300 keeps and 0500 lacks; a starter
+  that may override file permissions, as root may, copies into either. The scratch
+  parent must therefore create directories that report the effective user as
+  their owner and no group or other bit. A mount is refused by what it
+  reports, whatever its type: one that reports another owner, as an NFS
+  export that squashes root can, or a mode with a group or other bit. Where
+  the fresh tree cannot be opened, the replay
   tries to remove it by its name with `rmdir`, which takes an empty directory
   alone, and only where the name holds a directory of the effective user with
   group and other bits clear; it has no open directory to compare that name

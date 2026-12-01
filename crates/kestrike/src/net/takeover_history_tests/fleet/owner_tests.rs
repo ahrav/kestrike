@@ -1,8 +1,11 @@
 //! The bring-ups in progress of a host scenario (`owners::Rise`). One pass of the host loop over them accounts for
 //! every rise whose session is active when the pass ends, and a takeover load counts beside a second takeover load
-//! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`).
+//! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`). The end
+//! of a bring-up ends the logged incarnation that returned its tenure, and no other of its cell
+//! (`Fleet::restart_risen`).
 
 use super::owners::Then;
+use super::restarting::Ending;
 use super::volumes::Restarted;
 use super::*;
 use crate::net::client::SessionState;
@@ -41,7 +44,7 @@ fn queue(fleet: &mut Fleet<'_>, n: u64, (at, member, then): (usize, usize, Then)
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     fleet.cells[at].holder = member;
     let tenure = Tenure { g: 1, a: 10 + n };
-    let queued = fleet.queue_rise(&mut live, at, (Some(tenure), Source::Named), then);
+    let queued = fleet.queue_rise(&mut live, at, Some(tenure), then);
     queued.expect("a queued rise");
 }
 
@@ -106,6 +109,147 @@ fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_t
     assert_eq!(listed, Vec::<usize>::new(), "the pass left a rise listed");
     assert!(active(&live, late), "the late restart's session is active");
     assert_eq!(recovered(&fleet), before.map(|rows| rows + 1));
+}
+
+/// The endings a restart cell's log holds once H3's restart of s3, logged unopened while its tenure's bring-up is in
+/// progress, has opened its session, with that restart's ending as the log holds it for a served tenure. Before the
+/// bring-up's first pass, cell s3 ends one more bring-up at once with no tenure, as `Fleet::queue_rise` ends one
+/// that stopped before its first poll: with `logged` the bring-up of a second incarnation of H3's owner process,
+/// logged unopened as `Fleet::restart_by` logs it, and without it the bring-up of a fresh activation, which logs no
+/// incarnation.
+fn endings_after_a_bring_up_that_ended_at_once(logged: bool) -> (Vec<Ending>, Ending) {
+    let config = Config::restart(1, restarting::Cell::Outage);
+    let _inline = Inline::set();
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].placement.owner;
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+    assert!(matches!(restarted, Ok(Restarted::Rising)));
+    let tenure = fleet.rises[0].tenure;
+    let then = match logged {
+        true => {
+            let start = fleet.restart_start((at, member), false);
+            let closed = fleet.restart_close(at, start);
+            fleet.restart_rising(at, closed, (0, 0));
+            restart(member)
+        }
+        false => Then::Fresh { lost_at: 0 },
+    };
+    let ended = fleet.queue_rise(&mut live, at, None, then);
+    ended.expect("a bring-up that ended before its first poll");
+    let endings = |fleet: &Fleet<'_>| -> Vec<Ending> {
+        let incarnations = fleet.degraded.restarts.incarnations.iter();
+        incarnations.map(|of| of.ending.clone()).collect()
+    };
+    let unopened = vec![Ending::Unopened; 1 + usize::from(logged)];
+    assert_eq!(endings(&fleet), unopened);
+    for _ in 0..WAIT_ROUNDS {
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        if fleet.rises.is_empty() {
+            break;
+        }
+        fleet.turn(&mut live);
+    }
+    assert!(fleet.rises.is_empty(), "the restart's bring-up ended");
+    let serving = live[at].as_ref().expect("the restart's tenure");
+    assert_eq!(
+        (serving.tenure, serving.client.state()),
+        (tenure, SessionState::Active)
+    );
+    let served = Ending::Tenure {
+        tenure,
+        charged: 0,
+        deferred: 0,
+    };
+    (endings(&fleet), served)
+}
+
+/// A bring-up that logged no incarnation ends none. The bring-up of a fresh activation of s3 ends before its first
+/// poll while the bring-up of H3's restart of s3 is in progress, and that restart's session then opens: the log
+/// ends the restart with its tenure.
+#[test]
+fn a_bring_up_that_logged_no_incarnation_ends_no_incarnation_of_its_cell() {
+    let (endings, served) = endings_after_a_bring_up_that_ended_at_once(false);
+    assert_eq!(endings, [served]);
+}
+
+/// The end of a bring-up ends the incarnation that returned its tenure. A second incarnation of H3's owner process
+/// is logged for s3 and its bring-up ends before its first poll while the bring-up of H3's restart of s3 is in
+/// progress, and that restart's session then opens: the log ends the restart with its tenure and leaves the second
+/// incarnation unopened.
+#[test]
+fn a_bring_up_ends_the_incarnation_that_returned_its_tenure_and_no_other_of_its_cell() {
+    let (endings, served) = endings_after_a_bring_up_that_ended_at_once(true);
+    assert_eq!(endings, [served, Ending::Unopened]);
+}
+
+/// One restart of cell `at` by its owner on `fleet`, by hand: the owner's incarnation, its rise, and the host loop's
+/// looks at the rises, one fleet turn apart, until the rise is accounted. Returns the sweep of its recovery.
+fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {
+    let owner = fleet.cells[at].placement.owner;
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(owner)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![owner],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), owner);
+    assert!(matches!(restarted, Ok(Restarted::Rising)));
+    while !fleet.rises.is_empty() {
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        fleet.turn(&mut live);
+    }
+    let recovered = fleet.cells[at].recoveries.last();
+    recovered.expect("the restart's recovery").sweep
+}
+
+/// A rise's source is the one its tenure carries, and a tenure that carries none over a volume that holds a
+/// retained set is failed by a rule, with no stop of the run. s3's seeded record names its boot checkpoint: its
+/// owner's restart builds a warm source, loads from it and sweeps its eight objects. With the checkpoint's name
+/// taken from the record, the restart builds no warm source (`WarmSource::new`): its tenure attaches cold, rewrites
+/// the roots and serves an empty index, and its rise is accounted with a sweep that served none of the eight
+/// objects the fleet counts as retained on a seeded volume. The retained-set verdict fails that sweep `UNSERVED`.
+#[test]
+fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the_retained_rule() {
+    use super::oracles::{self, Judged, Retention};
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let at = 3;
+    let (mut warm, draws) = hosted(&config);
+    warm.draws = Some(draws);
+    assert_eq!(restarted_sweep(&mut warm, at), Some((8, 8)));
+
+    let (mut cold, draws) = hosted(&config);
+    cold.draws = Some(draws);
+    let mut record = cold.record_now(at);
+    let named = record.checkpoint.take();
+    assert!(named.is_some(), "the seeded record names its checkpoint");
+    // A record that names no checkpoint names no cut and no suffix.
+    (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
+    super::host_tests::commit_shard(&cold, &record);
+    let sweep = restarted_sweep(&mut cold, at);
+    assert_eq!(sweep, Some((8, 0)));
+    let retention = Retention {
+        shard: cold.cells[at].placement.shard,
+        activations: 1,
+        sweeps: vec![sweep],
+        judged: Judged::Passed,
+    };
+    let unserved = "a retained entry was not served its exact bytes at the recovered tenure";
+    assert_eq!(oracles::retained(&[retention]).rule(), Some(unserved));
 }
 
 /// `overlapped` counts a takeover load that starts while its member has another takeover load in progress, by the

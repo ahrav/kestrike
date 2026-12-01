@@ -634,6 +634,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
+    // Each returning owner's record names its checkpoint, so its tenure owes a nonempty retained set: a sweep that
+    // counted no object and a tenure that swept nothing each fail.
+    let emptied = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((0, 0));
+    };
+    assert_eq!(rule(emptied), Some(cold));
+    let unswept = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = None;
+    };
+    assert_eq!(rule(unswept), Some(cold));
     // H3's record named H0 before its restart, and the restart returned a session.
     let served = |r: &mut Report| {
         let restarted = super::zones::RESTARTED.to_owned();
@@ -1085,16 +1097,15 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
     );
     each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
     // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host
-    // among three, one tick fewer, one tick outside the hold and every tick outside it each leave it unreached.
+    // among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick outside the
+    // hold does among the altered copies above.
     let ticks = report.zones.end_ticks.clone();
     let mut foreign = ticks.clone();
     foreign[0].1 = h0 + 1;
-    let mut one_unheld = ticks.clone();
-    one_unheld[0].3 = false;
     let unheld = ticks
         .iter()
         .map(|&(shard, host, round, _)| (shard, host, round, false));
-    for altered in [foreign, ticks[1..].to_vec(), one_unheld, unheld.collect()] {
+    for altered in [foreign, ticks[1..].to_vec(), unheld.collect()] {
         report.zones.end_ticks = altered;
         assert_eq!(
             hosts::expected(&report),
@@ -1109,9 +1120,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
 /// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
 /// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
-/// end that was not committed or was committed twice, an end planned on a tick without the hold, no planned end, a
-/// committed end with no planned end of its shard and host, and a pair drop or a detach one short of the leftover
-/// entries.
+/// end that was not committed or was committed twice, no committed end, an end planned on a tick without the hold,
+/// no planned end, a committed end with no planned end of its shard and host, and a pair drop or a detach one short
+/// of the leftover entries.
 fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
     type Edit = fn(&mut zones::ZoneLog);
     let judged = |edit: Edit| {
@@ -1285,18 +1296,24 @@ fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
     println!("fleet: scheduled zone-rule control detach-withheld root 1: pass");
 }
 
-/// The zone rule's classifier of one down-zone volume-record commit ([`zones::ends_one_leftover`]), over a record
-/// whose owner, standby and two other hosts each hold a live, paired entry. It names the host whose end the rule
-/// accepts for the one commit that moves one non-role host's live entry from `Attach` to `Ended` and changes nothing
-/// else. Every other commit is refused: the same end beside a dropped pair, a raised fence, another next sequence,
-/// another state, a second ended entry or an appended entry; the end of the owner's or the standby's entry; a move
-/// of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit that ends nothing; and
-/// one that moves an ended entry on. Over the versions of one record, [`zones::outage_commits`] judges each commit
-/// past the versions that stood when the outage opened and refuses a record the outage created.
+/// The zone rule's judgment of one down-zone volume-record commit, over a record whose owner, standby and two other
+/// hosts each hold a live, paired entry. Its classifier of an end ([`zones::ends_one_leftover`]) names the host whose
+/// end the rule accepts for the one commit that moves one non-role host's live entry from `Attach` to `Ended` and
+/// changes nothing else. It names no host for any other commit: the same end beside a dropped pair, a raised fence,
+/// another next sequence, another state, a second ended entry or an appended entry; the end of the owner's or the
+/// standby's entry; a move of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit
+/// that ends nothing; and one that moves an ended entry on. Over the versions of one record,
+/// [`zones::outage_commits`] judges each commit past the versions that stood when the outage opened and refuses a
+/// record the outage created. Beside the ends it accepts one more commit, the release [`zones::releases_one`] names:
+/// one ended entry marked gone with nothing else changed. It counts each release the outage holds and none that
+/// preceded it. An earlier commit dropped the released entry's pair, and the record's successor rule admits that
+/// drop and then the release; the zone rule refuses the drop where the outage holds it. Every other commit that
+/// marks an entry gone is refused and counted as no release: a release beside a raised fence or beside the drop of
+/// the entry's pair, the release of two entries in one commit, and a gone mark of a live entry.
 #[test]
 fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_other_commit() {
     use crate::failover::records::{
-        AttachmentEvent, ERA, EventKind, RecordedPair, VolumeRecord, VolumeState,
+        AttachmentEvent, ERA, EventKind, Record, RecordedPair, VolumeRecord, VolumeState,
     };
     use crate::failover::sim::{host, instance_of_host};
     let hosts = [host(1), host(2), host(3), host(4)];
@@ -1426,27 +1443,71 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
     dropped.pairs.retain(|pair| pair.host != leftover);
     let versions = [before.clone(), ended.clone(), both, dropped];
     let commits = |opened: usize| zones::outage_commits(opened, &versions, &roles);
-    assert_eq!(commits(1), (1, vec![leftover, other]));
+    assert_eq!(commits(1), (1, vec![leftover, other], 0));
     assert_eq!(
         commits(2),
-        (1, vec![other]),
+        (1, vec![other], 0),
         "the first end preceded the outage"
     );
-    assert_eq!(commits(3), (1, vec![]));
-    assert_eq!(commits(4), (0, vec![]), "no commit during the outage");
-    assert_eq!(commits(0), (2, vec![leftover, other]), "a created record");
+    assert_eq!(commits(3), (1, vec![], 0));
+    assert_eq!(commits(4), (0, vec![], 0), "no commit during the outage");
+    assert_eq!(
+        commits(0),
+        (2, vec![leftover, other], 0),
+        "a created record"
+    );
     assert_eq!(
         zones::outage_commits(0, &versions[..1], &roles),
-        (1, vec![])
+        (1, vec![], 0)
     );
-    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![]));
-    let gone = moved(&ended, leftover, EventKind::Gone);
-    let released = [before.clone(), ended.clone(), gone];
+    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![], 0));
+    // The release of an ended entry whose pair an earlier commit dropped. The record's successor rule admits the
+    // drop of a pair that pins an ended entry, and then the release of the entry no pair pins.
+    let mut unpaired = ended.clone();
+    unpaired.pairs.retain(|pair| pair.host != leftover);
+    assert_eq!(unpaired.succeeds(&ended), Ok(()));
+    let gone = moved(&unpaired, leftover, EventKind::Gone);
+    assert_eq!(gone.succeeds(&unpaired), Ok(()));
+    let released = [
+        before.clone(),
+        ended.clone(),
+        unpaired.clone(),
+        gone.clone(),
+    ];
+    // The release is accepted and counted where the outage holds it, whether or not the end preceded the outage.
+    let releases = |opened: usize| zones::outage_commits(opened, &released, &roles);
     assert_eq!(
-        zones::outage_commits(1, &released, &roles),
-        (0, vec![leftover]),
+        releases(3),
+        (0, vec![], 1),
         "the release of the ended entry"
     );
+    assert_eq!(
+        releases(1),
+        (1, vec![leftover], 1),
+        "the end and the release, and the pair's drop refused between them"
+    );
+    assert_eq!(releases(4), (0, vec![], 0), "the release preceded it too");
+    // Every other commit that marks an entry gone is refused once, with no end and no release.
+    let mut fenced = gone.clone();
+    fenced.fence += 1;
+    let mut dropping = moved(&ended, leftover, EventKind::Gone);
+    dropping.pairs.retain(|pair| pair.host != leftover);
+    let mut two_ended = moved(&unpaired, other, EventKind::Ended);
+    two_ended.pairs.retain(|pair| pair.host != other);
+    let one_gone = moved(&two_ended, leftover, EventKind::Gone);
+    let two_gone = moved(&one_gone, other, EventKind::Gone);
+    let live_gone = moved(&before, leftover, EventKind::Gone);
+    let marked: [(&str, &VolumeRecord, &VolumeRecord); 4] = [
+        ("a release beside a raised fence", &unpaired, &fenced),
+        ("a release beside its pair's drop", &ended, &dropping),
+        ("two releases in one commit", &two_ended, &two_gone),
+        ("a gone mark of a live entry", &before, &live_gone),
+    ];
+    for (what, prior, after) in marked {
+        let versions = [prior.clone(), after.clone()];
+        let judged = zones::outage_commits(1, &versions, &roles);
+        assert_eq!(judged, (1, vec![], 0), "{what}");
+    }
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
