@@ -2503,6 +2503,13 @@ fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_pers
     assert_eq!(host_id, Some(own().exhid.bytes()));
     assert_eq!(calls(), EBS_ATTACH);
     assert!(disk.reservation_limits().is_some());
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back(super::disk_tests::ready_masks()));
+    assert!(
+        disk.single_reach().is_none(),
+        "an ebs driver that holds its device lock and reads ready states no single reach"
+    );
+    assert_eq!(calls(), EBS_ATTACH, "the statement read no register");
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
     stop(disk, registration);
 }
 

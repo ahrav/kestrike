@@ -279,15 +279,31 @@ const fn assumed(_: DeviceKind) -> bool {
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn assume_supplies(kind: DeviceKind) -> impl Drop {
-    struct Assumed(Option<DeviceKind>);
-    impl Drop for Assumed {
-        fn drop(&mut self) {
-            ASSUMED.set(self.0);
-        }
-    }
-    Assumed(ASSUMED.replace(Some(kind)))
+pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
+    Assumed(ASSUMED.replace(Some(kind)), std::marker::PhantomData)
 }
+
+/// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
+#[cfg(test)]
+pub(crate) struct Assumed(Option<DeviceKind>, std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for Assumed {
+    fn drop(&mut self) {
+        ASSUMED.set(self.0);
+    }
+}
+
+/// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
+#[cfg(test)]
+const _: () = {
+    trait AmbiguousIfSend<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Assumed as AmbiguousIfSend<_>>::item;
+};
 
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
 /// record's S2 verdict also applies the S2 floor.
