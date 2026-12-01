@@ -472,23 +472,31 @@ pub(crate) fn ended(
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
 ) -> Result<bool, String> {
-    let (mut ended_now, mut refused) = (false, None);
-    for live in units.active(&prefix(base))? {
-        match units.stop(&live.unit) {
-            Ok(stopped) => ended_now |= stopped == Stopped::Ended,
-            Err(error) => drop(refused.get_or_insert(error)),
+    let (mut ended_now, mut asked) = (false, Vec::new());
+    loop {
+        let live = units.active(&prefix(base))?;
+        if live.is_empty() {
+            return Ok(ended_now);
         }
-    }
-    if let Some(error) = refused {
-        return Err(error);
-    }
-    while !units.active(&prefix(base))?.is_empty() {
+        let mut refused = None;
+        for live in live {
+            if asked.contains(&live.unit) {
+                continue;
+            }
+            match units.stop(&live.unit) {
+                Ok(stopped) => ended_now |= stopped == Stopped::Ended,
+                Err(error) => drop(refused.get_or_insert(error)),
+            }
+            asked.push(live.unit);
+        }
+        if let Some(error) = refused {
+            return Err(error);
+        }
         if !clock().is_some_and(|now| now < limit_us) {
             return Err("a unit of the cycle stayed active past the limit".to_owned());
         }
         std::thread::sleep(POLL);
     }
-    Ok(ended_now)
 }
 
 fn unread(error: std::io::Error) -> String {

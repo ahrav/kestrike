@@ -796,3 +796,43 @@ fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_e
         begun.elapsed()
     );
 }
+
+struct Appearing {
+    listings: u32,
+    live: Vec<String>,
+    stopped: Vec<String>,
+}
+
+impl Units for Appearing {
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        if self.listings == 2 {
+            self.live.push("made-run-1-4-2".to_owned());
+        }
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        self.live.retain(|live| live != unit);
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Appearing {
+        listings: 0,
+        live: vec!["made-run-1-4-1".to_owned()],
+        stopped: Vec::new(),
+    };
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 1_000)), Ok(true));
+    assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
+    assert!(units.live.is_empty());
+}
