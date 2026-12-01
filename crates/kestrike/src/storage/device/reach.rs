@@ -9,17 +9,17 @@
 //!
 //! ```compile_fail,E0451
 //! # use kestrike::storage::SingleReach;
-//! let forged = SingleReach { own: todo!(), stated: std::marker::PhantomData };
+//! let forged = SingleReach { own: todo!(), reach: todo!(), stated: std::marker::PhantomData };
 //! ```
 //!
 //! ```compile_fail,E0599
 //! # use kestrike::storage::SingleReach;
-//! let assumed = SingleReach::assumed(todo!());
+//! let assumed = SingleReach::assumed(todo!(), todo!());
 //! ```
 //!
 //! ```compile_fail,E0624
 //! # use kestrike::storage::SingleReach;
-//! let forged = SingleReach::stated(todo!());
+//! let forged = SingleReach::stated(todo!(), todo!());
 //! ```
 //!
 //! ```compile_fail,E0515

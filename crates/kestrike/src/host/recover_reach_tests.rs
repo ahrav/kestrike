@@ -830,6 +830,17 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
         "a statement of another reach than the checked one mints nothing"
     );
     assert!(Device::mint(&fencer, &session, own, Reach::Attached).is_some());
+    control.state_single_reach(crate::storage::gate_fixture::foreign(), Reach::Attached);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Attached).is_none(),
+        "a statement of another pair mints nothing"
+    );
+    control.state_single_reach(own, Reach::Attached);
+    control.set_gone();
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Attached).is_none(),
+        "an ended statement mints nothing"
+    );
     assert_eq!(medium(&control), 0);
 }
 

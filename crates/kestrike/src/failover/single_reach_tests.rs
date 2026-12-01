@@ -1002,15 +1002,19 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
     for session in [session_of(generation, 2), session_of(generation, 6)] {
         let store = restart_store(named(session));
         let mut script = restart_script();
-        let refused = restarted(&store, &mut script).map(drop).err();
-        assert_ne!(
-            refused.map(|refused| refused.check),
-            Some(SingleReachCheck::Named),
-            "{session:#x}: a checkpoint of the record's own tenures passes"
-        );
-        assert_eq!(script.calls()[..2], ["start", "ready"], "{session:#x}");
+        let (restarted, _) = restarted(&store, &mut script)
+            .unwrap_or_else(|refused| panic!("{session:#x}: {refused:?}"));
+        assert_eq!(script.calls(), ["start", "ready", "mint"], "{session:#x}");
         assert_eq!(shard_now(&store).attempts, 4, "{session:#x}: the bump ran");
+        assert!(
+            restarted.warm().is_some(),
+            "{session:#x}: a checkpoint of the record's own tenures is the warm source"
+        );
+        assert!(fenced_under(&store, restarted.session()), "{session:#x}");
     }
+    let store = restart_store(base);
+    let (cold, _) = restarted(&store, &mut restart_script()).expect("the restart reaches FB");
+    assert!(cold.warm().is_none(), "a record that names no checkpoint starts cold");
 }
 
 #[test]
