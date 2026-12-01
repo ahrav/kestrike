@@ -567,10 +567,15 @@ fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
     made.rows(3)
         .push(row(7_000_100, 10_000_051, "fill", 14, LARGE, "refused"));
     assert_eq!(origin_load(&made), count(4));
+    made.rows(3)
+        .push(row(7_000_100, 7_500_000, "get", 3, LARGE, "refused"));
+    made.rows(3)
+        .push(row(7_000_100, 7_600_000, "get", 3, LARGE, "error"));
+    assert_eq!(origin_load(&made), count(4));
     let verdict = made.verdict().expect("judged");
     assert!(noted(
         &verdict,
-        "phase restart: 2 refused and 1 error rows; the 2 of them that are fills ending inside the span \
+        "phase restart: 3 refused and 2 error rows; the 2 of them that are fills ending inside the span \
          count for origin-load alone, the others for no measure"
     ));
     let first = verdict
@@ -593,6 +598,10 @@ fn the_restart_index_holds_only_fills_inside_the_span_on_population_keys() {
     let mut made = made();
     made.rows(3)
         .push(row(10_000_051, 10_100_000, "fill", 4, LARGE, "acked"));
+    let population = workload().population_objects();
+    made.rows(3).push(row(
+        7_000_100, 7_160_000, "fill", population, LARGE, "acked",
+    ));
     let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
     let restart = samples.phase(PhaseName::Restart).expect("a restart phase");
     let command = restart
@@ -786,4 +795,27 @@ fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_
         &verdict,
         "first-recovered-hit: phase restart holds no recovered hit within 3 s of command_us"
     ));
+}
+
+#[test]
+fn hit_latency_large_p99_counts_the_hits_of_large_object_bytes_alone() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut larger = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    larger
+        .rows(1)
+        .push(row(3_600_000, 3_900_000, "get", 0, 2 * LARGE, "hit"));
+    let after = larger.verdict().expect("judged");
+    assert_eq!(
+        line_of(&after, "hit-latency-large-p99"),
+        line_of(&before, "hit-latency-large-p99")
+    );
+    assert_ne!(
+        line_of(&after, "hit-latency-p99"),
+        line_of(&before, "hit-latency-p99"),
+        "the larger hit counts among the phase's hits"
+    );
 }

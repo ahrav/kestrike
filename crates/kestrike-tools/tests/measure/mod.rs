@@ -810,6 +810,8 @@ fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
                 "super" => !submodule || word(before) == "::" || behind_path(index),
                 "include" | "include_str" | "include_bytes" | "cfg_attr" | "cfg_select"
                 | "target_os" | "target_family" | "target_vendor" | "target_env" => true,
+                "env" => word(after) != "::" || word(step(after, 1)) != "consts",
+                "time" | "Instant" | "SystemTime" | "UNIX_EPOCH" => true,
                 "cfg" => {
                     let predicate = if word(after) == "!" {
                         step(after, 1)
@@ -982,6 +984,16 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "#[cfg(any(test, target_arch = \"aarch64\"))]",
         "let big = cfg!(target_endian = \"big\");",
         "let checked = cfg!(overflow_checks);",
+        "let span = std::env::var(\"SPAN\");",
+        "let args = std::env::args();",
+        "use std::env;",
+        "use std::env::{self, consts};",
+        "use std::env as environment;",
+        "let began = std::time::Instant::now();",
+        "use std::time as clock;",
+        "let began = Instant::now();",
+        "let now = SystemTime::now();",
+        "let since = now.duration_since(UNIX_EPOCH);",
         "macro_rules! root { ($v:tt ($c:tt)) => { $c::json::Value } }\npub type Outside = root!(pub(crate));",
         "macro_rules! up { ($s:tt) => { $s::$s::json::Value } }\npub type Outside2 = up!(super);",
         "macro_rules! ahead { ($c:ident) => { $c::json::Value } }",
@@ -1041,6 +1053,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for visible in [
         "let tested = cfg!(test);",
+        "let os = std::env::consts::OS;",
+        "use std::env::consts::{ARCH, OS};",
         "accessors!(copied {} borrowed {});",
         "let rows = vec![format!(\"{}\", 1)];",
         "if !(a && b) { return !(c); }",

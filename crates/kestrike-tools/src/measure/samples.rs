@@ -20,6 +20,10 @@
 //! `intended_us == start_us`. Each fill of `steady`, `saturation` or `restart` answers a get miss
 //! of its key and `intended_us` in its phase that ended by the fill's `start_us`. A valid file may
 //! end after any phase closes, and a header alone is a valid file.
+//!
+//! For one `key` and `intended_us` with `n` get misses in a phase, at most `n` fills of that `key`
+//! and `intended_us` are valid in the phase. `load` and `refill` hold fills alone, and
+//! [`Samples::read`] refuses a row whose `bytes` is 0.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -156,7 +160,7 @@ impl fmt::Display for Refusal {
             Problem::NotOpen => write!(f, "closes a phase that is not open"),
             Problem::RowOutside => write!(f, "holds a row outside a phase"),
             Problem::Shape => write!(f, "is not a row or a phase line of the samples form"),
-            Problem::Row => write!(f, "is not a row of seven known values"),
+            Problem::Row => write!(f, "is not a row of seven known values with bytes above 0"),
             Problem::TimeOrder => write!(f, "has intended_us > start_us or start_us > end_us"),
             Problem::PastEnd => write!(f, "ends after its phase's end_us"),
             Problem::BeforeBegin => write!(f, "ends before its phase's begin_us"),
@@ -171,7 +175,7 @@ impl fmt::Display for Refusal {
             Problem::UnansweredFill => {
                 write!(
                     f,
-                    "is a fill with no miss of its key and intended_us in its phase that ended by its start_us"
+                    "is a fill with no get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us, or a fill past the count of those misses"
                 )
             }
             Problem::BeforePrevious => {
@@ -182,7 +186,9 @@ impl fmt::Display for Refusal {
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
             Problem::LongLine => write!(f, "is longer than {LINE_MAX_BYTES} bytes"),
-            Problem::FillPhaseGet => write!(f, "holds a get in load or refill, which hold fills"),
+            Problem::FillPhaseGet => {
+                write!(f, "holds a get in load or refill, which hold fills alone")
+            }
         }
     }
 }
@@ -201,7 +207,8 @@ impl Header {
     accessors!(copied { seed: u64 } borrowed { kind: str, workload_sha256: str, run: str });
 }
 
-/// Timestamps use `CLOCK_MONOTONIC` microseconds; `bytes` counts object-body bytes.
+/// Timestamps use `CLOCK_MONOTONIC` microseconds. `bytes` is the size of the object's body and is
+/// at least 1 in every row, including `get` misses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     intended_us: u64,
@@ -368,26 +375,31 @@ enum PhaseLine {
 }
 
 /// A fill of `steady`, `saturation` or `restart` requires a get miss with matching `key` and
-/// `intended_us` and `end_us <= fill.start_us`. `unanswered_fill` returns the row index of the
-/// first violation.
+/// `intended_us`, and it must start at or after the earliest `end_us` of those misses. For one
+/// `key` and `intended_us` with `n` get misses, at most `n` fills can pass, counted in row order.
+/// `unanswered_fill` returns the row index of the first violation.
 fn unanswered_fill(phase: &Phase) -> Option<usize> {
     if !phase.name.answers_misses() || phase.rows.iter().all(|row| row.op != Op::Fill) {
         return None;
     }
     let answered = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
-    let mut misses: HashMap<(u64, u64), u64> =
-        HashMap::with_capacity(phase.rows.iter().filter(answered).count());
+    let mut misses: HashMap<(u64, u64), (u64, usize)> = HashMap::new();
     for row in phase.rows.iter().filter(answered) {
-        let ended = misses
+        let (ended, left) = misses
             .entry((row.key, row.intended_us))
-            .or_insert(row.end_us);
+            .or_insert((row.end_us, 0));
         *ended = (*ended).min(row.end_us);
+        *left += 1;
     }
     phase.rows.iter().position(|row| {
         row.op == Op::Fill
-            && misses
-                .get(&(row.key, row.intended_us))
-                .is_none_or(|&ended| ended > row.start_us)
+            && match misses.get_mut(&(row.key, row.intended_us)) {
+                Some((ended, left)) if *ended <= row.start_us && *left > 0 => {
+                    *left -= 1;
+                    false
+                }
+                _ => true,
+            }
     })
 }
 
