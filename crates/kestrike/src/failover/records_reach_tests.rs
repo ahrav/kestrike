@@ -119,6 +119,29 @@ const SPARE: core::ops::Range<usize> =
 const BINDING_AT: usize = SHARD_MAX + 1 + 1 + LABEL_ID;
 
 #[test]
+fn a_label_id_whose_last_byte_alone_is_nonzero_round_trips_under_pending_and_committed() {
+    let mut id = [0; LABEL_ID];
+    id[LABEL_ID - 1] = 1;
+    for reach in SINGLE {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let label = Label {
+                state,
+                id: FormatId(id),
+            };
+            let record = single(reach, Some(label), None);
+            let bytes = record.encode();
+            assert_eq!(bytes.len(), SINGLE_REACH_LEN);
+            assert_eq!(bytes[SHARD_MAX + 2..SHARD_MAX + 2 + LABEL_ID], id);
+            assert_eq!(
+                ShardRecord::decode(&bytes),
+                Ok(record),
+                "{reach:?} {state:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn format_4_decoding_refuses_each_malformed_part() {
     let bound = single(Reach::Attached, labels()[2], bindings()[1]);
     let pending = single(Reach::Instance, labels()[1], None);

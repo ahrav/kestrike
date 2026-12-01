@@ -4742,6 +4742,42 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
     }
 }
 
+#[test]
+fn a_zero_label_id_refuses_flag_at_both_creates_before_any_request() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let label = Label {
+                state,
+                id: FormatId([0; 16]),
+            };
+            let value = ShardRecord {
+                label: Some(label),
+                ..single_reach(reach)
+            };
+            for (at, create) in creates.into_iter().enumerate() {
+                let store = Shared::new();
+                store.schedule(Arm::Unavailable);
+                assert_eq!(
+                    create(&mut client(&store), value).map(drop),
+                    Err(StoreError::Codec(CodecError::Flag)),
+                    "{reach:?} {state:?} {at}"
+                );
+                unused_arm(&store);
+                let held = store.0.borrow();
+                let commits: usize = held.keys().map(|key| held.commit_count(key)).sum();
+                assert_eq!(commits, 0, "{reach:?} {state:?} {at}");
+            }
+        }
+    }
+}
+
 /// Over a single-reach record the designation refuses `Codec(Field)`, the takeover `Stale` and the flip `NoSpare`,
 /// each before any request.
 #[test]

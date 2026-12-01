@@ -18,7 +18,7 @@ use crate::storage::store::Key;
 
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
-use super::observe::{S, ZONE, error, id, in_use, owner_of, volume};
+use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, volume};
 use super::world::Event;
 
 const HOSTS: u64 = 6;
@@ -592,6 +592,55 @@ fn a_listed_active_volume_in_error_is_no_unnamed_volume_of_a_single_reach_shard(
     }
     let mut shared = lost_owner(Reach::Shared, false);
     assert_eq!(unnamed(&shared.tick().0), Some(0));
+}
+
+#[test]
+fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_any_reach() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+            reach,
+            ..record
+        });
+        cell.fixture.world.volume(volume(1), impaired);
+        cell.fixture.world.volume(volume(7), impaired);
+        let mut reconciler = super::observe::reconciler(cell.store());
+        let layout = cell.bounds.config().replacement;
+        reconciler.provision(volume(7), layout).unwrap();
+        let (surveys, _) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
+            assert!(
+                !judgement(survey).complete,
+                "{reach:?} tick {tick}: the call made no lookup"
+            );
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_later_generation_receipt_beside_a_single_reach_shard_alone_starts_no_lookup() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+            reach,
+            ..record
+        });
+        let seeded = seed_receipt(&cell, Phase::Open);
+        assert!(seeded.request.generation > cell.shard(1).generation);
+        let (surveys, before) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert!(!judgement(survey).complete, "{reach:?} tick {tick}");
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+        assert_no_writes(&cell, &before, &format!("{reach:?}"));
+    }
+    let mut shared = Cell::new(HOSTS, 1);
+    seed_receipt(&shared, Phase::Open);
+    assert!(judgement(&shared.tick().0).complete);
 }
 
 #[test]

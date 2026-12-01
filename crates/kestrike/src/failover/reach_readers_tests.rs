@@ -90,12 +90,12 @@ fn the_source_scan_reads_a_file_at_its_limit_and_refuses_one_byte_more() {
     let mut found = Vec::new();
     sources_within(&dir, &dir, 8, &mut found);
     assert_eq!(found, [("inner/fits.rs".to_owned(), "fn a(){}".to_owned())]);
-    std::fs::write(dir.join("over.rs"), "fn a(){} ").unwrap();
+    std::fs::write(dir.join("inner/over.rs"), "fn a(){} ").unwrap();
     let refused =
         std::panic::catch_unwind(|| sources_within(&dir, &dir, 8, &mut Vec::new())).unwrap_err();
     let message = refused.downcast_ref::<String>().unwrap();
     assert!(
-        message.starts_with("over.rs: 9 bytes, above 8"),
+        message.starts_with("inner/over.rs: 9 bytes, above 8"),
         "{message}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
