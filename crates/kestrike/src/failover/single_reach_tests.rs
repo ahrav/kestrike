@@ -4,7 +4,7 @@ use super::*;
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_fixture;
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, VolumeState};
+use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
 use crate::storage::device::reach_of;
 use crate::storage::gate_fixture::{bounds_of, limits};
@@ -247,11 +247,9 @@ fn restarted(
     store: &Shared,
     script: &mut Script,
 ) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
-    restart_for(restart_holder(), instance()).run(
-        &mut client(store),
-        &restart_fixture::sample(),
-        script,
-    )
+    restart_for(restart_holder(), instance())
+        .run(&mut client(store), &restart_fixture::sample(), script)
+        .map(|(acquired, read)| (acquired, read.value().label))
 }
 
 fn activated(
@@ -259,7 +257,9 @@ fn activated(
     local: &mut Locals,
     script: &mut Script,
 ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
-    fresh_for(instance()).run(&mut client(store), local, script)
+    fresh_for(instance())
+        .run(&mut client(store), local, script)
+        .map(|(acquired, read)| (acquired, read.value().label))
 }
 
 fn restart_script() -> Script {

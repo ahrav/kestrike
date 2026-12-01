@@ -33,7 +33,8 @@ use std::panic::{self, AssertUnwindSafe};
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
+    taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
@@ -44,6 +45,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
@@ -1092,6 +1094,40 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Bumped, StoreError> {
         let committed = self.shard_write(read, next)?;
         Ok(Bumped { committed })
+    }
+
+    /// The client marks `id` pending on `target`'s shard record using an exact-version compare-and-swap on `read`'s
+    /// version ([`label_pending`]).
+    ///
+    /// # Errors
+    ///
+    /// If [`label_pending`] refuses the transition, the client returns the error before calling `shard_write`.
+    pub fn label_pending(
+        &mut self,
+        read: &Read<ShardRecord>,
+        target: Target,
+        id: FormatId,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = label_pending(&read.value, target, id)?;
+        self.shard_write(read, &next)
+    }
+
+    /// The client marks `id` committed on `target`'s shard record using an exact-version compare-and-swap on
+    /// `read`'s version ([`label_committed`]).
+    ///
+    /// # Errors
+    ///
+    /// If [`label_committed`] refuses the transition, the client returns the error before calling `shard_write`.
+    pub fn label_commit(
+        &mut self,
+        read: &Read<ShardRecord>,
+        target: Target,
+        id: FormatId,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = label_committed(&read.value, target, id)?;
+        self.shard_write(read, &next)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised

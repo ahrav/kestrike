@@ -240,6 +240,7 @@ fn tenure_over<'a>(
         disk,
         arena,
         lineage: false,
+        enrolled: None,
     }
 }
 

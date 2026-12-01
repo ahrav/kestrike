@@ -389,6 +389,103 @@ pub(crate) fn warm_gate(a: &Probed, b: &Probed) -> Option<MetadataOutcome> {
     }
 }
 
+/// `Labeled` represents a shard record's label state at open. `Reach::Shared` maps to `Labeled::Shared` for any
+/// label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Labeled {
+    Shared,
+    Unlabeled,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
+/// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
+/// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`
+/// yield `BlankDevice`. Every other case returns [`decide`]'s result.
+pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
+    let decided = decide(a, b, session);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return decided;
+    }
+    let refused = matches!(
+        decided,
+        Decision::Refused(outcome) if outcome != MetadataOutcome::StaleSession
+    );
+    if refused {
+        return decided;
+    }
+    let format = [a, b]
+        .into_iter()
+        .find_map(|probed| valid(probed).map(|(format, _)| *format));
+    match (label, format) {
+        (Labeled::Shared, _) => decided,
+        (Labeled::Unlabeled, Some(_)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        (Labeled::Pending(id) | Labeled::Committed(id), Some(format)) if format != id => {
+            Decision::Refused(MetadataOutcome::OtherDevice)
+        }
+        (Labeled::Committed(_), None) => Decision::Refused(MetadataOutcome::BlankDevice),
+        _ => decided,
+    }
+}
+
+/// A refusal from [`warm_gate`] takes precedence. When [`warm_gate`] returns `None`, `Unlabeled` and `Pending`
+/// yield `OtherDevice`. Under `Committed`, a valid root whose format ID differs from the label's yields
+/// `OtherDevice`. `warm_gate_under` returns `None` if at least one root is valid and every valid root carries the
+/// label's ID. With no valid root, the first unreadable slot yields `SlotUnreadable`, and otherwise the result is
+/// `BlankDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
+pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
+    let gated = warm_gate(a, b);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return gated;
+    }
+    if gated.is_some() {
+        return gated;
+    }
+    let id = match label {
+        Labeled::Shared => return None,
+        Labeled::Unlabeled | Labeled::Pending(_) => return Some(MetadataOutcome::OtherDevice),
+        Labeled::Committed(id) => id,
+    };
+    let formats = [a, b]
+        .into_iter()
+        .filter_map(|probed| valid(probed).map(|(format, _)| *format));
+    let mut carried = false;
+    for format in formats {
+        if format != id {
+            return Some(MetadataOutcome::OtherDevice);
+        }
+        carried = true;
+    }
+    if carried {
+        return None;
+    }
+    [(Slot::A, a), (Slot::B, b)]
+        .into_iter()
+        .find(|(_, probed)| probed.is_none())
+        .map_or(Some(MetadataOutcome::BlankDevice), |(slot, _)| {
+            Some(MetadataOutcome::SlotUnreadable { slot })
+        })
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    IgnoreLabel,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
 /// A root's `(generation, sequence)`, the order that ranks the two slots.
 pub(crate) fn ordinal(root: Option<&Root>) -> Option<(u64, u64)> {
     root.map(|root| (root.generation, root.sequence))

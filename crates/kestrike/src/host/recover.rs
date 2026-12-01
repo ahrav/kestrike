@@ -45,7 +45,7 @@ use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_stan
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
@@ -58,7 +58,8 @@ use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
 use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::Labeled;
+use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
 };
@@ -261,6 +262,7 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) disk: D,
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
+    pub(super) enrolled: Option<Read<ShardRecord>>,
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
@@ -369,23 +371,29 @@ where
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
-                .map(|(acquired, _label)| serving(inputs, clock, acquired.0))
+                .map(|(acquired, read)| {
+                    let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
+                    (enrolled(authority, &read), fencing, lineage, Some(read))
+                })
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Fresh, Some(single)) => contain(|| {
             inputs::single_fresh(inputs, single)
                 .run(client, local, &mut fencer)
-                .map(|(acquired, _label)| {
+                .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (authority, fencing, false)
+                    (enrolled(authority, &read), fencing, false, Some(read))
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, clock, restarted))
+                .map(|restarted| {
+                    let (authority, fencing, lineage) = serving(inputs, clock, restarted);
+                    (authority, fencing, lineage, None)
+                })
                 .map_err(|refused| {
                     (
                         restart_exit(&refused),
@@ -399,7 +407,7 @@ where
                 .map(|activated| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, activated);
-                    (authority, fencing, false)
+                    (authority, fencing, false, None)
                 })
                 .map_err(|refused| {
                     let refusal = Some(RecoveryRefusal::from(&refused));
@@ -428,7 +436,7 @@ where
 /// Ends a recovery over what its sequence acquired: the tenure with the driver `fencer` releases and the arena it
 /// built its table over, or the exit with whatever `fencer` releases.
 fn finish<'a, P, D, C>(
-    acquired: Result<(ServingAuthority, Fencing, bool), (Exit, Option<RecoveryRefusal>)>,
+    acquired: Result<Taken, (Exit, Option<RecoveryRefusal>)>,
     fencer: Fencer<'a, P, D, C>,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
 where
@@ -438,7 +446,7 @@ where
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
-        Ok((authority, fencing, lineage)) => match fencer.release() {
+        Ok((authority, fencing, lineage, enrolled)) => match fencer.release() {
             Release::Driver(disk) => {
                 return Ok(Box::new(Tenure {
                     authority,
@@ -446,6 +454,7 @@ where
                     disk,
                     arena,
                     lineage,
+                    enrolled,
                 }));
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
@@ -710,7 +719,10 @@ where
         &mut wait,
         act,
     ) {
-        Ok(Ok(restarted)) => Ok(serving(inputs, clock, restarted)),
+        Ok(Ok(restarted)) => {
+            let (authority, fencing, lineage) = serving(inputs, clock, restarted);
+            Ok((authority, fencing, lineage, None))
+        }
         Ok(Err(refused)) => Err(refused),
         Err(exit) => Err((exit, None)),
     };
@@ -856,6 +868,19 @@ impl Publisher<'_> {
 
 /// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
 /// the restart's lineage arm ([`Restarted::lineage`]).
+type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
+
+fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
+    let record = read.value();
+    let label = match (record.reach, record.label) {
+        (Reach::Shared, _) => Labeled::Shared,
+        (_, None) => Labeled::Unlabeled,
+        (_, Some(label)) if label.state == LabelState::Pending => Labeled::Pending(label.id),
+        (_, Some(label)) => Labeled::Committed(label.id),
+    };
+    authority.labeled(label)
+}
+
 fn serving(
     inputs: &Inputs,
     clock: Box<dyn ServingClock>,

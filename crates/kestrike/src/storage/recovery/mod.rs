@@ -27,6 +27,8 @@
 //! | `root-format` | Root block and root pair | A slot records the layout of another prefix or block length (`Undecodable::ForeignLayout`), or the slots hold roots of two format IDs. On an area of the `Sealed` verdict the recorded layout counts only in a block whose crc checks; a failed crc reads as row `root-invalid` states. A slot A there whose block records a longer unit that is a whole number of area blocks and at most 262,144 bytes (`block::WIDER_READ`), past the root area included, is read at that length by a cold bootstrap, one 4096-byte read at a time into the maintenance buffer, and its crc is checked over the whole recorded block; a root of an earlier encoding version may record a unit above `MAX_ROOT_UNIT`, because that version's writer held no cap on a root's unit. Each read ends within the device's usable capacity, and a read past that end is one that comes short. A slot A that records any other unit is decoded on the bytes held. After a longer root that verified, the bootstrap reads slot B where that layout puts it; otherwise it reads slot B at its own block and decodes the bytes held. Before a sealed cold bootstrap writes a RESET or ends unformatted it reads the slot B position of each longer layout the root area holds: the blocks at bytes 8192, 12288 and 16384, each at the length of its own offset. When slot A's block recorded a unit `U` above `MAX_ROOT_UNIT` that the longer read admits, and its crc failed over that length, the bootstrap then reads one more position: the block at byte `U` at length `U`, where that older layout puts slot B. The scan reads these positions alone, so a slot A header that lost its magic, or that records a unit the longer read does not admit, names no further position. At each position the first 4096 bytes are read; when they hold the magic and record the position's offset as the unit, the rest of that length follows and the crc is checked over it. A whole root there refuses with no write, beside a valid sealed root included (`probe`, `candidates` and `beside` in `root`), and any other block there changes nothing. A read of those that fails, comes short or would end past the device's usable capacity is row `root-slot-unreadable`. A warm bootstrap judges each slot on the bytes of its one read. The bootstrap ends `FormatMismatch` and writes nothing. | `root-format` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-tied` | Root pair: validation | Both slots hold roots of equal generation and root sequence whose other fields differ. The bootstrap ends `TiedRoots` and writes nothing. | `root-tied` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-stale-session` | Root pair: decision | A valid root holds a generation at or above the tenure's session. The bootstrap ends `StaleSession` and writes no root. | `root-stale-session` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
+//! | `root-other-device` | Root pair: label decision | A device with other valid roots causes bootstrap to return `OtherDevice` before any write. | `root-other-device` | refuse | `volume::label_tests::a_device_with_other_valid_roots_ends_other_device_with_no_write` |
+//! | `root-blank-device` | Root pair: label decision | A blank device under a committed label causes bootstrap to return `BlankDevice` before any write. | `root-blank-device` | refuse | `volume::label_tests::a_blank_device_under_a_committed_label_ends_blank_device_with_no_write` |
 //! | `root-slot-unreadable` | Root block: probe read | The read of a root slot fails. The bootstrap ends `SlotUnreadable` with that slot and writes nothing. | `root-slot-unreadable` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write` |
 //! | `root-below-session` | Root pair: decision | A valid root lies below the session. The RESET goes first to the slot without the highest valid root, or to A when both hold the same root, then to the other. | none | recover | `volume::bootstrap_tests::a_cold_attach_resets_over_a_root_that_names_history_reading_only_the_root_slots` |
 //! | `activation-torn` | Activation record: read-back | The read-back returns no bytes, has another length or fails its crc32c (`Damage::Torn`). The step reads once more, and a second torn read refuses `Fault::Damaged(Torn)`. | `activation-torn` | refuse | `volume::activation_tests::torn_readback_retries_once_then_refuses`, `volume::activation_tests::activation_record_refuses_torn_and_invalid_records` |
@@ -116,6 +118,8 @@ mod persisted;
 mod persisted_tests;
 mod root;
 #[cfg(test)]
+pub(crate) mod label_tests;
+#[cfg(test)]
 mod root_tests;
 #[cfg(test)]
 pub(crate) mod sealed_tests;
@@ -158,7 +162,8 @@ pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
-    Decision, Probe, Probed, Root, Wide, beside, candidates, decide, encode_in, probe, warm_gate,
+    Decision, Labeled, Probe, Probed, Root, Wide, beside, candidates, decide_under, encode_in, probe,
+    warm_gate_under,
 };
 #[cfg(test)]
 pub(crate) use root::{decode, decode_written, encode};
@@ -199,4 +204,9 @@ pub enum MetadataOutcome {
     ForeignFormat { slot: Slot, version: u16 },
     /// A warm load refused for the reason given before its readiness commit, with no device or record write: the guard's verdict, an unread unit or suffix block (`Unreadable`), damaged suffix history (`StaleWrite`), warm allocations past the engine budget (`Memory`), an extent, tail or slot past this storage's geometry, or a chunk or a place in its run that 32 bits cannot name (`Bounds`), an entry the install cannot restore, a slot or suffix entry the decode withheld, or a clock contract, reading or sample that withholds every pair (`Unrestorable`), overlapping restored extents (`Overlap`), or a restored slot the pool cannot take or an exhausted insertion clock (`Slot`).
     Unloadable(LoadRefusal),
+    /// A valid root accompanies an unlabeled single-reach shard record or carries a format ID that differs from the
+    /// record's label. The bootstrap leaves both root slots unchanged.
+    OtherDevice,
+    /// Both slots contain invalid roots. The bootstrap leaves both root slots unchanged.
+    BlankDevice,
 }

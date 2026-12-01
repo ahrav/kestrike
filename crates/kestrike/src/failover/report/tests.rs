@@ -1512,6 +1512,8 @@ fn fields_and_fixtures() {
             },
             "foreign-format",
         ),
+        (MetadataOutcome::OtherDevice, "other-device"),
+        (MetadataOutcome::BlankDevice, "blank-device"),
         (MetadataOutcome::Collided, "collided"),
         (
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),

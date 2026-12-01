@@ -794,7 +794,9 @@
       "metadata-failed",
       "collided",
       "unloadable",
-      "foreign-format"
+      "foreign-format",
+      "other-device",
+      "blank-device"
     ],
     "load_refusal": [
       "limits",

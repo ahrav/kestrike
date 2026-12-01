@@ -56,6 +56,8 @@ pub use authority::{
 };
 #[cfg(test)]
 mod bootstrap_tests;
+#[cfg(test)]
+mod label_tests;
 pub(crate) mod checkpoint;
 mod clock;
 #[cfg(test)]

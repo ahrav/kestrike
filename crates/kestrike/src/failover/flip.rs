@@ -22,10 +22,12 @@
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, ShardRecord, TenureBinding, VolumeRecord, VolumeState,
+    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding,
+    VolumeRecord, VolumeState,
 };
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipRefusal {
@@ -184,6 +186,66 @@ fn consumed(
         owner,
         attempts: read.attempts + 1,
         standby,
+        ..*read
+    })
+}
+
+/// For tenure `target`, the pending write sets `label` to `id` in state [`LabelState::Pending`] and preserves every
+/// other field of `read`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::Target`] when `read` holds another `(g, owner, E)` than `target`, holds `E = 0`, is of
+/// [`Reach::Shared`] or holds a committed label.
+pub fn label_pending(
+    read: &ShardRecord,
+    target: Target,
+    id: FormatId,
+) -> Result<ShardRecord, TenureRefusal> {
+    let committed = read
+        .label
+        .is_some_and(|label| label.state == LabelState::Committed);
+    if Target::of(read) != target || read.attempts == 0 || read.reach == Reach::Shared || committed {
+        return Err(TenureRefusal::Target);
+    }
+    Ok(ShardRecord {
+        label: Some(Label {
+            state: LabelState::Pending,
+            id,
+        }),
+        ..*read
+    })
+}
+
+/// For tenure `target`, the commit sets `label` to `id` in state [`LabelState::Committed`] and preserves every
+/// other field of `read`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::Target`] when `read` holds another `(g, owner, E)` than `target`, holds `E = 0`, is of
+/// [`Reach::Shared`], or has an absent label, a label with a different ID, or a label in a state other than
+/// [`LabelState::Pending`].
+pub fn label_committed(
+    read: &ShardRecord,
+    target: Target,
+    id: FormatId,
+) -> Result<ShardRecord, TenureRefusal> {
+    let pending = Some(Label {
+        state: LabelState::Pending,
+        id,
+    });
+    if Target::of(read) != target
+        || read.attempts == 0
+        || read.reach == Reach::Shared
+        || read.label != pending
+    {
+        return Err(TenureRefusal::Target);
+    }
+    Ok(ShardRecord {
+        label: Some(Label {
+            state: LabelState::Committed,
+            id,
+        }),
         ..*read
     })
 }

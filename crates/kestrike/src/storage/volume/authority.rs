@@ -146,6 +146,7 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -416,6 +417,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -460,6 +462,10 @@ impl ServingAuthority {
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
         (authority, fencing)
+    }
+
+    pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
+        Self { label, ..self }
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.

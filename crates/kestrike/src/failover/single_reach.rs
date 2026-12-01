@@ -46,7 +46,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Label, Lineage, Reach, Record, ShardRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Lineage, Reach, Record, ShardRecord,
     TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
@@ -165,7 +165,7 @@ impl Restart<'_> {
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut impl Device,
-    ) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Restarted>, Read<ShardRecord>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
@@ -204,7 +204,7 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
-        Ok((Acquired::new(restarted), committed.value().label))
+        Ok((Acquired::new(restarted), committed))
     }
 }
 
@@ -341,7 +341,7 @@ impl Fresh {
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
-    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Read<ShardRecord>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let record = *shard.value();
         let read = Target::of(&record);
@@ -398,7 +398,7 @@ impl Fresh {
         device: &mut impl Device,
         (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
         own: Pair,
-    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Read<ShardRecord>), Refused> {
         let read = Target::of(shard.value());
         let built = device.built();
         if built != Statement::SingleReach {
@@ -446,7 +446,7 @@ impl Fresh {
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
         };
-        Ok((Acquired::new(activated), confirmed.value().label))
+        Ok((Acquired::new(activated), confirmed))
     }
 
     fn confirm<S: Store, L: WatermarkLog>(

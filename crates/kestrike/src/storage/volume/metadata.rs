@@ -21,7 +21,7 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probe, Probed, Recorded, Root,
-    Slot, Undecodable, Wide, beside, candidates, decide, encode_in, probe, warm_gate,
+    Slot, Undecodable, Wide, beside, candidates, decide_under, encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -55,6 +55,7 @@ pub(super) struct Metadata<'a> {
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
     pub(super) outcome: MetadataOutcome,
+    pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the gate begins reading.
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
     /// A warm bootstrap's read, from its begin until the load finished.
@@ -222,6 +223,7 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             outcome: MetadataOutcome::Bootstrapping,
+            format: None,
             warm_source: None,
             reading: None,
             warm_layout: None,
@@ -286,6 +288,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.format_from(os_entropy)
     }
 
+    pub(crate) fn format_id(&self) -> Option<FormatId> {
+        self.metadata.format
+    }
+
     /// [`format`](Self::format), drawing the format ID from `fill`.
     pub(crate) fn format_from(
         &mut self,
@@ -299,6 +305,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(self.metadata.outcome);
         };
         let format = FormatId(format);
+        self.metadata.format = Some(format);
         self.metadata.outcome = MetadataOutcome::Bootstrapping;
         self.metadata.phase = Phase::Reset {
             slot: Slot::A,
@@ -727,15 +734,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Phase::ProbeB(a) = std::mem::replace(&mut self.metadata.phase, Phase::Ended) else {
             unreachable!("slot B's probe follows slot A's")
         };
+        let label = self.authority.label;
         if self.warm_rooting() {
-            match warm_gate(&a, &probed) {
+            match warm_gate_under(&a, &probed, label) {
                 Some(outcome) => self.end(outcome),
-                None => self.metadata.phase = Phase::Rooted,
+                None => {
+                    self.metadata.format = [&a, &probed]
+                        .into_iter()
+                        .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
+                    self.metadata.phase = Phase::Rooted;
+                }
             }
             return;
         }
         let writes = !matches!(
-            decide(&a, &probed, self.authority.session()),
+            decide_under(&a, &probed, self.authority.session(), label),
             Decision::Refused(_)
         );
         if self.metadata.area.block_write() == BlockWrite::Sealed && writes {
@@ -772,7 +785,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
-        match decide(a, b, self.authority.session()) {
+        match decide_under(a, b, self.authority.session(), self.authority.label) {
             Decision::Reset {
                 format,
                 session,
@@ -792,6 +805,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     _ => session,
                 };
                 // The RESET writes first to the slot without the highest valid root, or to A when both hold the same root.
+                self.metadata.format = Some(format);
                 self.metadata.phase = Phase::Reset {
                     slot: first,
                     first,
@@ -899,6 +913,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             | MetadataOutcome::EntropyUnavailable
             | MetadataOutcome::MetadataFailed
             | MetadataOutcome::Collided
+            | MetadataOutcome::OtherDevice
+            | MetadataOutcome::BlankDevice
             | MetadataOutcome::Unloadable(_) => Event::Withhold,
         };
         let applied = self.storage.readiness.apply(event);
