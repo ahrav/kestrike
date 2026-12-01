@@ -43,7 +43,6 @@ use std::sync::Arc;
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
-use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::prefetch::hint;
@@ -55,8 +54,8 @@ use super::capture::CaptureEntry;
 use super::delta::{Identity, identity_of};
 use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
-    LoadCause, LoadLimits, LoadRefusal, checked, entry_in_bounds, extent_range, fingerprint,
-    key_high, last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
+    fingerprint, key_high, last_fits, shared_key,
 };
 use super::sector::{self, WriteId};
 
@@ -1289,31 +1288,33 @@ fn verdict(
     let slot = guards.iter().any(|g| g.slot);
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
-    let classed = |saved: bool| {
-        Some(if saved {
-            LoadCause::Saved
-        } else {
-            LoadCause::Limit
-        })
-    };
+    let (saved, limit) = (Some(LoadCause::Saved), Some(LoadCause::Limit));
     let rules = [
-        (found > n_max, LoadRefusal::Entries, classed(false)),
-        (tally.shape, LoadRefusal::Bounds, classed(true)),
+        (found > n_max, LoadRefusal::Entries, limit),
+        (tally.shape, LoadRefusal::Bounds, saved),
         (
             key.is_some(),
             key.unwrap_or(LoadRefusal::Key),
-            (key == Some(LoadRefusal::Key)).then_some(LoadCause::Saved),
+            saved.filter(|_| key == Some(LoadRefusal::Key)),
         ),
-        (tally.slot || slot, LoadRefusal::Slot, classed(slot)),
-        (tally.bounds, LoadRefusal::Bounds, classed(tally.extent)),
-        (tally.total > capacity, LoadRefusal::Units, classed(false)),
+        (
+            tally.slot || slot,
+            LoadRefusal::Slot,
+            if slot { saved } else { limit },
+        ),
+        (
+            tally.bounds,
+            LoadRefusal::Bounds,
+            if tally.indirect { saved } else { limit },
+        ),
+        (tally.total > capacity, LoadRefusal::Units, limit),
         (
             guards.iter().any(|g| g.overlap),
             LoadRefusal::Overlap,
-            classed(true),
+            saved,
         ),
-        (entries > n_max, LoadRefusal::Entries, classed(false)),
-        (units > capacity, LoadRefusal::Units, classed(false)),
+        (entries > n_max, LoadRefusal::Entries, limit),
+        (units > capacity, LoadRefusal::Units, limit),
     ];
     let first = rules.into_iter().find(|(fails, _, _)| *fails);
     first.map_or(Ok(()), |(_, refusal, cause)| Err((refusal, cause)))
@@ -1402,8 +1403,8 @@ struct Tally {
     last: Option<usize>,
     shape: bool,
     bounds: bool,
-    /// When `bounds` triggers a refusal, `extent` selects `Saved` over `Limit`.
-    extent: bool,
+    /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
+    indirect: bool,
     slot: bool,
     total: u64,
 }
@@ -1418,7 +1419,7 @@ impl Tally {
         self.last = self.last.or(later.last);
         self.shape |= later.shape;
         self.bounds |= later.bounds;
-        self.extent |= later.extent;
+        self.indirect |= later.indirect;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
     }
@@ -2242,8 +2243,7 @@ impl Context {
                 }
             }
             Err(_) => {
-                let len = ExtentLocator::from_bits(row.extent).len_units();
-                tally.extent |= len == 0 || len > DIRECT_UNITS;
+                tally.indirect |= !direct(row.extent);
                 tally.bounds = true;
             }
         }
@@ -2334,12 +2334,12 @@ impl SlotDecode {
         let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         let entries = found - sum(|g| g.gone.dropped) + live;
         let units = sum(|g| g.units).saturating_add(suffix);
-        let limited = self.context.checked.is_err();
+        let unchecked = self.context.checked.is_err();
         let (verdict, cause) =
             match verdict(&self.context, self.tally, (found, entries, units), &guards) {
                 _ if inconsistent => (
                     Err(LoadRefusal::StaleWrite),
-                    (!limited).then_some(LoadCause::Saved),
+                    (!unchecked).then_some(LoadCause::Saved),
                 ),
                 Err((refusal, cause)) => (Err(refusal), cause),
                 Ok(()) => (Ok(()), None),

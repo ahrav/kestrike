@@ -4,9 +4,12 @@
 use super::LoadCause::{Limit, Saved};
 use super::checkpoint::{UNIT_LEN, encode};
 use super::checkpoint_tests::{Fed, checkpoint, entries, limits};
+use super::delta::Record;
+use super::delta_tests::wide;
 use super::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
 use crate::storage::IO_UNIT;
 use crate::storage::extent::ExtentLocator;
+use crate::storage::geometry::DIRECT_UNITS;
 use crate::storage::record::Crc32c;
 
 type Verdict = (Result<(), LoadRefusal>, Option<LoadCause>);
@@ -25,6 +28,16 @@ fn caused(entries: &[CaptureEntry], limits: LoadLimits) -> Verdict {
     landed(&units, limits)
 }
 
+fn suffixed(insert: CaptureEntry, limits: LoadLimits) -> Verdict {
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries(3), u32::MAX).unwrap();
+    let mut fed = Fed::with_suffix(units.len(), &[Record::Insert(insert)], limits);
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    let load = fed.finish();
+    (load.verdict, load.cause)
+}
+
 fn at(start: u64, units: u32) -> u64 {
     ExtentLocator::new(start, units).unwrap().bits()
 }
@@ -38,7 +51,7 @@ fn edited(edit: impl FnOnce(&mut Vec<CaptureEntry>)) -> Vec<CaptureEntry> {
 #[test]
 fn each_guard_rule_of_the_slot_refuses_with_its_class() {
     let count = limits().slot_count as u64;
-    let cases: [(&str, Vec<CaptureEntry>, LoadLimits, LoadRefusal, LoadCause); 10] = [
+    let cases: [(&str, Vec<CaptureEntry>, LoadLimits, LoadRefusal, LoadCause); 14] = [
         (
             "shared key",
             edited(|e| e[1].key = e[0].key),
@@ -73,6 +86,40 @@ fn each_guard_rule_of_the_slot_refuses_with_its_class() {
             limits(),
             LoadRefusal::Bounds,
             Saved,
+        ),
+        (
+            "an extent longer than a direct extent, inside the payload",
+            edited(|e| e[2].extents = vec![at(128, DIRECT_UNITS + 1)]),
+            limits(),
+            LoadRefusal::Bounds,
+            Saved,
+        ),
+        (
+            "a last record of one byte",
+            edited(|e| e[2].tail = 1),
+            limits(),
+            LoadRefusal::Bounds,
+            Limit,
+        ),
+        (
+            "a last record of one byte beside an empty extent",
+            edited(|e| {
+                e[2].tail = 1;
+                e[1].extents = vec![at(64, 0)];
+            }),
+            limits(),
+            LoadRefusal::Bounds,
+            Saved,
+        ),
+        (
+            "two entries on one slot at the count",
+            edited(|e| {
+                e[1].allocation = count << 32 | 1;
+                e[2].allocation = count << 32 | 2;
+            }),
+            limits(),
+            LoadRefusal::Slot,
+            Limit,
         ),
         (
             "past the payload end",
@@ -129,6 +176,33 @@ fn each_guard_rule_of_the_slot_refuses_with_its_class() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_final_set_past_the_entry_cap_or_the_capacity_reads_limit() {
+    let (insert, held) = (
+        wide(5, 512, 1),
+        limits().payload_end - limits().payload_start,
+    );
+    let capped = LoadLimits {
+        n_max: 3,
+        ..limits()
+    };
+    let full = LoadLimits {
+        reserve_units: held - 6,
+        ..limits()
+    };
+    assert_eq!(caused(&entries(3), capped), (Ok(()), None));
+    assert_eq!(caused(&entries(3), full), (Ok(()), None));
+    assert_eq!(suffixed(insert.clone(), limits()), (Ok(()), None));
+    assert_eq!(
+        suffixed(insert.clone(), capped),
+        (Err(LoadRefusal::Entries), Some(Limit))
+    );
+    assert_eq!(
+        suffixed(insert, full),
+        (Err(LoadRefusal::Units), Some(Limit))
+    );
 }
 
 #[test]

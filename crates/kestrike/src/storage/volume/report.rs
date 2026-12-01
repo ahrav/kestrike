@@ -103,7 +103,8 @@ pub struct WarmReport {
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
     /// here: it installs as a member that reads expired and holds its units.
     pub installed: u64,
-    /// The class of the refusal that ended the load.
+    /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
+    /// no class.
     pub cause: Option<LoadCause>,
     pub cold_root: bool,
 }
@@ -217,7 +218,7 @@ impl Recorder {
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.suffix_missed = load.suffix.missed;
-        warm.suffix_overlong = load.suffix.overlong.len() as u64;
+        warm.suffix_overlong = load.suffix.overlong;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
     }
