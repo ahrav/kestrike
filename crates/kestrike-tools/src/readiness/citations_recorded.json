@@ -577,6 +577,8 @@
 ["See `spdk-sys/native/metadata.rs`.\n", ["scripts/readiness.py"], false, [[], [], [], ["no file above crates/spdk-sys/native/metadata.rs declares it, and it is no crate root"], []]],
 ["See `storage/store/dynamo.rs`.\n", ["scripts/readiness.py"], true, [[], [], [], ["its parent module crates/kestrike/src/storage/store/mod.rs: the lister did not run"], []]],
 ["The service file is read in `src/config.rs`.\n", ["scripts/readiness.py"], false, [[], ["src/config.rs"], [], [], []]],
+["The service file is read in `src/config.rs`.\n", ["scripts/readiness.py", "crates/kestrike-reconciler/src/config.rs"], false, [[], ["src/config.rs"], [], [], []]],
+["The service file is read in `kestrike-reconciler/src/config.rs`.\n", ["scripts/readiness.py", "crates/kestrike-reconciler/src/config.rs"], false, [[], [], [], [], []]],
 ["The check is `scripts/readiness.py`.\n", ["scripts/readiness.py"], false, [[], [], [], [], []]],
 ["The cases are in `scripts/test-readiness.py`.\n", ["scripts/readiness.py"], false, [[], [], [], [], []]],
 ["See `failover/admission_tests.rs` and `docs/agents/ci.md`.\n", ["scripts/readiness.py"], false, [[], [], [], [], []]],

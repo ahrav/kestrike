@@ -540,7 +540,7 @@ fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
     let Value::Array(rows) = member("cited") else {
         panic!("the cited rows are an array");
     };
-    assert_eq!(rows.len(), 335);
+    assert_eq!(rows.len(), 337);
     for row in rows {
         let Value::Array(parts) = row else {
             panic!("a cited row is an array");
