@@ -1,8 +1,8 @@
 //! The acceptance context of the committed documents. [`context`] reads the manifest, the catalog,
-//! the Quint manifest and the sizing worksheet once each, and takes each one's digest, parse and
-//! member from the bytes of that one read.
+//! the Quint manifest and the sizing worksheet once each and takes each one's digest from the bytes
+//! of that one read; it parses the three documents from those bytes and returns the worksheet as the
+//! bytes read.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use super::{Context, ROWS, need};
 use crate::hit_gate::{self, Form, ObligationIds, Refusal, parse, read_document, read_file};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{self as mf, CLASSES, Sources};
-use crate::python::{hexdigest, iterated, type_name};
+use crate::python::{hexdigest, type_name};
 use crate::recovery_packages::{self as rp, KINDS};
 use crate::text::{Text, text};
 
@@ -34,14 +34,15 @@ const NAMES: [&str; CLASSES.len()] = {
 /// its first place.
 ///
 /// The caller must supply a `sources` whose root is an absolute, resolved path, and names documents
-/// it trusts. [`mf::check`] starts its children under the limit of `sources`.
+/// the caller trusts. The caller must also meet the preconditions of [`mf::check`]. [`mf::check`]
+/// starts Cargo, the lister and the Python command, each under the limit of `sources`.
 ///
 /// # Errors
 ///
 /// `context` returns the first of these, in this order: a refusal of [`read_document`]; a refusal
 /// of [`read_file`] under `catalog`, then under `Quint manifest`; a refusal of [`parse`] under
-/// `catalog`; a fault for a catalog that is no object, holds no `records`, holds `records` that
-/// hold no items, or holds a record that is no object or holds no `id`; a fault of
+/// `catalog`; a fault for a catalog that is no object, holds no `records`, holds `records` that are
+/// a number, a boolean or null, or holds a record that is no object or holds no `id`; a fault of
 /// [`ObligationIds::of`]; `malformed catalog: a record id repeats`; a refusal of
 /// [`hit_gate::check`], of [`mf::load`] and of [`read_file`] under `sizing worksheet`; a fault for
 /// a manifest without `qualification`; a refusal of [`mf::check`] and of [`rp::check`]; a fault for
@@ -77,7 +78,7 @@ pub fn context(
     let qualification = qualification(&document)?;
     open.extend(mf::check(sources, &records, &log, qualification, None)?);
     open.extend(rp::check(&document)?);
-    let catalog = by_id(&entries, &ids)?;
+    let catalog = by_id(entries, &ids)?;
     let quint = parse(&quint_data, &Text::from("Quint manifest"))?;
     let context = Context {
         document,
@@ -97,7 +98,9 @@ pub fn context(
     Ok((context, log))
 }
 
-fn entries(catalog: &Value) -> Result<Cow<'_, [Value]>, Refusal> {
+/// A nonempty object or text under `records` iterates as texts, so its first entry faults as
+/// record 0.
+fn entries(catalog: &Value) -> Result<&[Value], Refusal> {
     let Value::Object(top) = catalog else {
         return Err(Refusal::fault(text!(
             "catalog is of type ",
@@ -108,13 +111,19 @@ fn entries(catalog: &Value) -> Result<Cow<'_, [Value]>, Refusal> {
     let records = top
         .get("records")
         .ok_or_else(|| Refusal::fault(Text::from("catalog holds no records")))?;
-    iterated(records).ok_or_else(|| {
-        Refusal::fault(text!(
+    match records {
+        Value::Array(items) => Ok(items),
+        Value::Object(object) if object.is_empty() => Ok(&[]),
+        Value::String(text) if text.is_empty() => Ok(&[]),
+        Value::Object(_) | Value::String(_) => Err(Refusal::fault(Text::from(
+            "catalog holds record 0 of type str, where an object with an id is read",
+        ))),
+        other => Err(Refusal::fault(text!(
             "catalog holds records of type ",
-            type_name(records),
+            type_name(other),
             ", which holds no items"
-        ))
-    })
+        ))),
+    }
 }
 
 fn id(at: usize, entry: &Value) -> Result<&Value, Refusal> {
