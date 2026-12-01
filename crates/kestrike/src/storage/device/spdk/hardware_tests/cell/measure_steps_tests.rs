@@ -1469,6 +1469,14 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     assert_eq!(refusal(&scratch.path().join("absent/./plain//state")), None);
     let entries = std::fs::read_dir(scratch.path()).unwrap().count();
     assert_eq!(entries, 1);
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("cell-tape"), super::measure_tests::WORKLOAD).unwrap();
+    let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
+    let inside = state.join("cell-tape").to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
+    let spelled = checked(&|name| whole.get(name).cloned()).err();
+    assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
 #[test]
