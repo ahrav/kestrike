@@ -17,7 +17,16 @@ pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
 /// `system_tool` searches only this path for the systemd tools.
 pub(crate) const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
-const ENDED: [&str; 2] = ["inactive", "failed"];
+const ENDED: [(&str, &str); 2] = [("inactive", "dead"), ("failed", "failed")];
+const LOADS: [&str; 7] = [
+    "loaded",
+    "not-found",
+    "bad-setting",
+    "error",
+    "masked",
+    "merged",
+    "stub",
+];
 const CHILD_POLL: Duration = Duration::from_millis(5);
 pub(crate) const LISTING_BYTES: usize = 1 << 20;
 /// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
@@ -76,13 +85,14 @@ fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
 
 pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
-        let mut columns = line.split_whitespace();
-        let unit = cycle_unit(columns.next()?, prefix)?;
-        let state = columns.nth(1);
-        let ended = state.is_some_and(|state| ENDED.contains(&state));
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let unit = cycle_unit(columns.first()?, prefix)?;
+        let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
+        let ended = load.is_some_and(|load| LOADS.contains(load))
+            && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));
         (!ended).then(|| Live {
             unit: unit.to_owned(),
-            state: state.map(str::to_owned),
+            state: state.map(|state| (*state).to_owned()),
         })
     };
     listing.lines().filter_map(live).collect()
@@ -93,10 +103,10 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
 pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
     let queued = |line: &str| {
         let columns: Vec<&str> = line.split_whitespace().collect();
-        let unit = cycle_unit(columns.get(1)?, prefix)?;
+        let (at, unit) = (0..2).find_map(|at| Some((at, cycle_unit(columns.get(at)?, prefix)?)))?;
         Some(Live {
             unit: unit.to_owned(),
-            state: Some(format!("{} job", columns[2..].join(" "))),
+            state: Some(format!("{} job", columns[at + 1..].join(" "))),
         })
     };
     jobs.lines().filter_map(queued).collect()

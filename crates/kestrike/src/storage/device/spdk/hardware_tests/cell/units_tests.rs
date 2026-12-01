@@ -536,6 +536,30 @@ fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
     assert!(census("made-run-1-4-", &mut refused).is_err());
 }
 
+#[test]
+fn a_malformed_row_of_the_cycle_keeps_its_unit_live() {
+    let prefix = "made-run-1-4-";
+    let listing = "\
+made-run-1-4-1.service bogus inactive dead one
+made-run-1-4-2.service loaded inactive
+made-run-1-4-3.service inactive dead three
+made-run-1-4-4.service loaded inactive running four
+made-run-1-4-5.service loaded failed dead five
+made-run-1-4-6.service not-found inactive dead six
+made-run-1-4-7.service loaded failed failed seven
+";
+    let units: Vec<String> = (live_units(listing, prefix).into_iter())
+        .map(|live| live.unit)
+        .collect();
+    let expected: Vec<String> = (1..=5).map(|n| format!("{prefix}{n}")).collect();
+    assert_eq!(units, expected);
+    let jobs = "made-run-1-4-3.service start waiting\n";
+    let queued = queued_units(jobs, prefix);
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0].unit, "made-run-1-4-3");
+    assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+}
+
 fn shell(script: &str) -> std::process::Command {
     let mut command = system_tool("sh").unwrap();
     command.args(["-c", script]);
