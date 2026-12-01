@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -18,11 +18,11 @@ use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, Outgoing, PacketLease, PacketPool, Payload, PeerId,
-    Received,
+    DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
+    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
 };
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolKind};
+use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};
 
 pub(super) const LOCAL: Station = Station {
     mac: [2, 0, 0, 0, 0, 1],
@@ -1597,7 +1597,7 @@ fn byte_refusals_leave_slots_past_the_count_as_they_were() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
-/// A datagram leaves from the source port its frame's request slot selects, modulo the host's ports, whatever its peer, all to the peer's base port; the report counts datagrams per source port.
+/// A datagram of a kind other than DATA leaves from the source port its frame's request slot selects, modulo the host's ports, whatever its peer, all to the peer's base port; the report counts datagrams per source port.
 #[test]
 fn source_ports_follow_the_request_slot() {
     static SPRAY_PEERS: [Station; 2] = [
@@ -1716,7 +1716,97 @@ fn a_packed_datagram_leaves_from_its_first_frames_source_port() {
     assert_eq!(f.burst.report().sources, [0, 0, 0, 1, 0, 0, 0, 0]);
 }
 
-/// A frame's source port depends on its request slot alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
+/// The high 16 bits of `request` select wire slot 6. For DATA frames, `body` must contain one full fragment.
+fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
+    const FRAGMENTS: u32 = 200;
+    let total = u64::from(FRAGMENTS) * u64::from(FRAGMENT_LEN);
+    let data = kind == Kind::Data;
+    let header = Header {
+        kind,
+        principal: 0,
+        key_epoch: 0,
+        owner_nonce: [1; 16],
+        client_nonce: [2; 16],
+        request: 6 << 48 | 9,
+        sequence: 0,
+        allocation: 7,
+        total,
+        metadata_len: 0,
+        body_len: total as u32,
+        index,
+        count: FRAGMENTS,
+        offset: if data {
+            u64::from(index) * u64::from(FRAGMENT_LEN)
+        } else {
+            0
+        },
+        datagram_len: if data { FRAGMENT_LEN } else { 0 },
+        grant: if data { 0 } else { FRAGMENTS },
+        status: 0,
+        remaining_ms: 0,
+        key: [3; 32],
+        epoch: 1,
+        tag: [0; 16],
+    };
+    let mut out = [0; HEADER_LEN];
+    let payload: &[u8] = if data { body } else { &[] };
+    encode(Crc32c::detect(), &header, [payload, &[]], &mut out).expect("the header encodes");
+    out
+}
+
+/// With eight ports, DATA uses source slot `(request_slot + index / STRIPE_FRAGMENTS) % 8`, so retransmissions use the same port. ACKs use `request_slot` regardless of fragment index.
+#[test]
+fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
+    let local = Station { ports: 8, ..LOCAL };
+    let mut f = fixture_over(
+        mock::arena(),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+    );
+    let retained = source(f.arena, 0x5A);
+    let fragment = 0..FRAGMENT_LEN as usize;
+    let body = &retained.bytes()[fragment.clone()];
+    let mut left = Vec::new();
+    for (kind, index) in [
+        (Kind::Data, 0),
+        (Kind::Data, STRIPE_FRAGMENTS - 1),
+        (Kind::Data, STRIPE_FRAGMENTS),
+        (Kind::Data, 2 * STRIPE_FRAGMENTS - 1),
+        (Kind::Data, 2 * STRIPE_FRAGMENTS),
+        (Kind::Data, STRIPE_FRAGMENTS - 1),
+        (Kind::Ack, 2 * STRIPE_FRAGMENTS),
+    ] {
+        let header = encoded(kind, index, body);
+        let payload = if kind == Kind::Data {
+            Payload::Retained(retained.source(fragment.clone()).unwrap())
+        } else {
+            Payload::EMPTY
+        };
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &header,
+            payload: [payload, Payload::EMPTY],
+        };
+        assert_eq!(f.burst.send(&[datagram]), Ok(1), "{kind:?} {index}");
+        let frame = bytes(*f.burst.port_mut().held.first().unwrap());
+        assert_eq!(
+            &frame[FRAME_OVERHEAD..][..HEADER_LEN],
+            &header[..],
+            "{kind:?} {index}"
+        );
+        left.push(u16::from_be_bytes([frame[34], frame[35]]) - LOCAL.port);
+        f.burst.port_mut().complete();
+    }
+    assert_eq!(left, [6, 6, 7, 7, 0, 6, 6]);
+    assert_eq!(
+        f.burst.report().sources,
+        [1, 0, 0, 0, 0, 0, 4, 2],
+        "datagrams per source port"
+    );
+}
+
+/// A frame's source port depends on its own header alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
 #[test]
 fn source_ports_do_not_depend_on_what_leaves() {
     let local = Station { ports: 4, ..LOCAL };
@@ -3141,6 +3231,27 @@ fn frame_header(fill: u8, slot: u16) -> Vec<u8> {
     header
 }
 
+fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
+    let mut header = frame_header(fill, slot);
+    header[KIND_AT] = Kind::Data as u8;
+    header[INDEX_AT..INDEX_AT + 4].copy_from_slice(&index.to_be_bytes());
+    header
+}
+
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is a DATA frame's index divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+fn spread_offset(header: &[u8]) -> u16 {
+    let slot = header
+        .get(56..58)
+        .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
+    let stripe = match header.get(INDEX_AT..INDEX_AT + 4) {
+        Some(index) if header[KIND_AT] == Kind::Data as u8 => {
+            u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
+        }
+        _ => 0,
+    };
+    ((u32::from(slot) + stripe) % u32::from(SPREAD_LOCAL.ports)) as u16
+}
+
 /// How a call's build loop ended: every datagram up to the limit built, or the first unbuilt one met validation, a missing IOVA, the header pool's free count or the descriptor stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
@@ -3728,16 +3839,12 @@ impl Driver {
         }
         let head = FRAME_OVERHEAD + plan.header.len() + inline.len();
         let total = head + retained;
-        let slot = plan
-            .header
-            .get(56..58)
-            .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
         let peer = &SPREAD_PEERS[usize::from(plan.peer)];
         let mut headers = [0; FRAME_OVERHEAD];
         self.wire.encode(
             &mut headers,
             peer,
-            SPREAD_LOCAL.port + slot % SPREAD_LOCAL.ports,
+            SPREAD_LOCAL.port + spread_offset(&plan.header),
             peer.port,
             (total - FRAME_OVERHEAD) as u16,
         );
@@ -3929,11 +4036,7 @@ impl Driver {
         }
         let built = prefix.built;
         for plan in &plans[..built] {
-            let slot = plan
-                .header
-                .get(56..58)
-                .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
-            expected.sources[usize::from(slot % SPREAD_LOCAL.ports) % 8] += 1;
+            expected.sources[usize::from(spread_offset(&plan.header)) % 8] += 1;
         }
         let refused = u64::from(prefix.stop == Stop::Descriptors);
         let not_free = before.header.count - before.header.free;
@@ -4255,7 +4358,16 @@ impl Driver {
             vec![self.next() as u8; 40]
         } else {
             let fill = self.next() as u8;
-            frame_header(fill, self.next() as u16)
+            let draw = self.next();
+            if (draw >> 16).is_multiple_of(4) {
+                data_header(
+                    fill,
+                    draw as u16,
+                    (draw >> 32) as u32 % (9 * STRIPE_FRAGMENTS),
+                )
+            } else {
+                frame_header(fill, draw as u16)
+            }
         };
         let inline = |d: &mut Self| {
             let len = 1 + d.below(48);
