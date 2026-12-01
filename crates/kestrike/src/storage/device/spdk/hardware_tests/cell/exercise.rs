@@ -121,9 +121,14 @@ impl Exercise {
             classes,
             concurrency: 1,
         };
-        if self.base.bytes != workload.volume_bytes() || shape.layout().is_err() {
+        if self.base.bytes != workload.volume_bytes() {
             return Err(Reader::name("BYTES"));
         }
+        let prefix = shape.prefix();
+        if prefix.as_ref().is_ok_and(|&prefix| prefix >= self.base.bytes) {
+            return Err(format!("{}: the prefix fills the volume", Reader::name("KEYS")));
+        }
+        prefix.map_err(|why| format!("{}: {why}", Reader::name("KEYS")))?;
         Ok((pattern, shape))
     }
 }
@@ -350,15 +355,14 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     let mut server = match Server::bind(dir, desk) {
         Ok(server) => server,
         Err(error) => {
-            let _ = stop(rig, tenure);
-            return Err(Cut::new(format!("socket {:?}", error.kind())));
+            let cut = Cut::new(format!("socket {:?}", error.kind()));
+            return Err(cut.behind(stop(rig, tenure)));
         }
     };
     let drained = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
-            let _ = stop(rig, tenure);
-            return Err(Cut::new("reader"));
+            return Err(Cut::new("reader").behind(stop(rig, tenure)));
         }
         Some(mut ops) => {
             ops.keep_hits = true;
@@ -384,8 +388,8 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     };
     drop(server);
     if !drained {
-        let _ = stop(rig, tenure);
-        return Err(Cut::new("an operation stayed in flight"));
+        let cut = Cut::new("an operation stayed in flight");
+        return Err(cut.behind(stop(rig, tenure)));
     }
     clean_stop(rig, tenure, &mut || Ok(()))
 }

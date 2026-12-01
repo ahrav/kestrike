@@ -930,6 +930,9 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
         (1 << 30, 2 * KEYS, 1, &self::shape().classes)
     );
+    exercise.keys = 1_000_000;
+    let refused = exercise.loaded().unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_KEYS: "), "{refused}");
     exercise.keys = 0;
     assert!(
         exercise
@@ -1280,10 +1283,27 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         (|| Some(0), 60),
     );
     match served {
-        Err(cut) => assert_eq!(cut.what, "reader"),
+        Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader", false)),
         Ok(_) => panic!("a class the storage refuses gave a clean stop"),
     }
     assert!(!scratch.path().join(super::channel::SOCKET).exists());
+
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+    rig.stop_refuses = true;
+    let served = super::exercise::serve(
+        &mut rig,
+        scratch.path(),
+        (&wide, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        || true,
+        (|| Some(0), 60),
+    );
+    match served {
+        Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader; stop stop-driver", false)),
+        Ok(_) => panic!("a class the storage refuses gave a clean stop"),
+    }
 }
 
 #[test]
