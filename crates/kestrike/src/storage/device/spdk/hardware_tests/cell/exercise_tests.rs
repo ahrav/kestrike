@@ -1422,6 +1422,18 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
     assert_eq!(waited, Ok(Ok(true)));
 }
 
+/// The standalone `start` at ordinal 2 marks a tenure boundary: the earlier clean stop belongs to the preceding tenure.
+#[test]
+fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    assert!(clean(cycle.dir(), 2, &first, &cycle.base).unwrap());
+    let start = start_record(&cycle.base, 2, BOOT, (cycle.clock.get(), None, None));
+    cycle.publish("start", 2, &start);
+    assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
+}
+
 /// `last_start` rejects a directory, symlink, or FIFO at a `start` record path; `clean` rejects the same file types
 /// at an `open` record path.
 #[test]

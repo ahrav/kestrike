@@ -307,15 +307,19 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     if open.owner_file {
         return Ok(true);
     }
-    let mut before =
-        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    let listed = |kind| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    let mut before = listed("open")?;
+    before.extend(listed("start")?);
     before.retain(|&before| before < ordinal);
     before.sort_unstable_by(|a, b| b.cmp(a));
+    before.dedup();
     for before in before {
-        let tenure =
-            opening(dir, before, base)?.is_some_and(|(open, _)| open.open != Opened::Refused);
-        if tenure {
-            return Ok(end_status(dir, before)? == Some(0));
+        match opening(dir, before, base)? {
+            Some((open, _)) if open.open == Opened::Refused => {}
+            Some(_) => return Ok(end_status(dir, before)? == Some(0)),
+            None => return Ok(false),
         }
     }
     Ok(false)
