@@ -174,6 +174,8 @@ pub(crate) enum Six {
     Late,
     /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
+    /// Rule 6 requires every version of the successor's ledger, and of its pattern where the case is the successor, above the former ledger's highest version.
+    Version,
     Covered,
 }
 
@@ -241,6 +243,8 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     own: Vec<Vec<&'j Line>>,
+    /// The former's lines by key where the case is a successor's, so rule 1 credits a version the former issued.
+    inherited: Option<Vec<Vec<&'j Line>>>,
 }
 
 impl Case<'_> {
@@ -330,6 +334,10 @@ impl Case<'_> {
             written,
             next: acts.get(written).copied(),
             own: index(&self.ledger.lines, self.pattern.keys),
+            inherited: (self.peer)
+                .filter(|(peer, _)| self.event == Event::Successor && peer.open != Opened::Refused)
+                .filter(|_| !self.former())
+                .map(|(_, theirs)| index(&theirs.lines, self.pattern.keys)),
         })
     }
 
@@ -352,7 +360,8 @@ impl Judged<'_> {
         let case = self.case;
         case.hits().all(|(key, version, intact)| {
             let own = &self.own[key as usize];
-            let fills = || own.iter().filter(|line| line.op == Op::Fill);
+            let former = (self.inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
+            let fills = || (former.iter().chain(own)).filter(|line| line.op == Op::Fill);
             let last = fills().next_back().map_or(0, |line| line.version);
             let lost = Act {
                 op: Op::Fill,
@@ -426,6 +435,15 @@ impl Judged<'_> {
             || (own < other && case.hits().next().is_some())
         {
             return Err(Six::Sessions);
+        }
+        let successors = if own < other { theirs } else { case.ledger };
+        let pattern = (own > other).then(|| case.pattern.acts());
+        if let Some(floor) = former.lines.iter().map(|line| line.version).max() {
+            let versions = (successors.lines.iter().map(|line| line.version))
+                .chain(pattern.iter().flatten().map(|act| act.version));
+            if versions.into_iter().any(|version| version <= floor) {
+                return Err(Six::Version);
+            }
         }
         let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
         merged.sort_by_key(|line| (line.session, line.seq));

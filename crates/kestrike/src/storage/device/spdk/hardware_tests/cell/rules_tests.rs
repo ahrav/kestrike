@@ -290,7 +290,7 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     assert_eq!(warm_back.verdict(&all), Some("5"));
 
     let peer = opening(Opened::Cold, session(3, 2));
-    let former = ledger_of(lines(&acts[..1], &[session(3, 2)]));
+    let former = ledger_of(Vec::new());
     let successor = Scene {
         event: Event::Successor,
         peer: Some((&peer, &former)),
@@ -700,7 +700,9 @@ fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
         "a ledger of another seed"
     );
     let peer = opening(Opened::Cold, session(3, 2));
+    let based = self::pattern().starting_at(2).unwrap();
     let successor = Scene {
+        pattern: &based,
         ledger: &empty,
         event: Event::Successor,
         peer: Some((&peer, &first)),
@@ -1357,4 +1359,70 @@ fn each_admissibility_term_refuses_its_own_case() {
             "{event:?} over an empty ledger"
         );
     }
+}
+
+#[test]
+fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_formers_fill() {
+    let pattern = pattern();
+    let keys = KEYS as usize;
+    let based = pattern.clone().starting_at(2).unwrap();
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 2); keys]));
+    let own = ledger_of(lines(&based.acts()[..keys], &vec![session(3, 6); keys]));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let above = Scene {
+        pattern: &based,
+        ledger: &own,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&peer, &former)),
+        boundary: Some(observed(&former)),
+    };
+    assert_eq!(above.verdict(&misses()), None);
+    let repeated = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 6); keys]));
+    let again = Scene {
+        pattern: &pattern,
+        ledger: &repeated,
+        ..above
+    };
+    assert_eq!(again.verdict(&misses()), Some("6"));
+    let case = Case {
+        pattern: again.pattern,
+        ledger: again.ledger,
+        open: again.open,
+        clean: again.clean,
+        answers: &misses(),
+        event: again.event,
+        peer: again.peer,
+        boundary: again.boundary,
+    };
+    assert_eq!(case.successor(), Ok(Err(Six::Version)));
+    let unwritten = ledger_of(Vec::new());
+    let lost = Scene {
+        pattern: &pattern,
+        ledger: &unwritten,
+        ..above
+    };
+    assert_eq!(lost.verdict(&misses()), Some("6"), "the pattern repeats a version");
+
+    let empty = Scene {
+        ledger: &unwritten,
+        ..above
+    };
+    let mut inherited = misses();
+    inherited[1] = hit(&based, 1, 1);
+    assert_eq!(empty.verdict(&inherited), None, "a version the former issued");
+    let one = ledger_of(lines(&pattern.acts()[..1], &[session(3, 2)]));
+    let unissued = Scene {
+        peer: Some((&peer, &one)),
+        boundary: Some(observed(&one)),
+        ..empty
+    };
+    assert_eq!(unissued.verdict(&inherited), Some("1"), "no ledger issued it");
+    let plain = Scene {
+        event: Event::Plain,
+        ..empty
+    };
+    assert_eq!(plain.verdict(&inherited), Some("1"), "a plain case reads its own fills");
 }
