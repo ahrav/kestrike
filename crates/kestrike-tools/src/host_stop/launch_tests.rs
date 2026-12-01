@@ -4,13 +4,15 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, READERS, Reader, TAIL, Waited, block,
-    decoded, finish, read_all, readable, run, tail, wait, whole_seconds,
+    Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, LEAVE, READERS, Reader, TAIL, Waited,
+    block, decoded, finish, join_within, read_all, readable, run, tail, unanswered, wait,
+    whole_seconds,
 };
 use crate::host_stop::{Delivered, Interrupted, Record, SLICE, Signal};
 
@@ -592,6 +594,14 @@ fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     held.write_all(b"early")
         .expect("the open stream takes bytes");
+    let (start, mut unread) = (Instant::now(), 1 as libc::c_int);
+    while unread != 0 {
+        // SAFETY: `FIONREAD` writes the pipe's count of unread bytes into `unread`, a `c_int` that
+        // outlives the call.
+        let counted = unsafe { libc::ioctl(held.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
+        assert_eq!(counted, 0, "{}", io::Error::last_os_error());
+        within_limit(start, "the reader reads the early bytes");
+    }
     thread::sleep(Duration::from_millis(200));
     assert!(
         !reader.is_finished(),
@@ -648,10 +658,17 @@ fn a_cancel_comes_ahead_of_a_ready_stream() {
     assert_eq!(ready(&cancel), Some(true));
     cancel.close();
     assert_eq!(ready(&cancel), Some(false));
+    let mut hung = Cancel::pipe().expect("the cancel pipe opens");
+    drop(hung.write.take());
+    let start = Instant::now();
+    while ready(&hung) != Some(false) {
+        within_limit(start, "a lost write end with no byte cancels");
+    }
 }
 
-/// A stream whose descriptor polls ready while each read of it would block, as a non-blocking pipe
-/// does whose poll reports bytes that the read does not find.
+/// A stream whose read takes the byte that made its descriptor poll ready and reports that it would
+/// block, as a non-blocking pipe does whose poll reports bytes that the read does not find. The
+/// descriptor then polls unready until the case writes again.
 struct Spurious {
     ready: PipeReader,
     reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -664,16 +681,18 @@ impl AsFd for Spurious {
 }
 
 impl io::Read for Spurious {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (&self.ready).read(&mut buffer[..1])?;
         Err(io::ErrorKind::WouldBlock.into())
     }
 }
 
+/// The case counts reads, so a poll that returned at once with no event while the reader read no
+/// more would pass it.
 #[test]
 fn a_read_that_would_block_leads_back_to_the_poll_and_the_cancel_ends_the_reader() {
     use std::io::Write;
-    use std::sync::atomic::Ordering;
     let (ready, mut held) = io::pipe().expect("a pipe opens");
     held.write_all(b"x").expect("the stream takes a byte");
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -685,11 +704,16 @@ fn a_read_that_would_block_leads_back_to_the_poll_and_the_cancel_ends_the_reader
     let finished = Arc::new(Finished::default());
     let reader = read_all(stream, cancel.reader(), Arc::clone(&finished)).expect("a reader starts");
     let start = Instant::now();
-    while reads.load(Ordering::SeqCst) < 2 {
-        within_limit(
-            start,
-            "the reader reads again behind a read that would block",
-        );
+    for read in 1..=2 {
+        while reads.load(Ordering::SeqCst) < read {
+            within_limit(start, "the reader reads a stream that polls ready");
+        }
+        thread::sleep(Duration::from_millis(50));
+        let counted = reads.load(Ordering::SeqCst);
+        assert_eq!(counted, read, "the reader waits in its poll for a byte");
+        if read == 1 {
+            held.write_all(b"x").expect("the stream takes a byte");
+        }
     }
     assert!(!reader.is_finished(), "the reader stays until the cancel");
     cancel.close();
@@ -772,6 +796,295 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
     assert!(cancel.write.is_none(), "the cancel pipe is closed");
     closed(&[&*out, &*err]);
     drop(held);
+}
+
+thread_local! {
+    static LATE: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `Late` sets its flag 50 ms into the end of the thread that holds it in [`LATE`], behind the
+/// thread's closure. A join of that thread returns with the flag set, and a return without a join
+/// comes ahead of the flag by that pause.
+struct Late(Arc<AtomicBool>);
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        thread::sleep(Duration::from_millis(50));
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where a reader's stream keeps its thread behind the cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    Nowhere,
+    InRead,
+    InClose,
+}
+
+/// A stream the case holds. One kept in its read polls ready and blocks in the read; the others stay
+/// silent, so their reader waits in its poll, and one kept in its close blocks in its drop. A blocked
+/// stream sets `entered` and returns once the case sets `freed`. It blocks on a reader's thread
+/// alone, which [`LATE`] marks: a stream that reached no reader drops at once.
+struct Held {
+    stream: PipeReader,
+    kept: Kept,
+    entered: Arc<AtomicBool>,
+    freed: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Held {
+    fn hold(&self, at: Kept) {
+        if self.kept == at && LATE.with_borrow(Option::is_some) {
+            self.entered.store(true, Ordering::SeqCst);
+            while !self.freed.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+impl AsFd for Held {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        LATE.with_borrow_mut(|late| {
+            late.get_or_insert_with(|| Late(Arc::clone(&self.ended)));
+        });
+        self.stream.as_fd()
+    }
+}
+
+impl io::Read for Held {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.hold(Kept::InRead);
+        Ok(0)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.hold(Kept::InClose);
+    }
+}
+
+/// The readers of one row on [`Held`] streams, with what the case holds them by.
+#[derive(Default)]
+struct Row {
+    cancel: Option<Cancel>,
+    finished: Arc<Finished>,
+    entered: Arc<AtomicBool>,
+    freed: Arc<AtomicBool>,
+    ended: Vec<Arc<AtomicBool>>,
+    writers: std::sync::Mutex<Vec<PipeWriter>>,
+}
+
+impl Row {
+    /// Starts a reader whose stream is kept at `kept`, and returns once a reader kept in its read
+    /// has entered it.
+    fn reader(&mut self, kept: Kept) -> Reader {
+        let cancel = self
+            .cancel
+            .get_or_insert_with(|| Cancel::pipe().expect("a cancel pipe"));
+        let (stream, writer) = io::pipe().expect("a pipe opens");
+        let silent = (kept != Kept::InRead).then_some(writer);
+        self.writers
+            .lock()
+            .expect("the writers lock")
+            .extend(silent);
+        self.ended.push(Arc::default());
+        let held = Held {
+            stream,
+            kept,
+            entered: Arc::clone(&self.entered),
+            freed: Arc::clone(&self.freed),
+            ended: Arc::clone(&self.ended[self.ended.len() - 1]),
+        };
+        let reader =
+            read_all(held, cancel.reader(), Arc::clone(&self.finished)).expect("a reader starts");
+        let start = Instant::now();
+        while kept == Kept::InRead && !self.entered.load(Ordering::SeqCst) {
+            within_limit(start, "the reader enters its read");
+        }
+        reader
+    }
+
+    fn ended(&self) -> Vec<bool> {
+        let ended = |flag: &Arc<AtomicBool>| flag.load(Ordering::SeqCst);
+        self.ended.iter().map(ended).collect()
+    }
+
+    /// Lets every reader go: a held stream returns, and a silent stream reaches its end.
+    fn release(&self) {
+        self.freed.store(true, Ordering::SeqCst);
+        self.writers.lock().expect("the writers lock").clear();
+    }
+
+    /// Cancels and runs `call` on a thread of its own. Returns what the call gave with each
+    /// reader's [`Late`] flag as it stood on that thread at the call's return, or `None` for a call
+    /// that has not returned within 30 s, which is let go. Every reader's thread has ended at the
+    /// return.
+    fn cancelled<T: Send>(&mut self, call: impl FnOnce() -> T + Send) -> Option<(T, Vec<bool>)> {
+        self.cancel.as_mut().expect("a reader started").close();
+        let (done, returned) = mpsc::channel();
+        let row = &*self;
+        let returned = thread::scope(|scope| {
+            scope.spawn(move || {
+                let gave = call();
+                done.send((gave, row.ended()))
+            });
+            let returned = returned.recv_timeout(Duration::from_secs(30)).ok();
+            if returned.is_none() {
+                row.release();
+            }
+            returned
+        });
+        self.release();
+        let start = Instant::now();
+        while self.ended().contains(&false) {
+            within_limit(start, "each reader's thread ends once the case lets it go");
+        }
+        returned
+    }
+}
+
+/// What the clock of a row reads behind its first reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clock {
+    /// The first reading again, so the wait ends at the readers' count alone, and [`LEAVE`] past it
+    /// once the row has let its readers go.
+    Still,
+    /// [`LEAVE`] past the first reading.
+    AtBound,
+    /// [`LEAVE`] past the first reading, once the case has let the kept reader go and both are
+    /// counted.
+    Freed,
+    /// 1 ns short of [`LEAVE`] twice, then [`LEAVE`].
+    Short,
+}
+
+/// Each row is one way out of the wait, one reader of standard output and a clock; the reader of
+/// standard error leaves at the cancel. A reader that leaves is joined: both threads have ended at
+/// the return, which [`Late`] shows. A kept reader's row reads its clock once the kept reader is
+/// inside its read or its close and the other reader's thread has ended, so the count stands at 1:
+/// the call returns at the reading of [`LEAVE`] with the reader uncounted, the handles dropped and a
+/// failure's added sentence. A reader that the case lets go during that reading is joined. The
+/// short clock makes the call block twice for 1 ns with the count unchanged, so each block ends by
+/// its timeout.
+#[test]
+fn a_cancel_joins_readers_that_leave_and_returns_without_one_kept_past_the_bound() {
+    use Clock::{AtBound, Freed, Short, Still};
+    use Kept::{InClose, InRead, Nowhere};
+    assert_eq!(LEAVE, Duration::from_secs(2));
+    let argv = ["judge", "run"];
+    let failed = |reason: &str, joined: bool| {
+        let unjoined = ", and a reader of the child's output did not end within 2s";
+        let unjoined = if joined { "" } else { unjoined };
+        Ended::Failed(CallFailed::no_answer(&argv, format!("{reason}{unjoined}")))
+    };
+    let cut: fn() -> Waited = || Waited::Cut(Ok(()));
+    let unstopped: fn() -> Waited = || Waited::Cut(Err(io::Error::other("the kill fails")));
+    let raised: fn() -> Waited = || Waited::Raised(Interrupted(Signal::Terminate));
+    let refused: fn() -> Waited = || Waited::Failed(io::Error::other("the wait fails"));
+    let interrupted = Ended::Interrupted(Interrupted(Signal::Terminate));
+    let (timed, lost) = ("timed out after 1s", "the wait fails");
+    let alive = "timed out after 1s, and the child was not stopped: the kill fails";
+    let rows = [
+        (cut, Nowhere, Still, failed(timed, true)),
+        (cut, InRead, AtBound, failed(timed, false)),
+        (cut, InClose, AtBound, failed(timed, false)),
+        (raised, Nowhere, Still, interrupted.clone()),
+        (raised, InRead, AtBound, interrupted.clone()),
+        (raised, InClose, AtBound, interrupted),
+        (refused, Nowhere, Still, failed(lost, true)),
+        (refused, InRead, AtBound, failed(lost, false)),
+        (refused, InClose, AtBound, failed(lost, false)),
+        (cut, InRead, Freed, failed(timed, true)),
+        (cut, InRead, Short, failed(timed, false)),
+        (unstopped, Nowhere, Still, failed(alive, true)),
+        (unstopped, InRead, AtBound, failed(alive, false)),
+    ];
+    for (at, (end, kept, clock, expected)) in rows.into_iter().enumerate() {
+        let label = format!("row {at} {kept:?} {clock:?}");
+        let mut row = Row::default();
+        let readers = [row.reader(kept), row.reader(Nowhere)];
+        let (finished, entered) = (Arc::clone(&row.finished), Arc::clone(&row.entered));
+        let (freed, other) = (Arc::clone(&row.freed), Arc::clone(&row.ended[1]));
+        let begun = Instant::now();
+        let mut readings = 0;
+        let now = || {
+            readings += 1;
+            let let_go = freed.load(Ordering::SeqCst);
+            if readings == 1 || clock == Still {
+                return begun + if let_go { LEAVE } else { Duration::ZERO };
+            }
+            if clock == Freed {
+                freed.store(true, Ordering::SeqCst);
+            }
+            let settled = || match clock {
+                Freed => finished.count() == READERS,
+                _ => entered.load(Ordering::SeqCst) && other.load(Ordering::SeqCst),
+            };
+            while !settled() {
+                within_limit(
+                    begun,
+                    "the readers reach the state the row reads its clock in",
+                );
+            }
+            let short = clock == Short && readings <= 3;
+            begun + LEAVE - Duration::from_nanos(u64::from(short))
+        };
+        let (end, cut) = (end(), Duration::from_secs(1));
+        let call = || unanswered(end, readers, &finished, &argv, cut, now);
+        let returned = row.cancelled(call);
+        let (returned, ended) = returned.unwrap_or_else(|| panic!("{label}: no return in 30 s"));
+        let joined = matches!(clock, Still | Freed);
+        assert_eq!(returned, expected, "{label}");
+        assert_eq!(
+            ended[0], joined,
+            "{label}: the reader's thread at the return"
+        );
+        assert!(
+            ended[1],
+            "{label}: the second reader's thread at the return"
+        );
+        let due = [(AtBound, 2), (Freed, 2), (Short, 4)];
+        let due = due.iter().find(|(of, _)| *of == clock);
+        assert!(
+            due.is_none_or(|(_, due)| *due == readings),
+            "{label}: {readings} readings of the clock"
+        );
+    }
+}
+
+/// One reader, as where the second reader's thread cannot start, is joined where it leaves at the
+/// cancel and is left behind at the reading of [`LEAVE`] where it is kept in its read.
+#[test]
+fn the_wait_behind_a_cancel_counts_the_readers_it_is_given() {
+    for kept in [Kept::Nowhere, Kept::InRead] {
+        let mut row = Row::default();
+        let readers = [row.reader(kept)];
+        let (finished, freed) = (Arc::clone(&row.finished), Arc::clone(&row.freed));
+        let begun = Instant::now();
+        let mut readings = 0;
+        let now = || {
+            readings += 1;
+            let passed = kept == Kept::InRead || freed.load(Ordering::SeqCst);
+            begun
+                + if readings > 1 && passed {
+                    LEAVE
+                } else {
+                    Duration::ZERO
+                }
+        };
+        let returned = row.cancelled(|| join_within(readers, &finished, now));
+        let (joined, ended) = returned.unwrap_or_else(|| panic!("{kept:?}: no return in 30 s"));
+        assert_eq!(joined, kept == Kept::Nowhere, "{kept:?}");
+        assert_eq!(
+            ended,
+            [joined],
+            "{kept:?}: the reader's thread at the return"
+        );
+    }
 }
 
 #[test]

@@ -182,7 +182,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
     let report = passing(&Config::six(1));
     let later = Tenure { g: 3, a: 14 };
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 20] = [
+    let edits: [(&str, Edit); 21] = [
         ("the takeovers", |r| r.takeovers += 1),
         ("the crashes", |r| r.crashes += 1),
         ("the rounds", |r| r.rounds += 1),
@@ -230,6 +230,18 @@ fn the_digest_changes_with_every_part_of_a_report() {
         ("a blocker run of the status rows", |r| {
             let blocker = crate::failover::zone_loop::status::Blocker::CensusFull;
             r.recon.runs.push((6, blocker, 1, None));
+        }),
+        // No printed line carries an outcome row either.
+        ("an outcome row of the reconcilers' log", |r| {
+            use crate::failover::zone_loop::actuate::{Reason, Verdict};
+            use crate::failover::zone_loop::plan::Step;
+            let (shard, host) = (r.shards[5].placement.shard, r.shards[5].owner);
+            r.recon.outcomes.push(reconcile::Stepped {
+                round: 1,
+                actor: 6,
+                step: Step::Detach { shard, host },
+                verdict: Verdict::Wait(Reason::Settling),
+            });
         }),
     ];
     for (part, edit) in edits {
@@ -2740,8 +2752,10 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");
 
-/// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds and the layout's zones as
-/// constants of its own, which must be the fleet's.
+/// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds, the layout's zones and the
+/// reconcilers a zone of the two-reconciler row as constants of its own, which must be the fleet's. The judge requires
+/// the product of the last two as the row's ticking reconcilers, the count `Reconciled::complete` derives from the
+/// shape of `cycles::reconciled_config`.
 #[test]
 fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
     let judge = include_str!("../../../../../../scripts/select-tests.py");
@@ -2760,6 +2774,12 @@ fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
     assert_eq!(constant("FLEET_CYCLE_ROUNDS"), super::cycles::ROUNDS as u64);
     let zones = Config::large(1).shape.zones;
     assert_eq!(constant("FLEET_CYCLE_ZONES"), u64::from(zones));
+    let shape = super::cycles::reconciled_config(1).shape;
+    assert_eq!(shape.zones, zones, "the two-reconciler row's zones");
+    assert_eq!(
+        constant("FLEET_CYCLE_RECONCILERS"),
+        u64::from(shape.reconcilers)
+    );
 }
 
 /// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.
@@ -2782,6 +2802,7 @@ pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
 
 #[test]
 fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
+    use super::cycles::{DELAY_ROOTS, ERROR_ROOTS, RECONCILER_ROOTS};
     let members = inventory_members;
     let mut pinned: Vec<String> = (PINNED.iter())
         .map(|(name, _, root)| format!("{name} root {root}"))
@@ -2803,6 +2824,15 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
         .flat_map(|entry| ROOTS.map(move |root| format!("{} root {root}", entry.name)))
         .collect();
     assert_eq!(members("long-run", "fleet-scenarios"), scenarios);
+    // Each drawn-cycles set with one change runs the roots of its range, and its row lists one member a root.
+    for (id, roots) in [
+        ("fleet-cycles-delay", DELAY_ROOTS),
+        ("fleet-cycles-errors", ERROR_ROOTS),
+        ("fleet-cycles-reconcilers", RECONCILER_ROOTS),
+    ] {
+        let roots: Vec<String> = roots.map(|root| format!("root {root}")).collect();
+        assert_eq!(members("long-run", id), roots, "{id}");
+    }
     // The `fleet-scenarios` member expression accepts a pass for names outside its exclusion list, so the list must
     // contain exactly the catalog names whose required outcome is other than `Pass`.
     let row = inventory_row("long-run", "fleet-scenarios");
@@ -2979,9 +3009,18 @@ fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
 /// A fresh activation's retry is bound to the owner's uninterrupted ownership since the activation stayed due: a
 /// held fresh activation of the record's owner reruns as a retry, and once the record names another owner and then
 /// that owner again over the same replacement, the retry is no longer borne out and holds no host loop open, while
-/// a bump by the owner itself keeps it.
+/// a bump by the owner itself keeps it. The rule reads the hold as the activation's by its mark, so it holds alike
+/// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
 fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back() {
+    for role in [crate::host::Role::Fresh, crate::host::Role::Restart] {
+        a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role);
+    }
+}
+
+/// The case of `a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back` for an activation's hold
+/// whose incarnation read `role`.
+fn a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role: crate::host::Role) {
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
@@ -2990,7 +3029,7 @@ fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back()
     let record = fleet.record_now(at);
     let owner = fleet.member_of(record.owner).expect("the owner's member");
     fleet.round = 5;
-    fleet.held(at, owner, super::volumes::Held::of_fresh(None));
+    fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
     fleet.rerun_held(at);
     fleet.round = 6;
     let bumped = ShardRecord {
@@ -3030,42 +3069,60 @@ fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back()
     );
 }
 
+/// Commits two versions of cell `at`'s shard record after `record`: one that names the cell's standby owner, and
+/// one that names `record`'s owner again, over the same volume.
+fn away_and_back(fleet: &Fleet<'_>, at: usize, record: ShardRecord) {
+    let taker = fleet.cells[at].placement.standby;
+    let taken = ShardRecord {
+        owner: fleet.topology.members[taker].host,
+        standby: Some(record.owner),
+        attempts: record.attempts + 1,
+        ..record
+    };
+    commit_shard(fleet, &taken);
+    let back = ShardRecord {
+        owner: record.owner,
+        standby: Some(taken.owner),
+        attempts: taken.attempts + 1,
+        ..taken
+    };
+    commit_shard(fleet, &back);
+}
+
 /// A held fresh activation's ownership boundary is the count of record versions at its hold, and a later mark of
 /// the same activation keeps it. With the record naming another owner and then the first owner again before the
 /// device returns, the rerun of the hold is no retry; with those two versions committed between the device's return
 /// and the owner's crash, the crash's mark is no retry either. A crash with no owner change between keeps the
-/// retry.
+/// retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
+/// The hold sets the boundary, and a mark keeps it, by the hold's mark that it is an activation's: each case holds
+/// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
 fn a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold() {
+    for role in [crate::host::Role::Fresh, crate::host::Role::Restart] {
+        a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role);
+    }
+}
+
+/// The cases of `a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold` for an activation's hold
+/// whose incarnation read `role`.
+fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::Role) {
     let config = Config::host_loss(1);
     let at = 0;
-    let held = || {
+    let seeded = || {
         let mut draws = Draws::record(config.root);
         let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
         fleet.start_hosts();
         let record = fleet.record_now(at);
         let owner = fleet.member_of(record.owner).expect("the owner's member");
         fleet.round = 5;
-        fleet.held(at, owner, super::volumes::Held::of_fresh(None));
         (fleet, record, owner)
     };
-    let away_and_back = |fleet: &Fleet<'_>, record: ShardRecord| {
-        let taker = fleet.cells[at].placement.standby;
-        let taken = ShardRecord {
-            owner: fleet.topology.members[taker].host,
-            standby: Some(record.owner),
-            attempts: record.attempts + 1,
-            ..record
-        };
-        commit_shard(fleet, &taken);
-        let back = ShardRecord {
-            owner: record.owner,
-            standby: Some(taken.owner),
-            attempts: taken.attempts + 1,
-            ..taken
-        };
-        commit_shard(fleet, &back);
+    let held = || {
+        let (mut fleet, record, owner) = seeded();
+        fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
+        (fleet, record, owner)
     };
+    let away_and_back = |fleet: &Fleet<'_>, record: ShardRecord| away_and_back(fleet, at, record);
     let crash = |fleet: &mut Fleet<'_>, owner: usize| {
         let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
         let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
@@ -3105,6 +3162,97 @@ fn a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold() {
         fleet.fresh_retries(at, &fleet.record_now(at)),
         "a crash with no owner change between"
     );
+
+    let (mut fleet, record, owner) = seeded();
+    away_and_back(&fleet, record);
+    fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
+    fleet.rerun_held(at);
+    fleet.round = 6;
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "the shard left its owner and came back before the hold"
+    );
+}
+
+/// A hold that is no activation's neither sets the boundary of an activation's retry nor keeps it at a later mark,
+/// though it reports kind `Fresh`: `Fleet::held` and `Fleet::mark_fresh` read the hold's mark and not its kind. With
+/// an activation due from the seeded boundary and the record naming another owner and then the first owner again,
+/// the retry is not borne out, and such a hold recorded after those versions leaves it so. A mark made while such a
+/// hold stands sets its own boundary, behind which those versions stand, so the retry is due.
+#[test]
+fn a_hold_that_is_no_activation_s_sets_and_keeps_no_retry_boundary() {
+    let config = Config::host_loss(1);
+    let at = 0;
+    let plain = super::volumes::Held::of_role(crate::host::Role::Fresh, None);
+    let seeded = || {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        fleet.round = 6;
+        (fleet, record, owner)
+    };
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.cells[at].fresh_unread = Some((5, record.active, owner));
+    away_and_back(&fleet, at, record);
+    assert!(!fleet.fresh_retries(at, &fleet.record_now(at)));
+    fleet.held(at, owner, plain);
+    assert!(
+        !fleet.fresh_retries(at, &fleet.record_now(at)),
+        "a hold that is no activation's set the retry's boundary"
+    );
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.held(at, owner, plain);
+    away_and_back(&fleet, at, record);
+    fleet.mark_fresh(at, (5, record.active, owner));
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "a mark kept the boundary of a hold that is no activation's"
+    );
+}
+
+/// A crash of the host of an activation's hold keeps the activation due and queues no restart of the cell for the
+/// host's return, whichever kind the hold reports: the replacement never attached, so the host held no tenure of
+/// the cell to restart. `Fleet::lose_host` reads the hold's mark and not its kind. The same crash under a hold of
+/// kind `Fresh` that is no activation's, or under a held restart, leaves no activation due and queues the cell's
+/// restart.
+#[test]
+fn a_crash_under_an_activation_s_hold_keeps_the_activation_due_and_queues_no_restart() {
+    use super::volumes::Held;
+    use crate::host::Role;
+    let cases = [
+        (
+            "a first activation's hold",
+            Held::of_activation(Role::Fresh, None),
+        ),
+        ("a retry's hold", Held::of_activation(Role::Restart, None)),
+        (
+            "a hold of kind Fresh that is no activation's",
+            Held::of_role(Role::Fresh, None),
+        ),
+        ("a held restart", Held::of_restart(None)),
+    ];
+    let config = Config::host_loss(1);
+    let at = 0;
+    for (case, hold) in cases {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        assert_eq!(fleet.cells[at].holder, owner);
+        fleet.round = 5;
+        fleet.held(at, owner, hold);
+        let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+        let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
+        assert!(lost.is_ok(), "the owner's crash");
+        let due = fleet.cells[at].fresh_unread == Some((5, record.active, owner));
+        let queued = fleet.held_at_stop.contains(&(at, owner));
+        assert_eq!((due, queued), (hold.activation, !hold.activation), "{case}");
+    }
 }
 
 /// A crash leaves a fresh activation that stays due with no hold as it stood, and its host's return queues no
@@ -3785,13 +3933,16 @@ fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
     );
 }
 
-/// The delay row's draw (`cycles::delayed_discovery`) is `Kinds::DRAWN` with the link delay on roots 1 to 4: the
-/// eleven kinds, the link drop, the volume impairment, the link delay, the volume loss, the reconciler crash and the
-/// restart with an unknown bump reply. The row's credit judges a drawn loss and its release on those roots, so a
-/// change of `Kinds::DRAWN` or of the roots that moves the row's draw off this set fails here.
+/// The delay row's draw (`cycles::delayed_discovery`) is `cycles::DELAY_KINDS` on roots 1 to 4: `Kinds::DRAWN` with
+/// the link delay, which is the eleven kinds, the link drop, the volume impairment, the link delay, the volume loss,
+/// the reconciler crash and the restart with an unknown bump reply. The row's credit judges a drawn loss and its
+/// release on those roots, so a change of `Kinds::DRAWN`, of the row's set or of the roots that moves the row's draw
+/// off this set fails here. The scripts those roots draw from the set hold a volume loss and a link delay between
+/// them. The row's witness of a loss and its release holds for a run that drew none, so this test is the one that
+/// fails when a draw moves the loss off the four roots.
 #[test]
 fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
-    use super::cycles::{DELAY_ROOTS, Kind, Kinds};
+    use super::cycles::{DELAY_KINDS, DELAY_ROOTS, Kind, Kinds};
     let set = Kinds::ELEVEN
         .with(Kind::LinkDrop)
         .with(Kind::VolumeImpair)
@@ -3799,27 +3950,52 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         .with(Kind::VolumeLoss)
         .with(Kind::ReconcilerCrash)
         .with(Kind::RestartUnknown);
-    assert_eq!(Kinds::DRAWN.with(Kind::LinkDelay), set);
+    assert_eq!(DELAY_KINDS, set);
     assert_eq!(DELAY_ROOTS, 1..=4);
+    let (mut losses, mut delays) = (Vec::new(), Vec::new());
+    for root in DELAY_ROOTS {
+        let config = Config {
+            drawn: DELAY_KINDS,
+            ..Config::large(root)
+        };
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
+        let of = (&topology, config.shape.reconcilers);
+        let (_, rounds) =
+            super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
+        let drew = |kind: Kind| rounds.iter().any(|(of, _)| *of == kind);
+        if drew(Kind::VolumeLoss) {
+            losses.push(root);
+        }
+        if drew(Kind::LinkDelay) {
+            delays.push(root);
+        }
+    }
+    assert!(!losses.is_empty(), "no root of the row draws a volume loss");
+    assert!(!delays.is_empty(), "no root of the row draws a link delay");
 }
 
 /// The device-error witness's control: on root 1 of the drawn cycles with the window of device errors in the draw, the
 /// device double fails no command while the window is in force, and the run fails the witness by name. The control
 /// draws the device-error row's set, `Kinds::DRAWN` with the window, so its tape is that row's root 1. It asserts
 /// that root 1 draws a window before it judges the witness, so a draw set that leaves root 1 without one fails that
-/// assertion and not the witness.
+/// assertion and not the witness. The plant counts as planted when a window found a device command ready to
+/// withhold, which the control asserts next: the plant withheld a command of a window in force.
 #[test]
 #[ignore = "the device-error witness's live control; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_withheld_error_window_fails_the_device_error_witness() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{ERROR_KINDS, Kind};
     let config = Config {
-        drawn: Kinds::DRAWN.with(Kind::DeviceError),
+        drawn: ERROR_KINDS,
         ..Config::large(1)
     };
     let report = run(&config.hostile(Plant::ErrorsWithheld, 0)).expect("a run inside the limits");
-    assert!(report.planted);
     let drawn = (report.cycles.kinds.iter()).any(|(kind, _)| *kind == Kind::DeviceError);
     assert!(drawn, "root 1 draws a window of device errors");
+    assert!(
+        report.planted,
+        "a device command was ready under the window"
+    );
     assert_eq!(report.volumes.errored, 0);
     assert_eq!(
         hosts::expected(&report),
