@@ -204,22 +204,22 @@ is no SLUG; an index entry whose file is no UTF-8 file under `docs/runbooks/fail
 entry whose action anchor does not resolve, or whose action source does not decode, which reads STALE and names the
 anchor; an action path in another spelling than its source's repository-relative one; a DRAFT entry's action that holds
 a digest; rehearsal paths that name no anchor of the file; an entry whose alarms are not the present catalog's rows that
-link it; an entry other than DRAFT without the rehearsal, rung, paths, digests and revision its status needs; a
-rehearsal whose executor is its author, compared without case or surrounding space; entries of one file that differ; any
-class row with neither a staging citation nor a written staging exclusion; a citation of a package that grades none of
-the row's items, or of a package id under a source other than `gameday`; a source named `gameday`; a fault-injection
-manifest without its profiles and eligible-types maps; a malformed game-day catalog, budgets or units other than
-BUDGETS, a mode other than GAMEDAY_MODES fixes, budget bindings other than GAMEDAY_BOUNDS fixes, a profile whose action
-is not the one GAMEDAY_ACTIONS fixes or is no eligible action, prerequisites other than as many distinct texts as
-GAMEDAY_PREREQUISITES counts, a package that grades no item, whose clause items do not cover its items, whose items are
-not the items citing it, whose class is none of its items' classes, or whose graded class cites it under no cell of its
-kind; a bounded clause that grades a floor item; a package whose safety floor items are not the ones GAMEDAY_SAFETY
-fixes; a tabletop with a profile, a restoration other than `automatic`, a floor item or an item without the `runbook`
-invalidator; a rehearsal that lists a runbook, or a package whose oracle reads the runbook index, with an item without
-that invalidator; a package item without the `guardrail` invalidator or, where its package names a profile, the
-`manifest` one; a package that stops or restarts hosts, a partition or an AZ (HOST_STOPS) without the guardrails
-HOST_GUARD or with an `automatic` restoration; and a class row of its own whose safety floor lacks its simulation item
-while it leaves simulation unexcluded.
+link it; a paging alarm row whose runbook names no index entry; an entry other than DRAFT without the rehearsal, rung,
+paths, digests and revision its status needs; a rehearsal whose executor is its author, compared without case or
+surrounding space; entries of one file that differ; any class row with neither a staging citation nor a written staging
+exclusion; a citation of a package that grades none of the row's items, or of a package id under a source other than
+`gameday`; a source named `gameday`; a fault-injection manifest without its profiles and eligible-types maps; a
+malformed game-day catalog, budgets or units other than BUDGETS, a mode other than GAMEDAY_MODES fixes, budget bindings
+other than GAMEDAY_BOUNDS fixes, a profile whose action is not the one GAMEDAY_ACTIONS fixes or is no eligible action,
+prerequisites other than as many distinct texts as GAMEDAY_PREREQUISITES counts, a package that grades no item, whose
+clause items do not cover its items, whose items are not the items citing it, whose class is none of its items' classes,
+or whose graded class cites it under no cell of its kind; a bounded clause that grades a floor item; a package whose
+safety floor items are not the ones GAMEDAY_SAFETY fixes; a tabletop with a profile, a restoration other than
+`automatic`, a floor item or an item without the `runbook` invalidator; a rehearsal that lists a runbook, or a package
+whose oracle reads the runbook index, with an item without that invalidator; a package item without the `guardrail`
+invalidator or, where its package names a profile, the `manifest` one; a package that stops or restarts hosts, a
+partition or an AZ (HOST_STOPS) without the guardrails HOST_GUARD or with an `automatic` restoration; and a class row of
+its own whose safety floor lacks its simulation item while it leaves simulation unexcluded.
 
 On a well-formed record it prints a JSON report and then the line NOT READY, and exits 0: `gates`, every gate that reads
 `lifted: false`, in record order; `open`, each gate whose lift this check contradicts with the contradictions a lift
