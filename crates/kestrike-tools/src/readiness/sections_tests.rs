@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::{
-    ANCHORS_ONLY, ANGLED, BARE, CITED, CITES, LIFTED, Source, UNDERLINE, WORD, WORDED,
-    cited_anchors, cited_sections, fragments, rested_digest, section_spans, sectioned, unresolved,
+    ANCHORS_ONLY, CITED, CITES, FRAGMENT_ANGLED, FRAGMENT_BARE, FRAGMENT_LEAD, LIFTED, Source,
+    UNDERLINE, UNFORMED, WORD, WORDED, cited_anchors, cited_sections, fragments, rested_digest,
+    section_spans, sectioned, unresolved,
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
@@ -128,10 +129,6 @@ fn digest(data: &Value, sections: &Value, named: &Value) -> Value {
     faulted(rested_digest(data.as_bytes(), &sections, &sources(named)).map(|found| text(&found)))
 }
 
-fn matched(pattern: &LazyLock<regex::Regex>, input: &str) -> Value {
-    Value::Bool(pattern.is_match(input))
-}
-
 fn used(used: &str, input: &str) -> Value {
     match used {
         "cited_anchors" => {
@@ -167,14 +164,8 @@ fn used(used: &str, input: &str) -> Value {
                 })
                 .collect(),
         ),
-        "cited" => matched(&CITED, input),
-        "word" => matched(&WORD, input),
         "fragments" => texts(fragments(input)),
-        "lifted" => matched(&LIFTED, input),
-        "underline" => matched(&UNDERLINE, input),
-        "worded" => matched(&WORDED, input),
-        "anchors_only" => matched(&ANCHORS_ONLY, input),
-        other => panic!("a row of the sections has no use {other}"),
+        other => Value::Bool(used_bool(other, input)),
     }
 }
 
@@ -223,7 +214,7 @@ fn runbook_holds(row: &Object) {
 
 /// Each row the carried case `case` recorded gives the script's values, and the count of rows is `count`.
 fn carried_holds(case: &str, count: usize) {
-    let mut held = 0;
+    let mut held = BTreeSet::new();
     for row in rows_of("carried") {
         let Value::Object(row) = row else {
             panic!("a carried row is an object, not {row:?}");
@@ -262,9 +253,12 @@ fn carried_holds(case: &str, count: usize) {
             }
             other => panic!("a carried row of no kind {other:?}"),
         }
-        held += 1;
+        assert!(
+            held.insert(format!("{row:?}")),
+            "a carried row stands twice: {row:?}"
+        );
     }
-    assert_eq!(held, count, "{case}");
+    assert_eq!(held.len(), count, "{case}");
 }
 
 #[test]
@@ -321,8 +315,9 @@ fn each_form_compiles() {
         &CITES,
         &CITED,
         &WORD,
-        &ANGLED,
-        &BARE,
+        &FRAGMENT_LEAD,
+        &FRAGMENT_ANGLED,
+        &FRAGMENT_BARE,
         &LIFTED,
         &UNDERLINE,
         &WORDED,
@@ -346,9 +341,12 @@ fn the_values_are_recorded_by_the_release_and_the_command_at_the_documents_commi
         Some(documents_support::head("script"))
     );
     assert_eq!(text_of(head.get("python")), Some("3.9.25"));
-    assert!(
-        text_of(head.get("command")).is_some_and(|command| command.starts_with("python3 -I -B ")),
-        "{head:?}"
+    assert_eq!(
+        text_of(head.get("command")),
+        Some(
+            "python3 -I -B - < record.py, the recording program the pull request that adds this file \
+             gives, run in the checkout's top level at the commit"
+        )
     );
 }
 
@@ -377,12 +375,20 @@ fn a_values_file_that_names_another_recording_is_refused() {
 #[test]
 fn each_runbook_gives_the_recorded_citations_sections_and_digest() {
     let readme = documents_support::document(crate::readiness::README);
-    let mut held = 0;
+    let mut unheld: BTreeSet<&str> = documents_support::documents()
+        .map(|(path, _)| path)
+        .filter(|path| *path != crate::readiness::README)
+        .collect();
+    assert_eq!(unheld.len(), 28);
     for row in rows_of("documents") {
         let Value::Object(row) = row else {
             panic!("a document row is an object, not {row:?}");
         };
         let path = text_of(row.get("path")).unwrap_or_else(|| panic!("{row:?} holds a path"));
+        assert!(
+            unheld.remove(path),
+            "{path} is no runbook or has a row already"
+        );
         let runbook = documents_support::document(path);
         let cited = cited_anchors(runbook).unwrap_or_else(|why| panic!("{path}: {why}"));
         assert_eq!(
@@ -408,10 +414,8 @@ fn each_runbook_gives_the_recorded_citations_sections_and_digest() {
         let rested =
             rested_digest(runbook.as_bytes(), &sections, &[]).unwrap_or_else(|why| panic!("{why}"));
         assert_eq!(Some(rested.as_str()), text_of(row.get("rested")), "{path}");
-        held += 1;
     }
-    assert_eq!(held, 28);
-    assert_eq!(documents_support::documents().count(), held + 1);
+    assert!(unheld.is_empty(), "runbooks with no row: {unheld:?}");
 }
 
 #[test]
@@ -432,8 +436,10 @@ fn the_readme_keeps_its_form_and_gives_the_recorded_spans() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result() {
     let rows = documents_support::rows(&RECORDED);
-    assert!(rows.len() > 200, "{} rows", rows.len());
+    assert_eq!(rows.len(), 319);
+    let mut names = BTreeSet::new();
     for row in &rows {
+        assert!(names.insert(row.name), "the row {} stands twice", row.name);
         assert_eq!(
             &used(row.used, row.input),
             row.result,
@@ -447,7 +453,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 101);
+    assert_eq!(documents_support::pairs_hold(&rows), 144);
 }
 
 #[test]
@@ -513,17 +519,32 @@ fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
         panic!("the values file holds a list corpus");
     };
     assert_eq!(corpus.len(), 8);
+    let mut uses: BTreeSet<&str> = [
+        "worded",
+        "lifted",
+        "underline",
+        "anchors_only",
+        "cited",
+        "word",
+        "fragments",
+        "cites",
+    ]
+    .into();
     for entry in corpus {
         let Value::Object(entry) = entry else {
             panic!("a corpus is an object, not {entry:?}");
         };
         let used = text_of(entry.get("use")).unwrap_or_else(|| panic!("{entry:?} holds a use"));
+        assert!(
+            uses.remove(used),
+            "the corpus of {used} is no form's or stands twice"
+        );
         let Some(Value::Array(alphabet)) = entry.get("alphabet") else {
             panic!("{entry:?} holds an alphabet");
         };
         let alphabet: Vec<&str> = alphabet
             .iter()
-            .filter_map(|token| text_of(Some(token)))
+            .map(|token| text_of(Some(token)).unwrap_or_else(|| panic!("a token, not {token:?}")))
             .collect();
         let Some(Value::Integer(length)) = entry.get("length") else {
             panic!("{entry:?} holds a length");
@@ -532,6 +553,14 @@ fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
             .to_string()
             .parse()
             .unwrap_or_else(|why| panic!("{why}"));
+        let count = (0..=length).try_fold(0usize, |sum, count| {
+            sum.checked_add(alphabet.len().checked_pow(u32::try_from(count).ok()?)?)
+        });
+        assert!(
+            count.is_some_and(|count| count <= 1 << 20),
+            "{used}: {} tokens to {length}",
+            alphabet.len()
+        );
         let texts = texts_of(&alphabet, length);
         if let Some(bits) = text_of(entry.get("bits")) {
             let found: Vec<bool> = texts.iter().map(|input| used_bool(used, input)).collect();
@@ -546,6 +575,7 @@ fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
                 .collect();
             assert_eq!(hexed, bits, "{used}");
         } else {
+            assert_eq!(entry.get("chunk"), Some(&number(4096)), "{used}");
             let Some(Value::Array(chunks)) = entry.get("chunks") else {
                 panic!("{entry:?} holds chunks");
             };
@@ -563,11 +593,14 @@ fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
                 .collect();
             let expected: Vec<&str> = chunks
                 .iter()
-                .filter_map(|chunk| text_of(Some(chunk)))
+                .map(|chunk| {
+                    text_of(Some(chunk)).unwrap_or_else(|| panic!("a digest, not {chunk:?}"))
+                })
                 .collect();
             assert_eq!(found, expected, "{used}");
         }
     }
+    assert!(uses.is_empty(), "forms with no corpus: {uses:?}");
 }
 
 fn used_bool(used: &str, input: &str) -> bool {
@@ -588,8 +621,38 @@ fn cited_anchors_reads_long_texts_of_overlapping_names_in_one_pass() {
     assert_eq!(fragments(&overlapping).len(), 40_000);
     let leads = format!("](<{}", "b".repeat(299)).repeat(3_000);
     assert!(cited_anchors(&leads).is_ok_and(|cited| cited.is_empty()));
+    let linked = format!("{leads}](README.md#a)");
+    assert!(cited_anchors(&linked).is_ok_and(|cited| cited == BTreeSet::from(["a".to_owned()])));
     let angled = "README.md#a<".repeat(80_000);
     assert_eq!(fragments(&angled).len(), 1);
     let runs = format!("<{} README.md#a ", "x".repeat(300)).repeat(3_000);
     assert_eq!(fragments(&runs).len(), 3_000);
+}
+
+#[test]
+fn unresolved_gives_the_caller_s_words_unless_the_readme_is_out_of_form() {
+    let absent = "the README no longer holds";
+    assert_eq!(unresolved(None, absent), absent);
+    assert_eq!(unresolved(Some("# A\nx = y\n"), absent), absent);
+    assert_eq!(unresolved(Some("# A\nx < y\n"), absent), UNFORMED);
+}
+
+#[test]
+fn rested_digest_hashes_bytes_that_are_no_utf_8() {
+    let digest = |sections: &[Vec<u8>], sources: &[Source]| {
+        rested_digest(b"\xff", sections, sources).unwrap_or_else(|why| panic!("{why}"))
+    };
+    assert_eq!(
+        digest(&[], &[]),
+        "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89"
+    );
+    assert_eq!(
+        digest(&[b"\x80".to_vec()], &[]),
+        "6366b90d7dd170665945f24a0191b58ef1fbf1856ccbda340595333865fb713a"
+    );
+    let source: Source = ("p".into(), vec![("x".into(), "f".into())], "00".into());
+    assert_eq!(
+        digest(&[b"\x80".to_vec()], &[source]),
+        "039494e67232a74b4fb030859f3c3690a7259acc64867cc24fe94e8cda2dace4"
+    );
 }

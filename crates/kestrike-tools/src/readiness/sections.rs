@@ -48,10 +48,10 @@ static CITES: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CITED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:(?:\./)*README\.md)\z"));
 static WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:[A-Za-z0-9_-]+)\z"));
-static LEAD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(lead!()));
-static ANGLED: LazyLock<Regex> =
+static FRAGMENT_LEAD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(lead!()));
+static FRAGMENT_ANGLED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(concat!(lead!(), r"((?:[^<>\n\\]|", escaped!(), r")*)")));
-static BARE: LazyLock<Regex> =
+static FRAGMENT_BARE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"README\.md[^\s\x1c-\x1f<>#]*#([^\s\x1c-\x1f]*)"));
 static LIFTED: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(r"\A[ \t]*(?:(?:>|[\-+*]|[0-9]{1,9}[.)])[ \t]*)*#{1,6}(?:[ \t]|\n?\z)")
@@ -81,8 +81,9 @@ pub type Source = (Text, Vec<(Text, Text)>, Text);
 /// `cited_anchors` returns the README anchors cited by `content`. The empty string represents the
 /// whole README.
 ///
-/// A link is an inline link or a reference definition at the start of a line whose destination, plain
-/// or in angle brackets, names `README.md` within 300 characters. A link whose file is `README.md`
+/// A link is the text `](` followed by a destination, or a reference definition at the start of a
+/// line, wherever either stands in `content`, code spans, fenced blocks and plain text included, whose
+/// destination, plain or in angle brackets, names `README.md` within 300 characters. A link whose file is `README.md`
 /// behind any run of `./`, whose anchor is not empty, and whose destination ends at its own closer (a
 /// `>` in angle brackets; a character matching `[\s\x1c-\x1f]`, a `)`, or the end of the text in a
 /// bare destination) cites the [`decoded`] form of its anchor, and the whole README as well where
@@ -138,14 +139,13 @@ pub fn cited_anchors(content: &str) -> Result<BTreeSet<String>, Refusal> {
     Ok(cited)
 }
 
-#[derive(Clone, Copy)]
 struct Fragment<'t> {
     end: usize,
     text: &'t str,
 }
 
 fn angled_at(text: &str, at: usize) -> Option<Fragment<'_>> {
-    let found = ANGLED.captures_at(text, at)?;
+    let found = FRAGMENT_ANGLED.captures_at(text, at)?;
     let (whole, fragment) = (found.get(0)?, found.get(1)?);
     Some(Fragment {
         end: whole.end(),
@@ -154,7 +154,7 @@ fn angled_at(text: &str, at: usize) -> Option<Fragment<'_>> {
 }
 
 fn bare_at(text: &str, at: usize) -> Option<Fragment<'_>> {
-    let found = BARE.captures_at(text, at)?;
+    let found = FRAGMENT_BARE.captures_at(text, at)?;
     let (whole, fragment) = (found.get(0)?, found.get(1)?);
     Some(Fragment {
         end: whole.end(),
@@ -167,20 +167,20 @@ fn bare_at(text: &str, at: usize) -> Option<Fragment<'_>> {
 /// with `R`, and it resumes at the end of the match it takes.
 ///
 /// The opening bytes distinguish the two starts, so the walk takes the earlier one. The tail of an
-/// angled match can be empty, so an angled match starts where a match of `LEAD` starts. A lead contains
-/// `<` only as its first byte, so leads are disjoint. The scan searches for the next lead from the end
-/// of any match that advances `at` past the cached lead's start. A bare match's text up to its `#`
-/// holds no `<`, so a bare match that starts before the lead `before` is visible to `BARE.find_at` in
-/// `text[..before]`, and `bare_at` reads the full match from `text`.
+/// angled match can be empty, so an angled match starts where a match of `FRAGMENT_LEAD` starts. A
+/// lead contains `<` only as its first byte, so leads are disjoint. The scan searches for the next lead
+/// from the end of any match that advances `at` past the cached lead's start. A bare match's text up to
+/// its `#` holds no `<`, so a bare match that starts before the lead `before` is visible to
+/// `FRAGMENT_BARE.find_at` in `text[..before]`, and `bare_at` reads the full match from `text`.
 fn fragments(text: &str) -> Vec<&str> {
     let (mut found, mut at) = (Vec::new(), 0);
-    let mut lead = LEAD.find_at(text, 0).map(|next| next.start());
+    let mut lead = FRAGMENT_LEAD.find_at(text, 0).map(|next| next.start());
     loop {
         if lead.is_some_and(|start| start < at) {
-            lead = LEAD.find_at(text, at).map(|next| next.start());
+            lead = FRAGMENT_LEAD.find_at(text, at).map(|next| next.start());
         }
         let before = lead.unwrap_or(text.len());
-        let taken = match BARE.find_at(&text[..before], at) {
+        let taken = match FRAGMENT_BARE.find_at(&text[..before], at) {
             Some(next) => bare_at(text, next.start()),
             None => lead.and_then(|start| angled_at(text, start)),
         };
@@ -193,16 +193,20 @@ fn fragments(text: &str) -> Vec<&str> {
 }
 
 /// `cited_sections` returns section bytes in README order and a sorted list of unresolved anchors from
-/// `cited`.
+/// `cited`. Every cited anchor resolved exactly where the missing list is empty, whatever the section
+/// list holds.
 ///
 /// If `cited` is empty or `readme` is `None`, the function returns an empty section list and lists
-/// every cited anchor as missing. If `cited` contains a nonempty anchor and [`sectioned`] returns false
-/// for `readme`, the function returns the whole README as one section and lists every nonempty cited
-/// anchor as missing. Otherwise, the function lists a nonempty cited anchor as missing if
-/// [`section_spans`] omits the anchor or the anchor contains a character outside `[A-Za-z0-9_-]`. If
-/// `cited` contains the empty anchor, the function returns the whole README as one section. Otherwise,
-/// each cited anchor with a span contributes its span's lines with their endings, the spans sorted by
-/// first line and then end, so two anchors of one span give its bytes twice.
+/// every cited anchor as missing. If `cited` holds the empty anchor alone, the function returns the
+/// whole README as one section and no missing anchor. If `cited` contains a nonempty anchor and
+/// [`sectioned`] returns false for `readme`, the function returns the whole README as one section and
+/// lists every nonempty cited anchor as missing. Otherwise, the function lists a nonempty cited anchor
+/// as missing if [`section_spans`] omits the anchor or the anchor contains a character outside
+/// `[A-Za-z0-9_-]`, so an anchor whose span gives bytes can still be missing. If `cited` contains the
+/// empty anchor, the function returns the whole README as one section. Otherwise, each cited anchor
+/// with a span contributes its span's lines with their endings, the spans sorted by first line and then
+/// end. The sections total the sizes of the cited spans: a label anchor's span holds its heading's
+/// span, so citing both gives the heading's lines twice.
 pub fn cited_sections(
     cited: &BTreeSet<String>,
     readme: Option<&str>,
@@ -211,7 +215,10 @@ pub fn cited_sections(
         return (Vec::new(), cited.iter().cloned().collect());
     };
     let named = || cited.iter().filter(|anchor| !anchor.is_empty());
-    if named().next().is_some() && !sectioned(readme) {
+    if named().next().is_none() {
+        return (vec![readme.as_bytes().to_vec()], Vec::new());
+    }
+    if !sectioned(readme) {
         return (vec![readme.as_bytes().to_vec()], named().cloned().collect());
     }
     let (spans, parts, ends) = section_spans(readme);
@@ -246,9 +253,11 @@ pub fn cited_sections(
 /// It returns false where the count of `<!--` in `readme` differs from the count of lines that start
 /// with `<!--`, or where a line satisfies [`inset`]. During the scan of [`blocked`], the function
 /// returns false where a line of a comment block holds `<` behind its first `-->`, and at the first
-/// line outside a block that fails one of three tests: headings that [`heading`] recognizes contain
-/// only ASCII letters, digits, single spaces and the marks `.,;()/'"?#-`, with a colon only before a
-/// blank or the end, and any other line opens with no run of `#` behind quote and list markers; a line
+/// line outside a block that fails one of three tests: a line that [`heading`] recognizes holds, behind
+/// its run of `#` and any spaces and tabs, words of ASCII letters, digits and the marks `.,;()/'"?#-`
+/// with one space between two words and a colon only at a word's end or as a word, and then any spaces
+/// and tabs; any other line holds no run of one to six `#` followed by a space, a tab or the line's
+/// end behind its leading spaces, tabs and quote and list markers; a line
 /// that contains `<` must have a text entry in `unspanned(visible(readme))` at its line index, and that
 /// text satisfies [`tagged`]; and a line of `=` or `-` behind quote markers
 /// and blanks must immediately follow a line that is empty once spaces, tabs and `>` are stripped from
@@ -381,7 +390,7 @@ pub fn rested_digest(
     for (path, pairs, digest) in sources {
         let named =
             std::iter::once(path).chain(pairs.iter().flat_map(|(anchor, symbol)| [anchor, symbol]));
-        for (at, part) in named.enumerate() {
+        for part in named {
             let Some(part) = part.to_str() else {
                 return Err(Refusal::fault(text!(
                     "the source part ",
@@ -389,12 +398,9 @@ pub fn rested_digest(
                     " holds a lone surrogate"
                 )));
             };
-            if at > 0 {
-                bound.update(b"\0");
-            }
             bound.update(part.as_bytes());
+            bound.update(b"\0");
         }
-        bound.update(b"\0");
         bound.update(from_hex(digest)?);
     }
     Ok(python::hex(&bound.finalize()))
