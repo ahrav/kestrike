@@ -3658,3 +3658,20 @@ fn a_get_whose_first_chunk_differs_reads_error_though_every_later_chunk_matches(
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
+    use super::ops::settled;
+    use crate::storage::MetadataOutcome;
+    assert_eq!(settled(false, MetadataOutcome::Open), None);
+    assert_eq!(settled(true, MetadataOutcome::Open), Some(Outcome::Acked));
+    let ended = [
+        MetadataOutcome::MetadataFailed,
+        MetadataOutcome::Bootstrapping,
+        MetadataOutcome::Collided,
+        MetadataOutcome::StaleSession,
+    ];
+    for outcome in ended {
+        assert_eq!(settled(true, outcome), Some(Outcome::Error), "{outcome:?}");
+    }
+}
