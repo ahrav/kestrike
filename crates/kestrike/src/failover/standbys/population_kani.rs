@@ -63,7 +63,7 @@ mod verification {
         ActiveVolume, Attach, CENSUS_ENTRY, CENSUS_FIXED, Census, Entry, MAX_SLOTS, Need,
         Population, Refusal, Zone, fields, need, room, row,
     };
-    use crate::failover::records::{ATTEMPTS_MAX, Host, ShardRecord, VolumeId};
+    use crate::failover::records::{ATTEMPTS_MAX, Host, Reach, ShardRecord, VolumeId};
     use crate::failover::report::{
         Backlog, BuildIdentity, Captures, Coverage, Detector, Enumeration, Gauge, Headroom,
         HostReport, HostState, Members, Pressure, RecordedRole, Recovery, RecoveryIo,
@@ -430,7 +430,8 @@ mod verification {
         let lost = Evidence::any();
         let needed = need(&record, |h| lost.holds(h));
         let live_standby = record.standby.is_some_and(|standby| !lost.holds(standby));
-        let reference = if record.attempts == 0 || live_standby {
+        let single = record.reach != Reach::Shared;
+        let reference = if single || record.attempts == 0 || live_standby {
             None
         } else if lost.holds(record.owner) {
             Some(Need::Fresh)
@@ -441,7 +442,8 @@ mod verification {
         kani::cover!(needed == Some(Need::Fresh) && record.standby.is_some());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_none());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_some());
-        kani::cover!(needed.is_none() && record.attempts > 0);
+        kani::cover!(needed.is_none() && !single && record.attempts > 0);
+        kani::cover!(needed.is_none() && single && record.attempts > 0 && record.standby.is_none());
     }
 
     /// Over admissions into an empty census of a record under any shard: the result is the reference refusal or
