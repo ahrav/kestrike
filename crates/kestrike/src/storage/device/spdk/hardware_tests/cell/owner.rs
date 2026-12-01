@@ -944,7 +944,8 @@ fn admitted(root: &File, mounted: Mounted<'_>) -> Result<(), Cut> {
 
 fn record(name: &str) -> bool {
     let name = name.strip_suffix(".tmp").unwrap_or(name);
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    let number = |text: &str| digits(text) && text.parse::<u64>().is_ok();
     let word = |text: &str| {
         !text.is_empty() && (text.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     };
