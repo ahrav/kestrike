@@ -175,6 +175,8 @@ pub(crate) struct Case<'c> {
     pub(crate) event: Event,
     pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
     pub(crate) boundary: Option<Boundary<'c>>,
+    /// `refilled` counts the trailing refill lines of `ledger`. For `Event::Cut`, rule 7 takes the highest generation across every line ahead of them and any of them under another session.
+    pub(crate) refilled: usize,
 }
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
@@ -327,6 +329,9 @@ impl Case<'_> {
         if !follows_acts(acts, self.ledger) {
             return Err("the ledger's lines are not the pattern's".to_owned());
         }
+        if self.refilled > self.ledger.lines.len() - prefix(acts, self.ledger) {
+            return Err("the refilled lines reach into the pattern's lines".to_owned());
+        }
         let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
         if !opens.into_iter().all(Opening::consistent) {
             return Err("an open record's generation and session disagree".to_owned());
@@ -452,9 +457,14 @@ impl Judged<'_> {
     }
 
     fn generation(&self) -> Option<u64> {
-        let session = self.case.open.session;
-        (self.case.ledger.lines.iter().enumerate())
-            .filter(|(at, line)| *at < self.written || Some(line.session) != session)
+        let case = self.case;
+        let session = case.open.session;
+        let kept = match case.event {
+            Event::Cut => case.ledger.lines.len() - case.refilled,
+            _ => self.written,
+        };
+        (case.ledger.lines.iter().enumerate())
+            .filter(|(at, line)| *at < kept || Some(line.session) != session)
             .map(|(_, line)| line.session >> 32)
             .max()
     }
