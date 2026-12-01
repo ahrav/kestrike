@@ -7,7 +7,7 @@ use super::super::recovery::{HostShare, MetadataOutcome, Slot};
 use super::super::volume_fixture::{MEDIA, OneBlock};
 use super::RecoveryReport;
 use super::bootstrap_tests::{arena, attach, over, read_starts};
-use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, planted, wide_root};
+use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, wide_root};
 use super::volume_tests::storage as plain;
 
 /// One piece of a sealed root-area read, in bytes.
@@ -67,10 +67,10 @@ fn polled(store: &Media, share: HostShare) -> Polled {
     }
 }
 
-fn valid_pair() -> Media {
+fn valid_pair(write: BlockWrite) -> Media {
     let store = media(MEDIA);
-    constructed(&store, Slot::A, |_| {}, false);
-    constructed(&store, Slot::B, |_| {}, false);
+    constructed_as(write, &store, Slot::A, |_| {}, false);
+    constructed_as(write, &store, Slot::B, |_| {}, false);
     store
 }
 
@@ -85,7 +85,7 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
     let wide_reads = vec![0, PIECE, 2 * PIECE, 3 * PIECE, 16_384];
     {
         let _facts = OneBlock::hold(BlockWrite::Sealed);
-        let reset = polled(&valid_pair(), AMPLE);
+        let reset = polled(&valid_pair(BlockWrite::Sealed), AMPLE);
         assert_eq!(
             (reset.outcome, reset.starts()),
             (MetadataOutcome::Open, scan.clone())
@@ -118,7 +118,7 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
             "slot A's three later pieces and the longer layout's slot B"
         );
     }
-    let atomic = polled(&valid_pair(), AMPLE);
+    let atomic = polled(&valid_pair(BlockWrite::Atomic), AMPLE);
     assert_eq!(
         (atomic.outcome, atomic.starts()),
         (MetadataOutcome::Open, vec![0, PIECE])
@@ -144,7 +144,7 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_read
     };
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let run = || -> Result<(), String> {
-        let paced = polled(&valid_pair(), tight);
+        let paced = polled(&valid_pair(BlockWrite::Sealed), tight);
         let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
         if (paced.outcome, paced.starts()) != (MetadataOutcome::Open, scan) {
             return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
@@ -187,7 +187,11 @@ fn each_tick_of_a_sealed_cold_bootstrap_makes_zero_heap_allocations() {
     {
         let _facts = OneBlock::hold(BlockWrite::Sealed);
         for (name, store, outcome) in [
-            ("a RESET", valid_pair(), MetadataOutcome::Open),
+            (
+                "a RESET",
+                valid_pair(BlockWrite::Sealed),
+                MetadataOutcome::Open,
+            ),
             (
                 "the unformatted end",
                 media(MEDIA),
@@ -204,7 +208,7 @@ fn each_tick_of_a_sealed_cold_bootstrap_makes_zero_heap_allocations() {
             assert_eq!(sealed.allocations, 0, "{name}: a tick allocated");
         }
     }
-    let atomic = polled(&valid_pair(), AMPLE);
+    let atomic = polled(&valid_pair(BlockWrite::Atomic), AMPLE);
     assert_eq!(atomic.outcome, MetadataOutcome::Open);
     assert_eq!(atomic.allocations, 0, "an atomic area: a tick allocated");
 }
