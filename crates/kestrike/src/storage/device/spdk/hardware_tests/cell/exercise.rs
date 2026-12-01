@@ -380,7 +380,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         let _ = stop(rig, tenure);
         return Err(Cut::new("an operation stayed in flight"));
     }
-    clean_stop(rig, tenure)
+    clean_stop(rig, tenure, &mut || Ok(()))
 }
 
 /// `settled` returns `true` whenever it observes `in_flight(state) == 0`. The deadline is the first `clock` reading

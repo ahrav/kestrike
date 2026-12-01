@@ -326,17 +326,25 @@ fn a_stated_serial_is_the_only_lookup_key() {
 fn a_stated_serial_finds_only_the_controller_whose_serial_equals_it_byte_for_byte() {
     let lowered = STATED.to_ascii_lowercase();
     let longer = format!("{STATED}0");
+    let last = format!("{}1", &STATED[..STATED.len() - 1]);
+    assert_eq!(last.len(), STATED.len());
     let mut wrong = Vec::new();
     for stated in [
         lowered.as_str(),
         &STATED[..STATED.len() - 1],
         longer.as_str(),
+        last.as_str(),
     ] {
         let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
         let outcome = refused(&fixture, request(DeviceKind::Nvme, Some(stated)));
         if outcome != (Err(IdentityError::NotFound), true) || !is_serial(stated) {
             wrong.push(format!("{stated:?}: {outcome:?}"));
         }
+    }
+    let spaced = retyped(INSTANCE_MODEL, 0xcd01, &format!(" {STATED}"));
+    let outcome = refused(&spaced, request(DeviceKind::Nvme, Some(STATED)));
+    if outcome != (Err(IdentityError::NotFound), true) {
+        wrong.push(format!("a live serial behind one space: {outcome:?}"));
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
@@ -599,6 +607,16 @@ fn a_stated_serial_needs_a_volume_id_the_cache_accepts() {
                 wrong.push(format!("{volume} {serial:?}: {outcome:?}"));
             }
         }
+    }
+    let fixture = retyped(INSTANCE_MODEL, 0xcd02, STATED);
+    let device = DeviceRequest {
+        kind: DeviceKind::Hdd,
+        volume: "vol-0123456789abcdef01",
+        serial: Some(STATED),
+    };
+    let outcome = refused(&fixture, device);
+    if outcome != (Err(IdentityError::VolumeId), true) {
+        wrong.push(format!("hdd on cd02 under an 18-digit name: {outcome:?}"));
     }
     for (volume, recorded) in [
         ("vol-0", "vol-0"),

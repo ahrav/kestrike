@@ -4,12 +4,12 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request};
+use super::ops::{Class, Request, STAGED_LIMIT};
 use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
-use crate::storage::EXTENT_PAYLOAD;
+use crate::storage::layout::ObjectGeometry;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
@@ -46,13 +46,22 @@ Required variables:
                              a regular file, its last name no symbolic link
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
-rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25.
+rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
+or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
+the owner's bound on the bytes of the fills in flight.
+The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
+open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the bind or the tape was refused, a phase was cut,
+Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
+(the cut identity-unsynced), the bind or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
-the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 2: this text, with no effect.";
+the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
+standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
+Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
+the device's size, the identity record) leaves that directory, created where absent, with its bind.lock;
+every other refusal has no effect.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
@@ -180,31 +189,29 @@ impl Inputs {
     /// The name of the first variable that is missing or malformed, in the usage text's order.
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let reader = Reader(var);
-        let name = Reader::name;
-        let text = |short: &str| reader.text(short);
-        let number = |short: &str| reader.number(short);
-        let path = |short: &str| reader.path(short);
-        let held = Reader::held;
-        let run = reader.run()?;
-        let cycle = number("CYCLE")?;
-        let device = reader.device()?;
-        let bytes = reader.bytes()?;
-        let state = path("STATE")?;
-        let limit_s = reader.limit_s()?;
-        let (wc_manifest, workload, seed) =
-            (path("WC_MANIFEST")?, path("WORKLOAD")?, number("SEED")?);
-        let commit = text("COMMIT")?;
+        let Base {
+            run,
+            cycle,
+            device,
+            bytes,
+            state,
+            limit_s,
+            wc_manifest,
+        } = reader.base()?;
+        let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
+        let commit = reader.text("COMMIT")?;
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
-        let (tools, top, class) = (path("TOOLS")?, path("TOP")?, text("CLASS")?);
-        held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", var(&name("TARGETS"))) {
+        Reader::held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
+        let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
+        let class = reader.text("CLASS")?;
+        Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
+        let targets = match (class == "candidate", reader.set("TARGETS")) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
-            _ => return Err(name("TARGETS")),
+            _ => return Err(Reader::name("TARGETS")),
         };
         let absolute = |targets: &PathBuf| targets.is_absolute();
-        held("TARGETS", targets.as_ref().is_none_or(absolute))?;
+        Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
         Ok(Self {
             run,
             cycle,
@@ -249,15 +256,57 @@ pub(crate) struct Workload {
     population_objects: u64,
     concurrency: u32,
     requests_per_second: u64,
+    /// Whether `rates.miss_share` holds a digit other than zero, so the tape's open section may read a new key.
+    misses: bool,
     steady_s: u64,
     saturation_s: u64,
     restart_span_s: u64,
     refill_cap_s: u64,
 }
 
-fn integers(field: &Field<'_>, low: u64) -> Result<Vec<u64>, String> {
+fn integers(
+    field: &Field<'_>,
+    length: std::ops::RangeInclusive<usize>,
+    low: u64,
+    refusal: &str,
+) -> Result<Vec<u64>, String> {
     let items = field.items()?;
-    (items.iter().map(|item| item.integer(low, u64::MAX))).collect()
+    let values =
+        (items.iter().map(|item| item.integer(low, u64::MAX))).collect::<Result<Vec<_>, _>>()?;
+    match length.contains(&values.len()) {
+        true => Ok(values),
+        false => Err(field.refuse(refusal)),
+    }
+}
+
+fn share(field: &Field<'_>) -> Result<bool, String> {
+    let digits = match field.value() {
+        Value::Integer(0) => Some(""),
+        Value::Decimal(token) => token.strip_prefix("0."),
+        _ => None,
+    };
+    let plain = |digits: &&str| {
+        digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    match digits.filter(plain) {
+        Some(digits) => Ok(digits.bytes().any(|digit| digit != b'0')),
+        None => Err(field.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits")),
+    }
+}
+
+fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+    let (_, config, _) = shape.plan(false).map_err(named)?;
+    let payload = config.geometry().payload_units();
+    let offered = payload.saturating_sub(config.volume().reserve_units);
+    let record = config.record();
+    let charge = |class: &Class| {
+        let geometry = ObjectGeometry::new(class.staged() as u64, &record);
+        geometry.map(|geometry| geometry.total_units())
+    };
+    let charges = (shape.classes.iter().map(charge)).collect::<Option<Vec<_>>>();
+    let charges = charges.ok_or("classes: a record past the object limit");
+    Ok((offered, charges.map_err(|error| named(error.to_owned()))?))
 }
 
 impl Workload {
@@ -302,19 +351,16 @@ impl Workload {
             "population_objects",
             "keys",
         ])?;
-        let object_bytes = integers(&objects, 1)?;
-        if !(1..=CLASSES_MAX).contains(&object_bytes.len()) {
-            return Err(objects.refuse("is not 1 to 64 items, one per class"));
-        }
-        let per_class = |field: &Field<'_>| {
-            let values = integers(field, 0)?;
-            match values.len() == object_bytes.len() {
-                true => Ok(values),
-                false => Err(field.refuse("differs in length from sizes.object_bytes")),
-            }
-        };
-        let metadata_bytes = per_class(&metadata)?;
-        let weights_read = per_class(&weights)?;
+        let object_bytes = integers(
+            &objects,
+            1..=CLASSES_MAX,
+            1,
+            "is not 1 to 64 items, one per class",
+        )?;
+        let classes = object_bytes.len()..=object_bytes.len();
+        let per_class = "differs in length from sizes.object_bytes";
+        let metadata_bytes = integers(&metadata, classes.clone(), 0, per_class)?;
+        let weights_read = integers(&weights, classes, 0, per_class)?;
         let sum: u128 = weights_read.iter().map(|&weight| u128::from(weight)).sum();
         if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
             return Err(weights.refuse("do not sum to a value from 1 to 4294967296"));
@@ -335,18 +381,10 @@ impl Workload {
             "raw_flush",
         ])?;
         let concurrency_read = concurrency.integer(1, u64::from(CONCURRENCY_MAX))?;
+        let slots = u32::try_from(concurrency_read)
+            .expect("`integer` returns a value of at most `CONCURRENCY_MAX`");
         let requests_per_second = rate.integer(1, RATE_MAX)?;
-        let digits = match miss_share.value() {
-            Value::Integer(0) => Some(""),
-            Value::Decimal(token) => token.strip_prefix("0."),
-            _ => None,
-        };
-        let share = |digits: &str| {
-            digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
-        };
-        if !digits.is_some_and(share) {
-            return Err(miss_share.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits"));
-        }
+        let misses = share(&miss_share)?;
         raw_flush.boolean()?;
 
         let [steady, saturation, restart_span, refill_cap] =
@@ -369,29 +407,7 @@ impl Workload {
             return Err(seeds.refuse("is empty"));
         }
 
-        let record = |(&body, &metadata): (&u64, &u64)| {
-            (body.checked_add(metadata)).is_some_and(|record| record <= MAX_RECORD)
-        };
-        if !object_bytes.iter().zip(&metadata_bytes).all(record) {
-            return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
-        }
-        let spans =
-            [("steady_s", steady_s), ("restart_span_s", restart_span_s)].map(|(key, span)| {
-                let name = format!("rates.requests_per_second * durations.{key}");
-                (name, requests_per_second.saturating_mul(span))
-            });
-        let [steady, restart] = spans;
-        let population = ("sizes.population_objects".to_owned(), population_objects);
-        let over = |(_, rows): &(String, u64)| *rows > MEASURE_ROWS_MAX;
-        if let Some((name, rows)) = [population, steady, restart]
-            .iter()
-            .find(|count| over(count))
-        {
-            return Err(format!(
-                "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
-            ));
-        }
-        Ok(Self {
+        let read = Self {
             kind: kind_text.to_owned(),
             seeds: read_seeds,
             object_bytes,
@@ -399,13 +415,67 @@ impl Workload {
             weights: weights_read,
             volume_gib,
             population_objects,
-            concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
+            concurrency: slots,
             requests_per_second,
+            misses,
             steady_s,
             saturation_s,
             restart_span_s,
             refill_cap_s,
-        })
+        };
+        read.bounded(&metadata)?;
+        Ok(read)
+    }
+
+    fn bounded(&self, metadata: &Field<'_>) -> Result<(), String> {
+        let records = || self.object_bytes.iter().zip(&self.metadata_bytes);
+        let within = |(&body, &metadata): (&u64, &u64)| {
+            (body.checked_add(metadata)).is_some_and(|record| record <= MAX_RECORD)
+        };
+        if !records().all(within) {
+            return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
+        }
+        let rate = self.requests_per_second;
+        let rows = [
+            ("sizes.population_objects", self.population_objects),
+            (
+                "rates.requests_per_second * durations.steady_s",
+                rate.saturating_mul(self.steady_s),
+            ),
+            (
+                "rates.requests_per_second * durations.restart_span_s",
+                rate.saturating_mul(self.restart_span_s),
+            ),
+        ];
+        if let Some((name, rows)) = rows.iter().find(|(_, rows)| *rows > MEASURE_ROWS_MAX) {
+            return Err(format!(
+                "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
+            ));
+        }
+        let weighted = (records().zip(&self.weights)).filter(|&(_, &weight)| weight > 0);
+        let largest = weighted
+            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata))
+            .max()
+            .expect("the weights sum above zero, so one class has a weight");
+        let (slots, staged) = (self.concurrency, u128::from(self.concurrency) * largest);
+        match staged > STAGED_LIMIT as u128 {
+            true => Err(format!(
+                "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
+            )),
+            false => Ok(()),
+        }
+    }
+
+    fn open_rows(&self) -> u64 {
+        (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s))
+    }
+
+    pub(crate) fn tape_rows(&self) -> [u64; 3] {
+        [
+            self.population_objects,
+            self.open_rows(),
+            self.population_objects,
+        ]
     }
 
     pub(crate) fn classes(&self) -> Option<Vec<Class>> {
@@ -425,35 +495,26 @@ impl Workload {
     }
 
     pub(crate) fn tape_bytes(&self) -> u64 {
-        let open =
-            (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s));
         let rows = self
             .population_objects
             .saturating_mul(2)
-            .saturating_add(open);
+            .saturating_add(self.open_rows());
         rows.saturating_mul(TAPE_ROW_BYTES)
             .saturating_add(TAPE_HEAD_BYTES)
     }
 
     pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
-        let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
-        shape.prefix().map_err(named)?;
-        let held = shape.large_objects().map_err(named)?;
-        let records = self.object_bytes.iter().zip(&self.metadata_bytes);
-        let weighed = records
-            .zip(&self.weights)
-            .map(|((&body, &metadata), &weight)| {
-                let large = body.saturating_add(metadata) > EXTENT_PAYLOAD;
-                (u128::from(weight) * u128::from(large), u128::from(weight))
-            });
-        let (large, sum) = weighed.fold((0, 0), |(large, sum), (above, weight)| {
-            (large + above, sum + weight)
-        });
-        let share = u128::from(self.population_objects) * large;
-        let objects = share.checked_div(sum).unwrap_or(0);
-        match objects > u128::from(held) {
+        let (offered, charges) = room(shape)?;
+        let weighed = charges.iter().zip(&self.weights);
+        let least = (weighed.filter(|&(_, &weight)| weight > 0))
+            .map(|(&charge, _)| charge)
+            .min()
+            .expect("`parse` admits weights whose sum is above zero");
+        let need = u128::from(self.population_objects) * u128::from(least);
+        match need > u128::from(offered) {
             true => Err(format!(
-                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {} objects charge at least {need} units, {least} each in the smallest class with a weight, and a tenure's payload offers {offered}",
+                self.population_objects
             )),
             false => Ok(()),
         }
@@ -463,9 +524,17 @@ impl Workload {
         self.volume_gib << 30
     }
 
-    pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Option<Plan> {
-        let classes = self.classes()?;
-        Some(Plan {
+    pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
+        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
+            })
+            .collect();
+        Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
@@ -481,16 +550,14 @@ impl Workload {
             refill_cap_s: self.refill_cap_s,
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
-        })
+        }
     }
 
     /// `sized` budgets one key per population object plus one per new key of the tape's open section.
     pub(crate) fn sized(&self, plan: &Plan, tape: &Tape) -> Result<Plan, String> {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
-        let rows = (self.requests_per_second)
-            .checked_mul(self.steady_s.max(self.restart_span_s))
-            .ok_or("the tape: the open section's rows")?;
+        let rows = self.open_rows();
         let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
         if counts != [population, rows, population] || tape.rate != self.requests_per_second {
             return Err(format!(
@@ -500,11 +567,14 @@ impl Workload {
                 self.requests_per_second
             ));
         }
+        let weighted = |class: usize| {
+            class < classes && self.weights.get(class).is_some_and(|&weight| weight > 0)
+        };
         let fills =
-            |(at, row): (usize, &Row)| row.request.key == at as u64 && row.request.class < classes;
+            |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
         if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
             return Err(format!(
-                "the tape: load row {at} is not the fill of key {at} in a class"
+                "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
         }
         let filled = |request: &Request| {
@@ -513,14 +583,14 @@ impl Workload {
                 .and_then(|at| tape.load.get(at));
             row.is_some_and(|row| row.request.class == request.class)
         };
-        let mut misses = 0u64;
+        let mut keys = population;
         for (at, row) in tape.open.iter().enumerate() {
-            let new = population.checked_add(misses) == Some(row.request.key);
-            if new && row.request.class < classes {
-                misses += 1;
+            let new = row.request.key == keys;
+            if new && self.misses && weighted(row.request.class) {
+                keys = keys.saturating_add(1);
             } else if !filled(&row.request) {
                 return Err(format!(
-                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key",
+                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
                     row.request.key, row.request.class
                 ));
             }
@@ -530,14 +600,18 @@ impl Workload {
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
         }
-        let keys = population
-            .checked_add(misses)
-            .ok_or("the tape: the key count")?;
         let shape = Shape {
             keys,
             ..plan.shape.clone()
         };
-        self.held(&shape)?;
+        let (offered, charges) = room(&shape)?;
+        let charged = |row: &Row| u128::from(charges[row.request.class]);
+        let need: u128 = tape.load.iter().map(charged).sum();
+        if need > u128::from(offered) {
+            return Err(format!(
+                "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"
+            ));
+        }
         Ok(Plan {
             shape,
             ..plan.clone()

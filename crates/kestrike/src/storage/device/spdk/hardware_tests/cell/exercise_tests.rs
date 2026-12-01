@@ -161,7 +161,7 @@ impl Cycle {
         drop(ops);
         match end {
             End::Clean => {
-                clean_stop(rig, tenure).unwrap();
+                clean_stop(rig, tenure, &mut || Ok(())).unwrap();
                 self.publish("end", ordinal, &end_record(ordinal, Ended::Clean));
             }
             End::Dropped => stop(rig, tenure).unwrap(),
@@ -1582,5 +1582,5 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     assert_eq!(kept.bytes, pattern.content(key, kept.version));
     assert!(allocated >= length, "{allocated} bytes with the slot kept");
     drop(ops);
-    clean_stop(&mut rig, tenure).unwrap();
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }

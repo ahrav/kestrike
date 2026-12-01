@@ -2338,3 +2338,61 @@ fn a_warm_attach_on_the_earlier_layout_refuses_an_empty_checkpoint_at_the_root_g
     }
     assert!(*store.borrow() == before, "the media is unchanged");
 }
+
+/// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
+/// the refusal a failed data unit brings: the replay lists the region's end unread, and the stage reads an unread
+/// block before it reads the loss. The media holds its slots from unit 1 under a `0x8003` root whose version field is
+/// damaged, so the root pair shows no other format and the attach goes on to its load, where every unit of the named
+/// slot fails its identity. A record naming the checkpoint with a data unit refuses `StaleWrite` with no suffix and
+/// with a suffix as long as the region, and `Unreadable` with a suffix one block longer. A record naming an empty
+/// capture opens with nothing resident under the first two and refuses `Unreadable` under the third. No suffix names
+/// a certified block, so a block that fails its identity ends a tail and is no damage. Each attach reads the root
+/// pair, writes nothing and leaves the media unchanged.
+#[test]
+fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_lost_slot() {
+    let region = super::super::super::recovery::delta::blocks(&layout(2));
+    let mut seen = Vec::new();
+    for (count, units) in [(3, 2), (0, 1)] {
+        let (store, _, named, layout, session, _) = checkpointed(count);
+        assert_eq!(named.units, units, "the checkpoint's units");
+        earlier_layout(&store, &layout);
+        store.borrow_mut()[8] ^= 0x01;
+        let before = store.borrow().clone();
+        for end in [None, Some(region), Some(region + 1)] {
+            let ancestry = end.map(|end| Suffix {
+                session,
+                start: 0,
+                certified: 0,
+                end,
+            });
+            let outcome = relaunch_sourced(
+                &store,
+                1,
+                naming(named, layout, Vec::from_iter(ancestry)),
+                |storage, volume, control| {
+                    load(volume, control);
+                    assert_eq!(resident(storage), 0, "{count} entries to {end:?}");
+                    assert_eq!(root_reads(control).len(), 2, "{count} entries to {end:?}");
+                    assert_eq!(writes(control), 0, "{count} entries to {end:?}");
+                    volume.metadata_outcome()
+                },
+            );
+            assert!(*store.borrow() == before, "the media is unchanged");
+            seen.push((count, end, outcome));
+        }
+    }
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
+    assert_eq!(
+        seen,
+        [
+            (3, None, stale),
+            (3, Some(region), stale),
+            (3, Some(region + 1), unreadable),
+            (0, None, MetadataOutcome::Open),
+            (0, Some(region), MetadataOutcome::Open),
+            (0, Some(region + 1), unreadable),
+        ],
+        "the outcome of each checkpoint under each suffix end, over a region of {region} blocks"
+    );
+}

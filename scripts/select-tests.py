@@ -856,6 +856,9 @@ def judge_selection(inventory, lane, crate, target, selection, among_ignored, li
 FLEET_SCENARIO_LINE = "fleet: scenario "
 FLEET_SCENARIO = re.compile(r"^fleet: scenario ([a-z0-9-]+) root ([0-9]{1,9}) profile (\S+): (.*); credit ([^;]*); "
                             r"situations ([0-9]{1,9}) of ([0-9]{1,9}); identity [0-9a-f]{16}$")
+# A verdict of a hostile run line: its name, then its word, a pass, an unrun with its reason or a failure with its rule
+# and place.
+FLEET_VERDICT = re.compile(r"([a-z ]+) (pass|unrun \[.*|FAIL \[.*)")
 FLEET_SCENARIO_COUNT = "fleet: scenarios: "
 FLEET_SCENARIO_TOTALS = re.compile(r"^fleet: scenarios: ([0-9]{1,9}) legal runs passed and ([0-9]{1,9}) hostile runs ended in their required "
                                    r"outcome on roots ([0-9]{1,9}) to ([0-9]{1,9}), ")
@@ -871,6 +874,9 @@ FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,
                                 r"untouched shards passed in ([0-9]{1,9}) runs; ")
 # The zones of the drawn cycles' layout (`Config::large`); a test of the fleet module reads it here.
 FLEET_CYCLE_ZONES = 2
+# The reconcilers a zone of the drawn cycles on two reconcilers a zone (`cycles::reconciled_config`); the same test
+# reads it here.
+FLEET_CYCLE_RECONCILERS = 2
 # The most rounds of a kind one run of the drawn cycles draws: one zone loss, one volume loss and one control-plane
 # outage a zone.
 FLEET_CYCLE_MOST = {"zone-loss": 1, "volume-loss-released": 1, "control-plane-outage": FLEET_CYCLE_ZONES}
@@ -899,29 +905,37 @@ def count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def verdict_names(value):
+    """Whether `value` lists one verdict name or more, none twice, each as a run line prints it: lower-case words with
+    one blank between them. A name of blanks, or one that ends in a blank, would bind a verdict no run judges."""
+    return names_list(value) and bool(value) and all(re.fullmatch(r"[a-z]+(?: [a-z]+)*", name) for name in value)
+
+
 def check_fleet_table(row):
     """Return why the fleet-scenarios row's tables of judged verdicts and hostile outcomes break their schema or name
     other scenarios than the row's members, or None."""
     groups, hostile = row.get("judged"), row.get("hostile")
     good = isinstance(groups, list) and groups and all(
-        isinstance(group, dict) and names_list(group.get("verdicts")) and names_list(group.get("scenarios"))
+        isinstance(group, dict) and verdict_names(group.get("verdicts")) and names_list(group.get("scenarios"))
         and count(group.get("situations")) for group in groups)
     names = [name for group in groups for name in group["scenarios"]] if good else []
     good = good and len(names) == len(set(names)) and isinstance(hostile, dict) and hostile and not set(hostile) & set(names)
     good = good and set(names) | set(hostile) == {member.rsplit(" root ", 1)[0] for member in row["members"]}
     good = good and all(isinstance(outcome, dict) and isinstance(outcome.get("profile"), str) and outcome["profile"] != "legal"
                         and isinstance(outcome.get("credit"), str) and outcome["credit"]
-                        and count(outcome.get("situations")) for outcome in hostile.values())
-    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes and situation counts "
-                              "of other scenarios, the two holding exactly the scenarios its members name")
+                        and verdict_names(outcome.get("verdicts")) and count(outcome.get("situations")) for outcome in hostile.values())
+    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes, verdicts and "
+                              "situation counts of other scenarios, the two holding exactly the scenarios its members name")
 
 
 def judge_fleet_scenarios(row, lines):
     """The reasons the fleet catalog's run lines disagree with the row's table or with their closing totals: each legal
     run judges its scenario's verdicts, in their order, and reaches every situation it requires; each hostile run of
-    each listed scenario, once a root, ends under its profile in exactly its credit and reaches its count of
-    situations; every scenario line has the run line's form; the count line counts the legal and hostile lines, the
-    situations line sums the situations the lines reached, and each of the two stands once."""
+    each listed scenario, once a root, ends under its profile in exactly its credit, reaches its count of situations
+    and names its scenario's verdicts, in their order, each with its word, and the first verdict it fails reads its
+    credit, which names a failure only where the line fails a verdict; every scenario line has the run line's form;
+    the count line counts the legal and hostile lines, the situations line sums the situations the lines reached, and
+    each of the two stands once."""
     judged = {name: (group["verdicts"], group["situations"]) for group in row["judged"] for name in group["scenarios"]}
     reasons, runs, hostile, reached = [], Counter(), Counter(), 0
     for found in filter(None, map(FLEET_SCENARIO.match, lines)):
@@ -943,6 +957,19 @@ def judge_fleet_scenarios(row, lines):
                 reasons.append(f"{run} ends in credit {credit} under {profile}, not its required outcome")
             elif required != want["situations"]:
                 reasons.append(f"{run} requires {required} situations, the row {want['situations']}")
+            else:
+                found = [FLEET_VERDICT.fullmatch(verdict) for verdict in verdicts.split("; ")]
+                names = [verdict and verdict.group(1) for verdict in found]
+                words = [verdict.group(2) for verdict in found if verdict]
+                # A hostile entry's credit is the first verdict its run fails or, with none failed, the hostile unrun:
+                # the first failure a credited line names carries the credit's words, and a credit that names a
+                # failure stands on a verdict the line fails.
+                failed = next((word for word in words if word.startswith("FAIL ")), None)
+                if names != want["verdicts"]:
+                    reasons.append(f"{run} judges {names}, the row {want['verdicts']}")
+                elif failed != (credit if credit.startswith("FAIL ") else None):
+                    fails = f"a verdict by {failed}" if failed else "no verdict"
+                    reasons.append(f"{run} fails {fails}, not by its credit {credit}")
         if hit != required:
             reasons.append(f"{run} reached {hit} of {required} situations")
     unread = sum(1 for line in lines if line.startswith(FLEET_SCENARIO_LINE) and not FLEET_SCENARIO.match(line))
@@ -1049,7 +1076,8 @@ FLEET_CYCLE_SETS = {
         "prefix": "fleet: cycles-reconcilers",
         "root": re.compile(rf"^fleet: cycles-reconcilers root {FLEET_COUNT}: credit pass; reconcilers ticked {FLEET_COUNT}; reconciler faults {FLEET_COUNT} reached {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
         "closing": re.compile(rf"^fleet: cycles-reconcilers: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {FLEET_COUNT}, each reaching its named reconciler$"),
-        "keeps": lambda ticked, faults, reached: ticked == 4 and reached == faults,
+        # Every reconciler of the layout ticked, and each drawn fault reached its named reconciler.
+        "keeps": lambda ticked, faults, reached: ticked == FLEET_CYCLE_RECONCILERS * FLEET_CYCLE_ZONES and reached == faults,
         "drawn": 1,
         "summed": (1,),
         "nonzero": (0,),

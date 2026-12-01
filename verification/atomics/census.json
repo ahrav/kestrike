@@ -5,7 +5,7 @@
       "path": "crates/kestrike/src/bind/wc.rs",
       "operations": ["jobs.get(next.fetch_add(1, Ordering::Relaxed))", "next.store(jobs.len(), Ordering::Relaxed);"],
       "writers": [
-        {"fn": "check_wc::work", "actor": "each spawned helper and the calling thread, concurrently", "evidence": "let _ = std::thread::Builder::new().spawn_scoped(scope, work);"},
+        {"fn": "check_wc::work", "actor": "each spawned helper and the calling thread, concurrently", "evidence": ".filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())"},
         {"fn": "check_wc", "actor": "the calling thread, after a kernel or loaded-state refusal", "evidence": "if checked.is_err() { // A refusal empties the queue, so each helper stops after its current file. next.store(jobs.len(), Ordering::Relaxed); }"}
       ],
       "writers_at_once": "many",
@@ -85,13 +85,13 @@
       "path": "crates/kestrike/src/net/serving.rs",
       "operations": [
         "REQUESTED.store(true, Ordering::Relaxed);",
-        "!ACTIVE.swap(true, Ordering::Relaxed),",
+        "if ACTIVE.swap(true, Ordering::Relaxed) {",
         "REQUESTED.store(false, Ordering::Relaxed);",
         "ACTIVE.store(false, Ordering::Relaxed);"
       ],
       "writers": [
         {"fn": "request_close", "actor": "the SIGTERM handler, on whichever thread the signal interrupts", "evidence": "action.sa_sigaction = request_close as extern \"C\" fn(libc::c_int) as libc::sighandler_t;"},
-        {"fn": "start", "actor": "the thread that starts a serving loop", "evidence": "pub(crate) fn start(limit: Duration) -> Self {"},
+        {"fn": "installed_on", "actor": "the thread that starts a serving loop or the acceptance mode's SIGTERM guard", "evidence": "pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {"},
         {"fn": "drop", "actor": "the thread that drops the serving loop", "evidence": "impl Drop for Serving {"}
       ],
       "writers_at_once": "many",

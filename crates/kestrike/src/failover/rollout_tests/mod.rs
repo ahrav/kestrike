@@ -24,6 +24,8 @@ mod changed;
 mod gate;
 mod rules;
 
+pub(crate) use self::gate::{admitted_pairs, solo, tick};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     BothInFlight,
@@ -45,6 +47,10 @@ pub(crate) enum Plant {
     /// `grade` reads an admitted action healthy with full evidence once the record names its serving host owner
     /// above the admitted attempt count, the host's report unread.
     HealthyAtBump,
+    /// A zone host with no fresh report naming its build holds no wave and no restart's delivery.
+    BuildUnread,
+    /// The build inputs of a finished release refuse no handoff and latch no halt.
+    FinishedBuildsUnread,
 }
 
 thread_local! {
@@ -76,7 +82,8 @@ pub(super) fn replaces(plant: Plant, differs: impl FnOnce() -> bool) -> bool {
 /// Whether a planted branch returned another verdict than its rule on this thread since [`with_plant`] last armed a
 /// plant. The reading covers the plants whose branches call [`replaces`]: `BothInFlight`, `UnrestartedIsHealthy`,
 /// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone` and `HealthyAtBump`. It
-/// stays false under `TimeoutFreesSlot`, `ColdOnMismatch` and `MissingReportIsHealthy`.
+/// stays false under `TimeoutFreesSlot`, `ColdOnMismatch`, `MissingReportIsHealthy`, `BuildUnread` and
+/// `FinishedBuildsUnread`.
 pub(crate) fn changed() -> bool {
     CHANGED.with(Cell::get)
 }

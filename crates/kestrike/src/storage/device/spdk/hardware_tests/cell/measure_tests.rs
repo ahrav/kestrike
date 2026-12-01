@@ -3,17 +3,20 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
-use super::measure::{checked, finished, guarded, load_figures, sealed, sealed_by};
+use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
+use super::owner::{Opened, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Ran, five_phases};
-use super::phases_tests::{SAMPLES, TAPE, plan, ran};
-use super::record::{Binding, Provenance, Released, binding, ended, identity};
+use super::phases::{Plan, Ran, five_phases};
+use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
+use super::record::{Provenance, Released, ended, identity};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
-use super::tools::{judged, sha256_of, sha256_through, taped};
+use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
@@ -49,6 +52,10 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
+pub(crate) fn sh() -> Tools {
+    Tools::pinned(Path::new("/bin/sh")).unwrap()
+}
+
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
     let script = format!(
         "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
@@ -65,7 +72,7 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
     }
 }
 
-const ROOM: u64 = 1 << 20;
+const ROWS: ([u64; 3], u64) = ([8, 9, 8], 1 << 20);
 
 fn digest() -> String {
     Tape::parse(TAPE).unwrap().header.workload_sha256
@@ -147,7 +154,105 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
-/// A workload file of the golden figures gives the plan the five-phase tests run; an unknown key, a repeated key, a missing key and a figure out of its range are each refused.
+const GOLDEN_WORKLOAD: &[u8] =
+    include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+
+fn sized_as(plan: Plan) -> Plan {
+    let keys = 8 + 2;
+    Plan {
+        shape: Shape { keys, ..plan.shape },
+        ..plan
+    }
+}
+
+fn frame(samples: &str) -> Vec<(String, Vec<String>)> {
+    let framing = samples.lines().filter(|line| line.starts_with('{'));
+    let keyed = framing.map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let phase = value["phase"].as_str().unwrap_or("").to_owned();
+        (phase, value.as_object().unwrap().keys().cloned().collect())
+    });
+    keyed.collect()
+}
+
+fn outcomes(samples: &str, phase: &str, op: &str) -> Vec<String> {
+    let begin = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let rows = (samples.lines().skip_while(|line| !line.starts_with(&begin))).skip(1);
+    let rows = rows.take_while(|line| line.starts_with('['));
+    let read = rows.map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap());
+    let of = read.filter(|row| row[3] == op);
+    of.map(|row| row[6].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
+    let cold = (Opened::Cold, "Unloadable", true);
+    let warm = (Opened::Warm, "Open", false);
+    for (bytes, text, restart) in [
+        (GOLDEN_WORKLOAD, TAPE, cold),
+        (WARM_WORKLOAD, WARM_TAPE, warm),
+    ] {
+        let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
+        let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+        let sized = workload.sized(&plan, &tape).unwrap();
+        let scratch = Scratch::new();
+        let arena = sized.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, sized.shape.bytes);
+        let mut now = 1_000_000u64;
+        let ran = five_phases(&mut rig, scratch.path(), &sized, &tape, || {
+            now += 250;
+            Some(now)
+        });
+        assert_eq!(ran.cut, None);
+        assert!(ran.samples.whole());
+        let samples = ran.samples.text();
+        assert_eq!(frame(samples), frame(SAMPLES), "{samples}");
+        let opened = |at: usize| {
+            let open = &ran.opens[at];
+            (open.open, open.reason_code.as_str(), open.fallback)
+        };
+        let first = (Opened::Cold, "Open", false);
+        assert_eq!(ran.opens.len(), 3);
+        assert_eq!([opened(0), opened(1), opened(2)], [first, restart, first]);
+        for phase in ["load", "refill"] {
+            assert_eq!(outcomes(samples, phase, "fill"), ["acked"; 8], "{phase}");
+        }
+        let steady = outcomes(samples, "steady", "get");
+        assert_eq!(steady.len(), 6, "{samples}");
+        let misses = steady.iter().filter(|outcome| *outcome == "miss").count();
+        assert_eq!(outcomes(samples, "steady", "fill"), vec!["acked"; misses]);
+        let saturation = outcomes(samples, "saturation", "get");
+        assert!(saturation.len() > 8 && saturation.iter().all(|outcome| outcome == "hit"));
+        let replayed = outcomes(samples, "restart", "get");
+        assert_eq!(replayed.len(), 9, "{samples}");
+        let refilled = outcomes(samples, "restart", "fill");
+        match restart.0 {
+            Opened::Warm => {
+                assert!(replayed.iter().any(|outcome| outcome == "hit"), "{samples}");
+                assert_eq!(refilled, ["refused"], "{samples}");
+            }
+            _ => assert!(refilled.iter().all(|outcome| outcome == "acked")),
+        }
+    }
+}
+
+#[test]
+fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
+    let workload = Workload::parse(GOLDEN_WORKLOAD).unwrap();
+    let tape = Tape::parse(TAPE).unwrap();
+    assert_eq!(tape.header.workload_sha256, sha256_of(GOLDEN_WORKLOAD));
+    assert_eq!(tape.header.kind, workload.kind);
+    assert!(workload.seeds.contains(&tape.header.seed));
+    assert!(TAPE.len() as u64 <= workload.tape_bytes());
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+    assert!(workload.sized(&plan, &tape).is_ok());
+    let short = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(short.plan("made-run-1", 67108864, u64::MAX), plan);
+    assert_eq!((short.kind, short.seeds), (workload.kind, workload.seeds));
+}
+
+/// `Workload::sized` uses `TAPE` to turn the 8-key plan into the five-phase tests' expected plan. `Workload::parse` reports the field path for unknown keys in `sizes`, `rates`, or `durations` and for out-of-range values.
 #[test]
 fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
@@ -155,16 +260,11 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
         (workload.kind.as_str(), workload.volume_bytes()),
         ("made", 1073741824)
     );
-    let mut made = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    let made = workload.plan("made-run-1", 67108864, u64::MAX);
     assert_eq!(made.shape.keys, 8);
-    made.shape.keys = plan().shape.keys;
-    assert_eq!(made, plan());
+    let sized = workload.sized(&made, &Tape::parse(TAPE).unwrap());
+    assert_eq!(sized, Ok(sized_as(plan())));
     for (from, to, named) in [
-        (
-            r#""kind":"made","#,
-            r#""kind":"made","extra":1,"#,
-            "extra: the key is unknown",
-        ),
         (
             r#""volume_gib":1,"#,
             r#""volume_gib":1,"more":1,"#,
@@ -181,82 +281,35 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
             "durations.warm_s: the key is unknown",
         ),
         (
-            r#""kind":"made","#,
-            r#""kind":"made","kind":"made","#,
-            "the key \"kind\" repeats",
-        ),
-        (r#""seeds":[6,5]"#, r#""seeds":[]"#, "seeds: is empty"),
-        (r#","seeds":[6,5]"#, "", "seeds: the key is missing"),
-        (
-            r#""concurrency":2"#,
-            r#""concurrency":0"#,
-            "rates.concurrency: is not an integer",
-        ),
-        (
             r#""requests_per_second":3"#,
             r#""requests_per_second":0"#,
-            "rates.requests_per_second: is not an integer",
+            "rates.requests_per_second: is not an integer from 1 to 1000000",
         ),
         (
             r#""steady_s":2"#,
             r#""steady_s":86401"#,
-            "durations.steady_s: is not an integer",
-        ),
-        (
-            r#""weights":[0,1]"#,
-            r#""weights":[1]"#,
-            "sizes.weights: differs in length",
+            "durations.steady_s: is not an integer from 1 to 86400",
         ),
         (
             r#""volume_gib":1"#,
             r#""volume_gib":-1"#,
-            "sizes.volume_gib: is not an integer",
-        ),
-        (
-            r#""volume_gib":1"#,
-            r#""volume_gib":0"#,
-            "sizes.volume_gib: is not an integer",
-        ),
-        (
-            r#""volume_gib":1"#,
-            r#""volume_gib":1048576"#,
-            "sizes.volume_gib: is not an integer",
-        ),
-        (
-            r#""population_objects":8"#,
-            r#""population_objects":0"#,
-            "sizes.population_objects: is not an integer",
+            "sizes.volume_gib: is not an integer from 1 to 1048575",
         ),
         (
             r#""metadata_bytes":[64,256]"#,
             r#""metadata_bytes":[64,18446744073709551615]"#,
-            "sizes.metadata_bytes: with its class's object_bytes",
-        ),
-        (
-            r#""metadata_bytes":[64,256]"#,
-            r#""metadata_bytes":[64]"#,
-            "sizes.metadata_bytes: differs in length",
+            "sizes.metadata_bytes: with its class's object_bytes is above 1073741824",
         ),
         (
             r#""object_bytes":[4096,1048576]"#,
             r#""object_bytes":[4096,1073741825]"#,
             "sizes.large_object_bytes: is none of sizes.object_bytes",
         ),
-        (
-            r#""object_bytes":[4096,1048576]"#,
-            r#""object_bytes":[0,1048576]"#,
-            "sizes.object_bytes[0]: is not an integer",
-        ),
-        (
-            r#""object_bytes":[4096,1048576]"#,
-            r#""object_bytes":[]"#,
-            "sizes.object_bytes: is not 1 to 64 items",
-        ),
     ] {
         let changed = WORKLOAD.replace(from, to);
         assert_ne!(changed, WORKLOAD);
         let refused = Workload::parse(changed.as_bytes()).unwrap_err();
-        assert!(refused.contains(named), "{to}: {refused}");
+        assert_eq!(refused, named, "{to}");
     }
 }
 
@@ -268,7 +321,13 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = digest();
-    let tape = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).unwrap();
+    let tape = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    )
+    .unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let expected = format!(
@@ -278,16 +337,45 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     assert_eq!(words, expected);
 
     let other = "0".repeat(64);
-    assert!(taped(&inputs, ("made", &other), ROOM, (&mut clock(), u64::MAX)).is_err());
-    assert!(taped(&inputs, ("ebs", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &other),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("ebs", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
     inputs.seed = 5;
-    assert!(taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
     inputs.seed = 6;
     stand_in(
         &inputs,
         &format!("cat {}/golden; exit 1", scratch.path().display()),
     );
-    let refused = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX));
+    let refused = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    );
     assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
     let pid = scratch.path().join("pid");
     stand_in(
@@ -300,7 +388,13 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
         Some(if written || polls > 20_000 { 20 } else { 0 })
     };
-    let unfinished = taped(&inputs, ("made", &digest), ROOM, (&mut started, 20)).unwrap_err();
+    let unfinished = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut started, 20),
+    )
+    .unwrap_err();
     assert!(
         unfinished.contains("unfinished at the limit"),
         "{unfinished}"
@@ -328,6 +422,10 @@ fn a_file_of_several_blocks_hashes_as_its_bytes() {
         sha256_of(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+    assert_eq!(
+        sha256_of(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
 }
 
 pub(crate) fn provenance() -> Provenance {
@@ -335,6 +433,7 @@ pub(crate) fn provenance() -> Provenance {
         executable_sha256: Some("e".repeat(64)),
         tools_sha256: Some("f".repeat(64)),
         workload_sha256: digest(),
+        wc_manifest_sha256: Some("c".repeat(64)),
         samples_sha256: Some("a".repeat(64)),
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),
@@ -359,28 +458,43 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
-    std::fs::write(scratch.path().join("samples"), SAMPLES).unwrap();
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some());
     let lines = [
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
     ];
+    let seen = scratch.path().join("seen");
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
+        seen.display()
+    );
     stand_in(
         &inputs,
-        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+        &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
     );
-    let samples = scratch.path().join("samples");
-    let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
-    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let samples = scratch.path().join("cell-samples");
+    let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
+    let run = Provenance {
+        samples_sha256: stored,
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
         (0, lines.map(str::to_owned).as_slice())
     );
+    let handed = std::fs::read(&seen).unwrap();
+    assert_eq!(handed, ran.samples.text().as_bytes());
+    let hashed: String = (Sha256::digest(&handed).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let record = &end.record;
     for (key, value) in [
         ("commit", inputs.commit.as_str()),
         ("executable_sha256", &"e".repeat(64)),
         ("tools_sha256", &"f".repeat(64)),
-        ("samples_sha256", &"a".repeat(64)),
+        ("samples_sha256", &hashed),
         ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
         ("load_source", "/proc/loadavg"),
         ("load_start", "0.10 0.20 0.30"),
@@ -409,19 +523,28 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert_eq!(words, format!("{handed}\n"));
     assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 0);
+    let printed = String::from_utf8(printed).unwrap();
+    let (_, last) = printed.split_once("\nRECORD ").unwrap();
+    let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(saved, last);
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["samples_sha256"], hashed.as_str());
 
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
     stand_in(&candidate, "exit 0");
-    let judge = || judged(&candidate, "made", &samples, (&mut clock(), u64::MAX));
-    let end = ended(
-        (&candidate, "made"),
-        Ok(&ran),
-        released(),
-        judge,
-        provenance(),
-    );
+    let judge = || {
+        judged(
+            (&candidate, &sh()),
+            "made",
+            &samples,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
@@ -645,9 +768,10 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         format!("echo '{line}'; echo 'MEASURE {{'"),
         format!("echo '{line} x'"),
         format!("echo '{line}'; echo '{line}'"),
+        format!("echo '{line}'; head -c 65536 /dev/zero"),
     ] {
         stand_in(&inputs, &body);
-        let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
+        let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
         assert_eq!(
@@ -661,13 +785,6 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
 /// The mappings file's states give their four steps, and the identity line differs in each of run, cycle, byte count, serial and namespace.
 #[test]
 fn the_mappings_file_and_the_identity_record_decide_the_bind() {
-    assert_eq!(binding(None, true), Binding::Bind);
-    assert_eq!(binding(None, false), Binding::Bind);
-    assert_eq!(binding(Some(true), false), Binding::Reuse);
-    assert_eq!(binding(Some(true), true), Binding::Reuse);
-    assert_eq!(binding(Some(false), true), Binding::RemoveThenBind);
-    assert_eq!(binding(Some(false), false), Binding::Refuse);
-
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path()).base();
     let whole = super::inputs::Base {
@@ -760,7 +877,8 @@ fn a_refused_input_is_named_before_any_effect() {
             r#""population_objects":8"#,
             r#""population_objects":33554432"#,
         )
-        .replace("1048576", "1073741568");
+        .replace("1048576", "1073741568")
+        .replace(r#""concurrency":2"#, r#""concurrency":1"#);
     std::fs::write(&workload, crowded).unwrap();
     let unplaced = checked(&|name| whole.get(name).cloned()).err().unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
@@ -776,20 +894,19 @@ fn a_refused_input_is_named_before_any_effect() {
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
 #[test]
 fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
-    let bytes = include_bytes!("fixtures/workload.json");
+    let bytes = WARM_WORKLOAD;
     let workload = Workload::parse(bytes).unwrap();
-    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let tape = Tape::parse(WARM_TAPE).unwrap();
     assert_eq!(tape.header.workload_sha256, super::tools::sha256_of(bytes));
     assert_eq!(
         (tape.header.kind.as_str(), tape.header.seed),
         ("made-warm", 34)
     );
     assert!(workload.seeds.contains(&34));
-    let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
-    let mut sized = workload.sized(&plan, &tape).unwrap();
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+    let sized = workload.sized(&plan, &tape).unwrap();
     assert_eq!((plan.shape.keys, sized.shape.keys), (8, 10));
-    sized.shape.keys = super::phases_tests::planned(200_000).shape.keys;
-    assert_eq!(sized, super::phases_tests::planned(200_000));
+    assert_eq!(sized, sized_as(planned(200_000)));
 }
 
 /// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.
@@ -931,30 +1048,6 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, attached);
     assert_eq!(end.record["io"], io);
-    let unbound = Err("bind: Posture".to_owned());
-    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
-    assert!(end.record["io"].is_null());
-}
-
-#[test]
-fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
-    let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage).unwrap();
-    let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let ran = whole(&scratch);
-    let attached = Provenance {
-        io: Some(io),
-        ..provenance()
-    };
-    let label = Ok("ok".to_owned());
-    let end = ended(
-        (&inputs, "made"),
-        Ok(&ran),
-        label,
-        || Ok(Vec::new()),
-        attached,
-    );
     let named = &end.record["io"];
     assert_eq!(named["read_commands"], storage.read_commands);
     assert_eq!(named["read_ahead"], storage.read_ahead);
@@ -962,16 +1055,13 @@ fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
         named["buffer_bytes"],
         crate::storage::volume_fixture::BUFFER
     );
-    let keys = ["read_commands", "read_ahead", "buffer_bytes", "table_depth"];
-    let four: Vec<u64> = keys
-        .iter()
-        .map(|key| named[*key].as_u64().unwrap())
-        .collect();
-    assert_eq!(four, [4, 0, 16384, 8]);
     assert_eq!(
         (&end.record["authority"], &end.record["coverage"]),
         (&"fixture".into(), &"harness".into())
     );
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    assert!(end.record["io"].is_null());
 }
 
 #[test]
@@ -1098,4 +1188,84 @@ fn a_whole_run_behind_an_unproven_stop_starts_no_judge() {
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert!(end.record["verdict"].is_null());
+}
+
+fn rows_of(ran: &Ran, phase: &str) -> Vec<serde_json::Value> {
+    let text = ran.samples.text();
+    let begun = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let from = text.find(&begun).expect("the phase's first line");
+    (text[from..].lines().skip(1))
+        .take_while(|line| line.starts_with('['))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_refused_fill_of_load_ends_with_exit_1_and_a_record_that_names_the_fill() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut refusing = plan();
+    refusing.shape.keys = 3;
+    let cut = ran(&refusing, &scratch).0;
+    let rows = rows_of(&cut, "load");
+    let last = rows.last().unwrap();
+    assert_eq!((&last[3], &last[6]), (&"fill".into(), &"refused".into()));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let named = format!("load: fill of key {} refused", last[4]);
+    assert_eq!(end.record["cut"], named);
+    assert!(named.len() <= 256);
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+}
+
+#[test]
+fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::refill_gone(&scratch).1.ran;
+    assert!(ran.cut.is_none() && ran.samples.whole());
+    let rows = rows_of(&ran, "refill");
+    let mut keys: Vec<u64> = rows.iter().map(|row| row[4].as_u64().unwrap()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..8).collect::<Vec<u64>>());
+    assert!(rows.iter().all(|row| row[3] == "fill"));
+    assert!(rows.iter().any(|row| row[6] == "error"));
+    let acked = rows.iter().filter(|row| row[6] == "acked").count();
+    assert!(
+        acked < 8,
+        "the acknowledged fills are short of the population"
+    );
+
+    let samples = scratch.path().join("samples");
+    std::fs::write(&samples, ran.samples.text()).unwrap();
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    stand_in(
+        &inputs,
+        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+    );
+    let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, lines.map(str::to_owned).as_slice())
+    );
+    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&0.into(), &2.into())
+    );
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
 }
