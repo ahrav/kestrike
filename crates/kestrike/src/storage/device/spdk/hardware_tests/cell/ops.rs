@@ -1,7 +1,5 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
-use std::path::Path;
-
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::TestPlatform;
@@ -9,8 +7,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Registration, Storage,
-    VerifiedReadInfo, WorkBudget, WritableFill,
+    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
+    ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -75,7 +73,7 @@ pub(crate) struct Request {
     pub(crate) class: usize,
 }
 
-/// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
+/// If `start` returns `None`, the same instance reports completion through `settle` with the original `id`. Implementations perform device work in `poll`.
 pub(crate) trait Ops {
     /// Callers can prepare a fill body before timing `start`.
     fn prepare(&mut self, _request: Request) {}
@@ -84,12 +82,12 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
-    /// Reports each operation that ended. The default calls `step`, for an implementation that keeps `poll` empty.
-    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.step(ended);
-    }
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>);
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.poll();
+        self.settle(ended);
+    }
 }
 
 pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
@@ -101,8 +99,18 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
 
 /// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
-    let mut stream = Pattern::new(seed, key, version).stream;
-    let mut bytes = Vec::with_capacity(len.next_multiple_of(8));
+    let bytes = Vec::with_capacity(len.next_multiple_of(8));
+    filled(bytes, Pattern::new(seed, key, version), len)
+}
+
+pub(super) fn try_content(seed: u64, key: u64, version: u64, len: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    (bytes.try_reserve_exact(len.checked_next_multiple_of(8)?)).ok()?;
+    Some(filled(bytes, Pattern::new(seed, key, version), len))
+}
+
+fn filled(mut bytes: Vec<u8>, pattern: Pattern, len: usize) -> Vec<u8> {
+    let mut stream = pattern.stream;
     while bytes.len() < len {
         bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
     }
@@ -187,6 +195,12 @@ impl<'s, 'a> Filling<'s, 'a> {
     }
 }
 
+struct Prepared {
+    request: Request,
+    ready: bool,
+    body: Option<Vec<u8>>,
+}
+
 struct Reading {
     id: u64,
     key: u64,
@@ -198,16 +212,15 @@ struct Reading {
     kept: Vec<u8>,
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
-    dir: &'t Path,
     storage: &'s Storage<TestPlatform>,
     volume: &'t mut RigVolume<'s, 'a, R::Disk>,
     marks: &'t mut Marks,
     reader: Registration<'s, TestPlatform>,
     seed: u64,
-    classes: &'t [Class],
+    pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
     settling: Vec<u64>,
@@ -215,7 +228,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     departed: bool,
     staged: usize,
     pub(super) staged_limit: usize,
-    pub(super) prepared: Option<(Request, Vec<u8>)>,
+    prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
     /// class's record length; exceeding that length discards the entire retained buffer.
     pub(crate) keep_hits: bool,
@@ -235,19 +248,20 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.volume.storage();
+        let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
+        let reader = storage.register().ok()?;
+        let (volume, marks) = tenure.parts();
         Some(Self {
             rig,
-            dir: &tenure.dir,
             storage,
-            volume: &mut tenure.volume,
-            marks: &mut tenure.marks,
-            reader: storage.register().ok()?,
+            volume,
+            marks,
+            reader,
             seed,
             classes,
             fills: Vec::new(),
@@ -270,12 +284,28 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
+        let prepared = self.prepared.as_ref()?;
+        let body = prepared.body.as_ref().map(Vec::len);
+        Some((prepared.request, prepared.ready, body))
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
+        self.prepared = Some(Prepared {
+            request,
+            ready: true,
+            body,
+        });
+    }
+
     pub(crate) fn in_flight(&self) -> usize {
         self.fills.len() + self.reads.len() + self.settling.len()
     }
 
     fn retire(&mut self) -> bool {
-        self.marks.retire(self.dir)
+        self.marks.retire().is_ok()
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
@@ -301,12 +331,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 });
                 None
             }
-            Err(refused) => Some(match refused.refusal {
-                ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted | ReadRefusal::Submit(_) => {
-                    Outcome::Refused
-                }
-                _ => Outcome::Error,
-            }),
+            Err(refused) => Some(unread(refused.refusal)),
         }
     }
 
@@ -345,9 +370,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                let bytes = prepared.unwrap_or_else(|| {
-                    content(self.seed, key, version, class.metadata + class.body)
-                });
+                let body =
+                    prepared.or_else(|| try_content(self.seed, key, version, class.staged()));
+                let Some(bytes) = body else {
+                    self.departed = true;
+                    return Some(Outcome::Error);
+                };
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -497,34 +525,78 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     }
 }
 
+fn journaled(storage: &Storage<TestPlatform>) -> bool {
+    let capture = storage.pool().capture_membership_lock();
+    capture.map_or(true, |capture| capture.suffix.is_open())
+}
+
+pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
+    use crate::storage::{Refusal, RefusalReason, SubmitRefusal};
+    match refusal {
+        ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::TableFull { .. }) => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            ..
+        })) => Outcome::Refused,
+        _ => Outcome::Error,
+    }
+}
+
+pub(super) fn settled(live: bool, journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
+    match (live, journal, metadata) {
+        (false, ..) => Some(Outcome::Error),
+        (true, false, _) => None,
+        (true, true, MetadataOutcome::Open) => Some(Outcome::Acked),
+        (true, true, _) => Some(Outcome::Error),
+    }
+}
+
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn prepare(&mut self, request: Request) {
-        if request.op != Op::Get {
-            self.retire();
-        }
         self.prepared = None;
+        let class = self.classes.get(request.class);
+        let mut prepared = Prepared {
+            request,
+            ready: class.is_some(),
+            body: None,
+        };
         if request.op == Op::Fill
-            && let Some(class) = self.classes.get(request.class)
+            && let Some(class) = class
             && self.staged.saturating_add(class.staged()) <= self.staged_limit
         {
-            let len = class.metadata + class.body;
-            let bytes = content(self.seed, request.key, request.version, len);
-            self.prepared = Some((request, bytes));
+            prepared.body = try_content(self.seed, request.key, request.version, class.staged());
+            prepared.ready = prepared.body.is_some();
         }
+        if prepared.ready && request.op != Op::Get && !self.retire() {
+            prepared = Prepared {
+                request,
+                ready: false,
+                body: None,
+            };
+        }
+        self.prepared = Some(prepared);
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        let prepared =
-            (self.prepared.take()).and_then(|(of, bytes)| (of == request).then_some(bytes));
+        let prepared = (self.prepared.take()).filter(|prepared| prepared.request == request);
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
         };
-        if request.op != Op::Get && !self.retire() {
+        let ready = match &prepared {
+            Some(prepared) => prepared.ready && (request.op == Op::Get || self.marks.retired()),
+            None => request.op == Op::Get || self.retire(),
+        };
+        if !ready {
             return Some(Outcome::Error);
         }
         match request.op {
             Op::Get => self.get(id, request.key, class),
-            Op::Fill => self.fill(id, request, (class, prepared)),
+            Op::Fill => match prepared {
+                Some(Prepared { body: None, .. }) => Some(Outcome::Refused),
+                Some(Prepared { body, .. }) => self.fill(id, request, (class, body)),
+                None => self.fill(id, request, (class, None)),
+            },
             Op::Invalidate => self.invalidate(id, request.key),
         }
     }
@@ -539,14 +611,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        if self.volume.journal_settled() {
-            debug_assert!(self.settling.is_empty() || self.marks.retired);
-            ended.extend(self.settling.drain(..).map(|id| (id, Outcome::Acked)));
+        let plain = self.settling.is_empty() || !journaled(self.storage);
+        let live = plain && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+        let journal = self.volume.journal_settled();
+        let outcome = settled(live, journal, self.volume.metadata_outcome());
+        if let Some(outcome) = outcome {
+            debug_assert!(self.settling.is_empty() || self.marks.retired());
+            ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
         }
-    }
-
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.poll();
-        self.settle(ended);
     }
 }

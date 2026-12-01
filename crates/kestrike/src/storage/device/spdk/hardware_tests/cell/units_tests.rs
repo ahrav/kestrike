@@ -68,6 +68,7 @@ fn record(open: Opened) -> OpenRecord {
             "Open"
         }
         .to_owned(),
+        reason: None,
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file: open == Opened::Warm,

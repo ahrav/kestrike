@@ -575,7 +575,7 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         }
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let Some((id, op)) = self.pending.take() else {
             return;
         };

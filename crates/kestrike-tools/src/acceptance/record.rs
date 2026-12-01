@@ -158,7 +158,7 @@ pub fn need(condition: bool, message: impl FnOnce() -> Text, what: &str) -> Resu
     Err(Refusal::refused(text!("malformed ", what, ": ", message())))
 }
 
-fn refuse(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
+pub(super) fn refuse(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
     need(condition, message, SUBJECT)
 }
 
@@ -185,7 +185,7 @@ fn member<'v>(value: &'v Value, key: &Text, what: &str) -> Result<&'v Value, Ref
     }
 }
 
-fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
+pub(super) fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
     match value {
         Value::Object(object) => field(object, key, what),
         _ => Err(fault(what, &Text::from(key))),
@@ -193,7 +193,7 @@ fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal>
 }
 
 /// The object a lookup with a default reads, and a fault for a value of another kind.
-fn mapping<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
+pub(super) fn mapping<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
         _ => Err(Refusal::fault(text!(
@@ -205,7 +205,7 @@ fn mapping<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
 }
 
 /// A value a set or the keys of an object can hold: a fault for an array or an object.
-fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
+pub(super) fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
     match value {
         Value::Array(_) | Value::Object(_) => Err(Refusal::fault(text!(
             "the acceptance check looks up ",
@@ -274,11 +274,11 @@ fn among_classes(frame_class: &Value, ctx: &Context) -> Result<bool, Refusal> {
     Ok(ctx.classes.iter().any(|&at| is(frame_class, at)))
 }
 
-fn is(value: &Value, word: &str) -> bool {
+pub(super) fn is(value: &Value, word: &str) -> bool {
     matches!(value, Value::String(text) if *text == word)
 }
 
-fn word(word: &str) -> Value {
+pub(super) fn word(word: &str) -> Value {
     Value::String(Text::from(word))
 }
 
@@ -286,7 +286,7 @@ fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     repr(&Value::Array(words.into_iter().map(word).collect()))
 }
 
-fn keys_are(object: &Object, keys: &[&str]) -> bool {
+pub(super) fn keys_are(object: &Object, keys: &[&str]) -> bool {
     object.len() == keys.len() && keys.iter().all(|&key| object.get(key).is_some())
 }
 

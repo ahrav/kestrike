@@ -76,7 +76,7 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
 use crate::failover::records::{
-    EventKind, Host, Layout, MIN_ERA, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, Layout, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
@@ -496,7 +496,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .reconciler
             .read::<ShardRecord>(Key::Shard(observed.shard))
         {
-            Ok(read) if tenure(read.value()) == tenure(observed) => Ok(()),
+            Ok(read)
+                if tenure(read.value()) == tenure(observed)
+                    && read.value().reach == Reach::Shared =>
+            {
+                Ok(())
+            }
             Ok(_) => Err(Verdict::Wait(Reason::Moved)),
             Err(error) => Err(self.failed(error.into())),
         }

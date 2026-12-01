@@ -262,8 +262,65 @@ fn the_standby_silence_verdict_fails_each_moved_record_and_reads_a_short_silence
     assert_eq!(short, Verdict::Unrun(hosts::SILENT_WINDOW));
 }
 
+/// A silent tick is a tick round on which a loop ran. While H5 is paused and the zone double lists its instance
+/// running with healthy checks, a tick round on which every running loop waits out a latency charge counts none,
+/// and the next tick round, on which the loop runs, counts one.
+#[test]
+fn a_tick_round_on_which_every_loop_is_deferred_counts_no_silent_tick() {
+    let config = Config::standby_silent(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut ran = false;
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let mut rounds = 0;
+        while !(hosts::booted(fleet) && fleet.round.is_multiple_of(reconcile::TICK_ROUNDS)) {
+            assert!(rounds < 4 * hosts::TAIL_ROUNDS, "the fleet boots");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        let running = (fleet.reconcilers.iter())
+            .filter(|actor| actor.status == reconcile::Status::Running)
+            .count() as u32;
+        assert!(running > 0, "a running loop");
+        fleet.hosts[hosts::SILENT_MEMBER].up = hosts::Up::Paused;
+        let deferred = fleet.round;
+        for actor in &mut fleet.reconcilers {
+            actor.waits = deferred + 1;
+        }
+        let (silent, delayed) = (fleet.recon.paused_ticks, fleet.degraded.delayed);
+        fleet.turn(live);
+        assert_eq!(
+            fleet.degraded.delayed,
+            delayed + running,
+            "each loop waited"
+        );
+        assert_eq!(fleet.recon.paused_ticks, silent, "no loop ran");
+        for _ in 1..reconcile::TICK_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.round, deferred + reconcile::TICK_ROUNDS);
+        assert_eq!(fleet.recon.paused_ticks, silent, "no tick round since");
+        fleet.turn(live);
+        assert_eq!(fleet.degraded.delayed, delayed + running, "no loop waited");
+        assert_eq!(fleet.recon.paused_ticks, silent + 1, "a loop ran");
+        ran = true;
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert!(ran, "the fleet booted");
+}
+
 /// Control: H4 paused past the window beside a two-round pause of H5 counts no silent tick past H5's own pause, so
-/// H5's silence witness reads only H5.
+/// H5's silence witness reads only H5. Both pauses fire, and H5 reads paused at the loops' turn of two consecutive
+/// rounds, one of them a tick round: the count is that one tick.
 #[test]
 fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
     use super::faults::{Action, Episode, Trigger};
@@ -279,8 +336,10 @@ fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
     ];
     let config = Config::standby_silent(1);
     let report = super::host_tests::scripted_with(&config, script, false);
+    let fired = &report.hosts.fired;
+    assert!(matches!(fired[..], [Some(_), Some(_)]), "{fired:?}");
     let silent = u64::from(report.recon.paused_ticks) * reconcile::TICK_ROUNDS;
-    assert!(silent < reconcile::SILENT_ROUNDS, "{silent} silent rounds");
+    assert_eq!(silent, reconcile::TICK_ROUNDS, "H5's own pause alone");
 }
 
 /// H5 stands by for s2 and s4 and owns nothing. While its reports stop and its instance runs, its slots stay; its loss
@@ -1082,6 +1141,322 @@ fn a_reservation_arm_fires_only_on_its_shards_new_slot_in_its_zones_census() {
     );
     let other = listing(Zone(2), s1, entry(1, 2)).encode();
     assert!(!aimed(empty, other), "a census of another zone");
+}
+
+/// A loop incarnation's crash boundary aimed at `aim` with a passing arm, over an empty store of its own, and its
+/// effect state.
+fn crash_boundary(
+    aim: reconcile::Aim,
+) -> (
+    reconcile::Crashing,
+    std::rc::Rc<std::cell::RefCell<reconcile::Effected>>,
+) {
+    use crate::storage::store::sim::{Arm, Shared};
+    let effects = std::rc::Rc::new(std::cell::RefCell::new(reconcile::Effected {
+        aim: Some((aim, Arm::Pass)),
+        ..reconcile::Effected::default()
+    }));
+    let crashing = reconcile::Crashing {
+        store: reconcile::Counted {
+            inner: Shared::new(),
+            counts: std::rc::Rc::default(),
+        },
+        effects: effects.clone(),
+    };
+    (crashing, effects)
+}
+
+/// Whether a crash boundary aimed at `aim` fires its arm on one write of `value` to `key`: a write at the version of
+/// `seed`, which the store holds under the key, or a create where no seed is given.
+fn arm_fires(
+    aim: reconcile::Aim,
+    key: crate::storage::store::Key,
+    seed: Option<Vec<u8>>,
+    value: Vec<u8>,
+) -> bool {
+    use crate::storage::store::{Outcome, Store, Write};
+    let (mut crashing, effects) = crash_boundary(aim);
+    let write = match seed {
+        Some(seed) => {
+            let seeded = Store::write(
+                &mut crashing.store.inner.clone(),
+                &key,
+                &Write::Create(seed),
+            );
+            let Outcome::Committed(expect) = seeded else {
+                panic!("the seeded value: {seeded:?}");
+            };
+            Write::Exact { expect, value }
+        }
+        None => Write::Create(value),
+    };
+    crashing.write(&key, &write);
+    effects.borrow().dead
+}
+
+/// The record of volume `vol-0a` with the attach entry of H1's instance, and the record a write that adds the attach
+/// entry of H2's instance proposes.
+fn attach_records() -> (VolumeRecord, VolumeRecord) {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
+    use crate::failover::sim::{host, instance};
+    let mut before = crate::failover::poll_tests::volume(VolumeState::Active, host(1));
+    before.events[0].instance = Some(instance(1));
+    let mut after = before.clone();
+    after.events.push(AttachmentEvent {
+        seq: after.next,
+        kind: EventKind::Attach,
+        host: host(2),
+        era: ERA,
+        instance: Some(instance(2)),
+    });
+    after.next += 1;
+    (before, after)
+}
+
+/// An attach-record arm fires on a write of its volume's record that adds an attach entry, over the record the
+/// store holds or over no record, and on no other write: one that adds no entry, one over a prior value that decodes
+/// as no volume record, one over a prior record of another volume, and one whose record belongs to another volume
+/// each leave the arm aimed.
+#[test]
+fn an_attach_record_arm_fires_only_on_a_new_attach_entry_of_its_volumes_record() {
+    use crate::storage::store::Key;
+    let (before, after) = attach_records();
+    let volume = before.volume;
+    let other = crate::failover::records::VolumeId::new("vol-0b").expect("a volume id");
+    let of_other = |record: &VolumeRecord| VolumeRecord {
+        volume: other,
+        ..record.clone()
+    };
+    let fires = |seed: Option<Vec<u8>>, value: &VolumeRecord| {
+        let aim = reconcile::Aim::AttachRecord(volume);
+        arm_fires(aim, Key::Volume(volume), seed, value.encode())
+    };
+    let held = Some(before.encode());
+    assert!(fires(held.clone(), &after), "the volume's new attach entry");
+    assert!(fires(None, &after), "an attach entry of a created record");
+    assert!(!fires(held.clone(), &before), "a write that adds no entry");
+    assert!(
+        !fires(Some(b"no volume record".to_vec()), &after),
+        "a prior value that is no volume record"
+    );
+    assert!(
+        !fires(Some(of_other(&before).encode()), &after),
+        "a prior record of another volume"
+    );
+    assert!(!fires(held, &of_other(&after)), "another volume's record");
+}
+
+/// A designation arm fires on a write of its shard's record that names a standby the record does not name, over the
+/// record the store holds or over no record, and on no other write: one that keeps the standby, one over a prior
+/// value that decodes as no shard record, one over a prior record of another shard, and one whose record belongs to
+/// another shard each leave the arm aimed.
+#[test]
+fn a_designation_arm_fires_only_on_a_new_standby_of_its_shards_record() {
+    use crate::failover::standbys::tests::shard_record;
+    use crate::storage::store::Key;
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let (plain, named) = (shard_record(1, 11, None), shard_record(1, 11, Some(12)));
+    let fires = |seed: Option<Vec<u8>>, value: &ShardRecord| {
+        let aim = reconcile::Aim::Designation(shard);
+        arm_fires(aim, Key::Shard(shard), seed, value.encode())
+    };
+    let held = Some(plain.encode());
+    assert!(fires(held.clone(), &named), "the shard's new standby");
+    assert!(fires(None, &named), "a standby of a created record");
+    assert!(
+        !fires(Some(named.encode()), &named),
+        "a write that keeps the standby"
+    );
+    assert!(
+        !fires(Some(b"no shard record".to_vec()), &named),
+        "a prior value that is no shard record"
+    );
+    assert!(
+        !fires(Some(shard_record(2, 11, None).encode()), &named),
+        "a prior record of another shard"
+    );
+    assert!(
+        !fires(held, &shard_record(2, 11, Some(12))),
+        "another shard's record"
+    );
+}
+
+/// While an attach aim stands, the boundary lists the attach entry of a write that committed and of a write whose
+/// reply is unknown, which can still apply, and lists none for a write the store refused on its version condition.
+#[test]
+fn an_attach_aim_lists_the_attach_entry_of_no_write_the_store_refused() {
+    use crate::failover::sim::instance;
+    use crate::storage::store::sim::{Arm, Armed};
+    use crate::storage::store::{Key, Outcome, Refusal, Store, Write};
+    let (before, after) = attach_records();
+    let (volume, key) = (before.volume, Key::Volume(before.volume));
+    // The reply to a write of the record with the new entry at the first version, over a store that holds `seeds`
+    // versions of the record without it, under `arm`, and the entries the boundary lists after it.
+    let listed = |seeds: usize, arm: Option<Arm>| {
+        let (mut crashing, effects) = crash_boundary(reconcile::Aim::Attach(volume));
+        let mut store = crashing.store.inner.clone();
+        let first = Store::write(&mut store, &key, &Write::Create(before.encode()));
+        let Outcome::Committed(expect) = first else {
+            panic!("the seeded record: {first:?}");
+        };
+        let mut last = expect;
+        for _ in 1..seeds {
+            let value = before.encode();
+            let next = Store::write(
+                &mut store,
+                &key,
+                &Write::Exact {
+                    expect: last,
+                    value,
+                },
+            );
+            let Outcome::Committed(version) = next else {
+                panic!("the record's next version: {next:?}");
+            };
+            last = version;
+        }
+        if let Some(arm) = arm {
+            crashing.arm_next(arm);
+        }
+        let value = after.encode();
+        let reply = crashing.write(&key, &Write::Exact { expect, value });
+        let effects = effects.borrow();
+        assert!(effects.aim.is_some() && !effects.dead, "the aim stands");
+        (reply, effects.recorded.clone())
+    };
+    let entry = vec![(volume, instance(2))];
+    let (reply, recorded) = listed(1, None);
+    assert!(matches!(reply, Outcome::Committed(_)), "{reply:?}");
+    assert_eq!(recorded, entry, "a committed write");
+    let (reply, recorded) = listed(1, Some(Arm::Delay));
+    assert_eq!(reply, Outcome::Unknown);
+    assert_eq!(recorded, entry, "a write with an unknown reply");
+    let (reply, recorded) = listed(2, None);
+    assert_eq!(reply, Outcome::NotCommitted(Refusal::Condition));
+    assert_eq!(recorded, [], "a refused write");
+}
+
+/// The serving duties' drop list holds the pairs of each drop the store committed inside the drop's own call,
+/// whatever the reply. A drop that commits under an unknown reply lists its pair. A repeat of that drop at the
+/// version it replaced, a drop acknowledged at a version the store never committed, and a drop refused in a call
+/// that applied another writer's held write each list none. A drop the store held lists its pair once, in the call
+/// of the same write that applied it.
+#[test]
+fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
+    use crate::failover::sim::{host, instance_of_host};
+    use crate::storage::store::Refusal;
+    use crate::storage::store::sim::{Arm, Armed};
+    let entry = |seq: u32, of: u64, kind| AttachmentEvent {
+        seq,
+        kind,
+        host: host(of),
+        era: ERA,
+        instance: Some(instance_of_host(host(of))),
+    };
+    let pinned = |of: u64, attach: u32| RecordedPair {
+        host: host(of),
+        pair: Pair {
+            exhid: crate::failover::identity::Exhid::new([of as u8; 16]).expect("an EXHID"),
+            key: crate::failover::records::attachment_key(attach).expect("the entry's key"),
+        },
+        attach,
+    };
+    let (first, second) = (pinned(2, 1), pinned(3, 2));
+    let record = VolumeRecord {
+        next: 3,
+        events: vec![
+            entry(0, 1, EventKind::Attach),
+            entry(1, 2, EventKind::Ended),
+            entry(2, 3, EventKind::Ended),
+        ],
+        pairs: vec![first, second],
+        ..crate::failover::poll_tests::volume(VolumeState::Active, host(1))
+    };
+    // The record with `pairs` alone and, when `attached`, H4's attach entry after its three.
+    let with = |pairs: &[RecordedPair], attached: bool| {
+        let mut record = VolumeRecord {
+            pairs: pairs.to_vec(),
+            ..record.clone()
+        };
+        if attached {
+            record.events.push(entry(record.next, 4, EventKind::Attach));
+            record.next += 1;
+        }
+        record.encode()
+    };
+    let shared = Shared::new();
+    let key = Key::Volume(record.volume);
+    let committed = |reply: Outcome| match reply {
+        Outcome::Committed(version) => version,
+        reply => panic!("{reply:?}"),
+    };
+    let seeded = committed(Store::write(
+        &mut shared.clone(),
+        &key,
+        &Write::Create(record.encode()),
+    ));
+    let mut duties = super::DutyCounted {
+        inner: shared.clone(),
+        counts: std::rc::Rc::default(),
+        drops: std::rc::Rc::default(),
+        unknowns: std::rc::Rc::default(),
+        stale: super::StaleRead::default(),
+        ends: std::rc::Rc::default(),
+        fault: std::rc::Rc::default(),
+        host: None,
+        cell: None,
+    };
+    let drops = duties.drops.clone();
+    let listed = || drops.borrow().get(&key).cloned().unwrap_or_default();
+    let current = || shared.0.borrow().current(&key).expect("the record").clone();
+    let exact = |expect, value: Vec<u8>| Write::Exact { expect, value };
+
+    duties.arm_next(Arm::Timeout { commit: true });
+    let drop_first = exact(seeded, with(&[second], false));
+    assert_eq!(duties.write(&key, &drop_first), Outcome::Unknown);
+    assert_eq!(
+        current().value,
+        with(&[second], false),
+        "the drop committed"
+    );
+    assert_eq!(
+        listed(),
+        (1, vec![first]),
+        "a commit under an unknown reply"
+    );
+
+    let refused = Outcome::NotCommitted(Refusal::Condition);
+    assert_eq!(duties.write(&key, &drop_first), refused);
+    assert_eq!(
+        listed(),
+        (2, vec![first]),
+        "a repeat at the replaced version"
+    );
+
+    let dropped = current().version;
+    duties.arm_next(Arm::LostWrite);
+    let reply = duties.write(&key, &exact(dropped, with(&[], false)));
+    assert!(matches!(reply, Outcome::Committed(_)), "{reply:?}");
+    assert_eq!(current().version, dropped, "the store committed nothing");
+    assert_eq!(listed(), (3, vec![first]), "a reply with no commit");
+
+    let mut other = shared.clone();
+    other.arm_next(Arm::Delay);
+    let attach = exact(dropped, with(&[second], true));
+    assert_eq!(Store::write(&mut other, &key, &attach), Outcome::Unknown);
+    let reply = duties.write(&key, &exact(dropped, with(&[], false)));
+    assert_eq!(reply, refused);
+    assert_eq!(current().value, with(&[second], true), "the held write");
+    assert_eq!(listed(), (4, vec![first]), "another writer's commit");
+
+    let drop_second = exact(current().version, with(&[], true));
+    duties.arm_next(Arm::Delay);
+    assert_eq!(duties.write(&key, &drop_second), Outcome::Unknown);
+    assert_eq!(listed(), (5, vec![first]), "a held drop");
+    assert_eq!(duties.write(&key, &drop_second), refused);
+    assert_eq!(current().value, with(&[], true), "the held drop committed");
+    assert_eq!(listed(), (6, vec![first, second]), "the held drop's pair");
 }
 
 /// `Crashing` and `DutyCounted` propagate an unavailable shard read and retain the stale-read aim for the next read
@@ -2884,4 +3259,74 @@ fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_loss() {
     let host = unlisted.expect("a member of a zone with no double").host;
     assert!(!zones.is_empty(), "the fleet holds a zone double");
     fleet.lost(host);
+}
+
+/// `config`'s started fleet, which holds a zone double, less the double of its first member's zone.
+fn less_the_first_members_double(config: &Config) -> Fleet<'_> {
+    let mut draws = super::draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, super::WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    let removed = fleet.topology.members[0].zone;
+    fleet.zones.retain(|double| double.zone != removed);
+    assert!(!fleet.zones.is_empty(), "the fleet holds a zone double");
+    assert!(fleet.repairs(), "the fleet runs a loop");
+    fleet
+}
+
+/// A repairing fleet reads whether a member's instance is listed healthy from its zone's double: with no double for
+/// the member's zone in a fleet that holds a zone double, the read panics and reads no unlisted instance.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_healthy_listing() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.listed_healthy(0);
+}
+
+/// A repairing fleet reads the loop's requests into a zone at its double's index: with no double for the zone in a
+/// fleet that holds a zone double, the read panics and reads no zeros.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_zone_reads_no_zone_requests() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.zone_requests_of(fleet.topology.members[0].zone);
+}
+
+/// A repairing fleet reads a zone's logged requests from its double: with no double for the zone in a fleet that
+/// holds a zone double, the read panics and reads no empty log.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_zone_reads_no_zone_events() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.events(fleet.topology.members[0].zone);
+}
+
+/// A repairing fleet reads the volumes attached to a member's instance from its zone's double: with no double for the
+/// member's zone in a fleet that holds a zone double, the read panics and the headroom takes no unavailable count.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_unbound_attachment() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.attached_unbound(0, &live);
+}
+
+/// A fleet with no zone double, which runs no loop, reads no logged request of a zone and no request into it: the
+/// zone outage of a host run reads both beside its provider calls.
+#[test]
+fn a_fleet_with_no_zone_double_reads_no_zone_event_and_no_zone_request() {
+    let config = Config::host_loss(1);
+    let mut draws = super::draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, super::WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    assert!(fleet.zones.is_empty(), "a host run holds no zone double");
+    let zone = fleet.topology.members[0].zone;
+    assert!(fleet.events(zone).is_empty());
+    assert_eq!(fleet.zone_requests_of(zone), [0; 3]);
+    assert_eq!(fleet.zone_provider_calls(zone), 0);
 }

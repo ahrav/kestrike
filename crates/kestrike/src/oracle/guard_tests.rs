@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// The crate roots this crate's `Cargo.toml` dependencies bind;
 /// `external_crates_list_every_manifest_dependency` holds the list equal
@@ -290,6 +291,8 @@ pub(crate) fn use_tree_violations(
     }
 }
 
+const SOURCE_MAX: u64 = 4 << 20;
+
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its
 /// path relative to `root` and its text.
 ///
@@ -297,20 +300,63 @@ pub(crate) fn use_tree_violations(
 ///
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
+/// - If a `.rs` file under `dir` is longer than `SOURCE_MAX` bytes.
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
+    sources_within(root, dir, SOURCE_MAX, found);
+}
+
+pub(crate) fn sources_within(
+    root: &Path,
+    dir: &Path,
+    limit: u64,
+    found: &mut Vec<(String, String)>,
+) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            sources(root, &path, found);
+            sources_within(root, &path, limit, found);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let name = path
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
+            let len = fs::metadata(&path).unwrap().len();
+            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
             found.push((name, fs::read_to_string(&path).unwrap()));
         }
     }
+}
+
+/// Every `.rs` file under each `crates/*/src` directory as its path relative to the workspace root and its text, in
+/// path order. The first call of a test process reads the files, and every call returns that one read.
+///
+/// # Panics
+///
+/// If a directory scan or file read fails.
+pub(crate) fn workspace() -> &'static [(String, String)] {
+    static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let mut found = Vec::new();
+        for entry in fs::read_dir(root.join("crates")).unwrap() {
+            let src = entry.unwrap().path().join("src");
+            if src.is_dir() {
+                sources(&root, &src, &mut found);
+            }
+        }
+        found.sort();
+        found
+    })
+}
+
+pub(crate) fn test_source(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or_default();
+    name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
 }
 
 /// Cargo binds each dependency key as a crate root, replacing `-` with `_`,

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::bind::{Mappings, NvmeBinding, OwnerLock};
-use crate::failover::records::{Ancestry, Host, Namespace, ShardRecord, VolumeId};
+use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::device::attaches_kind;
@@ -298,6 +298,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
 fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
+    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore {
         dir: dir.clone(),
@@ -307,7 +308,6 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
         FileLog::new(dir.join("watermark")).map_err(|error| format!("soak watermark: {error}"))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
-    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
     let first = store
@@ -347,6 +347,9 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
                 namespace: NAMESPACE,
                 ancestry: Ancestry::default(),
                 standby: None,
+                reach: Reach::Shared,
+                label: None,
+                binding: None,
             })
             .map_err(failed)?
     } else {
@@ -369,6 +372,12 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
         return Err(format!(
             "soak store: shard {SHARD} names host {} as owner, not host {HOST}; {RESTORE}",
             read.value().owner.get()
+        ));
+    }
+    if read.value().reach != Reach::Shared {
+        return Err(format!(
+            "soak store: shard {SHARD} states {:?} reach, which this composition does not open; {FORMAT}",
+            read.value().reach
         ));
     }
     let bumped = client.bump(&read).map_err(failed)?;

@@ -148,8 +148,9 @@ impl Kind {
     /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
     /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
-    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, above 120 s
-    /// where a fleet round is 100 µs, so a `ReleaseAttach` step of a fleet run waits and sends none of its row.
+    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
+    /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
+    /// for them and all of it on the tick where it runs.
     fn footprint(self) -> Option<[(u64, u64); 5]> {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
@@ -166,7 +167,8 @@ impl Kind {
 }
 
 /// One tick of a reconciler's loop in a run that logs its ticks (`Fleet::faulted`: every drawn-cycles run, and any
-/// other run whose script holds a store or control-plane fault): its round since the hosts started, the reconciler's
+/// other run whose script holds a store fault that keeps a window of request counts, `Action::counted`, or a
+/// control-plane outage, `Action::PlaneOutage`): its round since the hosts started, the reconciler's
 /// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
 /// whether the tick actuated its survey, the kind and shard of each step of an actuated plan, and the requests the
 /// reconciler sent on each key from the survey's start to the actuation's end. The steps are read from the survey's
@@ -250,7 +252,7 @@ enum Phase {
 }
 
 /// The dependency faults of a run: each control-plane outage, each store window, each reconciler tick from the
-/// start of a drawn-cycles run or of a run whose script holds a dependency fault, the reconciler ticks a latency
+/// start of a run that logs its ticks (`Fleet::faulted`), the reconciler ticks a latency
 /// charge deferred, the sum of the rounds latency charged reconcilers, each such charge with its reconciler's actor and
 /// the round since the hosts started at which the fleet took it, for each zone's census the requests the store counted and those the
 /// actors' `Faulted` reaches passed on, the round since the hosts started at which the run ended, and the zones
@@ -573,9 +575,13 @@ impl Fleet<'_> {
         taken.filter(|attempt| attempt.refused.is_none()).count() as u32
     }
 
+    /// The requests `zone`'s double logged, none in a fleet with no zone double. In a fleet that holds zone doubles
+    /// the read stops on a missing double of `zone`.
     pub(super) fn events(&self, zone: Zone) -> Vec<Event> {
-        let double = self.zones.iter().find(|double| double.zone == zone);
-        double.map_or_else(Vec::new, |double| double.events())
+        if self.zones.is_empty() {
+            return Vec::new();
+        }
+        self.zones[self.double_at(zone)].events()
     }
 
     fn reading(&self, zone: Zone) -> Reading {
@@ -681,7 +687,10 @@ impl Fleet<'_> {
     }
 
     /// Whether the run logs its reconcilers' ticks: every drawn-cycles run, and any other run whose script holds a
-    /// store or control-plane fault.
+    /// counted store fault (`Action::counted`: an `Action::Store` arm, an outage, a latency or an unknown-reply
+    /// window) or a control-plane outage (`Action::PlaneOutage`). A run of another scenario logs none where its
+    /// script holds no control-plane outage and its only store faults are `Action::StoreWrite`, `Action::RestartArm`
+    /// or `Action::ReconcilerRead` episodes.
     pub(super) fn faulted(&self) -> bool {
         self.config.scenario == super::hosts::Scenario::Cycles
             || (self.faults.episodes.iter()).any(|episode| {

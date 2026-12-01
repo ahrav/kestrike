@@ -11,7 +11,8 @@ use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
-use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, variant};
+use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
+use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -122,6 +123,94 @@ pub(crate) fn authorities(
             .map_err(|_| Refused::new("store"))
         })
         .collect()
+}
+
+/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. A draw borrows the lock exclusively, so no driver holds a borrow of the lock while the draw runs.
+pub(crate) struct Sessions<'b> {
+    lock: &'b mut OwnerLock,
+    state: &'b Path,
+    pub(crate) drawn: VecDeque<Result<ServingAuthority, Refused>>,
+}
+
+impl<'b> Sessions<'b> {
+    pub(crate) fn new(lock: &'b mut OwnerLock, state: &'b Path) -> Self {
+        Self {
+            lock,
+            state,
+            drawn: VecDeque::new(),
+        }
+    }
+
+    /// Drops every session of an earlier draw, then draws two for each of `opens` opens: the one an open attaches under and the one its cold fallback takes behind a refused warm load. The caller draws directly behind a zeroing that ran to its end; a refused draw is recovered as [`drawn_behind_zero`] states.
+    pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.drawn.clear();
+        let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
+        let lock = &mut *self.lock;
+        self.drawn = drawn_behind_zero(self.state, || authorities(lock, count))?;
+        Ok(())
+    }
+}
+
+/// The bench of a measured run over the bound volume. Each stretch runs over a fresh [`Spdk`] whose drivers borrow the owner lock shared, and a draw borrows the lock exclusively between two stretches. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the bench then refuses every further stretch and draw.
+pub(crate) struct Bound<'a, 'b> {
+    pub(crate) sessions: Sessions<'b>,
+    pub(crate) env: &'a Environment,
+    pub(crate) arena: &'a BufferArena<TestPlatform>,
+    pub(crate) serial: String,
+    pub(crate) bytes: u64,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<serde_json::Value>,
+    pub(crate) started: Vec<crate::native::DmaReport>,
+}
+
+impl Bound<'_, '_> {
+    fn stopped(&self) -> Result<(), Cut> {
+        match self.unstopped {
+            true => Err(Cut::unproven("a driver's stop is unproven")),
+            false => Ok(()),
+        }
+    }
+}
+
+impl<'a> Bench<'a> for Bound<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.stopped()?;
+        let mut rig = Spdk {
+            lock: &*self.sessions.lock,
+            host: Host::system(),
+            env: self.env,
+            arena: self.arena,
+            registration: None,
+            authorities: std::mem::take(&mut self.sessions.drawn),
+            serial: self.serial.clone(),
+            bytes: self.bytes,
+            unstopped: false,
+            io: None,
+            started: std::mem::take(&mut self.started),
+        };
+        let ended = run.stretch(&mut rig, stretch);
+        let Spdk {
+            registration,
+            authorities,
+            unstopped,
+            io,
+            started,
+            ..
+        } = rig;
+        self.unstopped = unstopped || registration.is_some();
+        self.io = io.or(self.io.take());
+        (self.sessions.drawn, self.started) = (authorities, started);
+        ended
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.stopped()?;
+        self.sessions.draw(opens)
+    }
 }
 
 /// Ends the environment, then releases the arena.

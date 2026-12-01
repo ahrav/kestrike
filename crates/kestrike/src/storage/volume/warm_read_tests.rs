@@ -30,7 +30,7 @@ use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage, Volume}
 use super::super::bootstrap_tests::{arena_maintaining, submitted};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
-use super::tests::{live, resident, served, units, writes};
+use super::tests::{live, resident, root_probes, served, units, writes};
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::storage::device::sim::sim_attached;
@@ -185,14 +185,18 @@ fn relaunched<R>(
     result
 }
 
-/// The device byte ranges of every read the device accepted past the root area, inside the metadata prefix or past
-/// it, so a read past the named slot shows in the trace.
+/// The device byte ranges of every read the device accepted that ends past the root area, inside the metadata prefix
+/// or past it, so a read past the named slot shows in the trace, and so does a read that starts inside the root area
+/// and runs past its end.
 fn prefix_reads(control: &SimControl) -> Vec<(u64, u32)> {
     let reads = device_reads(control).into_iter();
-    reads.filter(|(start, _)| *start >= root_area()).collect()
+    reads
+        .filter(|(start, len)| start + u64::from(*len) > root_area())
+        .collect()
 }
 
-/// The device byte ranges of every read the device accepted inside the root area: the root gate's probes.
+/// The device byte ranges of every read the device accepted that starts inside the root area, in submission order: a
+/// warm attach's are the root gate's two probes, which a test compares with [`root_probes`].
 fn root_reads(control: &SimControl) -> Vec<(u64, u32)> {
     let reads = device_reads(control).into_iter();
     reads.filter(|(start, _)| *start < root_area()).collect()
@@ -261,11 +265,12 @@ fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     }
 }
 
-/// A successor whose record names the checkpoint reads the slot's units through the metadata cells, each read inside
-/// the layout's units and one unit long under the test's one-unit maintenance buffers, writes nothing to the device,
-/// and serves every captured entry at `Live` with the writer's free units; the recovery report counts the installed
-/// entries and no loss, an opened adoption phase that adopted at least one helper terminal, helper peaks above zero
-/// and within the attach's recovery limits, and held units equal to the payload units the restored extents take.
+/// A successor whose record names the checkpoint reads the root area through the root gate's two probes alone, one
+/// block at each root slot, and the slot's units through the metadata cells, each read inside the layout's units and
+/// one unit long under the test's one-unit maintenance buffers, writes nothing to the device, and serves every
+/// captured entry at `Live` with the writer's free units; the recovery report counts the installed entries and no
+/// loss, an opened adoption phase that adopted at least one helper terminal, helper peaks above zero and within the
+/// attach's recovery limits, and held units equal to the payload units the restored extents take.
 #[test]
 fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_nothing() {
     let (store, entries, named, layout, _, writer) = checkpointed(3);
@@ -295,7 +300,12 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
                 (0..u64::from(named.units))
                     .map(|unit| (slot + unit * IO_UNIT as u64, IO_UNIT as u32))
                     .collect::<Vec<_>>(),
-                "one read per named unit, each inside the slot, none of unit 0"
+                "one read per named unit, each inside the slot"
+            );
+            assert_eq!(
+                root_reads(control),
+                root_probes(volume),
+                "the root gate's two probes are the only reads of the root area"
             );
             assert_eq!(units(storage), writer);
             assert_eq!(resident(storage), entries.len());
@@ -1714,7 +1724,10 @@ fn a_slot_read_landing_after_the_attempt_ended_copies_nothing() {
             for _ in 0..16 {
                 super::tests::tick(volume, control);
             }
-            assert!(control.delivered(Operation::Read) > 0, "the read landed");
+            assert!(
+                control.delivered(Operation::Read) > 2,
+                "the slot read landed"
+            );
             assert_eq!(
                 COPIES.with(std::cell::Cell::get),
                 copies,
@@ -2102,16 +2115,20 @@ fn naming(
 }
 
 /// ROOT-GATE: a root pair that does not show another format lets the warm attach go on to its load, which loads every
-/// entry: root A with a damaged version field, which leaves its crc unmatched; a whole `0x8003` root in slot A beside
-/// slot B's valid root of this version; and a root A whose probe read fails. Each attach reads both roots, writes
-/// nothing and leaves the media as the case set it.
+/// entry: both roots with a damaged version field, which leaves each crc unmatched and no valid root of this version
+/// beside them; a whole `0x8003` root in slot A beside slot B's valid root of this version; and a root A whose probe
+/// read fails. Each attach reads both roots, root B's block at the offset the first case damages, writes nothing and
+/// leaves the media as the case set it.
 #[test]
 fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load() {
     use super::super::super::device::DeviceStatus;
     use super::super::super::device::sim::Fault;
     let (store, entries, named, layout, _, _) = checkpointed(3);
     let clean = store.borrow().clone();
-    let damaged = |bytes: &mut Vec<u8>| bytes[8] ^= 0x01;
+    let damaged = |bytes: &mut Vec<u8>| {
+        bytes[8] ^= 0x01;
+        bytes[IO_UNIT + 8] ^= 0x01;
+    };
     let foreign = |bytes: &mut Vec<u8>| bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
     let unchanged = |_: &mut Vec<u8>| {};
     for (case, plant, fault) in [
@@ -2143,7 +2160,12 @@ fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load()
                 load(volume, control);
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
                 assert_eq!(resident(storage), entries.len(), "{case}");
-                assert_eq!(root_reads(control).len(), 2, "{case}");
+                let reads = root_reads(control);
+                assert_eq!(reads, root_probes(volume), "{case}");
+                assert_eq!(
+                    reads[1].0, IO_UNIT as u64,
+                    "{case}: root B's probe reads the block the damaged case changes"
+                );
                 assert_eq!(writes(control), 0, "{case}");
             },
         );
@@ -2201,7 +2223,7 @@ fn a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_vers
                 );
                 assert_eq!(volume.readiness(), State::Withheld, "{case}");
                 assert_eq!(resident(storage), 0, "{case}");
-                assert_eq!(root_reads(control).len(), 2, "{case}");
+                assert_eq!(root_reads(control), root_probes(volume), "{case}");
                 assert_eq!(prefix_reads(control), [], "{case}");
                 assert_eq!(writes(control), 0, "{case}");
             },
@@ -2236,7 +2258,11 @@ fn refused_at_the_root_gate(
     );
     assert_eq!(volume.readiness(), State::Withheld);
     assert_eq!(resident(storage), 0);
-    assert_eq!(root_reads(control).len(), 2, "the root pair is read");
+    assert_eq!(
+        root_reads(control),
+        root_probes(volume),
+        "the root pair is read"
+    );
     assert_eq!(prefix_reads(control), [], "no read follows the refusal");
     assert_eq!(writes(control), 0);
 }
@@ -2372,7 +2398,11 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
                 |storage, volume, control| {
                     load(volume, control);
                     assert_eq!(resident(storage), 0, "{count} entries to {end:?}");
-                    assert_eq!(root_reads(control).len(), 2, "{count} entries to {end:?}");
+                    assert_eq!(
+                        root_reads(control),
+                        root_probes(volume),
+                        "{count} entries to {end:?}"
+                    );
                     assert_eq!(writes(control), 0, "{count} entries to {end:?}");
                     volume.metadata_outcome()
                 },

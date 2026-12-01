@@ -238,7 +238,7 @@ fn settled(
 ) -> (String, Result<(), String>) {
     settled_by(
         settle_of(&base.state, binder.host().instance_and_boot()),
-        || release(serial, None, binder, limit_us),
+        || release(serial, None, binder, || limit_us),
         || unrecorded_read(binder.host(), serial),
         (&mut clock_us, limit_us),
     )
@@ -306,6 +306,7 @@ fn refusal(code: &str) -> OpenRecord {
     OpenRecord {
         open: Opened::Refused,
         reason_code: code.to_owned(),
+        reason: None,
         generation: None,
         session: None,
         owner_file: false,
@@ -406,9 +407,8 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             refused_cleared(dir, ordinal, boot_id());
         }
         drop(lock);
-        let released = window(&mut clock_us, base.limit_s)
-            .ok_or_else(|| "the clock".to_owned())
-            .and_then(|limit| release(serial, None, &binder(base), limit));
+        let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
+        let released = release(serial, None, &binder(base), deadline);
         if let Err(error) = released {
             eprintln!("cell: {error}");
         }

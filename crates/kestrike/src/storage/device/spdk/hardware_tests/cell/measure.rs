@@ -11,23 +11,21 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, reported, unbound,
+    Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
-use super::owner::{Refused, Shape, keep_store, recover_store, settle_store, store_absent};
+use super::owner::{Shape, recover_store};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, Tools, judged, sha256_of, sha256_through, taped};
+use super::tools::{MEASURES, TAPE, Tools, Unpinned, judged, sha256_of, sha256_through, taped};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
 const BLOCK: usize = 4096;
 pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
-/// The number of opens in one measure.
-const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
@@ -545,8 +543,7 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, binder.state_dir())
-        .map_err(|why| (why, stood_under(&lock, binder.host())))?;
+    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder.host())))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((
@@ -607,6 +604,14 @@ pub(crate) fn timely(
     Err((why, standing_of(device.step)))
 }
 
+/// A release behind a refused bind must match `held_to`'s result: `bound` for `Binding::Reuse`, `None` for every other step.
+pub(crate) fn held_to(step: Binding, bound: Option<&Recorded>) -> Option<&Recorded> {
+    match step {
+        Binding::Reuse => bound,
+        Binding::Bind | Binding::RemoveThenBind | Binding::Refuse => None,
+    }
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -649,22 +654,6 @@ pub(crate) fn custody_ended<T>(
     }
 }
 
-pub(crate) fn redrawn<T>(
-    mut draw: impl FnMut() -> std::collections::VecDeque<Result<T, Refused>>,
-    reset: impl FnOnce() -> Result<(), String>,
-) -> Result<std::collections::VecDeque<Result<T, Refused>>, String> {
-    let first = draw();
-    if first.iter().all(Result::is_ok) {
-        return Ok(first);
-    }
-    reset()?;
-    let second = draw();
-    match second.iter().all(Result::is_ok) {
-        true => Ok(second),
-        false => Err("the soak store refuses a session".to_owned()),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
     Clean,
@@ -691,7 +680,6 @@ pub(crate) struct Tenures<'t> {
     pub(crate) binding: &'t Recorded,
     pub(crate) shape: &'t Shape,
     pub(crate) limit_us: u64,
-    pub(crate) sessions: usize,
     pub(crate) boot: &'t str,
 }
 
@@ -699,7 +687,7 @@ pub(crate) fn tenures<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
     custody: &mut Option<OwnerLock>,
-    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), String> {
     if !inside(clock_us(), of.limit_us) {
@@ -710,8 +698,19 @@ pub(crate) fn tenures<T>(
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(joined(why, unbound(env)));
     }
-    let ended = driven(of, io, (lock, env), custody, run, last);
-    custody_ended(of.state, of.boot, early, ended)
+    let driven = driven(of, io, (lock, env), custody, run, last);
+    closed(of.state, of.boot, early, driven)
+}
+
+pub(crate) fn closed<T>(
+    state: &Path,
+    boot: &str,
+    early: bool,
+    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), String>),
+) -> Result<(T, Stopped), String> {
+    let ended = custody_ended(state, boot, early, ended);
+    drop(held);
+    ended
 }
 
 fn joined(what: String, ended: Result<(), String>) -> String {
@@ -721,73 +720,45 @@ fn joined(what: String, ended: Result<(), String>) -> String {
     }
 }
 
+/// `driven` runs `run` over the bench of the bound volume. It draws no session ahead of the bench: a store that an earlier process left aside is put back first, the bench draws behind each zeroing, and behind the run the store is advanced past the last session an open took. It returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
 fn driven<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
     (mut lock, env): (OwnerLock, Environment),
     custody: &mut Option<OwnerLock>,
-    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> Result<(T, Stopped), String> {
-    // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
-    let aside = std::cell::Cell::new(false);
-    let sessions = recover_store(of.state)
-        .map_err(|cut| cut.what)
-        .and_then(|()| {
-            redrawn(
-                || authorities(&mut lock, of.sessions),
-                || {
-                    let kept = keep_store(of.state).map_err(|cut| cut.what);
-                    kept.map(|()| aside.set(true))
-                },
-            )
-        });
-    let unzeroed = |what: String, env: Environment| {
-        let settled = settle_store(of.state, aside.get(), false).map_err(|kept| kept.what);
-        joined(joined(what, settled), unbound(env))
-    };
-    let authorities = match sessions {
-        Ok(authorities) => authorities,
-        Err(what) => return Err(unzeroed(what, env)),
-    };
+) -> (Option<OwnerLock>, Result<(T, Stopped), String>) {
+    if let Err(cut) = recover_store(of.state) {
+        return (Some(lock), Err(joined(cut.what, unbound(env))));
+    }
     let arena = match arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => return Err(unzeroed(refused.code, env)),
+        Err(refused) => return (Some(lock), Err(joined(refused.code, unbound(env)))),
     };
     let guard = AbortOnUnwind;
-    let mut rig = Spdk {
-        lock: &lock,
-        host: Host::system(),
+    let mut bench = Bound {
+        sessions: Sessions::new(&mut lock, of.state),
         env: &env,
         arena: &arena,
-        registration: None,
-        authorities,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
         unstopped: false,
         io: None,
-        started: Vec::with_capacity(of.sessions),
+        started: Vec::new(),
     };
-    let ran = run(&mut rig);
-    reported(&mut rig.started);
-    *io = rig.io.take();
-    let idle = rig.registration.is_none() && !rig.unstopped;
-    drop(rig);
+    let ran = run(&mut bench);
+    reported(&mut bench.started);
+    *io = bench.io.take();
+    let idle = !bench.unstopped;
+    drop(bench);
     drop(guard);
-    let kept =
-        store_absent(of.state).and_then(|zeroed| settle_store(of.state, aside.get(), zeroed));
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
         *custody = Some(lock);
         let unproven = "a driver's stop is unproven".to_owned();
-        return Ok((
-            ran,
-            Stopped::Unproven(match kept {
-                Ok(()) => unproven,
-                Err(kept) => format!("{unproven}; {}", kept.what),
-            }),
-        ));
+        return (None, Ok((ran, Stopped::Unproven(unproven))));
     }
     let last = last(&ran);
     let behind = last.is_some_and(|last| {
@@ -795,16 +766,14 @@ fn driven<T>(
         let timely = || clock_us().filter(|now| inside(Some(*now), of.limit_us));
         !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
     });
-    let stopped = match (finish(env, arena), kept) {
-        (Err(unfinished), Ok(())) => Stopped::Unfinished(unfinished),
-        (Err(unfinished), Err(kept)) => Stopped::Unfinished(format!("{unfinished}; {}", kept.what)),
-        (Ok(()), Err(kept)) => Stopped::Unfinished(kept.what),
-        (Ok(()), Ok(())) if behind => {
+    let stopped = match finish(env, arena) {
+        Err(unfinished) => Stopped::Unfinished(unfinished),
+        Ok(()) if behind => {
             Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
         }
-        (Ok(()), Ok(())) => Stopped::Clean,
+        Ok(()) => Stopped::Clean,
     };
-    Ok((ran, stopped))
+    (Some(lock), Ok((ran, stopped)))
 }
 
 pub(crate) fn staged<T>(
@@ -939,21 +908,33 @@ fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Op
     Some(read_label(file.read_at(block, 0)))
 }
 
+pub(crate) fn released_then<T>(
+    release: impl FnOnce() -> Result<T, String>,
+    deadline: impl FnOnce() -> u64,
+    mut read: impl FnMut(&T) -> Option<String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    pause: impl Fn(),
+) -> Released {
+    let admitted = release()?;
+    let limit_us = deadline();
+    let read = awaited(|| read(&admitted), clock, limit_us, pause);
+    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+}
+
 pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
     binder: &Binder,
-    limit_us: u64,
+    deadline: impl FnOnce() -> u64,
 ) -> Released {
-    let admitted = binder.release(serial, whole)?;
     let mut now = clock_us;
-    let read = awaited(
-        || kernel_read(binder.host(), serial, &admitted),
+    released_then(
+        || binder.release(serial, whole),
+        deadline,
+        |admitted| kernel_read(binder.host(), serial, admitted),
         &mut now,
-        limit_us,
         || std::thread::sleep(NODE_POLL),
-    );
-    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+    )
 }
 
 pub(crate) fn sealed_by(
@@ -1092,9 +1073,26 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
-/// `pinned` opens the tools binary once and takes its digest through that descriptor. `inputs.tools` keeps the operator's path.
+/// `tools_of` opens the tools binary once and pins its sealed image; `inputs.tools` keeps the operator's path. The outer `Err` reads `KESTRIKE_CELL_TOOLS`, where the path holds no executable ELF file. The inner `Err` names the refused step of the image.
+fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
+    match Tools::pinned(&inputs.tools) {
+        Ok(tools) => Ok(Ok(tools)),
+        Err(Unpinned::File) => Err("KESTRIKE_CELL_TOOLS".to_owned()),
+        Err(Unpinned::Image(refused)) => Ok(Err(refused)),
+    }
+}
+
+/// `pinned` returns the pinned tools of `inputs`, or either refusal of [`tools_of`] as its text.
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
-    Tools::pinned(&inputs.tools).ok_or_else(|| "KESTRIKE_CELL_TOOLS".to_owned())
+    tools_of(inputs).and_then(|image| image)
+}
+
+/// `runnable` returns the pinned tools of a run, or the image's refusal with the standing that `step` leaves where no bind was tried.
+pub(crate) fn runnable(
+    tools: &Result<Tools, String>,
+    step: Binding,
+) -> Result<&Tools, (String, Standing)> {
+    (tools.as_ref()).map_err(|refused| (refused.clone(), standing_of(step)))
 }
 
 pub(crate) struct Checked {
@@ -1102,7 +1100,8 @@ pub(crate) struct Checked {
     pub(crate) workload: Workload,
     pub(crate) plan: Plan,
     pub(crate) executable_sha256: String,
-    pub(crate) tools: Tools,
+    /// `Err` names the step of the sealed image that was refused.
+    pub(crate) tools: Result<Tools, String>,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1180,7 +1179,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    let tools = pinned(&inputs)?;
+    let tools = tools_of(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
     }
@@ -1240,7 +1239,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
-        tools_sha256: Some(tools.sha256().to_owned()),
+        tools_sha256: (tools.as_ref().ok()).map(|tools| tools.sha256().to_owned()),
         workload_sha256: workload_sha256.clone(),
         wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
@@ -1257,7 +1256,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: handed_back(standing, || {
-            release(&device.serial, device.bound.as_ref(), &binder, limit_us)
+            let whole = held_to(device.step, device.bound.as_ref());
+            release(&device.serial, whole, &binder, || limit_us)
         }),
         teardown: None,
         unstopped: false,
@@ -1270,13 +1270,15 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     } = match begun(&inputs.state, &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
+            let tools = runnable(&tools, device.step)?;
             let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            bind(&device, manifest, &binder, lock, clock, &inputs.base())
+            let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;
+            Ok((binding, tools))
         }) {
-        Ok(binding) => {
+        Ok((binding, tools)) => {
             let tape = taped(
-                (&inputs, &tools),
+                (&inputs, tools),
                 (&workload.kind, &workload_sha256),
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
@@ -1289,16 +1291,16 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                     binding: &binding,
                     shape: &plan.shape,
                     limit_us: plan.limit_us,
-                    sessions: 2 * OPENS,
                     boot: &device.boot,
                 };
-                let run =
-                    |rig: &mut Spdk<'_, '_>| five_phases(rig, &inputs.state, &plan, tape, clock_us);
+                let run = |bench: &mut Bound<'_, '_>| {
+                    five_phases(bench, &inputs.state, &plan, tape, clock_us)
+                };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
                 tenures(&of, &mut provenance.io, &mut custody, run, last)
             });
             concluded(ran, || {
-                release(&device.serial, Some(&binding), &binder, limit_us)
+                release(&device.serial, Some(&binding), &binder, || limit_us)
             })
         }
         Err((why, standing)) => unbound(why, standing),
@@ -1320,7 +1322,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let mut after = clock_us;
     let judge = || {
         let judge = || {
-            let judging = (&inputs, &tools);
+            let tools = tools.as_ref().map_err(Clone::clone)?;
+            let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
             let same = tools.unchanged();
             if same.is_err() {

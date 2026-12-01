@@ -405,11 +405,11 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     mut requested: impl FnMut() -> bool,
     (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
 ) -> Result<OwnerFile, Cut> {
-    if dir != tenure.dir {
+    if dir != tenure.marks().dir() {
         let cut = Cut::new("the socket's directory is not the tenure's");
         return Err(cut.behind(stop(rig, tenure)));
     }
-    let desk = Desk::new(run, cycle, tenure.volume.session());
+    let desk = Desk::new(run, cycle, tenure.volume().session());
     let mut server = match Server::bind(dir, desk) {
         Ok(server) => server,
         Err(error) => {

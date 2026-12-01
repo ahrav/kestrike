@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Opened, Shape};
+use super::owner::{Cut, Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
@@ -75,7 +75,7 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
 const ROWS: ([u64; 3], u64) = ([8, 9, 8], 1 << 20);
 
 fn digest() -> String {
-    Tape::parse(TAPE).unwrap().header.workload_sha256
+    Tape::parse(TAPE).unwrap().header().workload_sha256.clone()
 }
 
 fn monotonic_us() -> u64 {
@@ -284,9 +284,9 @@ fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
 fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
     let workload = Workload::parse(GOLDEN_WORKLOAD).unwrap();
     let tape = Tape::parse(TAPE).unwrap();
-    assert_eq!(tape.header.workload_sha256, sha256_of(GOLDEN_WORKLOAD));
-    assert_eq!(tape.header.kind, workload.kind);
-    assert!(workload.seeds.contains(&tape.header.seed));
+    assert_eq!(tape.header().workload_sha256, sha256_of(GOLDEN_WORKLOAD));
+    assert_eq!(tape.header().kind, workload.kind);
+    assert!(workload.seeds.contains(&tape.header().seed));
     assert!(TAPE.len() as u64 <= workload.tape_bytes());
     let plan = workload.plan("made-run-1", 67108864, u64::MAX);
     assert!(workload.sized(&plan, &tape).is_ok());
@@ -641,7 +641,8 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         }
     }
     let refused = run(short);
-    assert_eq!(refused.cut.as_deref(), Some("open refused Envelope"));
+    let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(cut, Some("open refused Envelope"));
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -709,7 +710,11 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert!(end.record["judge"].is_null());
 
     let mut cut = whole(&scratch);
-    cut.cut = Some("a cut behind whole samples".to_owned());
+    let behind = format!(
+        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due a second or more before it",
+        u64::MAX
+    );
+    cut.cut = Some(Cut::new(behind.as_str()));
     assert!(cut.samples.whole());
     let end = ended(
         (&inputs, "made"),
@@ -719,7 +724,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
         provenance(),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
-    assert_eq!(end.record["cut"], "a cut behind whole samples");
+    assert_eq!(end.record["cut"], behind.as_str());
 
     let mut open = cut;
     open.cut = None;
@@ -954,9 +959,12 @@ fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
     let bytes = WARM_WORKLOAD;
     let workload = Workload::parse(bytes).unwrap();
     let tape = Tape::parse(WARM_TAPE).unwrap();
-    assert_eq!(tape.header.workload_sha256, super::tools::sha256_of(bytes));
     assert_eq!(
-        (tape.header.kind.as_str(), tape.header.seed),
+        tape.header().workload_sha256,
+        super::tools::sha256_of(bytes)
+    );
+    assert_eq!(
+        (tape.header().kind.as_str(), tape.header().seed),
         ("made-warm", 34)
     );
     assert!(workload.seeds.contains(&34));

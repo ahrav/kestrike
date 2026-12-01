@@ -149,7 +149,7 @@ impl Cycle {
             self.publish("end", ordinal, &end_record(ordinal, Ended::Failed));
             return (noted, body(None));
         };
-        let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume.session());
+        let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume().session());
         let mut ops = Local::new(rig, &mut tenure, SEED, &shape.classes).unwrap();
         ops.keep_hits = true;
         let mut direct = Direct {
@@ -1087,6 +1087,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open, owner_file| super::owner::OpenRecord {
         open,
+        reason: None,
         reason_code: if owner_file && open == Opened::Cold {
             "OwnerFile"
         } else if open == Opened::Refused {
@@ -1520,6 +1521,7 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
     let (dir, base) = (cycle.dir(), &cycle.base);
     let record = |open| super::owner::OpenRecord {
         open,
+        reason: None,
         reason_code: if open == Opened::Refused {
             "Layout"
         } else {
@@ -1707,7 +1709,10 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
     let cut = served.err().unwrap();
     assert_eq!(
         (cut.what.as_str(), cut.unproven),
-        ("an operation stayed in flight; stop close", true)
+        (
+            "an operation stayed in flight; stop close Draining { outstanding: 4 }",
+            true
+        )
     );
     assert_eq!(readings.get(), 4);
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);

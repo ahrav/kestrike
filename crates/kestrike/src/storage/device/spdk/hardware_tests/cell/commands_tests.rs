@@ -141,6 +141,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
     let record = OpenRecord {
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
+        reason: None,
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file: true,
@@ -811,6 +812,7 @@ fn opened(open: Opened) -> OpenRecord {
         } else {
             superseded()
         },
+        reason: None,
         generation: warm.then_some(OWN >> 32),
         session: warm.then_some(OWN),
         owner_file: warm,
