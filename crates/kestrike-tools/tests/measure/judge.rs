@@ -506,6 +506,11 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "whose job_runtime is below its seconds less 1 ms",
             "a timed side whose bytes do not fit its",
             "truncates the file it is given under --output",
+            "the four split sections of the job file hold bs_unaligned=1, and fio writes the line \
+             'fio: bs_unaligned may not work with raw io' into that file once for each of them, \
+             ahead of the JSON",
+            "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
+             other text ahead of the JSON",
             "DEVICE and every directory of its path exist before fio",
             "hold randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",

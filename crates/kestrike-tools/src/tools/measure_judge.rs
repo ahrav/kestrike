@@ -83,7 +83,11 @@ The job file writes the whole span of DEVICE, the prefill first; its data is los
 The fio output is the file that fio writes under --output in
   fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
 where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. JSON from
-fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. fio
+fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Where a
+size of the split is no multiple of its least size, the four split sections of the job file hold
+bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw io' into that file
+once for each of them, ahead of the JSON. measure-judge fio reads past exactly those four lines, or
+past none, and refuses any other text ahead of the JSON. fio
 truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
 measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
