@@ -292,29 +292,42 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     let inputs = inputs(scratch.path());
     let marker = scratch.path().join("done");
     let go = scratch.path().join("go");
+    let own = scratch.path().join("pid");
     let body = format!(
-        "while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
+        "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
+        own.display(),
         go.display(),
         marker.display()
     );
     stand_in(&inputs, &body);
+    let exited = |pid: &str| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        stat.is_ok_and(|stat| {
+            (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('Z'))
+        })
+    };
     let mut calls = 0;
     let mut clock = || {
         calls += 1;
         if calls == 2 {
             std::fs::write(&go, "").unwrap();
             let mut waits = 0;
-            while !marker.exists() && waits < 2000 {
+            let pid = || std::fs::read_to_string(&own).unwrap_or_default();
+            while !(marker.exists() && exited(pid().trim())) {
+                assert!(waits < 4000, "the stand-in did not exit");
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 waits += 1;
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         Some(if calls > 2 { 20 } else { 1 })
     };
     let ended = tool(&inputs, &[], (STAGED, 1 << 20), (&mut clock, 20)).unwrap_err();
     assert!(ended.contains("at or past the limit"), "{ended}");
-    assert!(!scratch.path().join(STAGED).exists());
+    let staged: Vec<String> = (std::fs::read_dir(scratch.path()).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(staged, Vec::<String>::new());
     std::fs::remove_file(scratch.path().join("words")).unwrap();
     let late = tool(&inputs, &[], (STAGED, 1024), (&mut || Some(20), 20)).unwrap_err();
     assert!(
