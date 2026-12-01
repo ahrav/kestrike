@@ -704,7 +704,7 @@ fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_value
 
     assert_eq!(FIXTURE_SLOT.len(), 3 * UNIT_LEN);
     let mut fed = Fed::of_sectored(3, FIXTURE_CAPTURE);
-    for (at, unit) in FIXTURE_SLOT.chunks_exact(UNIT_LEN).enumerate() {
+    for (at, unit) in FIXTURE_SLOT.as_chunks::<UNIT_LEN>().0.iter().enumerate() {
         assert_eq!(unit[16..24], *b"IMGCKCS1");
         assert_eq!(tags(unit), [tags(unit)[0]; 7]);
         fed.land(at, unit);
@@ -716,7 +716,7 @@ fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_value
     assert_eq!(FIXTURE_DELTA.len(), 2 * UNIT_LEN);
     let mut assembler = super::delta::Assembler::default();
     let mut records = Vec::new();
-    for (at, unit) in FIXTURE_DELTA.chunks_exact(UNIT_LEN).enumerate() {
+    for (at, unit) in FIXTURE_DELTA.as_chunks::<UNIT_LEN>().0.iter().enumerate() {
         let lsn = FIXTURE_LSN + at as u64;
         assert_eq!(unit[16..24], *b"IMGCKDS1");
         assert_eq!(tags(unit), [(SESSION, lsn); 7]);
@@ -778,4 +778,21 @@ fn a_sealed_unit_with_a_nonzero_byte_behind_its_last_row_reads_unit_content_and_
             GuardedLoad::Warm(kept)
         )
     );
+}
+
+#[test]
+fn a_slice_that_is_no_whole_unit_never_reads_as_stamped() {
+    let id = WriteId {
+        session: 9,
+        sequence: 3,
+    };
+    let mut unit = vec![0; UNIT_LEN];
+    stamp(&mut unit, id);
+    assert!(stamped(&unit, id));
+    for len in [0, SECTOR, UNIT_LEN - 1, UNIT_LEN - SECTOR] {
+        assert!(!stamped(&unit[..len], id), "{len}");
+    }
+    let mut longer = unit.clone();
+    longer.extend_from_slice(&unit[SECTOR..2 * SECTOR]);
+    assert!(!stamped(&longer, id));
 }

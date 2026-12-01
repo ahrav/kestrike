@@ -551,6 +551,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             } else {
                 let mut row = [0; ROW_LEN];
                 put_row(&mut row, &member, index as u16, *extent);
+                debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
                 unit[at..at + stride].copy_from_slice(&row[..stride]);
             }
             filled += 1;
