@@ -17,11 +17,17 @@ macro_rules! destination {
     };
 }
 
+macro_rules! closed {
+    () => {
+        r#"<a[ \t\x0c]+(?:id|name)="[^"&\x00<>]+"[ \t\x0c]*>[ \t]*</a>"#
+    };
+}
+
 macro_rules! anchored {
     () => {
         concat!(
             r#" {0,3}(?:(?:> ?|[-+*] |[0-9]{1,9}[.)] ) {0,3})*"#,
-            r#"<a[ \t\x0c]+(?:id|name)="[^"&\x00<>]+"[ \t\x0c]*>[ \t]*</a>"#,
+            closed!()
         )
     };
 }
@@ -31,6 +37,10 @@ macro_rules! anchored {
 pub const DESTINATION: &str = destination!();
 
 pub const UNSHOWN: &str = concat!(r"\]\(", destination!(), r"\)|[*_~`\[\]]");
+
+/// An `<a>` open tag with a double-quoted `id` or `name` whose nonempty value excludes `"`, `&`, NUL,
+/// `<` and `>`, and the `</a>` behind it after zero or more spaces or tabs.
+pub const CLOSED: &str = closed!();
 
 static LINKED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(UNSHOWN));
 static LED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(anchored!()));

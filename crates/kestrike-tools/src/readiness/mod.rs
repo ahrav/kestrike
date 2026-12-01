@@ -10,7 +10,9 @@ pub(crate) mod record_support;
 mod scan;
 
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
-pub use marks::{DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned};
+pub use marks::{
+    CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
+};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,
@@ -23,4 +25,4 @@ pub use record::{
     check_pins, dated, distinct_texts, filled, is_name, is_requirement, is_slug, need, need_index,
     pin_digests, runbook_slug, same_person,
 };
-pub use scan::{anchors, enclosed, heading, line_ends, lines, marks, visible};
+pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};

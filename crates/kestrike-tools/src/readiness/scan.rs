@@ -42,21 +42,29 @@ pub fn line_ends(content: &str) -> Vec<Range<usize>> {
     LINE_END.find_iter(content).map(|end| end.range()).collect()
 }
 
-/// `(number, line)` for each line of `content` outside fenced blocks and HTML comment blocks; a line
-/// that opens or closes a block is a line of that block.
+/// The block a line of a Markdown text stands in, as [`blocked`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    Fence,
+    Comment,
+}
+
+/// `(number, line, block)` for each line of `content`, `block` being `None` for a line outside fenced
+/// blocks and HTML comment blocks; a line that opens or closes a block is a line of that block.
 ///
 /// A fence opens on a line that starts, behind at most three spaces, with a run of three or more
 /// backticks or tildes, unless the run is of backticks and a backtick stands later on the line; it
 /// closes on such a run of its own character at least as long, followed by spaces and tabs alone. A
 /// comment block opens on a line that starts with `<!--` behind at most three spaces where the text
 /// from that `<!--`'s dashes on holds no `-->`, and closes on the next line that holds `-->` anywhere.
-pub fn visible(content: &str) -> Vec<(usize, &str)> {
+pub fn blocked(content: &str) -> Vec<(usize, &str, Option<Block>)> {
     let mut fence: Option<&str> = None;
     let mut comment = false;
-    let mut shown = Vec::new();
+    let mut found = Vec::new();
     for (number, line) in LINE_END.split(content).enumerate() {
         if comment {
             comment = !line.contains("-->");
+            found.push((number, line, Some(Block::Comment)));
             continue;
         }
         let marker = FENCE.captures(line).map(|found| {
@@ -71,23 +79,35 @@ pub fn visible(content: &str) -> Vec<(usize, &str)> {
             {
                 fence = None;
             }
+            found.push((number, line, Some(Block::Fence)));
             continue;
         }
         if let Some((run, rest)) = marker
             && !(run.starts_with('`') && rest.contains('`'))
         {
             fence = Some(run);
+            found.push((number, line, Some(Block::Fence)));
             continue;
         }
         if let Some(opener) = COMMENT.find(line)
             && !line[opener.end() - 2..].contains("-->")
         {
             comment = true;
+            found.push((number, line, Some(Block::Comment)));
             continue;
         }
-        shown.push((number, line));
+        found.push((number, line, None));
     }
-    shown
+    found
+}
+
+/// `(number, line)` for each line that [`blocked`] gives with no block, so the lines that open and
+/// close a block are left out with the lines between them.
+pub fn visible(content: &str) -> Vec<(usize, &str)> {
+    blocked(content)
+        .into_iter()
+        .filter_map(|(number, line, block)| block.is_none().then_some((number, line)))
+        .collect()
 }
 
 /// `(number, anchor, level)` for each anchor the visible lines of `content` define, in line order.
@@ -149,16 +169,20 @@ fn slug(words: &str, seen: &mut HashMap<String, usize>) -> String {
 }
 
 /// `fragment` up to the first `)` that no `(` before it opens, or the whole of `fragment` where every
-/// `)` has its opener.
+/// `)` has its opener. A backslash and the ASCII punctuation character behind it form an escape, read
+/// as one mark from the left, so an escaped parenthesis leaves the depth as it is.
 pub fn enclosed(fragment: &str) -> &str {
-    let mut depth = 0usize;
-    for (at, byte) in fragment.bytes().enumerate() {
+    let bytes = fragment.as_bytes();
+    let (mut depth, mut at) = (0usize, 0);
+    while let Some(&byte) = bytes.get(at) {
         match byte {
+            b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at += 1,
             b'(' => depth += 1,
             b')' if depth == 0 => return &fragment[..at],
             b')' => depth -= 1,
             _ => {}
         }
+        at += 1;
     }
     fragment
 }

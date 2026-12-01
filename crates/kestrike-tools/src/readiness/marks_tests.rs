@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned};
+use super::{CLOSED, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned};
 use crate::classes;
 use crate::json::{Object, Value};
 use crate::readiness::documents_support::{self, object, spanned, text, text_of};
@@ -16,6 +16,7 @@ fn used(used: &str, input: &str) -> Value {
         "unshown_all" => {
             Value::Bool(classes::compiled(&format!(r"\A(?:{UNSHOWN})*\z")).is_match(input))
         }
+        "closed" => Value::Bool(classes::compiled(&format!(r"\A(?:{CLOSED})\z")).is_match(input)),
         "unlinked" => text(&unlinked(input)),
         "unled" => text(&unled(input)),
         "spans" => spanned(input, spans(input)),
