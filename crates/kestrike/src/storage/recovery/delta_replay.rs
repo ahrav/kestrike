@@ -33,7 +33,7 @@ use super::super::record::{Crc32c, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span,
+    blocks, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -66,6 +66,7 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
+    pub other: Vec<u64>,
 }
 
 impl SuffixReport {
@@ -76,7 +77,7 @@ impl SuffixReport {
     /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
     pub fn installable(&self) -> bool {
-        self.unread.is_empty() && self.damage.is_empty()
+        self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 }
 
@@ -531,6 +532,13 @@ fn records(
                 lsn,
             };
             let decoded = if read(lsn, &mut unit) {
+                let other = match write {
+                    BlockWrite::Atomic => BlockWrite::Sealed,
+                    BlockWrite::Sealed => BlockWrite::Atomic,
+                };
+                let crossed =
+                    lsn >= suffix.certified && verifies(crc, other, block, reader, &unit[..]);
+                load.other.extend(crossed.then_some(lsn));
                 open(crc, write, block, reader, &mut unit[..], spare)
             } else {
                 Err(BlockHole::Unread)

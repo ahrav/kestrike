@@ -1213,6 +1213,7 @@ const READINESS: &[Readiness] = &Readiness::ALL_STATES;
 listed! {
     LOAD_REFUSALS, LoadRefusal, [
         Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
+        OtherEncoding,
     ]
 }
 

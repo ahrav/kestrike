@@ -310,8 +310,9 @@ fn tenure_on(
         session,
         capture: 9,
     };
+    let write = dev.volume.metadata.area.block_write();
     let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (Crc32c::detect(), write),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -448,6 +449,20 @@ pub(crate) fn append_suffix(
     records: &[SuffixRecord],
     certify: bool,
 ) -> Appended {
+    append_suffix_as(
+        store,
+        (start, crate::storage::device::BlockWrite::Atomic),
+        records,
+        certify,
+    )
+}
+
+pub(crate) fn append_suffix_as(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certify: bool,
+) -> Appended {
     use super::super::super::checkpoint::{
         certify as certify_suffix, reserve_suffix, settled_floor,
     };
@@ -489,6 +504,7 @@ pub(crate) fn append_suffix(
         uncertified: 1 << 40,
     };
     let mut log = SuffixLog::default();
+    log.seals(write);
     assert!(log.open(
         (Crc32c::detect(), shard()),
         (limits, &layout()),
