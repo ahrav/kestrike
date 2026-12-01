@@ -4843,3 +4843,157 @@ fn an_open_over_storages_that_hold_a_storage_names_its_cause() {
     assert_eq!(read, ("shape", Some("storages: the cell holds a storage")));
     assert_eq!((record.session, rig.sessions()), (None, sessions));
 }
+
+#[test]
+fn a_zeroing_refuses_a_marker_or_a_mode_the_cleanup_would_fail_on_ahead_of_every_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for input in 0..5 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let prefix = shape().prefix().unwrap() as usize;
+        rig.media.borrow_mut()[..prefix].fill(0xA5);
+        state::publish(dir, state::OWNER, b"another form\n").unwrap();
+        let store = dir.join(crate::soak::STORE_DIR);
+        let marker = dir.join(RETIRING);
+        if input >= 2 {
+            private(&store);
+            put(&store.join("watermark"), b"kept").unwrap();
+        }
+        let refused = match input {
+            0 => {
+                put(&marker, &[0xff]).unwrap();
+                "soak-store InvalidData"
+            }
+            1 => {
+                private(&marker);
+                "soak-store InvalidData"
+            }
+            2 => {
+                private(&dir.join(format!("{RETIRING}.tmp")));
+                "the retirement marker's staging name is no file"
+            }
+            3 => {
+                mode(&store, 0o500);
+                "soak-store is no private directory of its owner"
+            }
+            _ => {
+                mode(dir, 0o500);
+                "the state directory is no private directory"
+            }
+        };
+        let mut calls = 0;
+        let mut gate = || {
+            calls += 1;
+            Ok(())
+        };
+        let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+            owner::zero(rig, dir, &shape(), &mut gate)
+        });
+        assert_eq!(zeroed, Err(Cut::new(refused)), "input {input}");
+        assert_eq!((calls, marks), (0, Vec::new()), "input {input}");
+        let standing = state::read(dir, state::OWNER).unwrap();
+        assert_eq!(standing.as_deref(), Some("another form\n"), "input {input}");
+        let kept = |&byte: &u8| byte == 0xA5;
+        assert!(
+            rig.media.borrow()[..prefix].iter().all(kept),
+            "input {input}"
+        );
+        if input >= 2 {
+            let record = std::fs::read(store.join("watermark")).unwrap();
+            assert_eq!(record, b"kept", "input {input}");
+            mode(&store, 0o700);
+        }
+        mode(dir, 0o700);
+    }
+}
+
+#[test]
+fn a_fill_whose_body_cannot_be_reserved_keeps_the_owner_file_of_a_warm_tenure() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let line = state::read(dir, state::OWNER).unwrap();
+    assert!(line.is_some());
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let classes = shape().classes;
+    let vast = [Class {
+        metadata: 64,
+        body: isize::MAX as usize - 64,
+    }];
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.classes = &vast;
+    ops.staged_limit = usize::MAX;
+    let fill = Request {
+        class: 0,
+        ..request(Op::Fill, KEYS + 1)
+    };
+    for prepares in [true, false] {
+        if prepares {
+            ops.prepare(fill);
+            assert_eq!(ops.prepared(), Some((fill, false, None)));
+            assert_eq!(state::read(dir, state::OWNER).unwrap(), line);
+        }
+        assert_eq!(ops.start(0, fill), Some(Outcome::Error), "{prepares}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), line, "{prepares}");
+        assert!(ops.prepared().is_none());
+    }
+    drop(ops);
+    assert!(!tenure.marks().retired());
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let store = dir.join(crate::soak::STORE_DIR);
+    private(&store);
+    put(&store.join("watermark"), b"kept").unwrap();
+    let unshared = move || {
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
+        alone.then(|| owner::remove_store(&dir))
+    };
+    match std::thread::spawn(unshared).join().unwrap() {
+        None => eprintln!("not run: this host refuses `unshare(CLONE_FILES)`"),
+        Some(removed) => {
+            assert_eq!(removed, Ok(()));
+            assert!(!store.exists());
+        }
+    }
+}
+
+#[test]
+fn a_settling_under_a_busy_capture_lock_leaves_its_operations_pending() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let storage = tenure.volume().storage();
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    assert_eq!(ops.start(0, request(Op::Invalidate, KEYS + 1)), None);
+    let held = storage.pool().capture_membership_lock().unwrap();
+    let mut ended = Vec::new();
+    for _ in 0..4 {
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [], "pending while the lock is busy");
+    drop(held);
+    assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
