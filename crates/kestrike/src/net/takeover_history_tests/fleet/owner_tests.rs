@@ -48,6 +48,19 @@ fn queue(fleet: &mut Fleet<'_>, n: u64, (at, member, then): (usize, usize, Then)
     queued.expect("a queued rise");
 }
 
+/// A takeover's `Fenced` step stands pending on its cell until the takeover's bring-up starts and takes it
+/// (`Fleet::rise`). A second step for a cell that still holds one pending is refused by name.
+#[test]
+#[should_panic(expected = "one pending takeover fence at a time")]
+fn a_second_takeover_fence_on_a_cell_that_holds_one_pending_is_refused() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = 3;
+    let member = fleet.cells[at].placement.owner;
+    fleet.fence_committed(at, member);
+    fleet.fence_committed(at, member);
+}
+
 /// A rise whose session becomes active inside the sweep of a rise behind it in the list is accounted in the same
 /// pass. Two owners restart one cell each, the second one turn after the first, and the second's rise stands first
 /// in the list. At the look that finds the first restart's session active, the second's session is open and

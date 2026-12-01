@@ -1296,9 +1296,9 @@ fn every_host_scenario_prints_its_host_line_with_the_exempt_shards() {
 }
 
 /// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at and the exempt shards by name, beside each count and list the host line
-/// already held. A report that lists a dropped target differs from the run's and keeps its host log's `Debug` form
-/// and its digest.
+/// arrivals, the round each episode fired at, the exempt shards by name and the store class of a held entry's
+/// recovery, beside each count and list the host line already held. A report that lists a dropped target differs
+/// from the run's and keeps its host log's `Debug` form and its digest.
 #[test]
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
@@ -1323,7 +1323,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         }),
         ("a held entry", |log| log.held.push((1, 1001, 1))),
         ("a held entry's recovery", |log| {
-            log.held_recovery.push((None, None, None, None))
+            log.held_recovery.push((None, None, None, None, None))
         }),
         ("unpublished waits", |log| log.unpublished_waits += 1),
         ("takeovers", |log| log.takeovers[0].commands.push("ready")),
@@ -1358,6 +1358,18 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         edited.digest()
     };
     assert_ne!(exempting(4), exempting(5), "which shard is exempt");
+    let holding = |store: Option<crate::failover::report::StoreClass>| {
+        let mut edited = report.clone();
+        let recovery = (None, None, None, None, store);
+        edited.hosts.held_recovery.push(recovery);
+        edited.digest()
+    };
+    let unknown = Some(crate::failover::report::StoreClass::Unknown);
+    assert_ne!(
+        holding(None),
+        holding(unknown),
+        "a held entry's store class"
+    );
     let mut listed = report.clone();
     listed.hosts.dropped_targets.push((1, 1, H1, H0));
     assert_ne!(listed, report);
@@ -4145,11 +4157,13 @@ fn held_recoveries(
         .collect()
 }
 
-/// The recovery of a held entry whose attempt of `kind` still runs: no refusing check and no next step.
+/// The recovery of a held entry whose attempt of `kind` still runs: no refusing check, no next step and no store
+/// class.
 fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
     (
         Some(kind),
         Some(crate::failover::report::RecoveryOutcome::Running),
+        None,
         None,
         None,
     )
@@ -4487,12 +4501,14 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
 /// arm: the retry's own bump, H0's next write, times out uncommitted with its outcome unknown. The retry read the
 /// restart role at `E = 1`, and a restart whose bump's reply is unknown refuses with a recovery hint, so
 /// `host::recover` ends `Exit::Held`. H0's report seals the held restart's part: kind `Restart`, refused at the bump,
-/// next step `Hold`, with its recovery slot held. No refusal of the fresh sequence reads next step `Hold`, so a
-/// `Fresh` label on this part is one the report's mapping never builds. Once H0's report carries the hold, the held
-/// process's rerun retries the activation, which bumps to `E = 2` and serves s3 cold, once.
+/// next step `Hold`, store class `Unknown`, with its recovery slot held. No refusal of the fresh sequence reads next
+/// step `Hold`, so a `Fresh` label on this part is one the report's mapping never builds. Once H0's report carries the
+/// hold, the held process's rerun retries the activation, which bumps to `E = 2` and serves s3 cold, once.
 #[test]
 fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves_cold() {
-    use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
     let mut script = Scenario::LostAlone.episodes(false);
     // The activation's writes are H0's next three, the enrollment, the bump and the Confirm, and the retry's bump is
     // the fourth.
@@ -4526,6 +4542,7 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
             Some(RecoveryOutcome::Refused),
             Some(RecoveryCheck::Bump),
             Some(RecoveryNext::Hold),
+            Some(StoreClass::Unknown),
         )
     );
     assert_eq!(
@@ -6649,6 +6666,62 @@ fn a_held_process_whose_rerun_finds_no_slot_keeps_its_hold_until_an_incarnation_
         "the hold ended with the incarnation that held"
     );
     assert_eq!(fleet.refused_due(), None);
+}
+
+/// The `DroppedRerun` plant marks a run where it drops a rerun the fleet would run, and nowhere else. On a started
+/// fleet of the restart outage cell under the plant, a rerun of s3 by its owner that the fleet drops in every run
+/// is counted and leaves the run unmarked: the rerun of a host that stopped, of a host whose return has the cell's
+/// restart queued, and of a host that already serves the cell. The rerun of the running host that serves nothing
+/// is the plant's to drop: it is counted and marks the run. No rerun starts an incarnation or counts as run.
+#[test]
+fn the_dropped_rerun_plant_marks_a_run_only_where_it_drops_a_rerun_the_fleet_would_run() {
+    use super::restarting::Cell;
+    let config = Config::restart(1, Cell::Outage).hostile(Plant::DroppedRerun, 0);
+    let at = hosts::FAULTED;
+    let _inline = Inline::set();
+    let mut marked = Vec::new();
+    for case in ["stopped", "returning", "serving", "idle"] {
+        let (mut fleet, draws) = hosted(&config);
+        fleet.draws = Some(draws);
+        let member = fleet.cells[at].placement.owner;
+        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let pools = [Pools::new(&grounds[0])];
+        let mut slots = Slots {
+            grounds: &grounds,
+            pools: &pools,
+            members: vec![member],
+            used: vec![false],
+        };
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        fleet.hosts[member].up = hosts::Up::Running;
+        match case {
+            "stopped" => fleet.hosts[member].up = hosts::Up::Down,
+            "returning" => fleet.returns.push((at, member)),
+            "serving" => {
+                let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+                assert!(matches!(restarted, Ok(super::volumes::Restarted::Rising)));
+                assert!(live[at].is_some() && fleet.cells[at].holder == member);
+            }
+            _ => assert!(live[at].is_none() && fleet.returns.is_empty()),
+        }
+        let logged = fleet.degraded.restarts.incarnations.len();
+        let rerun = fleet.rerun_refused(&mut live, &mut slots, (at, member, false));
+        rerun.expect("a rerun that stops on no wait");
+        assert_eq!(
+            (fleet.log.rerun_dropped, fleet.log.refused_reruns),
+            (1, 0),
+            "{case}"
+        );
+        assert_eq!(fleet.degraded.restarts.incarnations.len(), logged, "{case}");
+        marked.push((case, fleet.planted));
+    }
+    let only_idle = [
+        ("stopped", false),
+        ("returning", false),
+        ("serving", false),
+        ("idle", true),
+    ];
+    assert_eq!(marked, only_idle);
 }
 
 /// Whether H3's last accepted report carries s3 in phase `Held`.
@@ -10848,6 +10921,71 @@ fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampl
     assert!(!fleet.rested(), "a held witness");
     fleet.held_witness = None;
     assert!(fleet.rested(), "an empty inbox");
+}
+
+/// A drawn-cycles boundary samples no tenure that named its exit and waits for its teardown (`Fleet::ending`). On the
+/// `large` fleet at its first boundary round, cell 0's tenure names `Rerun(Withdrawn)` with one GET to its shard in
+/// flight, so the turn that would tear it down waits for the GET: the host loop's queues are empty, and the boundary
+/// stays unsampled. The turns that settle the GET tear the tenure down and queue its process's next incarnation,
+/// which holds the boundary as a queued rerun does. Once that incarnation has served, the boundary is sampled.
+#[test]
+fn a_tenure_that_waits_for_its_teardown_keeps_the_cycle_boundary_unsampled() {
+    use super::cycles::FIRST_ROUND;
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut sampled = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        while fleet.round - fleet.host_start + 1 < FIRST_ROUND {
+            fleet.turn(live);
+        }
+        let serving = live[0].as_mut().expect("cell 0's boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.send(live, 0, 2, Purpose::Neighbour);
+        assert_eq!(fleet.flights.len(), 1, "the GET is in flight");
+        assert!(fleet.rested(), "the host loop's queues are empty");
+        assert!(fleet.ending(live), "the tenure waits for its teardown");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        assert_eq!(sampled, [0], "a tenure that waits for its teardown");
+        // The GET settles, and the turn after it tears the tenure down and queues the rerun.
+        for _ in 0..hosts::TAIL_ROUNDS {
+            if live[0].is_none() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        assert!(live[0].is_none(), "the turn tore the tenure down");
+        assert!(fleet.flights.is_empty() && !fleet.ending(live));
+        assert!(!fleet.rested(), "the queued rerun");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        assert_eq!(sampled, [0, 0], "a queued rerun");
+        // The rerun takes its turn and its bring-up rises, as the host loop runs them.
+        let (member, tenure, ended) = fleet.reruns.remove(&0).expect("the queued rerun");
+        fleet.rerun(live, slots, (0, member, tenure, ended))?;
+        for _ in 0..WAIT_ROUNDS {
+            fleet.step_rises(live)?;
+            if fleet.rises.is_empty() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        assert!(live[0].is_some(), "the next incarnation serves");
+        assert!(fleet.rested() && !fleet.ending(live));
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        // The run ends here: its report would judge boundaries the test sampled out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(sampled, [0, 0, 1]);
 }
 
 /// A drawn-cycles boundary samples the fleet at rest (`Fleet::rested`), and a crashed reconciler that is due its

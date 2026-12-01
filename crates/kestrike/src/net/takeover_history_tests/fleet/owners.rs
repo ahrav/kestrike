@@ -524,20 +524,22 @@ impl Fleet<'_> {
     /// Emits the `Fenced` step of the tenure that `member`'s takeover of cell `at` acquired, at the shard record's
     /// generation and attempt count once its compare-and-swap committed and its preempt returned. Every turn the
     /// fleet runs after it, the deposed tenure's included, comes after the successor's fence in the volume's steps,
-    /// and [`Fleet::rise`] starts that tenure without a second `Fenced` step.
+    /// and [`Fleet::rise`] starts that tenure without a second `Fenced` step. Each call finds no fence pending on the
+    /// cell: `rise` takes the one the takeover before it left, whatever the bring-up's result.
     pub(super) fn fence_committed(&mut self, at: usize, member: usize) {
         let record = self.record_now(at);
         assert_eq!(
             record.owner, self.topology.members[member].host,
             "the committed takeover's record names its host"
         );
-        let tenure = Tenure {
-            g: record.generation.get(),
-            a: u64::from(record.attempts) * 2,
-        };
+        let tenure = tenure_at(Target::of(&record));
         let cell = &mut self.cells[at];
         cell.world.fence_tenure(tenure);
-        cell.fenced = Some(tenure);
+        assert_eq!(
+            cell.fenced.replace(tenure),
+            None,
+            "one pending takeover fence at a time"
+        );
     }
 
     /// Starts the tenure `recover` returned through `host::serve::start_up` and puts it into `live[at]` with its
