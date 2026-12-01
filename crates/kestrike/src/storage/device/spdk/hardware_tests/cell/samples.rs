@@ -91,7 +91,10 @@ impl Samples {
                 "samples: a line above {LINE_LIMIT} bytes"
             )));
         }
-        self.bytes = self.fits(line.len() as u64 + 1)?;
+        let total = self.fits(line.len() as u64 + 1)?;
+        let short = |_| Cut::new("samples: no memory for a line");
+        self.text.try_reserve(line.len() + 1).map_err(short)?;
+        self.bytes = total;
         self.text.push_str(line);
         self.text.push('\n');
         Ok(())
@@ -149,9 +152,14 @@ impl Samples {
     }
 
     pub(crate) fn rows(&mut self) -> Result<(), Cut> {
+        self.rows_and(0)
+    }
+
+    fn rows_and(&mut self, closing: usize) -> Result<(), Cut> {
         let owed = (self.bytes as usize).saturating_sub(self.text.len());
         let short = |_| Cut::new("samples: no memory for the rows");
-        self.text.try_reserve(owed).map_err(short)?;
+        let reserved = owed.saturating_add(closing);
+        self.text.try_reserve(reserved).map_err(short)?;
         for sample in std::mem::take(&mut self.staged) {
             let _ = writeln!(
                 self.text,
@@ -170,11 +178,13 @@ impl Samples {
     }
 
     pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
-        self.rows()?;
-        if let Some(phase) = self.open {
-            self.line(&format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}"))?;
-            self.open = None;
-        }
+        let Some(phase) = self.open else {
+            return self.rows();
+        };
+        let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
+        self.rows_and(line.len() + 1)?;
+        self.line(&line)?;
+        self.open = None;
         Ok(())
     }
 
