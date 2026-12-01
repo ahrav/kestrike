@@ -1,5 +1,5 @@
 //! [`check_targets`] checks the contract's volumes against the profile and makes at most one
-//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, and a target other than the mapped volume, in that order.
+//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, a mappings record that `mapped_volume` refuses, and a target other than the mapped volume, in that order.
 //! It then checks each described volume in the reply's order.
 
 use std::cmp::Ordering;

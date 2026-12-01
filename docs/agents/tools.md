@@ -251,13 +251,15 @@ edits each caller's command text. The same change removes each row of
 
 ## Rules held twice
 
-Each row names a Rust module and a file that stays in the tree: a Python file, a lane script or the
-launcher. The two hold the same rules and no check reads both files, so an editor of one reads the other.
+Each row names a Rust module and a file that stays in the tree: a Python file, a lane script, the
+launcher or, in the last row, a Rust module of another crate. The two hold the same rules and no check
+reads both files, so an editor of one reads the other; the last row's pair is held by the two tests it
+names.
 Where an edit changes a rule a row lists, change both files in one pull request and show that they agree
 on recorded inputs, or port the second file and remove its rows. A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
 
-| Rust module | File that stays: Python, lane script or launcher | Rules held in both |
+| Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
 | `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
 | `crates/kestrike-tools/src/decimal.rs` | `scripts/hit-gate.py` | The exact product of a declared value and a whole number, `Fraction(str(milliseconds)) * 1000` of `microseconds` in the Python file: `Mul<u32>` of `&Decimal` in the Rust module. |
@@ -361,6 +363,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh` and `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
 | `crates/kestrike-tools/tests/fis_support/` | `scripts/hardware-lane.py` | The lane stand-in's receipt: the members of the receipt that `run` writes, `ENVELOPE` as `envelope`, the five words of `case_arguments` under that name, the host's `OBSERVED` fields of the platform row's envelope, `git_revision` and `mappings_facts`, and the `after` of an observed event, which the stand-in composes from the log's events as `append` does under `frontier`. |
+| `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
 The checked runs of the ten `*_fixtures.rs` rows under `crates/kestrike-tools/src/tools/` are each compared with the
 committed replay traces: `scripts/test-quint-check.py` compares each run of `RUNS` with its trace's recipe,
