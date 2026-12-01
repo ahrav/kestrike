@@ -559,6 +559,13 @@ fn the_split_hands_two_leftover_percents_to_the_first_classes_of_the_largest_rem
     let workload = weights("4096, 8192, 12288", "1, 3, 3");
     let percents: Vec<u128> = split(&workload).iter().map(|share| share.1).collect();
     assert_eq!(percents, [14, 43, 43]);
+    let workload = weights("4096, 8192, 12288", "6, 1, 1");
+    let percents: Vec<u128> = split(&workload).iter().map(|share| share.1).collect();
+    assert_eq!(
+        percents,
+        [75, 13, 12],
+        "the leftover percent goes to the largest remainder, not the largest weight"
+    );
 }
 
 #[test]
@@ -697,6 +704,17 @@ fn a_rate_job_of_no_runtime_or_of_reversed_bandwidth_bounds_is_refused_in_both_d
         };
         assert_eq!(refused(&emptied), empty, "{to} with no bytes");
     }
+    let level = OUTPUT.replacen("\"bw_min\" : 512000", "\"bw_min\" : 1228800", 1);
+    let verdict = judge(&made(), level.as_bytes()).expect("equal bandwidth bounds are judged");
+    let rate = verdict
+        .lines()
+        .iter()
+        .find(|line| line.name() == "raw-read-rate")
+        .expect("the read rate");
+    assert_eq!(
+        (rate.value(), rate.low(), rate.high()),
+        (1_046_485_120, 1_046_485_120, 1_258_291_200)
+    );
 }
 
 #[test]
@@ -796,6 +814,17 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
     assert_eq!(
         refusal.to_string(),
         "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and one request"
+    );
+    let long = whole(OUTPUT, "read", "job_runtime", 99_999);
+    let edge = rated_job(&long, "read", "read", "io_bytes", 318_767_104, 100_000);
+    assert!(
+        judge(&made(), edge.as_bytes()).is_ok(),
+        "read at its rate plus 1 percent and one block of 1048576 bytes"
+    );
+    let past = rated_job(&long, "read", "read", "io_bytes", 318_767_105, 100_000);
+    assert_eq!(
+        refused(&past),
+        Refusal::OverRate("read", 3_187_671, 3_145_728, "bytes")
     );
 }
 
@@ -1022,6 +1051,17 @@ fn falling_percentiles_within_one_microsecond_are_refused() {
         &OUTPUT[p90_end..]
     );
     assert_eq!(refused(&text), Refusal::Order("read"));
+    let text = format!(
+        "{}2146900{}2146500{}",
+        &OUTPUT[..p50],
+        &OUTPUT[p50_end..p90],
+        &OUTPUT[p90_end..]
+    );
+    assert!(
+        OUTPUT[p90_end..].starts_with(",\n            \"99.000000\" : 2146304\n"),
+        "the 99th percentile stands in the microsecond of the two edited values"
+    );
+    assert_eq!(refused(&text), Refusal::Order("read"));
 }
 
 #[test]
@@ -1044,6 +1084,21 @@ fn each_rate_job_alone_is_refused_for_a_short_runtime_and_for_no_bytes() {
             tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 980", 1)
         );
         assert_eq!(refused(&short), Refusal::Short(job), "{job}");
+        let edge = format!(
+            "{}{}",
+            &OUTPUT[..at],
+            tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 999", 1)
+        );
+        assert!(
+            judge(&made(), edge.as_bytes()).is_ok(),
+            "{job} at its second less 1 ms"
+        );
+        let under = format!(
+            "{}{}",
+            &OUTPUT[..at],
+            tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 998", 1)
+        );
+        assert_eq!(refused(&under), Refusal::Short(job), "{job} at 998 ms");
         let empty = format!(
             "{}{}",
             &OUTPUT[..at],
