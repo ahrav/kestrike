@@ -326,7 +326,8 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
     let bound = bind(&device, &other, &binder, lock, limit, &inputs);
     let named = "wc-manifest: the standing binding records another manifest".to_owned();
     assert_eq!(bound, Err((named, Standing::Unrestored)));
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let taken = || OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned());
+    let lock = freed(taken).unwrap();
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
     let bound = bind(&device, &recorded, &binder, lock, limit, &inputs);
