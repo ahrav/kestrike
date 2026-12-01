@@ -32,7 +32,7 @@
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{Decision, Health, Phase, Receipt, Request, decide};
-    use super::super::records::{Layout, Record, SuccessorRule};
+    use super::super::records::{Layout, Reach, Record, SuccessorRule};
     use super::super::symbolic_kani::values::{generation, namespace, shard, shard_record, volume};
     use crate::net::ownership::ShardGeneration;
 
@@ -60,8 +60,9 @@ mod verification {
         let others: usize = kani::any();
         let decision = decide(&record, evidence, others);
         let own_loss = evidence.0 == record.active && evidence.1 == Health::Lost;
+        let shared = record.reach == Reach::Shared;
         let next = record.generation.get() + 1;
-        let reference = if !own_loss {
+        let reference = if !own_loss || !shared {
             Decision::Retain
         } else if next >= u64::from(u32::MAX) {
             Decision::Hold(None)
@@ -78,14 +79,16 @@ mod verification {
             }
         };
         assert_eq!(decision, reference);
-        kani::cover!(decision == Decision::Retain && evidence.1 == Health::Lost);
-        kani::cover!(decision == Decision::Retain && evidence.0 == record.active);
+        kani::cover!(decision == Decision::Retain && shared && evidence.1 == Health::Lost);
+        kani::cover!(decision == Decision::Retain && shared && evidence.0 == record.active);
+        kani::cover!(decision == Decision::Retain && own_loss && others == 0 && !shared);
         kani::cover!(matches!(decision, Decision::Provision(_)));
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));
         kani::cover!(decision == Decision::Hold(None));
         if let Decision::Provision(request) = decision {
             // "only loss of the active volume, alone in its AZ, provisions a replacement"
             assert!(evidence == (record.active, Health::Lost) && others == 0);
+            assert!(record.reach == Reach::Shared);
             assert_eq!(request.generation.get(), record.generation.get() + 1);
             assert!(request.generation.get() < u64::from(u32::MAX));
         }

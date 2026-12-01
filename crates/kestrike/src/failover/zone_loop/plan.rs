@@ -51,7 +51,7 @@
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
 //!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
 //!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
-//!   entry as the census holds it, and `Reconciler::release` drops it exactly where `Census::released` does
+//!   entry as the census holds it, and `Reconciler::release` drops it for a `Shared` shard where `Census::released` does
 //!   (CENSUS-COVERS in `failover::standbys`). The census keeps the entry while the shard's record names a standby
 //!   or holds the entry's `(g, owner, E)`, or while the entry's host, another host than the owner, holds a live
 //!   attach of the active volume and does not read `Lost`. A census holds one entry per shard, so the kept entries
@@ -147,7 +147,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId,
+    EventKind, Host, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -302,14 +302,15 @@ enum Work<'a> {
 }
 
 /// Whether the owner entry requests the active volume's retirement: the serving machine holds a flip request, or the
-/// attach refused a volume another build formatted (`foreign-format`) while the entry's serving machine stands
-/// (STORED-FORMAT-RETIRES in `host::serve`). An entry whose machine withdrew with no flip request, or closed, held its
-/// bring-up over such a volume and requests nothing. Neither request plans a step: an operator serves it.
+/// attach refused a volume another build formatted (`foreign-format`) while the entry carries a serving state other
+/// than `Withdrawn` or `Closed` (STORED-FORMAT-RETIRES in `host::serve`). An entry whose machine withdrew with no
+/// flip request, or closed, held its bring-up over such a volume and requests nothing. An entry with no serving
+/// state requests nothing by that label: no serving machine stands behind it. Neither request plans a step: an
+/// operator serves it.
 fn requests_retirement(entry: &VolumeEntry) -> bool {
-    let stands = !matches!(
-        entry.serving,
-        Some(ServingState::Withdrawn | ServingState::Closed)
-    );
+    let stands = entry
+        .serving
+        .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed));
     entry.flip || (stands && entry.metadata == Some(Metadata::ForeignFormat))
 }
 
@@ -401,7 +402,10 @@ fn serving(entry: &VolumeEntry) -> bool {
 }
 
 fn reclaimable(record: &ShardRecord, host: Host) -> bool {
-    record.attempts > 0 && host != record.owner && record.standby != Some(host)
+    record.reach == Reach::Shared
+        && record.attempts > 0
+        && host != record.owner
+        && record.standby != Some(host)
 }
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
@@ -722,7 +726,8 @@ impl<'a> Zone<'a> {
                 && !waited(host)
         };
         self.census.slot(record.shard).is_some_and(|slot| {
-            slot.target == Target::of(record)
+            record.reach == Reach::Shared
+                && slot.target == Target::of(record)
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
@@ -1643,7 +1648,7 @@ impl<'a> Zone<'a> {
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
-        self.census.releases(&records.record, stays)
+        records.record.reach == Reach::Shared && self.census.releases(&records.record, stays)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -1724,10 +1729,13 @@ fn zone_host_hold(view: &ZoneView, bounds: &ZoneBounds) -> bool {
     beyond_partition && fraction.exceeded_by(active().filter(bad).count(), active().count())
 }
 
-/// The shard's replacement receipt when it names a later generation than the shard record's.
+/// The receipt that drives the shard's next replacement. For a single-reach shard, `pending` returns `None` even
+/// when `records.receipt` is `Some`.
 pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
-    (records.receipt.as_ref())
-        .filter(|receipt| receipt.request.generation > records.record.generation)
+    (records.receipt.as_ref()).filter(|receipt| {
+        records.record.reach == Reach::Shared
+            && receipt.request.generation > records.record.generation
+    })
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

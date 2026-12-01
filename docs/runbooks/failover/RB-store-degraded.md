@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -128,8 +128,9 @@
   so it can rise while the backlog drains and then stops. A new tenure starts each count from 0, and a same-host
   restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
   comparison. Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
-- **Expected invariant:** no operator write was needed; every owner's `entries.store.unavailable` stands still
-  across consecutive reports of one tenure, and its `entries.store.refused` stops rising before the timeout.
+- **Expected invariant:** no operator write was needed; before the timeout each of an owner's three counters,
+  `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused`, stands still across
+  consecutive reports of one tenure, on every owner.
 - **Timeout:** `{store_wait}`.
 - **Deviation:** a restart still holds with `entries.recovery.store` `unknown` after the store answers: open
   [RB-unknown-write](RB-unknown-write.md), which reads the shard record before any other act, since the write
@@ -144,6 +145,13 @@
   `entries.store.refused` still rises past the timeout: a denial is still in force, or a writer's condition
   refusals continue; the report carries no count by kind, and the read of a principal's denied calls tells the
   two apart (`TBD - BLOCKS EXECUTION`, as [RB-blocker step S1](RB-blocker.md#step-s1-check-the-store) states).
+  Escalate to `{escalation_store}` with the host and return to step 2. An owner's `entries.store.unknown` still
+  rises past the timeout: that owner's writes still end with an unknown outcome, and the outage is not over for
+  it. The store class reads a write so when its call times out or fails in transport, when the reply is a 5xx
+  or one it cannot use, and when a 4xx reply carries any code but `ConditionalCheckFailedException`,
+  `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
+  in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
+  client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
   Escalate to `{escalation_store}` with the host and return to step 2.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.

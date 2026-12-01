@@ -1459,7 +1459,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v88-cycles-credit-reads-census";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v89-earlier-format-credit-and-spare-id";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2745,7 +2745,7 @@ pub(crate) struct Seed {
     pub(crate) keyed: bool,
     /// The volume holds an earlier build's format ([`earlier_format`]), and the record names the boot checkpoint when
     /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
-    /// format with root A's version field damaged in place of the earlier format.
+    /// format with both roots' version fields damaged in place of the earlier format.
     pub(crate) earlier: Option<(bool, bool)>,
 }
 
@@ -3651,11 +3651,16 @@ impl<'c> Fleet<'c> {
         let capacity = NonZeroU32::new(shape.shards).expect("a checked shard count");
         let routes = ShardRoutes::new(capacity, &mut EngineBudget::new(1 << 20));
         let routes = Arc::new(routes.expect("the shard routes"));
+        // `DamagedRoot` counts as planted where it rewrites a seed that holds an earlier format.
+        let mut damaged = false;
         let cells: Vec<Cell> = (topology.placements.iter().enumerate())
             .map(|(at, placement)| {
                 let mut seed = config.scenario.seed(at);
-                if config.planted_at(Plant::DamagedRoot, at) {
-                    seed.earlier = seed.earlier.map(|(warm, _)| (warm, true));
+                if config.planted_at(Plant::DamagedRoot, at)
+                    && let Some((warm, _)) = seed.earlier
+                {
+                    seed.earlier = Some((warm, true));
+                    damaged = true;
                 }
                 let seed = (shape.objects, seed);
                 Cell::new(&store, &routes, &topology, *placement, seed)
@@ -3679,7 +3684,7 @@ impl<'c> Fleet<'c> {
             activations: Vec::new(),
             crashes: 0,
             reconciled: Reconciled::default(),
-            planted: false,
+            planted: damaged,
             volume_reads: std::cell::RefCell::new(Vec::new()),
             uncommitted: std::cell::Cell::new(false),
             seeded_volumes: 0,

@@ -332,9 +332,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
     /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
-    /// encoding version; over every other pair they read the named slot and its suffix blocks through the metadata
-    /// cells, install the load and commit readiness with no root write, and attach charges the source's warm
-    /// envelope to `budget` beside the arrays.
+    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot; over
+    /// every other pair they read the named slot and its suffix blocks through the metadata cells, install the load
+    /// and commit readiness with no root write, and attach charges the source's warm envelope to `budget` beside
+    /// the arrays.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -1118,7 +1119,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(Held::Sequence { count, .. }) => Some(Sequence {
                 id: right.expect("a read of a sequence holds its object's right"),
                 count,
-                next: None,
+                next: [None; MAX_READ_AHEAD as usize],
                 locate: true,
             }),
             _ => None,
@@ -1250,7 +1251,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Whether the read in `slot` may submit a command ahead now: the volume reads ahead and is neither lost nor closed, the current command is outstanding or verifying with no submit of it unwinding, fewer than `read_ahead` commands are already ahead, and the record holds more to read.
-    /// More to read is [`ReadRecord::plans_ahead`]: within the current extent, once its header verified, chunks at or past `next_chunk`, and before it, the extent's end past the newest command's bytes, so the next command ahead starts at that command's end window; then the next extent's commands, the furthest a command ahead reaches.
+    /// More to read is [`ReadRecord::plans_ahead`]: within the current extent, once its header verified, chunks at or past `next_chunk`, and before it, the extent's end past the newest command's bytes, so the next command ahead starts at that command's end window; then the commands of the [`MAX_READ_AHEAD`] extents after it, the furthest a command ahead reaches.
     pub(super) fn can_read_ahead(&self, slot: u32) -> bool {
         self.read_ahead > 0
             && !self.lost
@@ -1382,7 +1383,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Permits the live read `op` one more command: a read waiting for its grant submits that command in this call, as [`read`](Self::read) submits the first; on a volume that reads ahead, a read with its current command outstanding or being verified, more to read in its current or next extent and fewer than `read_ahead` commands ahead submits the next command ahead in this call, before or after its header verified; either submit waits in the waiting set, as one refused as full does, while another read waits there for a command of the read share; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays no grant; any other read keeps the grant for the tick that verifies and hands off its current command's chunks, within that tick's submit burst, where the command joins the waiting set while another read waits for a command of the read share.
+    /// Permits the live read `op` one more command: a read waiting for its grant submits that command in this call, as [`read`](Self::read) submits the first; on a volume that reads ahead, a read with its current command outstanding or being verified, more to read in its current extent or the [`MAX_READ_AHEAD`] extents after it and fewer than `read_ahead` commands ahead submits the next command ahead in this call, before or after its header verified; either submit waits in the waiting set, as one refused as full does, while another read waits there for a command of the read share; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays no grant; any other read keeps the grant for the tick that verifies and hands off its current command's chunks, within that tick's submit burst, where the command joins the waiting set while another read waits for a command of the read share.
     ///
     /// [`read`](Self::read) submits a read's first command, which carries its header, or keeps it waiting under a kept grant, and every later command needs its own grant; a read waiting for one holds no buffer and no table slot and stays outside the tick's work, so the caller bounds how many response buffers each read holds.
     /// A kept grant admits one command however many grants kept it, and a cancel or the delivery of the operation's `Done` clears it, so an ended operation submits nothing more.
@@ -1440,7 +1441,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Submission::Deferred => self.waiting.wait(op.slot, false),
                 // The emptiness check runs here, so a grant on a volume with no waiting read makes no call to the set.
                 Submission::Submitted if self.waiting.any() => self.waiting.set(op.slot, false),
-                // The refusal reports no full share, so the read keeps its grant in the set outside the share subset.
+                // The refusal reports no full share: the read keeps its grant, and `unshare` clears its share mark and leaves its membership of the waiting set as it was.
                 Submission::Ended => self.waiting.unshare(op.slot),
                 Submission::Submitted => {}
             }
@@ -1650,12 +1651,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self.table
     }
 
+    #[cfg(test)]
+    pub(crate) fn fenced(&self) -> bool {
+        self.metadata.fenced.is_some()
+    }
+
     pub fn table_report(&self) -> TableReport {
         self.table.report()
     }
 }
 
-/// The next command of `record`, a read of a sequence at an extent boundary, for [`Volume::submit_command`], whose device reads whole blocks of `block` bytes: the current extent's locator is read from the sequence's block first while `sequence.locate` is set, and a command ahead past the current extent's last command plans into the next extent, whose locator the first such command reads and [`Sequence::next`] keeps. `None` while the pool gate is busy or poisoned, or once the storage left its live phase.
+/// The next command of `record`, a read of a sequence at an extent boundary, for [`Volume::submit_command`], whose device reads whole blocks of `block` bytes: the current extent's locator is read from the sequence's block first while `sequence.locate` is set, and a command ahead past the last command of the newest command's extent plans into the extent after it, whose locator the first such command reads and [`Sequence::next`] keeps. `None` while the pool gate is busy or poisoned, or once the storage left its live phase.
 ///
 /// `#[inline(never)]` keeps the boundary planning out of `submit_command`'s body; [`ReadRecord::plans_in_current`] sends every other command to [`ReadRecord::plan_current`] inline.
 #[inline(never)]
@@ -1683,25 +1689,30 @@ fn plan_in_sequence<P: Platform>(
     let Some(sequence) = record.sequence.as_mut() else {
         unreachable!("only a sequence read plans in its sequence")
     };
-    if newest.extent == current {
-        let next = match sequence.next {
-            Some(next) => next,
-            None => {
-                let next = Extent::of(locate(storage, sequence.id, current + 1)?, block);
-                sequence.next = Some(next);
-                next
-            }
+    // Extents past the current one that the newest command reaches.
+    let reach = newest.extent - current;
+    if reach > 0 {
+        let Some(extent) = sequence.planned(reach) else {
+            unreachable!("a command ahead past the current extent planned its extent")
         };
-        let mut command = Command::plan(chunk_len, None, 0, next.end, windows);
-        command.extent = current + 1;
-        command.start_unit = next.start_unit;
-        return Some(command);
+        // A later command of the newest command's extent.
+        if newest.leaves(extent.end) {
+            return Some(newest.following(chunk_len, extent.end, windows));
+        }
     }
-    // A later command of the next extent.
-    let Some(next) = sequence.next else {
-        unreachable!("a command ahead in the next extent planned it")
+    // The first command of the extent after the newest command's; `plans_ahead` keeps it within the entries.
+    let next = match sequence.planned(reach + 1) {
+        Some(next) => next,
+        None => {
+            let next = Extent::of(locate(storage, sequence.id, newest.extent + 1)?, block);
+            sequence.next[reach as usize] = Some(next);
+            next
+        }
     };
-    Some(newest.following(chunk_len, next.end, windows))
+    let mut command = Command::plan(chunk_len, None, 0, next.end, windows);
+    command.extent = newest.extent + 1;
+    command.start_unit = next.start_unit;
+    Some(command)
 }
 
 /// The locator of extent `index` of the sequence `id` holds, or `None` while the pool gate is busy or poisoned, or once the storage left its live phase.

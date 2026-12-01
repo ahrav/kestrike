@@ -3527,19 +3527,24 @@ outcome exists for the two mutations, which reach it.
 [read.qnt](read.qnt) restates the read half of
 [`tla/Lifecycle.tla`](../tla/Lifecycle.tla) in the steps the volume of
 `storage/volume/read.rs` shows, so that its traces can be replayed against
-the volume. Its two invariants are Lifecycle's `OneDone` and
+the volume. Two of its invariants are Lifecycle's `OneDone` and
 `ChunksVerified` as written there, with the model's handed-off command
 count in place of Lifecycle's `r.chunks`; the obligation record
 `reads-end-once-and-custody-drains-held` cites both, and
 `read-one-done-ordered-verified-chunks` states the same guarantee for the
-volume. No equivalence between this model and `Lifecycle.tla` was checked;
-the cases below are claims about the Quint restatement.
+volume. The third, `HeldBound`, is the volume's read-ahead bound. No
+equivalence between this model and `Lifecycle.tla` was checked; the cases
+below are claims about the Quint restatement.
 
-The finite instance is one read whose record takes three read commands on a
-volume that reads one command ahead, so the read holds the current command,
-the lowest not handed off, and at most one command ahead of it. `admit`
-issues command 1. `grant` issues the next command while fewer than two
-commands are issued and not handed off (`Added`); otherwise the read keeps
+The model takes the record's command count `COMMANDS` and the volume's
+read-ahead `AHEAD` as constants: the read holds the current command, the
+lowest not handed off, and at most `AHEAD` commands ahead of it. The base
+instance is a record of three commands on a volume that reads one command
+ahead. The deep instance is a record of nine commands on a volume that
+reads seven ahead, the most a volume attaches with, so the read holds eight
+commands and the ninth waits for room. `admit`
+issues command 1. `grant` issues the next command while fewer than
+`1 + AHEAD` commands are issued and not handed off (`Added`); otherwise the read keeps
 one grant (`Added`, and `Merged` for a further one), which issues the next
 command once the current command handed off; after the last command it is
 `Exhausted`, and after the read ended `Stale`. `terminal(k, ok)` is the
@@ -3547,16 +3552,21 @@ device terminal of command `k`. The current command hands off once its
 terminal arrived as read, and then every later command whose terminal
 already arrived, in order; a failed current command ends the read
 `DeviceError`, at once or when the commands before it handed off; the last
-hand-off ends it `Complete`. `cancel` ends a reading read `Cancelled` with
+hand-off ends it `Complete`. A kept grant issues its command after the
+first hand-off that leaves room, unless the command that hand-off makes
+current already failed, and before any later hand-off of the step, as the
+volume submits it. A step whose later hand-offs reach a failed command
+therefore ends the read with the kept grant's command outstanding.
+`cancel` ends a reading read `Cancelled` with
 its commands still outstanding and is `Stale` afterwards. The read is
 drained once it ended and its last terminal arrived.
 
 Of Lifecycle's actions the model keeps `RAdmit`, `RIssue` (as `admit`,
 `grant` and the kept grant), `RTerminal`, `RChunk` and `RDone`, with
-`RChunk` and `RDone` folded into the step that enables them. `RIssue` is
-narrowed: Lifecycle issues while fewer than two commands are outstanding,
-the model while fewer than two are issued and not handed off, as the volume
-does. `cancel` is the client-cancel case of `RDone`'s `Deadlines` disjunct;
+`RChunk` and `RDone` folded into the step that enables them. `RIssue` keeps
+its guard: Lifecycle and the model issue while fewer than `1 + Ahead` and
+`1 + AHEAD` commands are issued and not handed off, as the volume does.
+`cancel` is the client-cancel case of `RDone`'s `Deadlines` disjunct;
 the deadline itself, the device-stop cause, `DStop`, a second read and
 every PUT action are outside the model. Lifecycle's terminal has no failure; the model adds
 the failed terminal the volume reports as `DeviceError`. Header and chunk
@@ -3566,9 +3576,10 @@ verification are the terminal's `ok` flag.
 |---|---|
 | `OneDone` | The read ends at most once, and no command hands off after its end. |
 | `ChunksVerified` | Every handed-off command's terminal arrived as read. |
+| `HeldBound` | At most `1 + AHEAD` commands are issued and not handed off, and at most that many are outstanding. |
 
-[read_check.py](read_check.py) checks `safety`, the conjunction of the two,
-with the free scheduler at `BOUND = 10` steps. Twelve reachability
+[read_check.py](read_check.py) checks `safety`, the conjunction of the three,
+on the base instance with the free scheduler at `BOUND = 10` steps. Twelve reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 complete read, a step that hands off commands 1 and 2 together because the
 command ahead ended first, a kept grant issued at a terminal, a merged, an
@@ -3578,11 +3589,39 @@ command, a failure reported when the command before it hands off, and a
 failed command ahead that waits. Four directed runs are checked with `BOUND`
 set to the recipe's length, each with its reachability case:
 `read-run-complete`, `read-run-ahead-first`, `read-run-cancel-two-out` and
-`read-run-failed-ahead`. Four mutations each break the property their case
+`read-run-failed-ahead`. Six mutations each break the property their case
 names: a cancel after the end that ends the read again and a terminal after
 the end that hands off (`OneDone`); a command ahead handed off before the
 current command's terminal and a failed command counted as handed off
-(`ChunksVerified`). These are finite checks at the stated bounds.
+(`ChunksVerified`); a grant and a kept grant that each issue one command
+past the bound (`HeldBound`).
+
+On the deep instance `read-deep-safety` checks `safety` with the free
+scheduler at `BOUND = 18` steps, the length of the shortest complete read,
+over 1,057,240 distinct states. Four reachability witnesses reach eight
+commands outstanding with a kept grant, a cancel with eight outstanding, a
+terminal that hands off eight commands in one step, and a complete read.
+Five directed runs, each with its reachability case, complete the read
+(`read-deep-run-complete`), release the eight commands newest first so the
+last terminal hands off all eight and the kept grant issues the ninth
+(`read-deep-run-handed-full`), cancel with eight outstanding and drain
+(`read-deep-run-cancel-full`), fail the fifth command so the read ends
+`DeviceError` when the fourth hands off (`read-deep-run-failed-ahead`), and
+fail the third command under a kept grant so the first command's terminal
+hands off two commands, issues the ninth and ends the read `DeviceError`
+with the ninth outstanding (`read-deep-run-kept-failed-ahead`). One
+mutation issues a ninth command at eight outstanding and breaks
+`HeldBound`. These are finite checks at the stated bounds.
+
+`read_check.py --quint QUINT --output DIR` writes the base instance's
+traces, which `storage/volume/read_replay_tests.rs` replays against a
+record of three commands, and with `--deep` the deep instance's, which
+`storage/sequence_replay_tests.rs` replays against a read of a nine-extent
+object whose commands each span one extent. The deep traces are nine
+directed recipes and four seeded traces of a scheduler that cancels only
+from step 18 on and fails one terminal in six. Each fixture names the
+model's digest and its instance, and a replay refuses a fixture of another
+digest or instance.
 
 ## Burst custody model
 

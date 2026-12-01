@@ -2884,8 +2884,8 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
     assert_eq!(judged(&bunched), Some(oracles::RESTART_RERUN));
     assert!(!witnessed(&bunched, Cell::Outage, hosts::RESTART_REFUSED));
     // The restart judged after the heal is the first by round: a refused restart with no request in the heal's round,
-    // whose rerun one round later serves, recovered nothing. The fleet counted that rerun, so the rerun rule holds and
-    // the recovery rule judges the report.
+    // logged after the serving one, whose rerun one round later serves, recovered nothing. The fleet counted that
+    // rerun, so the rerun rule holds and the recovery rule judges the report.
     let healed = outage.degraded.windows[0].healed().expect("a heal");
     let first_after = altered(&outage, &|r| {
         let log = &mut r.degraded.restarts;
@@ -2895,7 +2895,7 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         refused.round = healed;
         refused.sent.clear();
         log.incarnations[serving].round = healed + 1;
-        log.incarnations.insert(serving, refused);
+        log.incarnations.push(refused);
         r.hosts.refused_reruns += 1;
     });
     assert_eq!(judged(&first_after), Some(oracles::RESTART_UNRECOVERED));
@@ -3982,6 +3982,57 @@ fn an_incarnation_under_an_actor_that_is_not_its_host_s_owner_process_fails_the_
     }
 }
 
+/// The takeover judgment checks the host each incarnation names ahead of its request bounds, which choose an
+/// incarnation's arm by that host. A restart of the taker's process in the first recovery window, a copy of the
+/// takeover that serves with three reads of the shard record, counted in the window and in the run, holds its bound
+/// on H5, where it inherits the shard from H0's session, and is over it on H0, where it inherits nothing. Logged
+/// under H0 it fails the takeover bound at its host, and not the recovery window's bound, whose text names no host.
+#[test]
+fn a_restart_of_the_takers_process_logged_under_another_host_fails_the_takeover_bound_at_its_host()
+{
+    use super::restarting::Takeover;
+    let outage = passing(&Config::takeover(1, Takeover::Outage));
+    let serving = *takeovers(&outage).last().expect("a takeover of s2");
+    assert!(serving.takeover && served(serving).is_some());
+    let actor = owner_actor(hosts::TAKER);
+    let mut windows = outage.degraded.windows.iter();
+    let window = windows.find(|window| window.reach.holds(actor));
+    let first = window.and_then(|window| window.first());
+    let (first, _) = first.expect("a first recovery window");
+    assert!(first.contains(&serving.round));
+    // H0 ran s2's boot tenure, the latest one at or below the record the takeover read.
+    let mut activations = outage.evidence.activations.iter();
+    let boot = activations.find(|(at, ..)| at.get() == TAKEN);
+    let h0 = boot.expect("s2's boot activation").2.get();
+    assert_ne!(h0, serving.host);
+    let shard = crate::net::ownership::Shard::new(TAKEN).expect("the taken shard");
+    let restart_on = |host: u64| {
+        let mut report = outage.clone();
+        let restart = Incarnation {
+            takeover: false,
+            host,
+            sent: Vec::new(),
+            ..serving.clone()
+        };
+        report.degraded.restarts.incarnations.push(restart);
+        let at = report.degraded.restarts.incarnations.len() - 1;
+        send_more(&mut report, at, Key::Shard(shard), (3, 0));
+        report
+    };
+    let on_taker = restart_on(serving.host);
+    let restart = on_taker.degraded.restarts.incarnations.last();
+    let restart = restart.expect("the restart");
+    assert!(oracles::inherits(&on_taker, restart));
+    assert_eq!(oracles::restart_over(&on_taker, restart), None);
+    let renamed = restart_on(h0);
+    let restart = renamed.degraded.restarts.incarnations.last();
+    let restart = restart.expect("the restart");
+    assert!(!oracles::inherits(&renamed, restart));
+    assert!(oracles::restart_over(&renamed, restart).is_some());
+    let named = format!("round {}: actor {actor} on host {h0}", serving.round);
+    assert_eq!(failed_at(&renamed), (oracles::TAKEOVER_BOUND, named));
+}
+
 /// An attempt count at the top of its range is no evidence of a next attempt: the unknown bump read at `u32::MAX`
 /// reads `restart-rebumped` `Unrun`, another shard's first record at `u32::MAX` fails the others rule, and the
 /// takeover whose unknown compare-and-swap read `u32::MAX`, with its boot record and activation there too and the
@@ -4035,8 +4086,10 @@ fn a_maximal_attempt_count_fails_its_rule_without_overflow() {
 }
 
 /// The takeover outage's retry cadence reads its endpoints at the top of the round range: the cell's run, its
-/// incarnations and its sweeps moved so that its window heals at `u64::MAX`, still reads
-/// `takeover-refused-in-store-outage` reached, with no arithmetic overflow.
+/// episodes' firing rounds, its incarnations and its sweeps moved so that its window heals at `u64::MAX`, still
+/// reads `takeover-refused-in-store-outage` reached, with no arithmetic overflow. The crash of H0 is the first
+/// episode, and a sweep row counts from the round its recovery ended in, that recovery's rounds after the crash
+/// (`oracles::sweep_start`).
 #[test]
 fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
     use super::restarting::Takeover;
@@ -4049,6 +4102,8 @@ fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
         panic!("a healed window");
     };
     *round += shift;
+    let fired = report.hosts.fired.iter_mut().flatten();
+    fired.for_each(|fired| *fired = fired.saturating_add(shift));
     let incarnations = report.degraded.restarts.incarnations.iter_mut();
     incarnations.for_each(|of| of.round = of.round.saturating_add(shift));
     for (_, from, to) in &mut report.hosts.sweeps {

@@ -11,7 +11,7 @@
 //! from it in every field the flip clears.
 
 use super::flip::{FlipRefusal, flipped};
-use super::records::{Ancestry, Host, NamedCheckpoint, ShardRecord, Suffix, VolumeId};
+use super::records::{Ancestry, Host, NamedCheckpoint, Reach, ShardRecord, Suffix, VolumeId};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Key, StoreError};
@@ -66,6 +66,9 @@ fn expected(read: &ShardRecord, (volume, host): (VolumeId, Host)) -> ShardRecord
         namespace: read.namespace,
         ancestry: Ancestry::default(),
         standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
