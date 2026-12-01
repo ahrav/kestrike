@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::fixture::{BDF, Live};
-use super::lock::DeviceLock;
+use super::lock::{DeviceLock, overflow_uid_at};
 
 fn scratch(prefix: &str) -> PathBuf {
     let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -32,6 +32,24 @@ fn kind<T>(result: &io::Result<T>) -> Result<(), io::ErrorKind> {
     result.as_ref().map(drop).map_err(io::Error::kind)
 }
 
+fn umask() -> u32 {
+    let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+    let field = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Umask:"))
+        .unwrap();
+    u32::from_str_radix(field.trim(), 8).unwrap()
+}
+
+fn require_a_mode_showing_umask() {
+    let umask = umask();
+    assert!(
+        umask & 0o700 == 0 && umask & 0o066 != 0o066,
+        "the umask {umask:03o} clears an owner bit or every group and other read and write bit of a new entry, \
+         so a wider mode the lock requests reads as the expected one; run this test under a umask such as 022"
+    );
+}
+
 fn overflow_uid() -> u32 {
     fs::read_to_string("/proc/sys/kernel/overflowuid")
         .unwrap()
@@ -40,21 +58,40 @@ fn overflow_uid() -> u32 {
         .unwrap()
 }
 
-fn another_user(owner: u32) -> u32 {
+fn other_users(owner: u32) -> Vec<u32> {
     let overflow = overflow_uid();
     [0, 1, 2]
         .into_iter()
-        .find(|&other| other != owner && other != overflow)
-        .unwrap()
+        .filter(|&other| other != owner && other != overflow)
+        .collect()
+}
+
+fn another_user(owner: u32) -> u32 {
+    other_users(owner)[0]
+}
+
+fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|error| error.kind())? {
+        let name = entry.map_err(|error| error.kind())?.file_name();
+        names.push(name.to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// `dir` must be canonical because procfs reports the resolved path for directory descriptors.
 fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
-    let entries = fs::read_dir("/proc/thread-self/fd").map_err(|error| error.kind())?;
-    Ok(entries
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter(|target| target == dir)
-        .count())
+    let mut count = 0;
+    for entry in fs::read_dir("/proc/thread-self/fd").map_err(|error| error.kind())? {
+        match fs::read_link(entry.map_err(|error| error.kind())?.path()) {
+            Ok(target) if target == dir => count += 1,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.kind()),
+        }
+    }
+    Ok(count)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +117,7 @@ struct Observed {
 
 #[test]
 fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_or_made() {
+    require_a_mode_showing_umask();
     let _live = Live::enter();
     let control = scratch("lock-directory-control");
     set_mode(&control, 0o300);
@@ -88,11 +126,7 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
     fs::remove_dir(&control).unwrap();
     let dir = scratch("lock-directory-owner");
     let owner = fs::metadata(&dir).unwrap().uid();
-    let overflow = overflow_uid();
-    let others: Vec<u32> = [0, owner.wrapping_add(1)]
-        .into_iter()
-        .filter(|&other| other != owner && other != overflow)
-        .collect();
+    let others = other_users(owner);
     let refused = |dir: &Path| {
         others
             .iter()
@@ -229,6 +263,12 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
 /// The lock directory's path fits `PATH_MAX`, but the joined entry path exceeds it.
 #[test]
 fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_path_max() {
+    let umask = umask();
+    assert_eq!(
+        umask & 0o700,
+        0,
+        "the umask {umask:03o} clears an owner bit of each directory this test makes"
+    );
     let _live = Live::enter();
     let base = scratch("lock-directory-long");
     let entry = format!("{BDF}.lock");
@@ -339,25 +379,70 @@ fn count(tokens: &[&str], run: &[&str]) -> usize {
         .count()
 }
 
-fn code_lines(source: &str) -> String {
-    source
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n")
+const ACQUIRE: &str = "pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self>";
+
+const ACQUIRE_FOR_OWNER: &str =
+    "fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self>";
+
+fn code_of(source: &str) -> String {
+    let mut code = String::new();
+    let mut rest = source;
+    let mut depth = 0usize;
+    while let Some(next) = rest.chars().next() {
+        if rest.starts_with("/*") {
+            depth += 1;
+            rest = &rest[2..];
+        } else if depth > 0 && rest.starts_with("*/") {
+            depth -= 1;
+            rest = &rest[2..];
+        } else if depth == 0 && rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else {
+            if depth == 0 {
+                code.push(next);
+            }
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    code
+}
+
+fn count_in_body(code: &str, header: &str, text: &str) -> usize {
+    let Some(open) = code
+        .find(header)
+        .and_then(|start| Some(start + code[start..].find('{')?))
+    else {
+        return 0;
+    };
+    let mut depth = 0usize;
+    for (at, bracket) in code[open..].match_indices(['{', '}']) {
+        if bracket == "{" {
+            depth += 1;
+        } else if depth == 1 {
+            return code[open..open + at].matches(text).count();
+        } else {
+            depth -= 1;
+        }
+    }
+    0
 }
 
 fn entry_open_findings(source: &str) -> Vec<String> {
-    let code = code_lines(source);
+    let code = code_of(source);
     let tokens = crate::oracle::guard_tests::tokens(source);
     let Some(body) = body(&tokens, "acquire_for_owner") else {
         return vec!["no body of fn acquire_for_owner".to_owned()];
     };
     let mut found = Vec::new();
-    if code.matches(OWNER_READ).count() != 1 {
+    if count_in_body(&code, ACQUIRE, OWNER_READ) != 1 {
         found.push("the owner is not read once from /proc/thread-self and passed on".to_owned());
     }
-    if code.matches(ENTRY_PATH).count() != 1 {
+    if count_in_body(
+        &code,
+        ACQUIRE_FOR_OWNER,
+        &format!("let path = {ENTRY_PATH};"),
+    ) != 1
+    {
         found.push(format!(
             "the entry path {ENTRY_PATH} stands other than once"
         ));
@@ -399,6 +484,11 @@ fn entry_open_findings(source: &str) -> Vec<String> {
 #[test]
 fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_source() {
     let source = LOCK_SOURCE;
+    let leader_s_table = ENTRY_PATH.replace("/proc/thread-self/fd", "/proc/self/fd");
+    let decoy = format!(
+        "{}\nfn decoy(held: &File, bdf: &str) -> String {{\n    let path = {ENTRY_PATH};\n    path\n}}\n",
+        source.replacen(ENTRY_PATH, &leader_s_table, 1)
+    );
     let controls = [
         (
             "lock_file(Path::new(&path), 0o600)",
@@ -410,14 +500,15 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
         ),
         (
             &format!("let path = {ENTRY_PATH};"),
-            format!(
-                "let path = {}; // {ENTRY_PATH}",
-                ENTRY_PATH.replace("/proc/thread-self/fd", "/proc/self/fd")
-            ),
+            format!("let path = {leader_s_table}; // {ENTRY_PATH}"),
         ),
         (
             r#"let owner = fs::metadata("/proc/thread-self")?"#,
             format!("// {OWNER_READ}\n        let owner = fs::metadata(\"/proc/self\")?"),
+        ),
+        (
+            r#"let owner = fs::metadata("/proc/thread-self")?"#,
+            format!("/* {OWNER_READ} */\n        let owner = fs::metadata(\"/proc/self\")?"),
         ),
         ("held.metadata()?", "fs::metadata(dir)?".to_owned()),
         (
@@ -432,13 +523,25 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             "let path = ",
             "let held = open_directory(dir)?;\n        let path = ".to_owned(),
         ),
+        (
+            &format!("let path = {ENTRY_PATH};"),
+            format!("let path = {leader_s_table}; /* {ENTRY_PATH} */"),
+        ),
+        (
+            &format!("let path = {ENTRY_PATH};"),
+            format!("let _spare = {ENTRY_PATH};\n        let path = {leader_s_table};"),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
         (planted != source, entry_open_findings(&planted))
     });
     assert_eq!(
-        (entry_open_findings(source), findings),
+        (
+            entry_open_findings(source),
+            findings,
+            entry_open_findings(&decoy)
+        ),
         (
             Vec::<String>::new(),
             [
@@ -446,13 +549,68 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 "the owner is not read once from /proc/thread-self and passed on".to_owned(),
+                "the owner is not read once from /proc/thread-self and passed on".to_owned(),
                 "meta is not read once from held's descriptor".to_owned(),
                 "meta's mode is not masked once with 0o077".to_owned(),
                 "meta's user ID is not compared once with the expected owner".to_owned(),
                 "held is not the open_directory descriptor of dir".to_owned(),
+                format!("the entry path {ENTRY_PATH} stands other than once"),
+                format!("the entry path {ENTRY_PATH} stands other than once"),
             ]
-            .map(|finding| (true, vec![finding]))
+            .map(|finding| (true, vec![finding])),
+            vec![format!(
+                "the entry path {ENTRY_PATH} stands other than once"
+            )]
         )
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_overflow_user_id_names_its_path_and_keeps_its_kind() {
+    let base = scratch("lock-directory-overflow-read");
+    let read = |name: &str, text: Option<&str>| {
+        let path = base.join(name);
+        if let Some(text) = text {
+            fs::write(&path, text).unwrap();
+        }
+        overflow_uid_at(&path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let absent = read("absent", None);
+    let texts = [
+        "65534\n",
+        "65534",
+        " 65534\n",
+        "65534 \n",
+        "\n",
+        "4294967296\n",
+        "+1\n",
+    ]
+    .map(|text| read("text", Some(text)).map_err(|(kind, _)| kind));
+    let malformed = read("text", Some("65534")).map_err(|(_, message)| message);
+    let named = base.join("absent").display().to_string();
+    let text_named = base.join("text").display().to_string();
+    fs::remove_dir_all(&base).unwrap();
+    let (kind, message) = absent.unwrap_err();
+    assert_eq!(kind, io::ErrorKind::NotFound);
+    assert!(message.contains(&named), "{message}");
+    assert!(
+        malformed
+            .as_ref()
+            .is_err_and(|message| message.contains(&text_named)),
+        "{malformed:?}"
+    );
+    let invalid = Err(io::ErrorKind::InvalidData);
+    assert_eq!(
+        texts,
+        [
+            Ok(65534),
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            invalid
+        ]
     );
 }
 
@@ -524,6 +682,7 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
 
 #[test]
 fn a_lock_directory_an_acquisition_makes_is_the_caller_s_own_and_passes_through_the_owner_check() {
+    require_a_mode_showing_umask();
     let _live = Live::enter();
     let base = scratch("lock-directory-made");
     let owner = fs::metadata(&base).unwrap().uid();
@@ -535,9 +694,7 @@ fn a_lock_directory_an_acquisition_makes_is_the_caller_s_own_and_passes_through_
     let made = fs::symlink_metadata(&dir)
         .map(|meta| (meta.is_dir(), meta.mode() & 0o7777, meta.uid()))
         .map_err(|error| error.kind());
-    let left = fs::read_dir(&dir)
-        .map(Iterator::count)
-        .map_err(|error| error.kind());
+    let left = listed(&dir);
     let taken = kind(&DeviceLock::acquire(&dir, BDF));
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(
@@ -551,7 +708,7 @@ fn a_lock_directory_an_acquisition_makes_is_the_caller_s_own_and_passes_through_
                 )
             )),
             Ok((true, 0o700, owner)),
-            Ok(0),
+            Ok(Vec::new()),
             Ok(())
         )
     );

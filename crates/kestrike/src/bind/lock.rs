@@ -18,6 +18,8 @@
 //! The kernel reports both user IDs in the caller's user namespace, and
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
+//! caller's user must differ from that ID, and the caller must be able to
+//! read `/proc/sys/kernel/overflowuid`. The
 //! lock directory's mount affects the directory owner reported to the
 //! caller: an ID-mapped mount can show another user's directory with the
 //! caller's owner.
@@ -35,7 +37,8 @@
 //! its caller, so a user who can rename an entry of an ancestor can also move
 //! a held lock's directory aside, and the next acquisition of the same
 //! address then takes its lock in a new directory while the first holder
-//! keeps its own. A binder and a driver share a lock directory
+//! keeps its own. The caller keeps each `<bdf>.lock` entry bound to the same
+//! file throughout the lifetime of each guard for that lock. A binder and a driver share a lock directory
 //! only when its owner matches each caller's `/proc/thread-self` owner. Each
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
@@ -166,6 +169,7 @@ impl DeviceLock {
     ///   traversed component, which the opens follow, and the checks then judge its target.
     /// - `PermissionDenied`, before `dir` is touched, when the expected owner is the kernel's overflow user ID, read
     ///   from `/proc/sys/kernel/overflowuid`; that read's error propagates.
+    /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
     ///   symlink to a directory as the final component of `dir`, or when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
@@ -231,14 +235,21 @@ impl DeviceLock {
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
 fn overflow_uid() -> io::Result<u32> {
-    let text = fs::read_to_string("/proc/sys/kernel/overflowuid")?;
+    overflow_uid_at(Path::new("/proc/sys/kernel/overflowuid"))
+}
+
+/// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
+/// error's message names `path`.
+pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     text.strip_suffix('\n')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("overflowuid reads {text:?}"),
+                format!("{} reads {text:?}", path.display()),
             )
         })
 }

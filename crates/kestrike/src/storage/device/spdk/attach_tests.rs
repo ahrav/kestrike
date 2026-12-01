@@ -1463,8 +1463,17 @@ fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() 
             crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
         )
         .err();
-        let entries = std::fs::read_dir(&locks).map(Iterator::count).ok();
-        (error, calls().is_empty(), attached().contains(bdf), entries)
+        let entries = std::fs::read_dir(&locks).and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        (
+            error,
+            calls(),
+            attached().contains(bdf),
+            entries.map_err(|error| error.kind()),
+        )
     };
     let open_to_group = attach(0o710);
     let private = attach(0o700);
@@ -1474,14 +1483,19 @@ fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() 
             Some(SpdkAttachError::DeviceLock(
                 std::io::ErrorKind::PermissionDenied
             )),
-            true,
+            Vec::new(),
             false,
-            Some(0)
+            Ok(Vec::new())
         )
     );
     assert_eq!(
         private,
-        (Some(SpdkAttachError::Connect), false, false, Some(1)),
+        (
+            Some(SpdkAttachError::Connect),
+            vec![Call::ConnectOptions, Call::Connect],
+            false,
+            Ok(vec![format!("{bdf}.lock").into()])
+        ),
         "with the group bit cleared the same attach takes the lock and reaches its connect"
     );
 }

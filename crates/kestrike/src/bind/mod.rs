@@ -91,12 +91,15 @@
 //!   A bind takes each device's [`DeviceLock`] once, before it checks the
 //!   other owners' records, and holds it through the record's publication
 //!   and the driver move, and each restore holds it too, so two binds naming
-//!   one device move it at most once when all holders use the same lock
-//!   directory and satisfy the directory-protection contract of
-//!   [`DeviceLock::acquire`]. The device lock directory must be
+//!   one device move it one at a time when all holders use the same lock
+//!   directory, satisfy the directory-protection contract of
+//!   [`DeviceLock::acquire`] and keep each lock entry bound to the same file
+//!   throughout the lifetime of each guard for that lock. The device lock directory must be
 //!   owned by the owner of `/proc/thread-self`, which [`DeviceLock::acquire`]
 //!   reads as the calling thread's effective user, with all group and other
-//!   permission bits cleared. A bind refuses a device
+//!   permission bits cleared. That user must differ from the kernel's
+//!   overflow user ID, and the caller must be able to read
+//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
