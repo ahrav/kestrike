@@ -15,8 +15,9 @@
 //! the whole volume; an eviction of it recorded in that tenure before any
 //! restore is a stale refusal standing in for a recorded eviction. A restore
 //! needs its entry captured in the cut it names, whether or not that cut
-//! recorded any capture; the key model judges its coverage. Effects are
-//! judged from live rows, as the key search reads them. A cancelled or
+//! recorded any capture or a cut record names it; the key model judges its
+//! coverage. Effects are judged from live rows, as the key search reads
+//! them. A cancelled or
 //! timed-out publication excuses an entry only when it can land: in its
 //! fill's segment, among the segments whose close and deadline evidence
 //! leave the publication's landing open, and with acknowledgments of its
@@ -32,13 +33,19 @@
 //! invalidation in the activated tenure counts
 //! before the entry's first restore there, or anywhere in that tenure when
 //! it never restores the entry.
-//! An activation that names no cut, or a cut with no recorded capture,
-//! after a capture and without whole-volume damage before its first lookup
-//! replaced the retained cut with a cold start, even when every later
-//! lookup misses. Each judged required entry activates the restart
-//! obligation. A row whose outcome carries no information records no
-//! removal, restore, capture, damage or activation. A damage row naming one
-//! of an entry's units stops excusing the entry once that unit was read
+//! A cut record before an activation records that the activated cut
+//! exists, whatever entries it holds: the activation's retained set is what
+//! that cut captured, which may be nothing. A cut record is no capture: it
+//! names no entry, so a cold start after cut records alone replaces no
+//! retained cut.
+//! An activation that names no cut, or a cut that neither a capture nor a
+//! cut record before the activation names, after a capture and without
+//! whole-volume damage before its first lookup replaced the retained cut
+//! with a cold start, even when every later lookup misses. Each judged
+//! required entry activates the restart obligation. A row whose outcome
+//! carries no information records no removal, restore, capture, cut, damage
+//! or activation. A damage row naming one of an entry's units stops
+//! excusing the entry once that unit was read
 //! whole after it: a later restore of the entry for the row unit, a complete
 //! delivery whose lookup began after the damage for the payload unit, each
 //! before the judged activation or, for a restore, in its tenure. A row
@@ -364,6 +371,7 @@ fn required(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: 
 }
 
 /// The response ordinal of the latest capture recorded before `activation`.
+/// A cut record is no capture: it names no entry a cold start could lose.
 fn captured_before(rows: &[&Row], activation: &Activation) -> Option<Ordinal> {
     rows.iter()
         .filter(|row| row.kind == ActionKind::Captured && row.records_event())
@@ -492,6 +500,17 @@ fn captured_in<'r>(rows: &[&'r Row], activation: &Activation, cut: CutId) -> Vec
         .collect()
 }
 
+/// Whether a cut record names `cut` before `activation`: the history
+/// records that the cut exists, whatever entries it holds.
+fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
+    rows.iter().any(|row| {
+        row.kind == ActionKind::CutRecorded
+            && row.records_event()
+            && row.cut == Some(cut)
+            && row.responded < Some(activation.at)
+    })
+}
+
 /// The retained set of `activation`: the labelled entries its cut captured
 /// before it that its tenure must restore. An activation naming no cut
 /// retains nothing.
@@ -563,7 +582,7 @@ pub(crate) fn judge_retention(
             continue;
         };
         let captured = captured_in(rows, activation, cut);
-        if captured.is_empty() {
+        if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op)?;
         }
         judge_cut(rows, log, activation, cut, &captured, activations)?;
@@ -571,10 +590,10 @@ pub(crate) fn judge_retention(
     Ok(())
 }
 
-/// Judges an activation that recovers no recorded capture, naming no cut
-/// or a cut no capture recorded: after a capture with no whole-volume
-/// damage before its first lookup, it replaced the retained cut with a
-/// cold start.
+/// Judges an activation that recovers no recorded cut, naming no cut or a
+/// cut that neither a capture nor a cut record names before it: after a
+/// capture with no whole-volume damage before its first lookup, it
+/// replaced the retained cut with a cold start.
 fn judge_cold_start(
     rows: &[&Row],
     log: &ActivationLog,

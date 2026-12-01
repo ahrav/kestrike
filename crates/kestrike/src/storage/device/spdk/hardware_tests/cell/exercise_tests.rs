@@ -140,7 +140,7 @@ impl Cycle {
             &start_record(&self.base, ordinal, BOOT, clocks),
         );
         let storages = Storages::default();
-        let (record, tenure) = open(rig, dir, &shape, &storages, &mut || ());
+        let (record, tenure) = open(rig, dir, &shape, &storages, &mut || Ok(()));
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
         let (noted, _) = opening(dir, ordinal, &self.base).unwrap().unwrap();
         let Some(mut tenure) = tenure else {
@@ -1040,6 +1040,8 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         owner_file,
         fallback: false,
         unproven: false,
+        stop: None,
+        cut: None,
     };
     let noted = |ordinal: u64, open, owner_file| {
         cycle.publish(
@@ -1240,7 +1242,7 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
     let (scratch, arena) = (Scratch::new(), arena());
     let mut rig = rig(&arena);
     let storages = Storages::default();
-    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
     let mut wide = shape();
     wide.classes[0].body = usize::MAX / 2;
     let served = super::exercise::serve(
@@ -1409,6 +1411,8 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
         owner_file: false,
         fallback: false,
         unproven: false,
+        stop: None,
+        cut: None,
     };
     cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
     cycle.publish("end", 2, &end_record(2, Ended::Clean));

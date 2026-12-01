@@ -770,6 +770,90 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
     );
 }
 
+/// Control of the checkpoint rule's order between versions. Each version that names another checkpoint than the one
+/// before it names a later one, by session and then by capture. The passing handoff's record names the seeded
+/// checkpoint and then the one the outgoing tenure published; with one version more that returns to the seeded
+/// checkpoint, or that keeps the published checkpoint's session and capture under other units or another slot, the
+/// report fails the rule. The passing wave's record of shard 1 names the checkpoints of two tenures in turn; a
+/// version more that names the earlier tenure's session under a higher capture fails the rule, a later capture of
+/// the last session passes it, and a return from that capture to the one before fails it. Each added version names
+/// the seeded checkpoint or a session a tenure of the shard activated, so it is no misnamed checkpoint.
+#[test]
+fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters_one_fails_the_checkpoint_rule()
+ {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    let rule = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(hosts::CHECKPOINT, rule);
+    let order = |named: NamedCheckpoint| (named.session, named.capture);
+    // `report` with one version more of cell `at`'s record for each listed checkpoint, each a copy of the last
+    // version but for the checkpoint it names.
+    let with = |report: &Report, at: usize, named: &[NamedCheckpoint]| {
+        let mut edited = report.clone();
+        let versions = &mut edited.evidence.histories[at].1;
+        let last = *versions.last().unwrap();
+        versions.extend(named.iter().map(|&named| ShardRecord {
+            checkpoint: Some(named),
+            ..last
+        }));
+        hosts::expected(&edited)
+    };
+    let handoff = passing(&Config::planned_handoff(1));
+    let versions = &handoff.evidence.histories[HANDED].1;
+    let seeded = versions[0].checkpoint.expect("a seeded checkpoint");
+    let published = (versions.last().unwrap().checkpoint).expect("a published checkpoint");
+    assert!(order(published) > order(seeded), "{versions:?}");
+    let units = NamedCheckpoint {
+        units: published.units + 1,
+        ..published
+    };
+    let slot = NamedCheckpoint {
+        slot: published.slot + 1,
+        ..published
+    };
+    let wave = passing(&Config::wave(1));
+    let versions = &wave.evidence.histories[0].1;
+    let last = (versions.last().unwrap().checkpoint).expect("the new tenure's checkpoint");
+    let before = (versions.iter().rev())
+        .filter_map(|version| version.checkpoint)
+        .find(|named| named.session != last.session)
+        .expect("the boot tenure's checkpoint");
+    assert!(
+        before.session < last.session && before != seeded,
+        "{versions:?}"
+    );
+    let earlier = NamedCheckpoint {
+        capture: last.capture + 1,
+        ..before
+    };
+    let next = NamedCheckpoint {
+        capture: last.capture + 1,
+        ..last
+    };
+    let judged = [
+        ("the seeded one again", with(&handoff, HANDED, &[seeded])),
+        ("other units", with(&handoff, HANDED, &[units])),
+        ("another slot", with(&handoff, HANDED, &[slot])),
+        ("the same one", with(&handoff, HANDED, &[published])),
+        ("an earlier session", with(&wave, 0, &[earlier])),
+        ("a later capture", with(&wave, 0, &[next])),
+        ("an earlier capture", with(&wave, 0, &[next, last])),
+    ];
+    let handed = Verdict::Fail(rule, format!("shard {S3}"));
+    let first = Verdict::Fail(rule, "shard 1".into());
+    assert_eq!(
+        judged,
+        [
+            ("the seeded one again", handed.clone()),
+            ("other units", handed.clone()),
+            ("another slot", handed),
+            ("the same one", Verdict::Pass),
+            ("an earlier session", first.clone()),
+            ("a later capture", Verdict::Pass),
+            ("an earlier capture", first),
+        ]
+    );
+}
+
 /// `Plant::TargetUnwaited` reads unplanted on a run in which it withholds no period. The standby-changed fault cell
 /// clears the record's standby while the named standby's process waits, and the outgoing owner keeps the shard: the
 /// cell's next view period meets a waiting process, no named standby and no handoff target. With the plant on that
@@ -850,4 +934,136 @@ pub(super) fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun
     let witnesses = super::waves::fault_witnesses(&report, fault);
     let missing = witnesses.iter().filter(|(held, _)| !*held).count();
     assert!(missing >= 2, "{}: {witnesses:?}", fault.name());
+}
+
+/// The witnesses of a recovery after the transfer read the handed shard's recoveries after its first: the first is
+/// the boot tenure's, on H0, the outgoing host, with a full sweep. Each passing run's report holds that boot row and
+/// one recovery more, and with the list cut to its boot row the report reads the witness of that recovery missing:
+/// H0's restart after the withdrawal in the cells whose transfer never committed and in the crash cells before it,
+/// and the designated host's takeover, H0's, in the cell whose target dies and in the ended form. The boot row
+/// alone names H0 with every object served, so a read of the list's last row would credit it.
+#[test]
+fn a_handed_shard_whose_recoveries_end_at_its_boot_row_reads_no_recovery_after_the_transfer() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let restarted = "witness restart-after-withdrawal missing";
+    let recovered = "witness designated-host-recovered missing";
+    assert_eq!(
+        (hosts::RESTART_AFTER_WITHDRAWAL, hosts::DESIGNATED_RECOVERED),
+        (restarted, recovered)
+    );
+    let boot_alone = |report: &Report| {
+        let mut cut = report.clone();
+        let recoveries = &mut cut.shards[HANDED].recoveries;
+        assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+        let boot = recoveries[0];
+        assert_eq!(boot.host.get(), H0);
+        assert!(
+            boot.sweep
+                .is_some_and(|(of, served)| of > 0 && of == served)
+        );
+        recoveries.truncate(1);
+        cut
+    };
+    let unreached = |witnesses: Vec<(bool, &'static str)>| -> Vec<&'static str> {
+        (witnesses.into_iter())
+            .filter(|(reached, _)| !reached)
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let cells = [
+        HandoffFault::TransferRefused,
+        HandoffFault::TransferLost,
+        HandoffFault::Crash(Boundary::Published),
+        HandoffFault::TargetDies,
+    ]
+    .map(|fault| {
+        let report = passing(&Config::handoff_fault(1, fault));
+        let whole = unreached(super::waves::fault_witnesses(&report, fault));
+        assert!(whole.is_empty(), "{}: {whole:?}", fault.name());
+        let cut = super::waves::fault_witnesses(&boot_alone(&report), fault);
+        (fault.name(), unreached(cut))
+    });
+    assert_eq!(
+        cells,
+        [
+            ("transfer-refused", vec![restarted]),
+            ("transfer-lost", vec![restarted]),
+            ("crash-after-publish", vec![restarted]),
+            ("target-dies", vec![recovered]),
+        ]
+    );
+    let ended = passing(&Config::planned_handoff_ended(1));
+    let designated = (ended.recon.designations.iter()).any(|d| d.shard == S3 && d.host == H0);
+    assert!(designated, "the loop designates the outgoing host");
+    let whole = unreached(super::waves::handoff_witnesses(&ended));
+    assert!(whole.is_empty(), "{whole:?}");
+    let cut = super::waves::handoff_witnesses(&boot_alone(&ended));
+    assert_eq!(unreached(cut), [recovered]);
+    assert_eq!(
+        hosts::expected(&boot_alone(&ended)),
+        Verdict::Unrun(recovered)
+    );
+}
+
+/// The witnesses of a recovery after the transfer read a recovery only at a tenure above the one the handed request
+/// binds. Each passing run's report holds the boot row, at the tenure the request binds, and one recovery above it.
+/// With every request the sink handed for the shard bound to that second recovery's tenure, as when the recovery
+/// came before the transfer and the outgoing owner took the request in the tenure it opened, nothing recovered after
+/// the transfer, and the report reads the witness of that recovery missing: in the cells whose transfer never
+/// committed, in a crash cell before it, in the cell whose target dies and in the ended form. The second row names
+/// the witness's host with every object served, so a read of the last row after the boot row would credit it.
+#[test]
+fn a_handed_shard_whose_last_recovery_stands_at_the_tenure_its_request_binds_reads_no_recovery_after_the_transfer()
+ {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let restarted = "witness restart-after-withdrawal missing";
+    let recovered = "witness designated-host-recovered missing";
+    assert_eq!(
+        (hosts::RESTART_AFTER_WITHDRAWAL, hosts::DESIGNATED_RECOVERED),
+        (restarted, recovered)
+    );
+    let before = |report: &Report| {
+        let mut early = report.clone();
+        let recoveries = &early.shards[HANDED].recoveries;
+        assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+        let (boot, last) = (recoveries[0].tenure, recoveries[1].tenure);
+        let handed: Vec<_> = (early.waves.handed.iter_mut())
+            .filter(|handed| handed.shard == S3)
+            .collect();
+        assert!(!handed.is_empty());
+        for handed in handed {
+            assert!(handed.tenure == boot && boot < last, "{handed:?}");
+            handed.tenure = last;
+        }
+        early
+    };
+    let unreached = |witnesses: Vec<(bool, &'static str)>| -> Vec<&'static str> {
+        (witnesses.into_iter())
+            .filter(|(reached, _)| !reached)
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let cells = [
+        HandoffFault::TransferRefused,
+        HandoffFault::TransferLost,
+        HandoffFault::Crash(Boundary::Published),
+        HandoffFault::TargetDies,
+    ]
+    .map(|fault| {
+        let report = passing(&Config::handoff_fault(1, fault));
+        let early = super::waves::fault_witnesses(&before(&report), fault);
+        (fault.name(), unreached(early))
+    });
+    assert_eq!(
+        cells,
+        [
+            ("transfer-refused", vec![restarted]),
+            ("transfer-lost", vec![restarted]),
+            ("crash-after-publish", vec![restarted]),
+            ("target-dies", vec![recovered]),
+        ]
+    );
+    let ended = passing(&Config::planned_handoff_ended(1));
+    let early = super::waves::handoff_witnesses(&before(&ended));
+    assert_eq!(unreached(early), [recovered]);
 }

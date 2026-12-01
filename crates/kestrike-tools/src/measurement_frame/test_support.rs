@@ -1,3 +1,9 @@
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::json::{self, Object, Value};
@@ -31,5 +37,65 @@ pub(crate) fn items(value: &Value) -> &[Value] {
     match value {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
+    }
+}
+
+/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
+/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
+/// of one file keeps the two opens apart, also where a forked child holds the file open after the
+/// reader closes its descriptor.
+pub(crate) struct Opens(File);
+
+impl Opens {
+    pub(crate) fn of(directory: &Path) -> Self {
+        let name =
+            CString::new(directory.as_os_str().as_bytes()).expect("a path without a NUL byte");
+        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
+        // caller owns.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
+        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
+        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
+        assert!(
+            watch >= 0,
+            "inotify_add_watch: {}",
+            io::Error::last_os_error()
+        );
+        Self(File::from(queue))
+    }
+
+    /// `opened` returns the names of the entries opened since its last call, in order; a read that
+    /// fails other than with `WouldBlock` fails the case.
+    pub(crate) fn opened(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut records = vec![0_u8; 1 << 16];
+        loop {
+            let read = match self.0.read(&mut records) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return names,
+                Err(error) => panic!("the watch's queue reads: {error}"),
+            };
+            assert!(read > 0, "the watch's queue ended");
+            let head = std::mem::size_of::<libc::inotify_event>();
+            let mut at = 0;
+            while at < read {
+                let field = |offset: usize| {
+                    let bytes = &records[at + offset..at + offset + 4];
+                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
+                };
+                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
+                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
+                    .expect("a name length fits in usize");
+                let name = &records[at + head..at + head + length];
+                if mask & libc::IN_OPEN != 0 {
+                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
+                    names.push(String::from_utf8_lossy(&name[..end]).into_owned());
+                }
+                at += head + length;
+            }
+        }
     }
 }

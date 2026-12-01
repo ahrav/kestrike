@@ -39,7 +39,7 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
     }
 }
 
-fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
+pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
     let (sys, proc) = (root.join("sys"), root.join("proc"));
     let identity = sys.join("devices/virtual/dmi/id");
     let random = proc.join("sys/kernel/random");
@@ -64,12 +64,12 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     mappings.write(&crate::bind::mappings_path(&state)).unwrap();
     let host = made_host(scratch.path(), &mappings.instance, &mappings.boot);
     let lock = OwnerLock::acquire(&state).unwrap();
-    let nvme = mappings.nvme.clone().unwrap();
+    let (nvme, _) = super::binding::standing(&mappings, Ok(())).unwrap();
     let reused = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(reused.step, Binding::Reuse);
     assert_eq!(
         (reused.serial.as_str(), reused.size),
-        (nvme.serial.as_str(), nvme.capacity)
+        (nvme.serial(), nvme.capacity())
     );
     assert_eq!(reused.bound, Some(nvme));
     assert_eq!(reused.boot, mappings.boot);
@@ -92,7 +92,24 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         unstopped.contains("reboot the host before the next bind"),
         "{unstopped}"
     );
-    assert_eq!(marked(&state, "the boot behind a reboot"), Ok(()));
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    let upper = "6F2A9A1C-0000-4000-8000-000000000001";
+    for malformed in [
+        "",
+        "6f2a9a1c",
+        "not a boot's id of thirty-six bytes.",
+        upper,
+    ] {
+        std::fs::write(state.join("cell-unstopped"), malformed).unwrap();
+        let kept = marked(&state, later).unwrap_err();
+        assert!(
+            kept.contains("reboot the host before the next bind"),
+            "{kept}"
+        );
+        assert!(state.join("cell-unstopped").exists());
+    }
+    mark(&state, &mappings.boot).unwrap();
+    assert_eq!(marked(&state, later), Ok(()));
     assert!(!state.join("cell-unstopped").exists());
     assert_eq!(probed(&inputs, &host, &lock).unwrap().step, Binding::Reuse);
     drop(lock);
@@ -124,7 +141,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let piped = probed(&inputs, &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
     let pair = (mappings.instance.as_str(), mappings.boot.as_str());
-    let refused = super::device::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
+    let refused = super::binding::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
     assert_eq!(refused, Err(Refused::new("mappings")));
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir_all(&node).unwrap();
@@ -156,7 +173,7 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
 }
 
 /// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
-fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let mut tries = 0;
     loop {
         match step() {
@@ -484,6 +501,17 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
         pinned(&mut inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
+    let plain = scratch.path().join("plain");
+    std::fs::copy("/bin/sh", &plain).unwrap();
+    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
+    inputs.tools = plain.clone();
+    assert_eq!(
+        pinned(&mut inputs).err().as_deref(),
+        Some("KESTRIKE_CELL_TOOLS")
+    );
+    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
+    inputs.tools = plain;
+    assert_eq!(pinned(&mut inputs).map(|(_, digest)| digest), Ok(shell));
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;

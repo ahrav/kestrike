@@ -3,8 +3,8 @@
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
-    BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure,
-    clean_stop, open, stop, zero,
+    BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, RETIRING, Refused, Shape, Storages,
+    Tenure, clean_stop, open, remove_store_with, stop, zero,
 };
 use super::sim::Sim;
 use super::state;
@@ -55,6 +55,13 @@ fn scripted<T>(
     let value = act();
     let script = SCRIPT.with(|slot| slot.borrow_mut().take());
     (value, script.expect("the script this call set").reached)
+}
+
+fn retiring(dir: &std::path::Path, removed: &std::path::Path) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(removed).unwrap();
+    let line = format!("{} {}\n", meta.dev(), meta.ino());
+    state::publish(dir, RETIRING, line.as_bytes()).unwrap();
 }
 
 fn failing_unlinks<T>(count: usize, act: impl FnOnce() -> T) -> T {
@@ -190,19 +197,26 @@ fn drive_with<'a>(
     let mut outcomes = vec![None; requests.len()];
     let mut ended = Vec::new();
     for (id, request) in requests.iter().enumerate() {
+        assert_eq!(
+            outcomes[id], None,
+            "operation {id} ended ahead of its start"
+        );
         outcomes[id] = ops.start(id as u64, *request);
         for _ in 0..65536 {
             if outcomes[id].is_some() {
                 break;
             }
             ops.step(&mut ended);
-            for (id, outcome) in ended.drain(..) {
-                let second = outcomes[id as usize].replace(outcome);
+            for (ended, outcome) in ended.drain(..) {
+                assert_eq!(ended, id as u64, "operation {ended} ended out of turn");
+                let second = outcomes[id].replace(outcome);
                 assert_eq!(second, None, "operation {id} ended twice");
             }
         }
     }
     assert_eq!(ops.in_flight(), 0, "{outcomes:?}");
+    ops.step(&mut ended);
+    assert_eq!(ended, [], "a terminal behind the last operation");
     (outcomes.into_iter())
         .map(|outcome| outcome.expect("ended"))
         .collect()
@@ -214,27 +228,7 @@ fn overlapped<'a>(
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
     requests: &[Request],
 ) -> Vec<Outcome> {
-    assert_eq!(tenure.dir, dir);
-    let shape = shape();
-    let mut ops = Local::new(rig, tenure, SEED, &shape.classes).expect("a reader");
-    let mut outcomes: Vec<_> = (requests.iter().enumerate())
-        .map(|(id, request)| ops.start(id as u64, *request))
-        .collect();
-    assert_eq!(ops.in_flight(), requests.len(), "{outcomes:?}");
-    let mut ended = Vec::new();
-    for _ in 0..65536 {
-        if ops.in_flight() == 0 {
-            break;
-        }
-        ops.step(&mut ended);
-        for (id, outcome) in ended.drain(..) {
-            let second = outcomes[id as usize].replace(outcome);
-            assert_eq!(second, None, "operation {id} ended twice");
-        }
-    }
-    (outcomes.into_iter())
-        .map(|outcome| outcome.expect("ended"))
-        .collect()
+    together(rig, dir, tenure, (&shape(), requests))
 }
 
 fn drive<'a>(
@@ -267,7 +261,7 @@ fn opened<'s, 'a>(
     OpenRecord,
     Tenure<'s, 'a, super::cap::Capped<crate::storage::device::sim::SimDisk>>,
 ) {
-    let (record, tenure) = open(rig, dir, &shape(), storages, &mut || ());
+    let (record, tenure) = open(rig, dir, &shape(), storages, &mut || Ok(()));
     (
         record.clone(),
         tenure.unwrap_or_else(|| panic!("{record:?}")),
@@ -443,6 +437,25 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
     let file = clean_stop(&mut rig, tenure).unwrap();
+    let later = crate::storage::recovery::session_at(3, 64).get();
+    assert!(later > file.session + (8 << 1));
+    let unactivated = |session: u64| {
+        assert!(!crate::storage::recovery::Session::is_activated(session));
+        let named = NamedCheckpoint {
+            session,
+            ..file.captured.named
+        };
+        let captured = Captured {
+            named,
+            ..file.captured
+        };
+        OwnerFile {
+            session,
+            captured,
+            ..file.clone()
+        }
+        .line()
+    };
     for (text, label) in [
         (
             OwnerFile {
@@ -454,10 +467,10 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         ),
         (
             OwnerFile {
-                session: u64::MAX,
+                session: later,
                 captured: Captured {
                     named: NamedCheckpoint {
-                        session: u64::MAX,
+                        session: later,
                         ..file.captured.named
                     },
                     ..file.captured
@@ -467,6 +480,9 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
             .line(),
             "Session",
         ),
+        (unactivated(0), "OwnerFile"),
+        (unactivated(u64::MAX), "OwnerFile"),
+        (unactivated(file.session + 1), "OwnerFile"),
         (
             OwnerFile {
                 session: file.session - 1,
@@ -531,7 +547,13 @@ fn a_refused_session_reads_refused_with_store() {
     let mut rig = Sim::new(&arena, shape().bytes);
     rig.store_refuses = true;
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     assert!(tenure.is_none());
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.session),
@@ -612,13 +634,16 @@ fn zeroing_removes_a_leftover_store_and_refuses_a_regular_file_at_a_store_path()
         std::fs::create_dir(dir).unwrap();
         std::fs::write(dir.join("watermark"), b"x").unwrap();
     }
+    retiring(scratch.path(), &removed);
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(!store.exists() && !removed.exists());
 
     std::fs::create_dir(&removed).unwrap();
     std::fs::write(removed.join("watermark"), b"x").unwrap();
+    retiring(scratch.path(), &removed);
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(!removed.exists());
+    assert_eq!(state::read(scratch.path(), RETIRING).unwrap(), None);
 
     std::fs::write(&store, b"kept").unwrap();
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
@@ -629,6 +654,200 @@ fn zeroing_removes_a_leftover_store_and_refuses_a_regular_file_at_a_store_path()
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(cut.what, "the removed soak-store is no directory");
     assert_eq!(std::fs::read(&removed).unwrap(), b"kept");
+}
+
+#[test]
+fn zeroing_refuses_a_store_that_holds_a_directory_and_keeps_every_entry() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    let removed = scratch.path().join("soak-store.removed");
+    let refused = "soak-store holds nested, which is no record of the store";
+    let plant = |planted: &std::path::Path| {
+        std::fs::create_dir(planted.join("nested")).unwrap();
+        std::fs::write(planted.join("nested").join("marker"), b"held").unwrap();
+    };
+    let kept = |planted: &std::path::Path| {
+        let read = |name: &str| std::fs::read(planted.join(name)).unwrap();
+        assert_eq!(read("watermark"), b"kept");
+        assert_eq!(read("watermark.tmp"), b"staged");
+        assert_eq!(read("nested/marker"), b"held");
+    };
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    std::fs::write(store.join("watermark.tmp"), b"staged").unwrap();
+    plant(&store);
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!(cut.what, refused);
+    assert!(!removed.exists());
+    kept(&store);
+
+    std::fs::remove_dir_all(store.join("nested")).unwrap();
+    let sync = RecordStep::DirectorySync;
+    let passed = (sync, Scripted::Pass);
+    let failed = (sync, Scripted::Errno(libc::EIO));
+    let outcomes = vec![passed, passed, failed];
+    let (cut, _) = scripted(outcomes, Box::new(|_| {}), || {
+        zero(&mut rig, scratch.path(), &shape())
+    });
+    assert!(cut.is_err() && !store.exists());
+    plant(&removed);
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!(cut.what, refused);
+    kept(&removed);
+}
+
+#[test]
+fn a_zeroing_whose_driver_stop_fails_keeps_the_soak_store() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    rig.stop_refuses = true;
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!((cut.what.as_str(), cut.unproven), ("stop-driver", false));
+    assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+    assert!(!scratch.path().join("soak-store.removed").exists());
+}
+
+#[test]
+fn zeroing_stops_an_attached_driver_of_another_capacity_ahead_of_any_write() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let whole = rig.media.borrow().to_vec();
+    let stops = rig.stops;
+    let short = shape().bytes - crate::storage::IO_UNIT as u64;
+    rig.cap = Some(shape().bytes);
+    rig.bytes = short;
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!(
+        (cut.what, cut.unproven),
+        (format!("capacity {short}"), false)
+    );
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    assert!(rig.media.borrow()[..] == whole[..]);
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+    assert!(!scratch.path().join("soak-store.removed").exists());
+}
+
+#[test]
+fn an_owner_file_retirement_returns_each_failed_directory_sync() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let sync = RecordStep::DirectorySync;
+    let failed = (sync, Scripted::Errno(libc::EIO));
+    let passed = (sync, Scripted::Pass);
+    let retire = || state::retire(dir, state::OWNER);
+    state::publish(dir, state::OWNER, b"line\n").unwrap();
+
+    let (first, reached) = scripted(vec![failed], Box::new(|_| {}), retire);
+    assert!(first.is_err());
+    assert!(reached.contains(&(sync, Some(failed.1))), "{reached:?}");
+    assert!(reached.iter().all(|(step, _)| *step != RecordStep::Unlink));
+    assert_eq!(state::read(dir, state::OWNER).unwrap().as_deref(), Some(""));
+
+    let (second, reached) = scripted(vec![passed, failed], Box::new(|_| {}), retire);
+    assert!(second.is_err());
+    assert_eq!(reached.last(), Some(&(sync, Some(failed.1))), "{reached:?}");
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+
+    let (absent, reached) = scripted(vec![failed], Box::new(|_| {}), retire);
+    assert!(absent.is_err());
+    assert_eq!(reached.last(), Some(&(sync, Some(failed.1))), "{reached:?}");
+    let (rerun, reached) = scripted(Vec::new(), Box::new(|_| {}), retire);
+    assert!(rerun.is_ok());
+    assert_eq!(reached.last(), Some(&(sync, None)), "{reached:?}");
+
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let ((record, tenure), reached) = scripted(vec![failed], Box::new(|_| {}), || {
+        open(&mut rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
+    assert!(tenure.is_none());
+    assert!(reached.contains(&(sync, Some(failed.1))), "{reached:?}");
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Refused, "owner-file")
+    );
+    assert_eq!((rig.stops, rig.attached()), (0, false));
+    assert!(rig.media.borrow().iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn a_zeroing_returns_each_failed_directory_sync_of_the_store_removal() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    let removed = scratch.path().join("soak-store.removed");
+    let sync = RecordStep::DirectorySync;
+    let failed = (sync, Scripted::Errno(libc::EIO));
+    let passed = (sync, Scripted::Pass);
+    for passes in 1..=4 {
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("watermark"), b"kept").unwrap();
+        let mut outcomes = vec![passed; passes];
+        outcomes.push(failed);
+        let (cut, reached) = scripted(outcomes, Box::new(|_| {}), || {
+            zero(&mut rig, scratch.path(), &shape())
+        });
+        let cut = cut.unwrap_err();
+        assert!(cut.what.starts_with("soak-store "), "{cut:?}");
+        assert_eq!(reached.last(), Some(&(sync, Some(failed.1))), "{reached:?}");
+        let live = std::fs::read(store.join("watermark")).ok();
+        let staged = std::fs::read(removed.join("watermark")).ok();
+        assert_eq!(live.is_some(), passes == 1, "{passes}");
+        assert_eq!(staged.is_some(), passes == 2, "{passes}");
+        assert_eq!(removed.exists(), passes == 2, "{passes}");
+        zero(&mut rig, scratch.path(), &shape()).unwrap();
+        assert!(!store.exists() && !removed.exists());
+    }
+}
+
+#[test]
+fn a_clean_stop_whose_capture_is_refused_stops_the_driver_and_keeps_the_owner_file() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let cap = shape().layout().unwrap().entries as usize;
+    let mut standing = None;
+    for round in 0..3 {
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        if round == 1 {
+            drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+            standing = Some(clean_stop(&mut rig, tenure).unwrap().line());
+            continue;
+        }
+        assert_eq!(record.open == Opened::Warm, round == 2);
+        let storage = tenure.volume.storage();
+        storage.start_capture(cap, true, cap).unwrap();
+        let stops = rig.stops;
+        let cut = clean_stop(&mut rig, tenure).unwrap_err();
+        assert_eq!(
+            (cut.what.as_str(), cut.unproven),
+            ("capture InFlight", false)
+        );
+        assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner, standing, "round {round}");
+    }
 }
 
 #[test]
@@ -826,7 +1045,7 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         let dir = scratch.path();
         let run = (SEED, &shape.classes[..]);
         let storages = Storages::default();
-        let (_, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || ());
+        let (_, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
         let mut tenure = tenure.unwrap();
         let filled = drive_with(&mut rig, dir, &mut tenure, run, &requests);
         assert_eq!(filled[0], Outcome::Acked, "{label}");
@@ -837,7 +1056,7 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         }
 
         let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || ());
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
         let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
         assert_eq!(
             (
@@ -865,11 +1084,144 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         stop(&mut rig, tenure).unwrap();
 
         let storages = Storages::default();
-        let (next, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || ());
+        let (next, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
         let one = next.session.unwrap() - record.session.unwrap();
         assert_eq!(record.session.unwrap() - file.session, 2 * one, "{label}");
         stop(&mut rig, tenure.unwrap()).unwrap();
     }
+}
+
+#[test]
+fn a_refused_warm_load_whose_stop_fails_refuses_the_open_with_no_cold_attach() {
+    for (unproven, label, step) in [
+        (false, "Installed", "stop-driver"),
+        (true, "Bootstrapping", "close"),
+    ] {
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+        let mut file = clean_stop(&mut rig, tenure).unwrap();
+        file.captured.entries += 1;
+        state::publish(scratch.path(), state::OWNER, file.line().as_bytes()).unwrap();
+        if unproven {
+            rig.halted = true;
+            rig.quiesce = Some(QuiesceMode::Unproven);
+        } else {
+            rig.stop_refuses = true;
+        }
+        let stops = rig.stops;
+        let storages = Storages::default();
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
+        assert!(tenure.is_none());
+        assert_eq!(
+            (
+                record.open,
+                record.reason_code.as_str(),
+                record.stop.as_deref()
+            ),
+            (Opened::Refused, label, Some(step))
+        );
+        assert_eq!(
+            (record.fallback, record.unproven, record.owner_file),
+            (false, unproven, true)
+        );
+        assert_eq!(
+            (rig.stops, rig.attached(), rig.contained),
+            (stops + u32::from(!unproven), unproven, u32::from(unproven))
+        );
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner, Some(file.line()), "{label}");
+    }
+}
+
+#[test]
+fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    rig.bytes -= crate::storage::IO_UNIT as u64;
+    let storages = Storages::default();
+    let (record, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert!(tenure.is_none());
+    assert_eq!(
+        (
+            record.open,
+            record.reason_code.as_str(),
+            record.stop.as_deref()
+        ),
+        (Opened::Refused, "VolumeExceedsDevice", None)
+    );
+    assert_eq!((rig.stops, rig.attached()), (1, false));
+}
+
+#[test]
+fn a_failed_publish_leaves_no_staged_file() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(dir, "record", b"one\n").unwrap();
+    for step in [RecordStep::FileSync, RecordStep::Rename] {
+        let failed = (step, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], Box::new(|_| {}), || {
+            state::publish(dir, "record", b"two\n")
+        });
+        assert!(published.is_err());
+        assert!(reached.contains(&(step, Some(failed.1))), "{reached:?}");
+        assert!(!dir.join("record.tmp").exists(), "{step:?}");
+        let held = state::read(dir, "record").unwrap();
+        assert_eq!(held.as_deref(), Some("one\n"), "{step:?}");
+    }
+}
+
+#[test]
+fn a_get_under_a_class_of_another_split_reads_error() {
+    let split = Shape {
+        classes: vec![
+            Class {
+                metadata: 64,
+                body: 4096,
+            },
+            Class {
+                metadata: 128,
+                body: 4032,
+            },
+        ],
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = split.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, split.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &split, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fill = Request {
+        class: 0,
+        ..request(Op::Fill, 0)
+    };
+    let get = |class| Request {
+        op: Op::Get,
+        class,
+        ..fill
+    };
+    let run = (SEED, &split.classes[..]);
+    let requests = [fill, get(1), get(0)];
+    let read = drive_with(&mut rig, scratch.path(), &mut tenure, run, &requests);
+    assert_eq!(read, [Outcome::Acked, Outcome::Error, Outcome::Hit]);
+    stop(&mut rig, tenure).unwrap();
 }
 
 /// After a read-only warm tenure, `clean_stop` publishes an owner file with a higher session number. The next open is warm, and every key hits.
@@ -921,7 +1273,13 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (2, false));
     rig.bytes += 1;
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     assert!(tenure.is_none(), "{record:?}");
     assert_eq!((rig.stops, rig.attached()), (2, false));
     rig.bytes -= 1;
@@ -951,8 +1309,9 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     let storages = Storages::default();
-    let (record, tenure) =
-        failing_unlinks(1, || open(&mut rig, dir, &shape(), &storages, &mut || ()));
+    let (record, tenure) = failing_unlinks(1, || {
+        open(&mut rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
     assert!(tenure.is_none());
     assert_eq!(
         (record.open, record.reason_code.as_str()),
@@ -1001,7 +1360,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     state::publish(dir, state::OWNER, b"another form\n").unwrap();
     let storages = Storages::default();
     let ((record, tenure), views, changed) = unlink_views(&media, || {
-        open(&mut rig, dir, &shape(), &storages, &mut || ())
+        open(&mut rig, dir, &shape(), &storages, &mut || Ok(()))
     });
     assert_eq!((record.open, record.fallback), (Opened::Cold, true));
     assert_eq!((views, changed), (vec![true], true));
@@ -1047,7 +1406,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
         steps: 0,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
     assert_eq!((record.open, rig.steps), (Opened::Cold, COLD_STEPS));
     stop(&mut rig, tenure.unwrap()).unwrap();
 
@@ -1057,7 +1416,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
         steps: 0,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || Ok(()));
     assert_eq!(
         (record.open, record.reason_code.as_str()),
         (Opened::Cold, "Open")
@@ -1070,7 +1429,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
         steps: 0,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
     assert!(tenure.is_none());
     assert_eq!(
         (record.open, record.reason_code.as_str()),
@@ -1127,7 +1486,13 @@ fn an_owner_file_that_cannot_be_read_or_removed_refuses_the_open() {
     let entry = scratch.path().join(state::OWNER);
     std::fs::create_dir(&entry).unwrap();
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     assert!(tenure.is_none());
     assert_eq!(
         (record.open, record.reason_code.as_str()),
@@ -1160,7 +1525,13 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     rig.bytes += 1;
     state::publish(scratch.path(), state::OWNER, b"another form\n").unwrap();
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let (record, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     assert!(tenure.is_none());
     assert_eq!(
         (record.open, record.reason_code.as_str()),
@@ -1181,9 +1552,9 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// Zeroing preserves the medium, the owner file and the soak store when it rejects a driver for a capacity mismatch.
+/// When `rig.bytes` differs from `shape().bytes`, `zero` returns a capacity cut before driver startup and preserves the medium, the owner file and the soak store.
 #[test]
-fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
+fn zeroing_refuses_a_rig_of_another_capacity_with_nothing_changed() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -1196,10 +1567,12 @@ fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
     std::fs::write(store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let unit = crate::storage::IO_UNIT as u64;
+    let stops = rig.stops;
     for bytes in [unit, shape().bytes + unit] {
         rig.bytes = bytes;
         let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
         assert_eq!(cut.what, format!("capacity {bytes}"));
+        assert_eq!((rig.stops, rig.attached()), (stops, false), "{bytes}");
         assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
         let owner = state::read(scratch.path(), state::OWNER).unwrap();
         assert_eq!(owner, Some(file.line()), "{bytes}");
@@ -1219,6 +1592,7 @@ fn together<'a>(
         .map(|(id, request)| ops.start(id as u64, *request))
         .collect();
     assert_eq!(outcomes, vec![None; requests.len()]);
+    assert_eq!(ops.in_flight(), requests.len());
     let mut ended = Vec::new();
     for _ in 0..65536 {
         if ops.in_flight() == 0 {
@@ -1229,6 +1603,9 @@ fn together<'a>(
             assert_eq!(outcomes[id as usize].replace(outcome), None, "id {id}");
         }
     }
+    assert_eq!(ops.in_flight(), 0, "{outcomes:?}");
+    ops.step(&mut ended);
+    assert_eq!(ended, [], "a terminal behind the last operation");
     (outcomes.into_iter())
         .map(|outcome| outcome.expect("ended"))
         .collect()
@@ -1244,7 +1621,7 @@ fn a_tenure_holds_as_many_fills_in_flight_as_its_concurrency() {
     let arena = wide.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, wide.bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let fills: Vec<_> = (0..12).map(|key| request(Op::Fill, key)).collect();
     let acked = together(&mut rig, scratch.path(), &mut tenure, (&wide, &fills));
@@ -1262,7 +1639,7 @@ fn a_fill_that_failed_returns_its_record_at_the_next_poll() {
     let arena = narrow.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, narrow.bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &narrow, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &narrow, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let fills: Vec<_> = (0..12).map(|key| request(Op::Fill, key)).collect();
     let ended = drive(&mut rig, scratch.path(), &mut tenure, &fills);
@@ -1333,7 +1710,7 @@ fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
     let arena = large.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, large.bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let fills: Vec<_> = (0..513)
         .map(|key| Request {
@@ -1341,17 +1718,14 @@ fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
             ..request(Op::Fill, key)
         })
         .collect();
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &large.classes).unwrap();
-    let mut ended = Vec::new();
-    for (id, fill) in fills.iter().enumerate() {
-        let mut outcome = ops.start(id as u64, *fill);
-        while outcome.is_none() {
-            ops.step(&mut ended);
-            outcome = ended.pop().map(|(_, outcome)| outcome);
-        }
-        assert_eq!(outcome, Some(Outcome::Acked), "fill {id}");
-    }
-    drop(ops);
+    let acked = drive_with(
+        &mut rig,
+        scratch.path(),
+        &mut tenure,
+        (SEED, &large.classes),
+        &fills,
+    );
+    assert_eq!(acked, vec![Outcome::Acked; fills.len()]);
     stop(&mut rig, tenure).unwrap();
     let one = Shape {
         classes: vec![Class {
@@ -1378,6 +1752,9 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     let mut rig = Sim::new(&arena, shape().bytes);
     let store = scratch.path().join(crate::soak::STORE_DIR);
     std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let kept = || std::fs::read(store.join("watermark")).ok();
+    let removed = scratch.path().join("soak-store.removed");
     rig.halted = true;
     rig.quiesce = Some(QuiesceMode::Reset);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
@@ -1385,9 +1762,16 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
         (cut.what.as_str(), cut.unproven),
         ("zero 0 unfinished", false)
     );
-    assert!(rig.control().is_none(), "the driver is stopped");
+    assert!(!rig.attached(), "the driver is stopped");
     assert_eq!(rig.contained, 0);
-    assert!(store.is_dir(), "a fault keeps the soak store");
+    assert_eq!(
+        kept().as_deref(),
+        Some(&b"kept"[..]),
+        "a fault keeps the store"
+    );
+    assert!(!removed.exists());
+    let writes = || arena.report(crate::storage::PoolKind::ReceiveWrite);
+    assert_eq!(writes().free, writes().count, "the write's buffer is back");
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
@@ -1395,7 +1779,17 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
         ("zero 0 unfinished; stop zero table", true)
     );
     assert_eq!(rig.contained, 1);
-    assert!(store.is_dir(), "an unproven stop keeps the soak store");
+    assert_eq!(
+        kept().as_deref(),
+        Some(&b"kept"[..]),
+        "an unproven stop keeps it"
+    );
+    assert!(!removed.exists());
+    assert_eq!(
+        writes().free + 1,
+        writes().count,
+        "the held table keeps its buffer"
+    );
 }
 
 #[test]
@@ -1418,28 +1812,20 @@ fn a_close_that_does_not_quiesce_reports_the_stop_unproven() {
         control.set_quiesce(mode);
         let cut = clean_stop(&mut rig, tenure).unwrap_err();
         assert_eq!((cut.what.as_str(), cut.unproven), (stop, unproven));
-        assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(rig.attached(), unproven);
         assert_eq!(rig.contained, u32::from(unproven));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner, None, "the owner file follows the last unit");
     }
 }
 
 #[test]
 fn a_refused_bootstrap_whose_close_does_not_quiesce_reads_unproven() {
     let scratch = Scratch::new();
-    for (mode, refuses, reason, unproven) in [
-        (QuiesceMode::Reset, false, "Bootstrapping", false),
-        (
-            QuiesceMode::Reset,
-            true,
-            "Bootstrapping; stop stop-driver",
-            false,
-        ),
-        (
-            QuiesceMode::Unproven,
-            false,
-            "Bootstrapping; stop close",
-            true,
-        ),
+    for (mode, refuses, step, unproven) in [
+        (QuiesceMode::Reset, false, None, false),
+        (QuiesceMode::Reset, true, Some("stop-driver"), false),
+        (QuiesceMode::Unproven, false, Some("close"), true),
     ] {
         let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
@@ -1447,13 +1833,20 @@ fn a_refused_bootstrap_whose_close_does_not_quiesce_reads_unproven() {
         rig.quiesce = Some(mode);
         rig.stop_refuses = refuses;
         let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
         assert!(tenure.is_none());
         assert_eq!(
             (record.open, record.reason_code.as_str(), record.unproven),
-            (Opened::Refused, reason, unproven)
+            (Opened::Refused, "Bootstrapping", unproven)
         );
-        assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(record.stop.as_deref(), step);
+        assert_eq!(rig.attached(), unproven);
         assert_eq!(rig.contained, u32::from(unproven));
     }
 }
@@ -1600,7 +1993,7 @@ fn a_volume_of_one_gibibyte_opens_warm() {
     let arena = wide.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, wide.bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     drive(
         &mut rig,
@@ -1610,7 +2003,7 @@ fn a_volume_of_one_gibibyte_opens_warm() {
     );
     clean_stop(&mut rig, tenure).unwrap();
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     assert_eq!(
         (record.open, record.reason_code.as_str()),
         (Opened::Warm, "Open")
@@ -1658,55 +2051,84 @@ fn a_key_invalidated_and_replaced_more_often_than_the_slots_is_acked_each_time()
 }
 
 #[test]
-fn an_open_calls_its_attach_hook_once_just_ahead_of_its_first_attach() {
+fn an_open_consults_its_attach_hook_ahead_of_each_attach() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     let owner = scratch.path().join(state::OWNER);
     let mut seen = Vec::new();
-    let opened = |rig: &mut Sim<'_>, seen: &mut Vec<bool>| {
+    let opened = |rig: &mut Sim<'_>, seen: &mut Vec<bool>, stop: Option<usize>| {
         let storages = Storages::default();
-        let mut hook = || seen.push(owner.exists());
+        let before = seen.len();
+        let mut hook = || {
+            seen.push(owner.exists());
+            match stop {
+                Some(at) if seen.len() - before == at => Err(Cut::new("limit")),
+                _ => Ok(()),
+            }
+        };
         let (record, tenure) = open(rig, scratch.path(), &shape(), &storages, &mut hook);
         if let Some(tenure) = tenure {
-            let file = clean_stop(rig, tenure).unwrap();
-            let line = OwnerFile {
-                serial: file.serial.clone(),
-                ..file
-            }
-            .line();
-            assert_eq!(
-                state::read(scratch.path(), state::OWNER).unwrap(),
-                Some(line)
-            );
+            clean_stop(rig, tenure).unwrap();
+            assert!(owner.exists());
         }
-        (record.open, record.fallback)
+        (record.open, record.reason_code, record.cut)
     };
+    let done = |open, reason: &str| (open, reason.to_owned(), None);
+    let cut = |reason: &str| (Opened::Refused, reason.to_owned(), Some(Cut::new("limit")));
     rig.store_refuses = true;
-    assert_eq!(opened(&mut rig, &mut seen), (Opened::Refused, false));
+    assert_eq!(
+        opened(&mut rig, &mut seen, None),
+        done(Opened::Refused, "store")
+    );
     assert!(seen.is_empty());
     rig.store_refuses = false;
     state::publish(scratch.path(), state::OWNER, b"another form\n").unwrap();
-    assert_eq!(opened(&mut rig, &mut seen), (Opened::Cold, true));
+    assert_eq!(
+        opened(&mut rig, &mut seen, None),
+        done(Opened::Cold, "OwnerFile")
+    );
     assert_eq!(
         seen,
         [false],
         "a cold open removes the owner file ahead of the hook"
     );
-    assert_eq!(opened(&mut rig, &mut seen), (Opened::Warm, false));
+    assert_eq!(
+        opened(&mut rig, &mut seen, None),
+        done(Opened::Warm, "Open")
+    );
     assert_eq!(seen, [false, true], "a warm open keeps the owner file");
+
+    let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
+    assert_eq!(opened(&mut rig, &mut seen, Some(1)), cut("attach"));
+    assert_eq!(seen, [false, true, true]);
+    assert!(
+        owner.exists(),
+        "a warm open stopped at its hook keeps the owner file"
+    );
+    assert_eq!((rig.stops, rig.attached()), (stops, false));
+    assert!(rig.media.borrow()[..] == whole[..]);
+
     let file = OwnerFile::parse(&state::read(scratch.path(), state::OWNER).unwrap().unwrap());
     let unit = shape().layout().unwrap();
     let unit = unit
         .prefix_unit(file.unwrap().captured.named.slot, 0)
         .unwrap() as usize;
     rig.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
-    assert_eq!(opened(&mut rig, &mut seen), (Opened::Cold, true));
+    let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
+    assert_eq!(opened(&mut rig, &mut seen, Some(2)), cut("attach"));
     assert_eq!(
         seen,
-        [false, true, true],
-        "the fallback's attach leaves the hook alone"
+        [false, true, true, true, false],
+        "the fallback's attach consults the hook"
     );
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    assert!(rig.media.borrow()[..] == whole[..]);
+    assert_eq!(
+        opened(&mut rig, &mut seen, None),
+        done(Opened::Cold, "Open")
+    );
+    assert_eq!(seen.len(), 6);
 }
 
 #[test]
@@ -1720,7 +2142,7 @@ fn a_fill_that_was_refused_leaves_its_key_and_its_record_free_in_the_same_seam()
     let arena = small.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, small.bytes);
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &small, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, scratch.path(), &small, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let of = |op, key, class| Request {
         class,
@@ -1921,4 +2343,336 @@ fn a_driver_that_fails_to_start_behind_the_removal_leaves_a_cold_device() {
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
     assert!(rig.media.borrow()[..] == whole[..]);
     assert_eq!((rig.stops, rig.contained), (stops, 0));
+}
+
+#[test]
+fn a_warm_tenure_retires_its_owner_file_as_a_fill_is_prepared() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(record.open, Opened::Warm);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let standing = || state::read(scratch.path(), state::OWNER).unwrap().is_some();
+    ops.prepare(request(Op::Get, 0));
+    assert!(standing(), "a get keeps the owner file");
+    ops.prepare(request(Op::Fill, KEYS + 1));
+    assert!(!standing(), "a fill's preparation removes the owner file");
+    drop(ops);
+    assert!(tenure.marks.retired);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_store_directory_that_is_a_mount_point_keeps_its_files() {
+    let mounted = |_: &std::fs::File| Ok(true);
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    for name in [crate::soak::STORE_DIR, "soak-store.removed"] {
+        let scratch = Scratch::new();
+        let store = scratch.path().join(name);
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("watermark"), b"kept").unwrap();
+        if name != crate::soak::STORE_DIR {
+            retiring(scratch.path(), &store);
+        }
+        let cut = remove_store_with(scratch.path(), &mounted).unwrap_err();
+        assert_eq!(cut.what, "soak-store is a mount point", "{name}");
+        let cut = remove_store_with(scratch.path(), &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{name}");
+        assert!(store.is_dir(), "the directory keeps its name");
+        assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+        remove_store_with(scratch.path(), &|_| Ok(false)).unwrap();
+        assert!(!store.exists());
+    }
+}
+
+#[test]
+fn zeroing_refuses_a_shape_the_storage_admission_refuses_with_nothing_changed() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let whole = rig.media.borrow().to_vec();
+    let stops = rig.stops;
+    let long = Shape {
+        classes: vec![Class {
+            metadata: 64,
+            body: 512 * 1024 * 1024 + 1,
+        }],
+        ..shape()
+    };
+    assert!(long.layout().is_ok(), "the prefix alone fits");
+    let cut = zero(&mut rig, scratch.path(), &long).unwrap_err();
+    assert!(cut.what.starts_with("storage config: "), "{cut:?}");
+    assert_eq!(rig.stops, stops);
+    assert!(rig.control().is_none(), "no driver started");
+    assert!(rig.media.borrow()[..] == whole[..]);
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()));
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &long, &storages, &mut || Ok(()));
+    assert!(tenure.is_none());
+    assert_eq!(record.reason_code, format!("shape {}", cut.what));
+}
+
+#[test]
+fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    let removed = dir.join("soak-store.removed");
+    let free = |_: &std::fs::File| Ok(false);
+    let foreign = "the removed soak-store is no retirement of this owner";
+    std::fs::create_dir(&removed).unwrap();
+    std::fs::write(removed.join("watermark"), b"kept").unwrap();
+    assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
+    state::publish(dir, RETIRING, b"1 1\n").unwrap();
+    assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
+    assert_eq!(std::fs::read(removed.join("watermark")).unwrap(), b"kept");
+    retiring(dir, &removed);
+    remove_store_with(dir, &free).unwrap();
+    assert!(!removed.exists());
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+
+    let names = ["watermark", "shard-1", "page-1-0.tmp", "shard-notes"];
+    std::fs::create_dir(&store).unwrap();
+    for name in names {
+        std::fs::write(store.join(name), b"kept").unwrap();
+    }
+    let cut = remove_store_with(dir, &free).unwrap_err();
+    assert_eq!(
+        cut.what,
+        "soak-store holds shard-notes, which is no record of the store"
+    );
+    assert!(store.is_dir() && !removed.exists());
+    for name in names {
+        assert_eq!(std::fs::read(store.join(name)).unwrap(), b"kept", "{name}");
+    }
+    std::fs::remove_file(store.join("shard-notes")).unwrap();
+    let long = format!("shard-{}", "9".repeat(200));
+    std::fs::write(store.join(&long), b"kept").unwrap();
+    assert!(remove_store_with(dir, &free).is_err(), "a number past u64");
+    assert_eq!(std::fs::read(store.join(&long)).unwrap(), b"kept");
+    std::fs::remove_file(store.join(&long)).unwrap();
+    std::fs::create_dir(&removed).unwrap();
+    retiring(dir, &store);
+    assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
+    assert!(
+        removed.is_dir(),
+        "an empty directory at the staging name is kept"
+    );
+    std::fs::remove_dir(&removed).unwrap();
+    state::publish(dir, RETIRING, b"1 1\n").unwrap();
+    remove_store_with(dir, &free).unwrap();
+    assert!(!store.exists() && !removed.exists());
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+    state::publish(dir, RETIRING, b"1 1\n").unwrap();
+    remove_store_with(dir, &free).unwrap();
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+}
+
+#[test]
+fn a_refused_driver_keeps_its_unproven_flag_through_zeroing() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    rig.media.borrow_mut().fill(0xA5);
+    for unproven in [true, false] {
+        rig.driver_refused = Some(Refused {
+            unproven,
+            ..Refused::new("driver")
+        });
+        let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+        assert_eq!((cut.what.as_str(), cut.unproven), ("driver", unproven));
+        assert!(rig.media.borrow().iter().all(|&byte| byte == 0xA5));
+        assert!(store.is_dir());
+    }
+}
+
+#[test]
+fn a_checkpoint_written_under_another_prefix_is_not_loaded() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let wider = Shape {
+        keys: 2 * shape().keys,
+        ..shape()
+    };
+    assert_ne!(
+        wider.layout().unwrap().units,
+        shape().layout().unwrap().units
+    );
+    let owner = scratch.path().join(state::OWNER);
+    let mut seen = Vec::new();
+    let mut hook = || {
+        seen.push(owner.exists());
+        Ok(())
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wider, &storages, &mut hook);
+    assert_eq!(seen, [false], "one attach, behind the owner file's removal");
+    assert_ne!(record.open, Opened::Warm);
+    if let Some(tenure) = tenure {
+        assert_eq!(
+            (record.reason_code.as_str(), record.fallback),
+            ("Layout", true)
+        );
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+#[test]
+fn a_warm_guard_past_its_limit_leaves_the_cold_plan_alone() {
+    let large = Shape {
+        bytes: 5 * 1024 * 1024 * 1024 * 1024,
+        ..shape()
+    };
+    assert_eq!(large.guard(), Ok(None));
+    let warm = large.plan(true).err();
+    assert_eq!(warm.as_deref(), Some("bytes: the warm load's guard"));
+    let cold = large.plan(false).err();
+    assert!(!cold.is_some_and(|error| error.contains("guard")));
+    assert!(shape().guard().unwrap().is_some());
+    assert!(shape().plan(true).is_ok() && shape().plan(false).is_ok());
+}
+
+#[test]
+fn a_close_that_quiesces_on_its_last_allowed_step_stops_the_driver() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    for stopped in [true, false] {
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        let classes = shape().classes;
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+        assert_eq!(ops.start(0, request(Op::Fill, 0)), None);
+        ops.settle(&mut Vec::new());
+        drop(ops);
+        let stops = rig.stops;
+        let (ended, rig, steps) = if stopped {
+            let mut tight = Tight::<1> { sim: rig, steps: 0 };
+            (stop(&mut tight, tenure), tight.sim, tight.steps)
+        } else {
+            let mut tight = Tight::<0> { sim: rig, steps: 0 };
+            (stop(&mut tight, tenure), tight.sim, tight.steps)
+        };
+        assert_eq!(steps, usize::from(stopped), "no step past the allowance");
+        assert_eq!(ended.is_ok(), stopped, "{ended:?}");
+        assert_eq!(rig.stops, stops + u32::from(stopped));
+        if let Err(cut) = ended {
+            assert_eq!((cut.what.as_str(), cut.unproven), ("close", true));
+        }
+    }
+}
+
+#[test]
+fn fills_in_flight_stage_no_more_bytes_than_the_seam_allows() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.staged_limit = 300_000;
+    assert_eq!(ops.start(0, request(Op::Fill, 1)), None);
+    assert_eq!(ops.start(1, request(Op::Fill, 3)), Some(Outcome::Refused));
+    assert_eq!(
+        ops.start(2, request(Op::Fill, 0)),
+        None,
+        "a small body fits"
+    );
+    let mut ended = Vec::new();
+    while ops.in_flight() > 0 {
+        ops.step(&mut ended);
+    }
+    ended.sort_by_key(|&(id, _)| id);
+    assert_eq!(ended, [(0, Outcome::Acked), (2, Outcome::Acked)]);
+    assert_eq!(
+        ops.start(3, request(Op::Fill, 3)),
+        None,
+        "the ended fills gave their bytes back"
+    );
+    while ops.in_flight() > 0 {
+        ops.step(&mut ended);
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let cold_fits = |budget: usize| {
+        let scratch = Scratch::new();
+        let mut rig = Sim::new(&arena, shape().bytes);
+        rig.budget = budget;
+        let storages = Storages::default();
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
+        tenure.is_some_and(|tenure| stop(&mut rig, tenure).is_ok()) && record.open == Opened::Cold
+    };
+    let mut found = None;
+    while found.is_none() && rig.budget > 4096 {
+        rig.budget -= rig.budget / 64;
+        let stops = rig.stops;
+        let storages = Storages::default();
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
+        match tenure {
+            Some(tenure) => {
+                assert_eq!(record.open, Opened::Warm, "{}", rig.budget);
+                stop(&mut rig, tenure).unwrap();
+            }
+            None => found = Some((record, stops)),
+        }
+    }
+    let (record, stops) = found.expect("a budget the warm attach passes");
+    assert!(cold_fits(rig.budget), "the cold attach fits {}", rig.budget);
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Refused, "Envelope", false)
+    );
+    assert_eq!((record.owner_file, record.unproven), (true, false));
+    assert_eq!(record.json()["open"], "refused");
+    assert_eq!(record.json()["reason_code"], "Envelope");
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()), "the owner file stands");
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
 }

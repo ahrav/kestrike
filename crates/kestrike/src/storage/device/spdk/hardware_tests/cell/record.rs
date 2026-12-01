@@ -17,11 +17,25 @@ const LIMIT_NOTE: &str = "the command passed its limit and ended in process with
 
 const TEXT_LIMIT: usize = 256;
 
+/// `width` counts the bytes `serde_json` writes for `one` inside a string.
+fn width(one: char) -> usize {
+    match one {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        one if one < ' ' => 6,
+        one => one.len_utf8(),
+    }
+}
+
+/// `clipped` returns the longest prefix of `text` whose JSON string body holds at most `TEXT_LIMIT` bytes.
 fn clipped(text: &str) -> &str {
-    let end = (0..=text.len().min(TEXT_LIMIT))
-        .rev()
-        .find(|&end| text.is_char_boundary(end));
-    &text[..end.unwrap_or(0)]
+    let mut left = TEXT_LIMIT;
+    for (at, one) in text.char_indices() {
+        match left.checked_sub(width(one)) {
+            Some(rest) => left = rest,
+            None => return &text[..at],
+        }
+    }
+    text
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +107,11 @@ pub(crate) fn ended(
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released) {
-        (Some(_), Ok(_)) if !provenance.limit_reached && provenance.teardown.is_none() => {
+        (Some(_), Ok(_))
+            if !provenance.limit_reached
+                && provenance.teardown.is_none()
+                && !provenance.unstopped =>
+        {
             Some(judge())
         }
         _ => None,

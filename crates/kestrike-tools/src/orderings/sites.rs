@@ -45,11 +45,13 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io;
 use std::ops::Range;
 
 use crate::production_text::analyzed;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Refusal, Tokens};
+use crate::text::{LONE_RETURN, lone_return, newlines};
 
 /// The hooks a strength type defines, which a file mentions as `S::NAME`.
 pub const HOOKS: [&str; 5] = [
@@ -191,22 +193,49 @@ impl Reading {
     }
 }
 
-/// A scoped file's refusal: the token reader's, or the line where the token reader and the test-only
-/// reading lex the file differently.
+/// A scoped file's refusal: the token reader's, the line where the token reader and the test-only
+/// reading lex the file differently, or the line of a carriage return that no line feed follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceRefusal {
     Tokens(Refusal),
     Apart { line: usize },
+    Return { line: usize },
 }
 
 impl SourceRefusal {
     pub fn line(&self) -> usize {
         match self {
             Self::Tokens(refusal) => refusal.line(),
-            Self::Apart { line } => *line,
+            Self::Apart { line } | Self::Return { line } => *line,
         }
     }
+
+    /// `lines` takes a Rust source with the file's own line endings and returns it with each `\r\n`
+    /// as `\n`.
+    ///
+    /// # Errors
+    ///
+    /// If `text` contains a lone `\r`, `lines` returns [`SourceRefusal::Return`] with its line number.
+    pub fn lines(text: String) -> Result<String, Self> {
+        match lone_return(&text) {
+            Some(line) => Err(Self::Return { line }),
+            None => Ok(newlines(text)),
+        }
+    }
+
+    /// `into_error` wraps the refusal in an [`io::ErrorKind::InvalidData`] error from which
+    /// [`SourceRefusal::of`] returns it.
+    pub fn into_error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, self)
+    }
+
+    /// The refusal `error` carries, when [`SourceRefusal::into_error`] made it.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
 }
+
+impl std::error::Error for SourceRefusal {}
 
 impl fmt::Display for SourceRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -215,6 +244,7 @@ impl fmt::Display for SourceRefusal {
             Self::Apart { .. } => {
                 f.write_str("the token reader and the test-only reading lex this file differently")
             }
+            Self::Return { .. } => f.write_str(LONE_RETURN),
         }
     }
 }

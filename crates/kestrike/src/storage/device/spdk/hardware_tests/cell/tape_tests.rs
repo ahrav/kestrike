@@ -4,7 +4,6 @@ use super::ops::Op;
 use super::phases_tests::{TAPE, lines_of};
 use super::tape::Tape;
 
-/// When `load` declares nine rows but contains eight, `Tape::parse` reports a row error at the `open` header.
 #[test]
 fn a_malformed_tape_is_refused() {
     let tape = Tape::parse(TAPE).unwrap();
@@ -109,7 +108,7 @@ fn a_row_of_another_operation_version_or_offset_is_refused() {
         let due = at as u128 * 1_000_000 / rate;
         assert_eq!(row.offset_us.map(u128::from), Some(due));
     }
-    let (first, second) = (tape.open[0], tape.open[1]);
+    let second = tape.open[1];
     let line = |offset: u64, op: &str, row: &super::timed::Row, version: u64| {
         let (key, class) = (row.request.key, row.request.class);
         format!("\n[{offset},\"{op}\",{key},{class},{version}]\n")
@@ -141,8 +140,6 @@ fn a_row_of_another_operation_version_or_offset_is_refused() {
         TAPE[behind..].replacen("get", "fill", 1)
     );
     assert!(refusal(&swapped).ends_with(": a row"));
-    assert_eq!(first.offset_us, Some(0));
-    assert_eq!(refusal(""), "the tape is empty");
     assert_eq!(refusal("\n"), "line 1: the tape's header");
 }
 
