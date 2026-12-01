@@ -160,6 +160,102 @@ fn stray_and_empty_completions_change_no_record() {
 }
 
 #[test]
+fn a_stray_at_the_counter_limit_saturates_and_changes_no_record() {
+    let mut slots = Slots::new(2, Hold::BehindFlush);
+    let index = state(&mut slots).accept(7).unwrap();
+    state(&mut slots).strays = u64::MAX;
+    callback(&slots, 1 - index, Some(0));
+    callback(&slots, 2, Some(0));
+    callback(&slots, index, None);
+    let s = state(&mut slots);
+    assert_eq!(
+        (s.strays, s.staged(), s.accepted(), s.flush_outstanding()),
+        (u64::MAX, 0, 1, false),
+        "strays on a free record, on the Flush record with no Flush outstanding and with no completion entry"
+    );
+    free(slots);
+}
+
+#[test]
+fn the_flush_context_index_follows_the_records_at_the_largest_depth() {
+    let indices = staging::context_indices(u32::MAX, Hold::BehindFlush);
+    assert_eq!(indices.size_hint(), (1 << 32, Some(1 << 32)));
+    assert_eq!(
+        staging::context_indices(u32::MAX, Hold::BehindFlush).last(),
+        Some(u32::MAX)
+    );
+    assert_eq!(
+        staging::context_indices(u32::MAX, Hold::Off).last(),
+        Some(u32::MAX - 1)
+    );
+    assert_eq!(
+        staging::context_indices(2, Hold::BehindFlush).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+}
+
+#[test]
+fn accept_flush_refuses_without_the_hold() {
+    let mut slots = Slots::new(1, Hold::Off);
+    let write = state(&mut slots).accept_write(7).unwrap();
+    callback(&slots, write, Some(0));
+    assert_eq!(state(&mut slots).accept_flush(), None);
+    assert!(!state(&mut slots).flush_outstanding());
+    free(slots);
+}
+
+#[test]
+fn accept_flush_refuses_while_a_certified_terminal_awaits_delivery() {
+    let mut slots = Slots::new(2, Hold::BehindFlush);
+    let read = state(&mut slots).accept(1).unwrap();
+    callback(&slots, read, Some(0));
+    let write = state(&mut slots).accept_write(2).unwrap();
+    callback(&slots, write, Some(0));
+    state(&mut slots).certify();
+    assert_eq!(state(&mut slots).certified(), 1);
+    assert!(state(&mut slots).wants_flush());
+    assert_eq!(state(&mut slots).accept_flush(), None);
+    assert_eq!(drain(&mut slots, 1), [(1, 0)]);
+    assert_eq!(state(&mut slots).accept_flush(), Some(2));
+    state(&mut slots).discard();
+    free(slots);
+}
+
+#[test]
+fn accept_flush_refuses_unless_a_held_write_heads_the_staging() {
+    let mut slots = Slots::new(2, Hold::BehindFlush);
+    assert_eq!(state(&mut slots).accept_flush(), None, "nothing staged");
+    let read = state(&mut slots).accept(1).unwrap();
+    callback(&slots, read, Some(0));
+    assert_eq!(
+        state(&mut slots).accept_flush(),
+        None,
+        "an uncertified read heads the staging"
+    );
+    assert!(!state(&mut slots).flush_outstanding());
+    state(&mut slots).discard();
+    free(slots);
+}
+
+#[test]
+fn a_fatally_refused_flush_fails_the_writes_it_covers_and_keeps_later_terminals_held() {
+    let mut slots = Slots::new(3, Hold::BehindFlush);
+    let covered = state(&mut slots).accept_write(1).unwrap();
+    let later = state(&mut slots).accept_write(2).unwrap();
+    callback(&slots, covered, Some(0));
+    state(&mut slots).certify();
+    assert_eq!(state(&mut slots).accept_flush(), Some(3));
+    callback(&slots, later, Some(0));
+    state(&mut slots).end_refused_flush();
+    assert_eq!(drain(&mut slots, 4), [(1, staging::QUEUE_GONE)]);
+    let s = state(&mut slots);
+    assert_eq!((s.staged(), s.certified()), (1, 0));
+    assert!(!s.flush_outstanding());
+    s.discard();
+    free(slots);
+}
+
+#[test]
 fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
     let mut slots = Slots::new(3, Hold::Off);
     let index = state(&mut slots).accept(1).unwrap();

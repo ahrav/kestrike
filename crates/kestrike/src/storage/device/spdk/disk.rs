@@ -1534,6 +1534,8 @@ impl<N: Native> SpdkDisk<'_, N> {
         Err(refusal(reason, Some(-rc)))
     }
 
+    /// The driver handles Flush submission refusals within the pick. On `-ENOMEM`, it holds the covered writes for
+    /// the next pick.
     #[cold]
     #[inline(never)]
     fn submit_flush(&mut self) {
@@ -1551,10 +1553,12 @@ impl<N: Native> SpdkDisk<'_, N> {
         if rc == 0 {
             return;
         }
-        self.staging().refuse_flush();
-        if rc != -libc::ENOMEM {
-            self.failed(ControllerEvent::Reset, Some(-rc));
+        if rc == -libc::ENOMEM {
+            self.staging().refuse_flush();
+            return;
         }
+        self.staging().end_refused_flush();
+        self.failed(ControllerEvent::Reset, Some(-rc));
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -1840,6 +1844,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         }
         if sink.remaining() > 0 && self.state == State::Running && self.staging().wants_flush() {
             self.submit_flush();
+            if self.staging().certified() > 0 {
+                self.deliver(sink);
+            }
         }
         let staging = self.staging();
         let waiting = staging.accepted() > staging.staged() || staging.flush_outstanding();

@@ -94,7 +94,7 @@ impl Slots {
             event: None,
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
-        let contexts: Box<[Context]> = (0..depth + u32::from(hold == Hold::BehindFlush))
+        let contexts: Box<[Context]> = context_indices(depth, hold)
             .map(|index| Context {
                 staging: cell.as_ptr(),
                 index,
@@ -171,13 +171,9 @@ impl Staging {
     }
 
     pub(crate) fn accept_flush(&mut self) -> Option<u32> {
-        if !certify::takes(self.flush) {
+        if self.certified != 0 || !self.wants_flush() {
             return None;
         }
-        debug_assert_eq!(
-            self.certified, 0,
-            "a pick submits a Flush once it delivered every certified terminal"
-        );
         self.flush = Record::Accepted { token: 0 };
         self.covered = self.len;
         Some(self.records.len() as u32)
@@ -185,6 +181,20 @@ impl Staging {
 
     pub(crate) fn refuse_flush(&mut self) {
         self.flush = Record::Free;
+    }
+
+    /// When the native layer fatally refuses an accepted Flush, each covered write receives [`QUEUE_GONE`] and every
+    /// covered terminal becomes deliverable.
+    pub(crate) fn end_refused_flush(&mut self) {
+        if certify::takes(self.flush) {
+            return;
+        }
+        self.flush = Record::Staged {
+            token: 0,
+            status: QUEUE_GONE,
+        };
+        let released = self.settle_flush();
+        self.certified = self.certified.max(released);
     }
 
     pub(crate) fn wants_flush(&self) -> bool {
@@ -214,11 +224,11 @@ impl Staging {
             return self.stage_flush(status);
         }
         let Some(record) = self.records.get_mut(index as usize) else {
-            self.strays += 1;
+            self.strays = self.strays.saturating_add(1);
             return;
         };
         let Some(staged) = certify::stage(*record, status) else {
-            self.strays += 1;
+            self.strays = self.strays.saturating_add(1);
             return;
         };
         *record = staged;
@@ -236,7 +246,7 @@ impl Staging {
 
     fn stage_flush(&mut self, status: u16) {
         let Some(staged) = certify::stage(self.flush, status) else {
-            self.strays += 1;
+            self.strays = self.strays.saturating_add(1);
             return;
         };
         self.flush = staged;
@@ -358,6 +368,14 @@ fn succeeded(status: u16) -> bool {
     DeviceStatus::Nvme(status).classify(0) == Classification::Success
 }
 
+/// The NVMe status Command Aborted due to SQ Deletion (generic 0x08).
+pub(crate) const QUEUE_GONE: u16 = 0x0008 << 1;
+
+/// The callback context indices: one per record, then the Flush's at `depth` on a holding driver.
+pub(crate) fn context_indices(depth: u32, hold: Hold) -> impl Iterator<Item = u32> {
+    (0..depth).chain((hold == Hold::BehindFlush).then_some(depth))
+}
+
 /// The NVMe completion callback: copies the complete 16-bit status into the record's staging.
 /// SPDK runs each accepted command's callback once, on the driver's thread, inside a native call the driver makes; only a completion poll's terminals can certify, and a poll may run callbacks and still return a negative result, so certification follows the poll's return.
 ///
@@ -375,7 +393,7 @@ pub(crate) unsafe extern "C" fn complete(arg: *mut c_void, cpl: *const sys::spdk
         let staging = &mut *(*context.staging).get();
         // A missing completion cannot prove the command's end, so the record stays accepted.
         let Some(cpl) = cpl.as_ref() else {
-            staging.strays += 1;
+            staging.strays = staging.strays.saturating_add(1);
             return;
         };
         staging.stage(context.index, cpl.__bindgen_anon_1.status_raw);
