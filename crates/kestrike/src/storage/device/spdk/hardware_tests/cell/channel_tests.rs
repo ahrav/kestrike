@@ -69,7 +69,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             panic!("the filled key misses");
         };
         assert_eq!((version, bytes), (1, pattern().content(key, 1)));
-        assert!(before <= at_us && at_us <= clock_us().unwrap());
+        assert!(at_us.is_some_and(|at_us| before <= at_us && at_us <= clock_us().unwrap()));
         let large = (0..pattern().keys)
             .find(|&key| pattern().class(key) == 1)
             .unwrap();
@@ -137,7 +137,7 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
             Replied::Hit {
                 version: 1,
                 bytes,
-                at_us: 7
+                at_us: Some(7)
             }
         )
     );
@@ -364,7 +364,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
     let hit = Replied::Hit {
         version: 2,
         bytes: vec![1, 2],
-        at_us: 7,
+        at_us: Some(7),
     };
     assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
     assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
@@ -372,6 +372,21 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
     assert_eq!(
         parse_reply(unverified.trim_end(), 3).unwrap().replied,
         Replied::Error
+    );
+    assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+    let verified = Verified {
+        version: 2,
+        bytes: vec![1, 2],
+    };
+    let untimed = desk.ended(Outcome::Hit, Some(verified), None);
+    assert_eq!(
+        parse_reply(untimed.trim_end(), 3).unwrap().replied,
+        Replied::Hit {
+            version: 2,
+            bytes: vec![1, 2],
+            at_us: None,
+        },
+        "a verified read with no clock reading is a hit"
     );
 }
 
