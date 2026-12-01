@@ -1457,15 +1457,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 config.serve.slots,
                 &mut staged,
             )?;
-            let mut serve = ServeCore::new(
+            let serve = ServeCore::new(
                 config.serve,
                 &requests,
                 config.batch,
                 0,
                 shape.read_windows,
+                shape.read_ahead,
                 &mut staged,
             )?;
-            serve.read_ahead(shape.read_ahead);
             let limits = PutLimits {
                 linger_us: config.serve.linger_us,
                 max_wait_us: config.serve.max_wait_us,
@@ -1603,6 +1603,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 slots,
                 config.batch,
                 shape.read_windows,
+                shape.read_ahead,
             )?,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?,
         })

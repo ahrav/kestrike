@@ -662,13 +662,16 @@ pub(crate) enum AboveBound<'a> {
     Full(Report<'a>),
 }
 
-/// The Report one row above the bound for `own` ([`AboveBound`]).
+/// The Report one row above the bound for `own` ([`AboveBound`]). `entries` holds at least
+/// `limits.registrants() + 1` rows.
 ///
 /// # Errors
 ///
 /// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
 /// are neither state, a row that fails decoding included, so such a Report refuses as [`parse_extended_report`]
-/// refuses it.
+/// refuses it. `OutputShort` when the header counts `limits.registrants() + 1` rows, `bytes` holds them all and
+/// `entries` holds fewer: a short slice reads no row, so it stays the caller's error, which
+/// [`ReportError::refusal`] reads as no observation of the table.
 pub(crate) fn parse_above_bound<'a>(
     bytes: &[u8],
     limits: ReservationLimits,
@@ -682,8 +685,10 @@ pub(crate) fn parse_above_bound<'a>(
     if regctl != bound + 1 {
         return refused(regctl);
     }
-    let Ok(report) = parse_rows(bytes, regctl, 0, entries) else {
-        return refused(regctl);
+    let report = match parse_rows(bytes, regctl, 0, entries) {
+        Ok(report) => report,
+        Err(ReportError::OutputShort) => return Err(ReportError::OutputShort),
+        Err(_) => return refused(regctl),
     };
     let (rtype, submitted_at) = (report.rtype, report.submitted_at);
     let mut own_rows = report

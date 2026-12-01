@@ -44,7 +44,7 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{
     Ended as Exited, Phase, RecordedRole, RecoveryRefusal, RecoveryStatus, VolumeEntry, held_tenure,
 };
@@ -68,6 +68,8 @@ pub enum Role {
     Restart,
     /// The shard record names this host owner of this active volume at `E = 0`.
     Fresh,
+    /// The shard record names this host owner of this active volume and states `Instance` or `Attached` reach.
+    SingleReach,
     /// `target` is the record's `(g, owner, E)`, which a nomination must name for the takeover to start.
     Standby { target: Target },
     /// Every other case on a volume that is neither retired nor deleted: the host of a spare that no flip made
@@ -120,6 +122,9 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
         | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
             return Role::Retired;
         }
+    }
+    if shard.owner == holder.host && shard.reach != Reach::Shared {
+        return Role::SingleReach;
     }
     if shard.owner == holder.host {
         return if shard.attempts > 0 {
@@ -266,6 +271,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// [`Role::SingleReach`] ends with [`Exit::Refused`] of [`Refusal::SingleReach`], ahead of both sequences.
 ///
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
@@ -318,6 +324,7 @@ where
                 })
         }),
         Role::Retired => Ok(Err((Exit::Retired, None))),
+        Role::SingleReach => Ok(Err((Exit::Refused(Refusal::SingleReach), None))),
         Role::Standby { .. } | Role::Unnamed => {
             return match deviceless(fencer) {
                 Ok(fencer) => {
@@ -575,7 +582,9 @@ where
                 publisher.again(now());
                 None
             }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Restart | Role::Fresh | Role::SingleReach, ..)) => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
                 if unenrolled(&volume, &shard) =>

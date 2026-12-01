@@ -7,8 +7,9 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_US, Manifest, Out, PutReply, ReadEnd,
-    Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping, take_send_visits,
+    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
+    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
+    take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -23,7 +24,7 @@ pub(super) struct Core<C> {
 }
 
 impl<C: Retaining> Core<C> {
-    /// A core and a namespace over `table`, with `config.slots` wire slots for each of its peers.
+    /// Each peer has `config.slots` wire slots. Each request holds at most one read command at a time.
     pub(super) fn new(
         config: ServeConfig,
         table: RequestTable<Request<C>>,
@@ -35,8 +36,18 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let serve = ServeCore::new(config, &requests, batch, now_us, windows, budget)?;
+        let serve = ServeCore::new(config, &requests, batch, now_us, windows, 0, budget)?;
         Ok(Self { serve, requests })
+    }
+
+    /// Each request may hold `ahead` read commands beyond its current one.
+    pub(super) fn reading_ahead(ahead: u8) -> Self {
+        let mut budget = EngineBudget::new(1 << 20);
+        let requests = Requests::new(RequestTable::new(4, 2, 2), CONFIG.slots, &mut budget)
+            .expect("the budget holds the namespace");
+        let serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, ahead, &mut budget)
+            .expect("the budget holds the core");
+        Self { serve, requests }
     }
 
     pub(super) fn requests(&self) -> &RequestTable<Request<C>> {
@@ -49,10 +60,6 @@ impl<C: Retaining> Core<C> {
 
     pub(super) fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
         self.serve.control(now_us, exceeded);
-    }
-
-    pub(super) fn read_ahead(&mut self, ahead: u8) {
-        self.serve.read_ahead(ahead);
     }
 
     pub(super) fn get(&mut self, session: Admitted, header: &Header, now_us: u64) -> GetOutcome {
@@ -173,8 +180,7 @@ pub(super) fn session(window: u32) -> Admitted {
 }
 
 fn core() -> Core<Chunk> {
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap()
+    Core::reading_ahead(0)
 }
 
 /// A GET for slot `slot` at `generation` with an initial grant of `grant`.
@@ -734,10 +740,7 @@ fn a_scripted_read_sends_start_data_and_complete() {
     };
     // The first buffer holds 12,000 payload bytes, the second the rest, so fragment 1 spans both.
     assert!(core.chunk(id, manifest, 0..12_000, data[..12_000].into(), &[], 0));
-    assert!(
-        core.wants_grant(id),
-        "one buffer held and the grant admits fragment 1"
-    );
+    assert!(core.wants_grant(id), "one buffer held of two");
     core.granted(id);
     assert!(
         !core.wants_grant(id),
@@ -1117,6 +1120,64 @@ fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
         [(Kind::Complete, 6)]
     );
     assert_eq!(core.report().hole_resends, 4);
+    core.check_indexes();
+}
+
+/// While the receipt base stands, each hole round doubles the guard before the next, up to [`HOLE_GUARD_DOUBLINGS`] times: a mask one microsecond inside the doubled guard resends nothing, a mask at its end resends the hole, and past the last doubling the guard keeps its length. A base that advances returns the guard to [`HOLE_GUARD_US`], so the hole the next mask names is resent that long after the last round.
+#[test]
+fn the_hole_guard_doubles_while_the_base_stands_and_restarts_when_it_advances() {
+    let mut core = core();
+    let request = get(5, 0, 8);
+    let id = started(&mut core, &request, 8);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 6 * 8192,
+    };
+    core.chunk(id, manifest, 0..6 * 8192, payload(6 * 8192).into(), &[], 0);
+    core.read_done(id, ReadEnd::Complete(manifest), 0);
+    assert_eq!(poll(&mut core, 0).len(), 7, "START and six fragments");
+    // Fragment 1 held: a hole at 0.
+    let mut gap = ack(&request, &manifest, 0, 8);
+    gap.offset = 0b1;
+    let mut at = HOLE_GUARD_US;
+    core.ack(session(8), &gap, at);
+    assert_eq!(
+        kinds(&poll(&mut core, at)),
+        [(Kind::Data, 0)],
+        "the first round"
+    );
+    let doublings = u32::from(HOLE_GUARD_DOUBLINGS);
+    for round in 1..=doublings + 2 {
+        let guard = HOLE_GUARD_US << round.min(doublings);
+        core.ack(session(8), &gap, at + guard - 1);
+        assert!(
+            poll(&mut core, at + guard - 1).is_empty(),
+            "the mask one microsecond inside the guard of {guard} us after round {round} resends nothing"
+        );
+        at += guard;
+        core.ack(session(8), &gap, at);
+        assert_eq!(
+            kinds(&poll(&mut core, at)),
+            [(Kind::Data, 0)],
+            "the mask at the end of the guard of {guard} us after round {round} resends the hole"
+        );
+    }
+    assert_eq!(core.report().hole_resends, u64::from(doublings) + 3);
+    // Fragments 0 and 1 arrived: the base moves to 2, and fragment 3 held leaves a hole at 2.
+    let mut later = ack(&request, &manifest, 2, 10);
+    later.offset = 0b1;
+    core.ack(session(8), &later, at + HOLE_GUARD_US - 1);
+    assert!(
+        poll(&mut core, at + HOLE_GUARD_US - 1).is_empty(),
+        "the advanced base's first guard still runs from the last round"
+    );
+    core.ack(session(8), &later, at + HOLE_GUARD_US);
+    assert_eq!(
+        kinds(&poll(&mut core, at + HOLE_GUARD_US)),
+        [(Kind::Data, 2)],
+        "the guard is back at its first length once the base advanced"
+    );
     core.check_indexes();
 }
 
@@ -1857,9 +1918,9 @@ fn seeded_histories_conserve_requests_and_retention() {
     assert!(totals.0 > 0 && totals.1 > 0 && totals.2 > 0, "{totals:?}");
 }
 
-/// The read-grant policy keeps at most two buffers across retained chunks and an outstanding command, and holds the next command once the client's grant stops below the next buffer's first fragment, even after every chunk was released.
+/// The read-grant policy keeps at most two buffers across retained chunks and an outstanding command, whatever the client's grant: a read takes its next command while a buffer is free although the grant stops below that command's fragments, and takes none while both buffers are held.
 #[test]
-fn the_read_grant_policy_keeps_two_buffers_and_the_window() {
+fn the_read_grant_policy_keeps_two_buffers_whatever_the_grant() {
     let mut core = core();
     let request = get(1, 0, 1);
     let id = started(&mut core, &request, 1);
@@ -1868,30 +1929,41 @@ fn the_read_grant_policy_keeps_two_buffers_and_the_window() {
         metadata_len: 0,
         body_len: 4 * 8192,
     };
-    assert!(!core.wants_grant(id));
+    assert!(!core.wants_grant(id), "one command at a time");
     core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
     assert!(
-        !core.wants_grant(id),
-        "the grant of 1 admits fragment 0 only"
+        core.wants_grant(id),
+        "a free buffer takes the next command although the grant of 1 stops below fragment 1"
     );
-    poll(&mut core, 0);
-    core.ack(session(1), &ack(&request, &manifest, 1, 1), 0);
-    assert_eq!(core.retained(id), 0);
+    core.granted(id);
     assert!(
         !core.wants_grant(id),
-        "fragment 1 is outside the grant although nothing is retained"
+        "one chunk and one command fill two buffers"
     );
-    core.ack(session(1), &ack(&request, &manifest, 1, 2), 0);
-    assert!(core.wants_grant(id));
-    core.granted(id);
-    assert!(!core.wants_grant(id), "one command at a time");
+    core.chunk(id, manifest, 8192..16384, payload(8192).into(), &[], 0);
+    assert_eq!(core.retained(id), 2);
+    assert!(
+        !core.wants_grant(id),
+        "two retained chunks fill two buffers"
+    );
+    let data: Vec<u32> = poll(&mut core, 0)
+        .iter()
+        .filter(|sent| sent.header.kind == Kind::Data)
+        .map(|sent| sent.header.index)
+        .collect();
+    assert_eq!(data, [0], "the grant of 1 sends fragment 0 alone");
+    core.ack(session(1), &ack(&request, &manifest, 1, 1), 0);
+    assert_eq!(core.retained(id), 1, "the receipt released the first chunk");
+    assert!(
+        core.wants_grant(id),
+        "the released buffer takes the next command although fragment 1 still waits for the grant"
+    );
 }
 
-/// A core that reads ahead grants a second command while the first is outstanding, keeps a request at three buffers across retained chunks and commands, and reads at most one command past the client's grant: the oldest outstanding command must start inside it.
+/// A core that reads ahead grants a second command while the first is outstanding and keeps a request at three buffers across retained chunks and commands; a grant that stops below the outstanding command changes neither.
 #[test]
 fn a_core_that_reads_ahead_grants_two_commands_within_three_buffers() {
-    let mut wide = core();
-    wide.read_ahead(1);
+    let mut wide = Core::<Chunk>::reading_ahead(1);
     let request = get(1, 0, 64);
     let id = started(&mut wide, &request, 64);
     let manifest = Manifest {
@@ -1911,8 +1983,7 @@ fn a_core_that_reads_ahead_grants_two_commands_within_three_buffers() {
         !wide.wants_grant(id),
         "two chunks and one command fill three buffers"
     );
-    let mut narrow = core();
-    narrow.read_ahead(1);
+    let mut narrow = Core::<Chunk>::reading_ahead(1);
     let small = get(1, 0, 2);
     let id = started(&mut narrow, &small, 2);
     assert!(
@@ -1922,16 +1993,22 @@ fn a_core_that_reads_ahead_grants_two_commands_within_three_buffers() {
     narrow.granted(id);
     narrow.chunk(id, manifest, 0..16384, payload(16384).into(), &[], 0);
     assert!(
+        narrow.wants_grant(id),
+        "one chunk and one command leave a buffer free although the command starts at fragment 2, outside the grant of 2"
+    );
+    narrow.granted(id);
+    narrow.chunk(id, manifest, 16384..32768, payload(16384).into(), &[], 0);
+    assert_eq!(narrow.retained(id), 2);
+    assert!(
         !narrow.wants_grant(id),
-        "the oldest outstanding command starts at fragment 2, outside the grant of 2"
+        "two chunks and one command fill three buffers under the grant of 2 as under the grant of 64"
     );
 }
 
 /// A core that reads three commands ahead grants a request four commands at once while its buffers stay within BUFFERS_PER_READ plus three, and grants another only once a chunk hands off.
 #[test]
 fn a_core_three_commands_ahead_grants_four_commands_within_its_buffers() {
-    let mut core = core();
-    core.read_ahead(3);
+    let mut core = Core::<Chunk>::reading_ahead(3);
     let request = get(1, 0, 64);
     let id = started(&mut core, &request, 64);
     for granted in 1..=3 {
@@ -2443,7 +2520,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, &mut budget).unwrap();
+    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, 0, &mut budget).unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {

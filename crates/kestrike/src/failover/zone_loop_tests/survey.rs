@@ -1200,17 +1200,18 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
 }
 
 /// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
-/// volume's retirement while its serving machine stands: the shard reads `RetirementRequested` and the plan has no
-/// step, as for a flip request. The same label on an entry whose machine withdrew with no flip request, or closed,
-/// requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in `host::serve`). An entry of `unsupported`, a
-/// root whose version field was damaged, requests nothing.
+/// volume's retirement while it carries a serving state other than `Withdrawn` or `Closed`: the shard reads
+/// `RetirementRequested` and the plan has no step, as for a flip request. The same label on an entry whose machine
+/// withdrew with no flip request, or closed, requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in
+/// `host::serve`), and so does the label on an entry with no serving state, which no serving machine stands behind.
+/// An entry of `unsupported`, a root whose version field was damaged, requests nothing.
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
     use crate::failover::serving::State;
     let foreign = Metadata::ForeignFormat;
     for (metadata, serving, retires) in [
-        (foreign, None, true),
+        (foreign, None, false),
         (foreign, Some(State::PreBoundary), true),
         (foreign, Some(State::Recovering), true),
         (foreign, Some(State::Serving), true),

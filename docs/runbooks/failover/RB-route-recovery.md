@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -79,7 +79,10 @@ attach and an enrolled pair gives no need whatever its host reads, `live`, `unkn
 either: a newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
 recovery for that shard: escalate to `{escalation_owner}` with the alarm record of `owner-attach-ended` and the
-`Initial` rows.
+`Initial` rows. A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no
+standby need by `need_of` at any `E`, is retained by the volume-loss decision and is refused by the flip with
+`SingleReach`, so no `need-fresh` fires for it and no third host recovers it: escalate to `{escalation_owner}`
+with that alarm record.
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
@@ -101,7 +104,7 @@ version wrote, with no valid root of this build's version beside it. Every attac
 other read, a restart or takeover whose shard record names a checkpoint included (the root gate that section of
 RB-blocker describes), so the entry reads the same label cold and warm, and neither `unsupported` nor
 `load-refused` arises for it. Its bring-up parks with a retirement request while its serving machine stands:
-`entries.serving` reads neither `withdrawn` nor `closed`, and the shard's row reads `RetirementRequested`. A
+`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. A
 bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
 attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md).
