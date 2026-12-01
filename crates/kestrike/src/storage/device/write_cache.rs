@@ -189,6 +189,8 @@ impl Cache {
 
     pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>, Vec<bool>)> {
         self.step = None;
+        self.durable = self.taken;
+        self.covered = self.taken;
         let mut lost = Vec::with_capacity(self.journal.len());
         while let Some((_, newest)) = self.journal.pop_back() {
             let at = self.preimages.len() - newest.len;

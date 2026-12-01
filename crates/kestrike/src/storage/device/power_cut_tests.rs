@@ -1,13 +1,15 @@
 //! The tests exercise the volatile write cache and power cuts directly on `SimDisk`. `Bare` and `Hiding` share `NVME` attach facts, which report no cache; `Reporting` and `Early` share `CD02` attach facts, which report one.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use super::super::test_platform::TestPlatform;
 use super::identify::TransferLimits;
 use super::identify_fixture::{EBS, Fields, facts_sized};
 use super::sim::{
-    CacheSetting, Cut, Delivery, Event, Fault, Mode, Omission, QuiesceMode, REPORTED, Report,
-    SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim_attached,
+    CacheSetting, Cut, DAMAGE_XOR, Delivery, Event, Fault, Media, Mode, Omission, QuiesceMode,
+    REPORTED, Report, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
+    sim_attached,
 };
 use super::sim_tests::{LEN, TWO_MIB, arena, block, pick, submit, token};
 use super::{
@@ -57,6 +59,12 @@ enum Kind {
 }
 
 fn device(kind: Kind, cost: u64, journal_bytes: usize) -> (SimDisk, SimControl) {
+    let (disk, control) = device_over(kind, cost, journal_bytes, media(CAPACITY));
+    control.write_device(0, &seeded());
+    (disk, control)
+}
+
+fn device_over(kind: Kind, cost: u64, journal_bytes: usize, store: Media) -> (SimDisk, SimControl) {
     let config = SimConfig {
         seed: 3,
         capacity: CAPACITY,
@@ -73,8 +81,7 @@ fn device(kind: Kind, cost: u64, journal_bytes: usize) -> (SimDisk, SimControl) 
         Kind::Bare | Kind::Hiding => NVME,
         Kind::Reporting | Kind::Early => CD02,
     };
-    let (disk, control) =
-        sim_attached(config, media(CAPACITY), facts_sized(fields, CAPACITY / 512));
+    let (disk, control) = sim_attached(config, store, facts_sized(fields, CAPACITY / 512));
     let delivery = match kind {
         Kind::Bare | Kind::Qualified => None,
         Kind::Reporting => Some(Delivery::Covered),
@@ -89,7 +96,6 @@ fn device(kind: Kind, cost: u64, journal_bytes: usize) -> (SimDisk, SimControl) 
     if let Some(setting) = setting.filter(|&setting| setting != REPORTED) {
         control.set_cache(setting);
     }
-    control.write_device(0, &seeded());
     (disk, control)
 }
 
@@ -142,7 +148,18 @@ impl<'a> Run<'a> {
         cost: u64,
         journal_bytes: usize,
     ) -> Self {
-        let (disk, control) = device(kind, cost, journal_bytes);
+        Self::over(arena, kind, cost, journal_bytes, media(CAPACITY))
+    }
+
+    fn over(
+        arena: &'a BufferArena<TestPlatform>,
+        kind: Kind,
+        cost: u64,
+        journal_bytes: usize,
+        store: Media,
+    ) -> Self {
+        let (disk, control) = device_over(kind, cost, journal_bytes, store);
+        control.write_device(0, &seeded());
         Self {
             arena,
             kind,
@@ -963,15 +980,26 @@ fn a_cut_keeps_bytes_written_to_the_media_after_a_journaled_write() {
 #[test]
 fn a_cut_undoes_a_journaled_write_over_older_damage() {
     let arena = arena();
-    let mut changed = 0;
+    let damaged: Vec<u8> = seeded()[..LEN as usize]
+        .iter()
+        .map(|byte| byte ^ DAMAGE_XOR)
+        .collect();
+    let mut restored = 0;
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.control.damage(0, u64::from(LEN));
         run.write(1, block(0));
         run.control.post(token(1));
-        changed += run.cut(seed).cut.sectors.len();
+        let media = run.cut(seed).media;
+        restored += (media[..LEN as usize].chunks(SECTOR))
+            .zip(damaged.chunks(SECTOR))
+            .filter(|(sector, old)| sector == old)
+            .count();
     }
-    assert!(changed > 0, "older damage leaves the newer write volatile");
+    assert!(
+        restored > 0,
+        "older damage leaves the newer write volatile, and an old landing restores the damaged bytes"
+    );
 }
 
 #[test]
@@ -1024,13 +1052,20 @@ fn a_write_past_the_whole_journal_keeps_its_bytes_and_waits_for_its_step() {
         "a write logs its execution before its write-back: {events:?}"
     );
     assert!(run.cut(3).cut.sectors.is_empty());
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, LEN as usize / 2);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.advance_to(1000);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]), "the covering step delivers it");
+    run.assert_gate();
 }
 
 #[test]
 fn a_step_of_positive_cost_opens_the_gate_and_keeps_the_write_at_its_end_alone() {
     let arena = arena();
     for (now, ended) in [(4, false), (5, true), (6, true)] {
-        let mut changed = 0;
+        let (mut changed, mut old) = (0, 0);
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
             run.write(1, block(0));
@@ -1041,13 +1076,19 @@ fn a_step_of_positive_cost_opens_the_gate_and_keeps_the_write_at_its_end_alone()
                 usize::from(ended),
                 "clock {now} with no turn"
             );
-            changed += run.cut(seed).cut.sectors.len();
+            run.pick();
+            assert_eq!(run.delivered.len(), usize::from(ended), "clock {now}");
+            run.assert_gate();
+            let outcome = run.cut(seed);
+            changed += outcome.cut.sectors.len();
+            old += outcome.journaled[0];
         }
         assert_eq!(
             changed > 0,
             !ended,
             "clock {now}: the cut changes {changed} sectors"
         );
+        assert_eq!(old > 0, !ended, "clock {now}: sectors restored to the seed");
     }
 }
 
@@ -1158,4 +1199,54 @@ fn a_cut_loses_part_of_an_executed_unposted_write_alone() {
     }
     assert!(journaled.iter().all(|&count| count > 0), "{journaled:?}");
     assert!(mixed > 0, "one write ends in sectors of more than one kind");
+}
+
+#[test]
+fn a_cut_through_a_reset_handle_keeps_the_bytes_a_successor_flushed() {
+    let arena = arena();
+    for seed in 0..SEEDS {
+        let shared = media(CAPACITY);
+        let mut run = Run::over(
+            &arena,
+            Kind::Reporting,
+            1000,
+            REPORTED.journal_bytes,
+            Rc::clone(&shared),
+        );
+        run.write(1, block(0));
+        run.control.post(token(1));
+        run.control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+        let (mut disk, control) = device_over(Kind::Reporting, 0, REPORTED.journal_bytes, shared);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(LEN).unwrap();
+        control.write_host(memory.offset(), &pattern(2));
+        submit(&mut disk, Operation::Write, 2, block(0), &buffer).unwrap();
+        control.post(token(2));
+        control.tick(0);
+        assert!(control.events().contains(&Event::Flushed));
+        let cut = run.control.cut(seed);
+        assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
+        assert!(control.device(0, LEN as usize) == pattern(2), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_turn_after_a_cut_begins_no_flush_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.cut(3);
+    let began = |run: &Run<'_>| {
+        (run.control.events().iter())
+            .filter(|event| **event == Event::FlushBegan)
+            .count()
+    };
+    let before = began(&run);
+    run.control.tick(0);
+    run.control.advance_to(20);
+    run.control.tick(0);
+    assert_eq!(began(&run), before, "{}", run.control.describe());
+    assert_eq!(run.control.next_due(), None);
 }
