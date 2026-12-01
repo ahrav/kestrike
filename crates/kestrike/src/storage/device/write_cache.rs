@@ -90,6 +90,10 @@ impl Cache {
         self.journal.is_empty() && self.step.is_none() && !self.owes_step()
     }
 
+    pub(super) fn has_step(&self) -> bool {
+        self.step.is_some() || self.owes_step()
+    }
+
     pub(super) fn is_covered(&self, number: u64) -> bool {
         number < self.covered
     }

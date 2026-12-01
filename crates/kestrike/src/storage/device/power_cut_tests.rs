@@ -2114,6 +2114,19 @@ fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
 }
 
 #[test]
+#[should_panic(expected = "a rebase with a flush step running or owed")]
+fn a_rebase_waits_for_a_running_flush_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.fault(token(1), Fault::DropCompletion);
+    run.control.post(token(1));
+    assert_eq!(run.control.outstanding(), 0);
+    assert_eq!(steps_begun(&run.control), 1);
+    run.control.rebase();
+}
+
+#[test]
 fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
     let arena = arena();
     let seeded = seeded();

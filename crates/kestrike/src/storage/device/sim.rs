@@ -1955,12 +1955,16 @@ impl SimControl {
     ///
     /// # Panics
     ///
-    /// When the device holds a pending command or a posted completion, whose ordinal the restart would orphan.
+    /// `rebase` panics if the device has pending commands or posted completions, or if its cache has a running or owed flush step.
     pub(crate) fn rebase(&self) {
         let mut core = self.0.borrow_mut();
         assert!(
             core.pending.is_empty() && core.posted.is_empty(),
             "a rebase with commands in flight"
+        );
+        assert!(
+            !core.cache.as_ref().is_some_and(Cache::has_step),
+            "a rebase with a flush step running or owed"
         );
         core.ordinals = 0;
         core.events.clear();
