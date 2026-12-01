@@ -211,6 +211,13 @@ impl Files {
 type Outcome = Result<(Option<Value>, Vec<Text>), Kind>;
 
 fn run(row: &Object) -> Vec<Outcome> {
+    refusals(row)
+        .into_iter()
+        .map(|outcome| outcome.map_err(|refusal| refusal.kind()))
+        .collect()
+}
+
+fn refusals(row: &Object) -> Vec<Result<super::Admitted, crate::hit_gate::Refusal>> {
     let documents = Documents::of(row);
     let files = Files::new();
     let context = object(member(row, "context"));
@@ -241,17 +248,15 @@ fn run(row: &Object) -> Vec<Outcome> {
             let entry = object(&documents.inputs)
                 .get_text(name)
                 .expect("the call names an input");
-            admit(name, entry, &documents.scenario, &mut context)
-                .map(|(value, conditions)| {
-                    (
-                        value,
-                        conditions
-                            .iter()
-                            .map(|sentence| files.scrubbed(sentence))
-                            .collect(),
-                    )
-                })
-                .map_err(|refusal| refusal.kind())
+            admit(name, entry, &documents.scenario, &mut context).map(|(value, conditions)| {
+                (
+                    value,
+                    conditions
+                        .iter()
+                        .map(|sentence| files.scrubbed(sentence))
+                        .collect(),
+                )
+            })
         })
         .collect()
 }
@@ -283,7 +288,7 @@ fn each_recorded_row_gives_the_script_s_value_conditions_or_fault() {
         assert_eq!(run(row), expected(row), "row {}", plain(member(row, "row")));
         count += 1;
     }
-    assert_eq!(count, 102);
+    assert_eq!(count, 130);
 }
 
 #[test]
@@ -417,6 +422,8 @@ fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
         ("637-before-644", "637", "644"),
         ("586-before-589", "586", "589"),
         ("589-before-592", "589", "592"),
+        ("581-before-598", "581", "598"),
+        ("612-before-615", "612", "615"),
     ];
     for (id, earlier, later) in pairs {
         let row = row(id);
@@ -427,6 +434,25 @@ fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
         assert_eq!(run(row), expected(row), "{id}");
     }
     assert_eq!(line(row("612-before-615")), "612");
+}
+
+#[test]
+fn a_reason_fires_ahead_of_a_member_that_a_later_line_reads_and_that_is_missing() {
+    for (id, reason, at) in [
+        ("598-before-fault-629", "598", "629"),
+        ("620-before-fault-621", "620", "621"),
+        ("625-before-fault-626", "625", "626"),
+        ("644-before-fault-645", "644", "645"),
+    ] {
+        let row = row(id);
+        assert_eq!(line(row), reason, "{id}");
+        let control = self::row(plain(member(row, "control")));
+        assert_eq!(plain(member(control, "at")), at, "{id}");
+        assert!(differs_in_one_member(row, control), "{id}");
+        assert!(matches!(run(row).last(), Some(Ok((None, _)))), "{id}");
+        assert_eq!(run(control), vec![Err(Kind::Fault)], "{id}");
+    }
+    assert_eq!(line(row("627-before-fault-629")), "627");
 }
 
 #[test]
@@ -457,17 +483,24 @@ fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
     let mut lines: Vec<&str> = rows()
         .filter(|row| line(row) == "fault")
         .map(|row| {
-            assert_eq!(
-                run(row),
-                vec![Err(Kind::Fault)],
-                "{}",
-                plain(member(row, "row"))
-            );
-            plain(member(row, "at"))
+            let id = plain(member(row, "row"));
+            let name = text(member(object(&array(member(row, "calls"))[0]), "name"));
+            let prefix = format!("sizing input {}: ", name.repr());
+            match &refusals(row)[..] {
+                [Err(refusal)] => {
+                    assert_eq!(refusal.kind(), Kind::Fault, "{id}");
+                    assert!(
+                        refusal.sentence().to_string().starts_with(&prefix),
+                        "{id}: {refusal}"
+                    );
+                }
+                other => panic!("{id} gives a fault, not {other:?}"),
+            }
+            row.get("at").map_or("cycle", plain)
         })
         .collect();
     lines.dedup();
-    assert_eq!(lines, ["571", "621", "626", "629", "645", "590"]);
+    assert_eq!(lines, ["571", "621", "626", "629", "645", "590", "cycle"]);
     let documents = Documents::of(row("fault-629"));
     let values = Value::Object(Object::new());
     let mut context = Context::new(

@@ -16,12 +16,16 @@ use crate::decimal::Decimal;
 use crate::hit_gate::{QUANTILES, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{IDENTITY, evidence_problem, floor_kind, identity_values};
+use crate::natural::Natural;
 use crate::python::{equal, format_g, iterated, len, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The value `admit` gives an input, or `None` for a missing input, with the conditions of the value or
 /// the one reason the input is missing.
 pub type Admitted = (Option<Value>, Vec<Text>);
+
+/// The most `at` inputs that one call of [`admit`] follows in a chain.
+pub const MAX_AT_DEPTH: usize = 64;
 
 /// The documents [`admit`] reads for one evaluation of the worksheet, and the evidence table it fills.
 pub struct Context<'a> {
@@ -32,6 +36,8 @@ pub struct Context<'a> {
     calibration: Option<Text>,
     /// `evidence` maps each reference's [`json::line_sorted`] text to the file's problem or `None`.
     evidence: HashMap<String, Option<Text>>,
+    /// `depth` counts the `at` inputs [`admit`] is resolving at the moment.
+    depth: usize,
 }
 
 impl<'a> Context<'a> {
@@ -52,7 +58,21 @@ impl<'a> Context<'a> {
             receipt,
             calibration,
             evidence: HashMap::new(),
+            depth: 0,
         }
+    }
+
+    /// `evidence_problem` is the problem of the evidence file `reference` names, or `None`, from the
+    /// table where it holds the reference's text, and else from one read that the table then keeps. A
+    /// read that faults returns the fault and adds nothing to the table.
+    fn evidence_problem(&mut self, reference: &Value) -> Result<Option<Text>, Refusal> {
+        let line = json::line_sorted(reference);
+        if let Some(problem) = self.evidence.get(&line) {
+            return Ok(problem.clone());
+        }
+        let problem = evidence_problem(reference, &Text::from("evidence"))?.err();
+        self.evidence.insert(line, problem.clone());
+        Ok(problem)
     }
 }
 
@@ -66,18 +86,24 @@ impl<'a> Context<'a> {
 ///   entry's `term`; else the lower of value less uncertainty at `start` and at `end`, the first if they
 ///   are equal, or missing if that floor is at or below zero. Two integers give their exact difference.
 /// - any other kind is measured: the value of the inputs file's one entry for `name` at the scenario's
-///   `quantile`, if the receipt holds its cell, the cell's identity names the entry's field, class and
-///   stratum, the receipt's campaign and an evidence kind the entry admits, the receipt admits the
-///   cell's host, the cell's header holds the envelope's values and the value of each `at` input, and
-///   the evidence file matches its SHA-256. `admit` returns the reason for the first failed test in that
-///   order.
+///   `quantile` on success. If `context.receipt` is `Err(problem)`, `admit` returns a missing value with
+///   `name: problem` before checking the quantile. Otherwise, the first failed test gives the reason: the
+///   scenario records a quantile; the inputs file holds a value of `name` at it; its samples report a
+///   quantile; the quantile ranks above the censored runs; the receipt holds the value's cell; the
+///   cell's key is a cell identity; the identity names the entry's field, class and stratum; it names
+///   the receipt's campaign; the cell is evidence of a kind the entry admits, not degraded, of a host
+///   the receipt admits; a field the frame hands to sizing is in the receipt's sizing hand-off; the
+///   cell's header holds each envelope value it carries; the header holds the value of each `at` input;
+///   and the evidence file matches its SHA-256.
+///
+/// A JSON `null` as a value gives `None`, so `Admitted` never holds `Some(Value::Null)`.
 ///
 /// # Errors
 ///
 /// `admit` returns a `Fault` refusal if a required member is absent or has an unreadable type, if the
 /// difference of two integers holds more than [`json::MAX_INTEGER_DIGITS`] digits, if an integer rounds
-/// past the largest double, or if reading an evidence file faults. A read fault leaves the evidence table
-/// unchanged.
+/// past the largest double, if a chain of `at` inputs runs deeper than [`MAX_AT_DEPTH`], or if reading
+/// an evidence file faults. A read fault leaves the evidence table unchanged.
 pub fn admit(
     name: &Text,
     entry: &Value,
@@ -134,11 +160,7 @@ pub fn admit(
 }
 
 fn envelope(name: &Text, frame: &Value) -> Result<Admitted, Refusal> {
-    let envelope = required(name, frame, "the frame", "envelope")?;
-    let Value::Object(envelope) = envelope else {
-        return Err(fault(name, "the frame's envelope is no object"));
-    };
-    match envelope.get_text(name) {
+    match table(name, frame, "the frame", "envelope")?.get_text(name) {
         Some(Value::Null) => Ok(missing(text!("the frame envelope declares no ", name))),
         Some(value) => Ok((Some(value.clone()), Vec::new())),
         None => Err(fault(name, "the frame's envelope holds no such key")),
@@ -181,10 +203,7 @@ fn calibrated(
     }
     let comparison = required(name, receipt, "the receipt", "comparison")?;
     let section = required(name, comparison, "the receipt's comparison", "calibration")?;
-    let Value::Object(terms) = required(name, section, "the receipt's calibration", "terms")?
-    else {
-        return Err(fault(name, "the receipt's calibration terms are no object"));
-    };
+    let terms = table(name, section, "the receipt's calibration", "terms")?;
     let wanted = required(name, entry, "the input", "term")?;
     let term = match lookup(terms, wanted) {
         Some(None | Some(Value::Null)) => {
@@ -300,9 +319,7 @@ fn measured(
         )));
     }
     let rank = (u128::from(numerator) * u128::from(samples)).div_ceil(u128::from(denominator));
-    if i128::try_from(rank).expect("a rank of two u64 factors over a divisor fits an i128")
-        > i128::from(samples) - i128::from(censored)
-    {
+    if rank + u128::from(censored) > u128::from(samples) {
         return Ok(missing(text!(
             name,
             ": ",
@@ -315,12 +332,10 @@ fn measured(
         )));
     }
     let key = required(name, value, "the value", "cell")?;
-    let Value::Object(cells) = required(name, receipt, "the receipt", "cells")? else {
-        return Err(fault(name, "the receipt's cells are no object"));
-    };
+    let cells = table(name, receipt, "the receipt", "cells")?;
     let (key, cell) = match (key, lookup(cells, key)) {
         (_, None) => return Err(fault(name, "the value's cell is unhashable")),
-        (Value::String(key), Some(Some(cell))) => (key, cell),
+        (Value::String(key), Some(Some(cell))) if !matches!(cell, Value::Null) => (key, cell),
         (_, Some(_)) => {
             return Ok(missing(text!(
                 name,
@@ -345,16 +360,10 @@ fn measured(
             .get(member)
             .expect("a cell identity holds every name of IDENTITY")
     };
-    let triple = ["field", "class", "stratum"];
-    let wanted = triple
-        .iter()
-        .map(|member| required(name, entry, "the input", member))
-        .collect::<Result<Vec<_>, _>>()?;
-    if !triple
-        .iter()
-        .zip(&wanted)
-        .all(|(member, wanted)| same(of(member), wanted))
-    {
+    let [field, class, stratum] =
+        ["field", "class", "stratum"].map(|member| required(name, entry, "the input", member));
+    let (field, class, stratum) = (field?, class?, stratum?);
+    if !(same(of("field"), field) && same(of("class"), class) && same(of("stratum"), stratum)) {
         return Ok(missing(text!(
             name,
             ": cell ",
@@ -366,11 +375,11 @@ fn measured(
             "/",
             str_of(of("stratum")),
             ", not ",
-            str_of(wanted[0]),
+            str_of(field),
             "/",
-            str_of(wanted[1]),
+            str_of(class),
             "/",
-            str_of(wanted[2])
+            str_of(stratum)
         )));
     }
     if !equal(
@@ -386,12 +395,9 @@ fn measured(
             ", not the receipt's"
         )));
     }
-    let kinds = kinds(name, entry, frame, wanted[0])?;
+    let kinds = kinds(name, entry, frame, field)?;
     let host = match of("host") {
-        Value::String(host) => match required(name, receipt, "the receipt", "hosts")? {
-            Value::Object(hosts) => hosts.get_text(host),
-            _ => return Err(fault(name, "the receipt's hosts are no object")),
-        },
+        Value::String(host) => table(name, receipt, "the receipt", "hosts")?.get_text(host),
         _ => None,
     };
     let evidence = of("evidence");
@@ -428,7 +434,6 @@ fn measured(
     let comparison = required(name, frame, "the frame", "comparison")?;
     let sizing = required(name, comparison, "the frame's comparison", "sizing")?;
     let handed = required(name, sizing, "the frame's sizing hand-off", "fields")?;
-    let field = wanted[0];
     if contains(handed, field)
         .ok_or_else(|| fault(name, "the frame's sizing fields take no membership test"))?
     {
@@ -452,9 +457,7 @@ fn measured(
         Some(Value::Object(header)) => header,
         Some(_) => return Err(fault(name, "the cell's header is no object")),
     };
-    let Value::Object(envelope) = required(name, frame, "the frame", "envelope")? else {
-        return Err(fault(name, "the frame's envelope is no object"));
-    };
+    let envelope = table(name, frame, "the frame", "envelope")?;
     for (member, expected) in envelope.iter() {
         let Some(held) = header.get_text(member) else {
             continue;
@@ -490,7 +493,13 @@ fn measured(
                     "an input of the input's at is no input of the worksheet",
                 ));
             };
-            let (given, why) = admit(other, other_entry, scenario, context)?;
+            if context.depth == MAX_AT_DEPTH {
+                return Err(fault(name, "the chain of at inputs runs past MAX_AT_DEPTH"));
+            }
+            context.depth += 1;
+            let resolved = admit(other, other_entry, scenario, context);
+            context.depth -= 1;
+            let (given, why) = resolved?;
             let held = header.get_text(member).unwrap_or(&Value::Null);
             match given {
                 Some(given) if equal(held, &given) => conditions.extend(why),
@@ -514,25 +523,18 @@ fn measured(
         }
     }
     let reference = required(name, value, "the value", "evidence")?;
-    let line = json::line_sorted(reference);
-    let problem = match context.evidence.get(&line) {
-        Some(problem) => problem.clone(),
-        None => {
-            let problem = evidence_problem(reference, &Text::from("evidence"))?.err();
-            context.evidence.insert(line, problem.clone());
-            problem
-        }
-    };
-    if let Some(problem) = problem.filter(|problem| !problem.is_empty()) {
+    if let Some(problem) = context
+        .evidence_problem(reference)?
+        .filter(|problem| !problem.is_empty())
+    {
         return Ok(missing(text!(name, ": ", problem)));
     }
     let label = column_label(name, receipt, evidence)?;
     let admitted_value = given(required(name, value, "the value", "value")?);
     let verdict = required(name, cell, "the cell", "verdict")?;
-    let exceedances = nearest_quotient(
-        u128::from(samples) * u128::from(denominator - numerator),
-        u128::from(denominator),
-    );
+    let exceedances = Natural::from_u64(samples)?
+        .product(denominator - numerator)?
+        .nearest(denominator, 0)?;
     let mut admitted = vec![
         text!(
             name,
@@ -590,6 +592,21 @@ fn optional<'v>(
     }
 }
 
+fn table<'v>(
+    name: &Text,
+    value: &'v Value,
+    holder: &str,
+    key: &str,
+) -> Result<&'v Object, Refusal> {
+    match required(name, value, holder, key)? {
+        Value::Object(object) => Ok(object),
+        _ => Err(fault(
+            name,
+            &format!("{holder} holds no object under {key}"),
+        )),
+    }
+}
+
 fn required<'v>(
     name: &Text,
     value: &'v Value,
@@ -642,11 +659,8 @@ fn kinds<'v>(
     frame: &'v Value,
     field: &Value,
 ) -> Result<&'v Value, Refusal> {
-    let table = |key: &str| match required(name, frame, "the frame", key)? {
-        Value::Object(table) => Ok(table),
-        _ => Err(fault(name, &format!("the frame's {key} are no object"))),
-    };
-    let (fields, stages) = (table("fields")?, table("stages")?);
+    let fields = table(name, frame, "the frame", "fields")?;
+    let stages = table(name, frame, "the frame", "stages")?;
     let term = match (lookup(stages, field), lookup(fields, field)) {
         (Some(Some(term)), _) | (_, Some(Some(term))) => term,
         _ => {
@@ -674,12 +688,12 @@ fn whole(name: &Text, value: &Value) -> Result<u64, Refusal> {
 }
 
 fn difference(name: &Text, left: &Value, right: &Value) -> Result<Value, Refusal> {
-    let whole = |value: &Value| match value {
+    let integral = |value: &Value| match value {
         Value::Integer(integer) => Some(integer.clone()),
         Value::Bool(flag) => Some(Integer::from(u64::from(*flag))),
         _ => None,
     };
-    if let (Some(left), Some(right)) = (whole(left), whole(right)) {
+    if let (Some(left), Some(right)) = (integral(left), integral(right)) {
         let digits = right.to_string();
         let (negative, magnitude) = match digits.strip_prefix('-') {
             Some(magnitude) => (true, magnitude),
@@ -699,7 +713,7 @@ fn difference(name: &Text, left: &Value, right: &Value) -> Result<Value, Refusal
     let double = |value: &Value| match value {
         Value::Float(value) => Ok(*value),
         Value::Integer(_) | Value::Bool(_) => {
-            let integer = whole(value).expect("an integer or a boolean is whole");
+            let integer = integral(value).expect("an integer or a boolean is integral");
             Some(Decimal::from_integer(&integer).nearest())
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| {
@@ -720,9 +734,7 @@ fn difference(name: &Text, left: &Value, right: &Value) -> Result<Value, Refusal
 /// `column_label` is the `label` of the receipt's column of `kind` where that label is truthy, written as
 /// a text.
 fn column_label(name: &Text, receipt: &Value, kind: &Value) -> Result<Option<Text>, Refusal> {
-    let Value::Object(columns) = required(name, receipt, "the receipt", "columns")? else {
-        return Err(fault(name, "the receipt's columns are no object"));
-    };
+    let columns = table(name, receipt, "the receipt", "columns")?;
     let Some(Some(column)) = lookup(columns, kind) else {
         return Err(fault(
             name,
@@ -731,25 +743,6 @@ fn column_label(name: &Text, receipt: &Value, kind: &Value) -> Result<Option<Tex
     };
     let label = required(name, column, "the receipt's column", "label")?;
     Ok(truthy(label).then(|| str_of(label)))
-}
-
-fn nearest_quotient(numerator: u128, denominator: u128) -> f64 {
-    if numerator == 0 {
-        return 0.0;
-    }
-    let bits = |value: u128| {
-        i32::try_from(u128::BITS - value.leading_zeros()).expect("a bit count fits an i32")
-    };
-    let shift = 56 - (bits(numerator) - bits(denominator));
-    let (scaled, divisor) = if shift >= 0 {
-        (numerator << shift, denominator)
-    } else {
-        (numerator, denominator << -shift)
-    };
-    let quotient =
-        u64::try_from(scaled / divisor).expect("the scaled quotient holds at most 57 bits");
-    let sticky = u64::from(scaled % divisor != 0);
-    (quotient | sticky) as f64 * 2f64.powi(-shift)
 }
 
 #[cfg(test)]

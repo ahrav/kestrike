@@ -6,7 +6,7 @@ use crate::text::{Text, text};
 mod admit;
 mod expression;
 
-pub use admit::{Admitted, Context, admit};
+pub use admit::{Admitted, Context, MAX_AT_DEPTH, admit};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]
