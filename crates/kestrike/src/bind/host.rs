@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -332,20 +332,80 @@ impl Host {
         Self::fitting(source, limit).ok()?
     }
 
+    /// `bytes_within` returns `Ok(None)` when the bounded read succeeds and yields more than `limit` bytes.
+    pub(crate) fn bytes_within(source: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = Vec::new();
+        source
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        let fits = u64::try_from(bytes.len()).is_ok_and(|len| len <= limit);
+        Ok(fits.then_some(bytes))
+    }
+
+    pub(crate) fn bytes_of(path: &Path, limit: u64) -> Option<Vec<u8>> {
+        Self::bytes_within(Self::regular(path).ok()?, limit).ok()?
+    }
+
+    /// `status_field` accepts arbitrary bytes outside the first matching line and requires UTF-8 only for that
+    /// line's value.
+    pub(crate) fn status_field<'s>(status: &'s [u8], prefix: &str) -> Option<&'s str> {
+        status
+            .split(|&byte| byte == b'\n')
+            .find_map(|line| line.strip_prefix(prefix.as_bytes()))
+            .and_then(|value| std::str::from_utf8(value).ok())
+    }
+
     /// `fitting` returns `Ok(None)` when the bounded read succeeds and yields more than `limit` bytes. I/O and UTF-8
     /// errors propagate as `Err`.
     pub(crate) fn fitting(source: impl Read, limit: u64) -> io::Result<Option<String>> {
-        let mut text = String::new();
-        source
-            .take(limit.saturating_add(1))
-            .read_to_string(&mut text)?;
-        let fits = u64::try_from(text.len()).is_ok_and(|len| len <= limit);
-        Ok(fits.then_some(text))
+        let Some(bytes) = Self::bytes_within(source, limit)? else {
+            return Ok(None);
+        };
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
+    /// `escaped` preserves valid UTF-8 and encodes each remaining byte as a three-digit octal escape (`\ooo`).
+    pub(crate) fn escaped(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes).unwrap_or_else(|outside| {
+            let bytes = outside.as_bytes();
+            let mut text = String::with_capacity(bytes.len());
+            for chunk in bytes.utf8_chunks() {
+                text.push_str(chunk.valid());
+                for byte in chunk.invalid() {
+                    text.push('\\');
+                    text.extend([6, 3, 0].map(|shift| char::from(b'0' + (byte >> shift & 7))));
+                }
+            }
+            text
+        })
+    }
+
+    /// Opens the regular file at `path` for a bounded read. `O_NONBLOCK` makes the open of a FIFO with no writer
+    /// return at once. `regular` checks the type through the descriptor it returns, so replacing `path` after the
+    /// open cannot change which file the caller reads.
+    ///
+    /// # Errors
+    ///
+    /// `regular` propagates errors from `open` and `metadata`. It returns `InvalidInput` for a FIFO, a directory or
+    /// a device node.
+    pub(crate) fn regular(path: &Path) -> io::Result<File> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        }
+    }
+
+    /// `read_within` returns `None` when the file at `path` holds more than `limit` bytes.
     pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
         Some(
-            Self::bounded(File::open(path).ok()?, limit)?
+            Self::bounded(Self::regular(path).ok()?, limit)?
                 .trim()
                 .to_owned(),
         )
@@ -365,7 +425,8 @@ impl Host {
         Some(text)
     }
 
-    /// The instance ID and boot ID of the running host.
+    /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
+    /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
     }
@@ -374,7 +435,7 @@ impl Host {
     /// its record by: each is the kernel's text only where no mount
     /// [covers](Self::kernel) it.
     pub(crate) fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| self.kernel_text(entry))
+        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 
     fn instance_and_boot_by(
@@ -391,6 +452,27 @@ impl Host {
     pub(crate) fn under_root(&self, absolute: &Path) -> PathBuf {
         self.root
             .join(absolute.strip_prefix("/").unwrap_or(absolute))
+    }
+
+    /// `proc_mounts` returns each `proc` mount point in this process's mount table as a host path under
+    /// [`root`](Self::root).
+    ///
+    /// # Errors
+    ///
+    /// `proc_mounts` propagates the mount table's read error and returns `InvalidData` for a `proc` row whose
+    /// mount point holds a malformed escape.
+    pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
+        let mut mounts = Vec::new();
+        for line in self.mount_table()?.lines() {
+            let mut fields = line.split(' ').skip(1);
+            let (Some(at), Some("proc")) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let at = super::identity::unescaped(at)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            mounts.push(self.under_root(&at));
+        }
+        Ok(mounts)
     }
 
     pub(crate) fn pci(&self, bdf: &str) -> PathBuf {

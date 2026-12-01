@@ -447,6 +447,13 @@ pub(crate) enum Plant {
     /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
     /// canary-on-basic plant). The plant ignores the profile's index.
     CanaryOnBasic,
+    /// The zone loops' deploy gates read every color after a release's first done, whatever the shards of its hosts
+    /// hold (the gate's own later-color-done plant). The plant ignores the profile's index.
+    LaterColorDone,
+    /// The zone loops' deploy gates grade an admitted action healthy with full evidence once the shard record names
+    /// its serving host owner above the admitted attempt count, the host's report unread (the gate's own
+    /// healthy-at-bump plant). The plant ignores the profile's index.
+    HealthyAtBump,
     /// In a restart cell, the fleet drops each rerun that an incarnation of the restarting host's process queued
     /// (`Fleet::rerun_refused`), as a supervisor that starts no next incarnation would. The plant ignores the
     /// profile's index.
@@ -484,9 +491,9 @@ pub(crate) enum Plant {
     /// A window of device errors is in force and the device double fails no command. The plant ignores the profile's
     /// index.
     ErrorsWithheld,
-    /// A restart that ends with no tenure after its bump moved the shard record, a bump whose reply is unknown and
-    /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
-    /// until another write the host loop makes. The plant ignores the profile's index.
+    /// In [`Scenario::Cycles`], a restart that ends with no tenure after its bump moved the shard record, a bump
+    /// whose reply is unknown and that committed, leaves the zone's hosts on the record they read before it: no host
+    /// reads the moved record until another write the host loop makes. The plant ignores the profile's index.
     UnreadBump,
     /// In [`Scenario::EarlierFormat`], the cell's volume holds this build's format with both roots' version fields
     /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
@@ -504,7 +511,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 87] = [
+    pub(crate) const ALL: [Self; 89] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -577,6 +584,8 @@ impl Plant {
         Self::FaultUnarmed,
         Self::ColorOnBasic,
         Self::CanaryOnBasic,
+        Self::LaterColorDone,
+        Self::HealthyAtBump,
         Self::DroppedRerun,
         Self::DroppedNomination,
         Self::DroppedFence,
@@ -669,6 +678,8 @@ impl Plant {
             Self::FaultUnarmed => 65,
             Self::ColorOnBasic => 66,
             Self::CanaryOnBasic => 67,
+            Self::LaterColorDone => 73,
+            Self::HealthyAtBump => 74,
             Self::DroppedRerun => 27,
             Self::DroppedNomination => 28,
             Self::DroppedFence => 29,
@@ -1444,7 +1455,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v78-boundary-records-hold-healed";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v82-outage-restart-skips-uncertain-host";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3045,8 +3056,8 @@ impl Cell {
     /// authority latched, settles the INVALIDATEs the tenure held and never acknowledged against the coverage pages
     /// committed under its fence, adds the Reports the volume's table logged since the tenure started and, when
     /// `counted`, counts an authority that no longer reads `Serving`. A caller counts a tenure whose client session
-    /// opened and that no fault deposed. A tenure that ends at a `Rerun` or a `Deposed` exit closes uncounted:
-    /// `hosts::unscripted_exit` judges its exit.
+    /// opened and that no fault deposed. A tenure whose duties named an exit closes uncounted at every caller,
+    /// whatever `counted` reads: the close lists the exit, and `hosts::unscripted_exit` judges it.
     fn close(&mut self, serving: &Serving<'_>, counted: bool) {
         closed(&self.world, serving);
         let opened = (serving.duties.as_ref())
@@ -3069,7 +3080,8 @@ impl Cell {
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         self.flip_requests += usize::from(authority.flip.is_some());
-        self.withdrawals += usize::from(counted && authority.state != State::Serving);
+        let unnamed = serving.duty_exit.is_none();
+        self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
     }
 
     /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
@@ -3358,10 +3370,15 @@ struct Fleet<'c> {
     viewed: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>,
     /// The bring-ups in progress in a host scenario, in the order they started ([`owners::Rise`]).
     rises: Vec<owners::Rise>,
-    /// The incarnations of a restart or takeover cell whose tenure's bring-up is in progress: the cell, the
+    /// The incarnation [`Fleet::restart_rising`] logged for the bring-up its caller queues next: the cell, the
     /// incarnation's place in the log, the rounds a latency window charged its requests and the rounds its bring-up
-    /// waited (`Fleet::restart_rising`).
-    restart_rises: Vec<(usize, usize, u64, u64)>,
+    /// waited. [`Fleet::queue_rise`] takes it for that cell, so no bring-up queued later reads it.
+    restart_logged: Option<(usize, usize, u64, u64)>,
+    /// The logged incarnations whose tenure's bring-up is in progress: the cell and the tenure of that bring-up,
+    /// which key the entry ([`Fleet::restart_queued`]), the incarnation's place in the log, the rounds a latency
+    /// window charged its requests and the rounds its bring-up waited. The end of a bring-up reads the entry of its
+    /// own cell and tenure ([`Fleet::restart_risen`]), whichever other bring-up of the cell ended before it.
+    restart_rises: Vec<((usize, Tenure), usize, u64, u64)>,
     /// The first value each read through an owner process's store returned since the last incarnation began
     /// ([`Fleet::restart_start`]): `owners::Returning` over every owner-process client keeps it, and
     /// [`Fleet::restart_close`] logs the shard record the incarnation's own reads received.
@@ -3665,6 +3682,7 @@ impl<'c> Fleet<'c> {
             tallied: Default::default(),
             viewed: Default::default(),
             rises: Vec::new(),
+            restart_logged: None,
             restart_rises: Vec::new(),
             owner_replies: Default::default(),
             owner_writes: Default::default(),
@@ -3765,11 +3783,11 @@ impl<'c> Fleet<'c> {
             fleet.reconcile();
         }
         fleet.plant_records();
-        // A restart run tears no tenure down, so a tenure whose duties named an exit closes uncounted: its exit
-        // judges it.
+        // A restart run tears no tenure down, so a tenure whose duties named an exit is still in its slot: the close
+        // leaves it uncounted.
         for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                cell.close(serving, true);
             }
         }
         let decisions = draws.decisions();
@@ -3873,13 +3891,13 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
-        // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it. A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
+        // A tenure whose exit still awaits its teardown, on a host that stayed paused, is one whose duties named an
+        // exit: the close leaves it uncounted. A tenure whose bring-up is in progress has not served, so its close
+        // counts no withdrawal.
         let rising: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
         for (at, (cell, serving)) in fleet.cells.iter_mut().zip(&live).enumerate() {
             if let Some(serving) = serving {
-                let counted = !rising.contains(&at) && !awaits_teardown(serving);
-                cell.close(serving, counted);
+                cell.close(serving, !rising.contains(&at));
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
@@ -4233,6 +4251,7 @@ impl<'c> Fleet<'c> {
                 self.park_periods();
             }
         }
+        self.unlink_ended(live);
         if self.repairs() {
             self.reconcile_round();
         }
@@ -4326,16 +4345,26 @@ impl<'c> Fleet<'c> {
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
-    /// executed, before the cell's tenure steps, and counts each. Under [`Plant::ErrorsWithheld`] the window is in
-    /// force and no command fails.
+    /// executed, before the cell's tenure steps, and counts each. A command fails only in a round in which its
+    /// tenure steps unfenced, since a tenure's device executes in that tenure's own turn: a tenure whose host is
+    /// paused runs no device round, so a command failed for it would wait with its fault past the window, and the
+    /// fenced device of a deposed tenure completes each waiting command with Reservation Conflict, which a command
+    /// that carries another fault refuses. Under [`Plant::ErrorsWithheld`] the window is in force and no command
+    /// fails.
     fn device_errors(&mut self, live: &Live<'_>) {
         use crate::storage::device::DeviceStatus;
         use crate::storage::device::sim::{Fault, Stage};
         const EIO: i32 = 5;
-        for (cell, serving) in self.cells.iter().zip(live.iter()) {
-            let Some(serving) = serving.as_ref().filter(|_| cell.erroring > 0) else {
+        for (slot, serving) in live.iter().take(self.cells.len()).enumerate() {
+            if self.cells[slot].erroring == 0 || !self.stepping(slot) {
+                continue;
+            }
+            let Some(serving) = serving else {
                 continue;
             };
+            if serving.deposed() && serving.scripts_conflict {
+                continue;
+            }
             let ready = serving.control.ready(Stage::Execute);
             if self.config.planted(Plant::ErrorsWithheld) {
                 self.planted |= !ready.is_empty();
@@ -4355,7 +4384,8 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss and a bring-up that ends short of serving end a tenure with the cell's close alone.
+    /// injected volume loss, a bring-up that ends short of serving and a fresh activation over an ended tenure
+    /// whose host is paused end a tenure with the cell's close alone.
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
         self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
@@ -4430,11 +4460,20 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Whether a shard's current tenure on a running host named an exit that waits for `Fleet::tear_down_ended`.
+    /// Whether a tenure on a running host waits for the next turn to end it: a shard's current tenure that named an
+    /// exit `Fleet::tear_down_ended` tears down, or a deposed tenure in a slot past the cells that withdrew, which
+    /// `Fleet::withdraw` tears down. The host loop takes one more turn while either waits, so its run ends with
+    /// each such tenure torn down and listed. A tenure on a paused host holds no run open: its teardown waits for
+    /// the resume. A deposed tenure that has not withdrawn holds none either: the run's end counts it unwithdrawn.
     fn ending(&self, live: &Live<'_>) -> bool {
-        let mut current = live.iter().take(self.cells.len()).enumerate();
-        current
-            .any(|(at, serving)| serving.as_ref().is_some_and(awaits_teardown) && self.stepping(at))
+        let waits = |slot: usize, serving: &Serving<'_>| match slot < self.cells.len() {
+            true => awaits_teardown(serving),
+            false => serving.withdrawn,
+        };
+        let mut slots = live.iter().enumerate();
+        slots.any(|(slot, serving)| {
+            serving.as_ref().is_some_and(|serving| waits(slot, serving)) && self.stepping(slot)
+        })
     }
 
     fn settle(
@@ -5201,10 +5240,10 @@ impl<'c> Fleet<'c> {
 
     /// The rounds of the watch from round `from` to now in which a store outage or latency window that reaches cell
     /// `at`'s serving duties' actor, or in a run with hosts a store outage of the duties' holder host
-    /// ([`HostOut`]), was in force or in its first recovery window, summed over the windows and at most
-    /// the watch's rounds, and the count of such windows. The watch's rounds `from..now` and each window's rounds from
-    /// its firing to the end of its first recovery window, or to now while it is open, are half-open spans, and a
-    /// window counts when the two share a round. Rounds are the fleet's own.
+    /// ([`HostOut`]), was in force or in its first recovery window, each round counted once however many such windows
+    /// hold it, and the count of such windows. The watch's rounds `from..now` and each window's rounds from its firing
+    /// to the end of its first recovery window, or to now while it is open, are half-open spans, and a window counts
+    /// when the two share a round. Rounds are the fleet's own.
     pub(super) fn duty_faulted(&self, at: usize, from: u64) -> (u64, u64) {
         let (from, now) = (
             from.saturating_sub(self.host_start),
@@ -5212,7 +5251,7 @@ impl<'c> Fleet<'c> {
         );
         let actor = duty_actor(at);
         let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
-        let (mut rounds, mut windows) = (0u64, 0u64);
+        let mut spans = Vec::new();
         for window in &self.faults.windows {
             let outage = window.action == faults::Action::Outage;
             let store = outage || matches!(window.action, faults::Action::Latency(_));
@@ -5220,13 +5259,21 @@ impl<'c> Fleet<'c> {
                 || outage && holder.is_some_and(|holder| window.reach.holds(holder));
             let end =
                 (window.healed()).map_or(now, |healed| healed.saturating_add(window.recovery()));
-            let shared = now.min(end).saturating_sub(from.max(window.fired));
-            if reached && store && shared > 0 {
-                rounds = rounds.saturating_add(shared);
-                windows += 1;
+            let shared = (from.max(window.fired), now.min(end));
+            if reached && store && shared.0 < shared.1 {
+                spans.push(shared);
             }
         }
-        (rounds.min(now.saturating_sub(from)), windows)
+        let windows = spans.len() as u64;
+        // In order of their first rounds, each span adds the rounds past those the spans before it reach, so a round
+        // two windows share counts once and the sum stays inside the watch.
+        spans.sort_unstable();
+        let (mut rounds, mut reached) = (0u64, 0u64);
+        for (first, end) in spans {
+            rounds += end.saturating_sub(first.max(reached));
+            reached = reached.max(end);
+        }
+        (rounds, windows)
     }
 
     /// The neighbour GETs the untouched check judges, outside an exempt shard: each unserved GET, and each served GET

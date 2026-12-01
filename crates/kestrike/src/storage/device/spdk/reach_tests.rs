@@ -223,22 +223,22 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 Err(_) => ConnectEnd::Identity,
             };
             let identity = matches!(result, Err(SpdkAttachError::Identity(_)));
-            let host_id = SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id));
+            let host_id = SCRIPT.with_borrow(|script| {
+                let extended = script.connected.as_ref().map(|(id, _)| *id);
+                (script.connected_host_id, extended)
+            });
             let expected = if local {
-                [0; 16]
+                (Some([0; 8]), Some([0; 16]))
             } else {
-                persisted.exhid.bytes()
+                (Some([0xa5; 8]), Some(persisted.exhid.bytes()))
             };
             connects += calls()
                 .iter()
                 .filter(|call| **call == Call::Connect)
                 .count();
-            if ended != end
-                || identity != (end == ConnectEnd::Identity)
-                || host_id != Some(expected)
-            {
+            if ended != end || identity != (end == ConnectEnd::Identity) || host_id != expected {
                 wrong.push(format!(
-                    "{kind} row {row} {end:?}: ended {:?} with host identifier {host_id:?}",
+                    "{kind} row {row} {end:?}: ended {:?} with host identifiers {host_id:?}",
                     result.as_ref().err()
                 ));
             }
@@ -599,6 +599,48 @@ fn the_statement_follows_each_ready_read_of_a_running_driver() {
     );
     ready_reads(1);
     assert!(disk.single_reach().is_some(), "ready again at this call");
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_inspection_s_driver_states_no_single_reach_under_an_accepted_single_reach_record() {
+    let bdf = "0000:5d:1e.2";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let mappings = setup.lock.mappings().unwrap();
+    let provenance = crate::storage::Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = SpdkDisk::<Scripted>::inspect(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        mappings.nvme.as_ref().unwrap(),
+        limits(),
+    )
+    .unwrap()
+    .into_disk();
+    assert!(disk.acceptance().accepted(), "{}", disk.acceptance());
+    assert_eq!(
+        disk.acceptance().ownership().verdict(),
+        SupplyVerdict::Accepted(Mechanism::SingleReach)
+    );
+    ready_reads(1);
+    assert!(
+        disk.single_reach().is_none(),
+        "a driver connected without a pair states no single reach"
+    );
+    disk.set_own(super::attach_tests::own());
+    assert!(
+        disk.single_reach().is_some(),
+        "the record, the device lock and the ready read hold, so the missing pair alone withheld the statement"
+    );
     assert_eq!(device_commands(&calls()), 0);
     finish(disk, registration);
 }

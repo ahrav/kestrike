@@ -519,6 +519,37 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
 }
 
 #[test]
+fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
+    for mode in ["soak", "acceptance"] {
+        let dir = scratch(&format!("bare-{mode}"));
+        fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+        let mut command = match mode {
+            "soak" => soak_command(Path::new("mappings"), &dir.join("receipt"), "1"),
+            _ => {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+                command
+                    .env_clear()
+                    .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+                    .env("KESTRIKE_MAPPINGS", "mappings");
+                command
+            }
+        };
+        let output = command.current_dir(&*dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{mode}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-soak: mappings: "),
+            "{mode}: the run took the lock and went on to the record: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{mode}");
+        assert!(
+            entries(&dir).contains(&"bind.lock".into()),
+            "{mode}: the lock file stands in the working directory"
+        );
+    }
+}
+
+#[test]
 fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     let dir = scratch("missing-state");
     let mappings = dir.join("absent/mappings");

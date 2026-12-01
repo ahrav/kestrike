@@ -184,6 +184,7 @@ pub(super) struct Script {
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
     pub(super) connected: Option<([u8; 16], String)>,
+    pub(super) connected_host_id: Option<[u8; 8]>,
 }
 
 thread_local! {
@@ -371,9 +372,11 @@ pub(crate) struct Scripted;
 // place until a test replaces it outside a native call, and no method
 // dereferences a controller, namespace or qpair.
 unsafe impl Native for Scripted {
-    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: [u8; 16]) {
+    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
-        opts.extended_host_id = exhid;
+        opts.host_id = [0xa5; 8];
+        opts.extended_host_id = [0xa5; 16];
+        super::native::set_host_id(opts, exhid);
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -389,7 +392,10 @@ unsafe impl Native for Scripted {
             .take_while(|&&byte| byte != 0)
             .map(|&byte| char::from(byte.to_ne_bytes()[0]))
             .collect();
-        SCRIPT.with_borrow_mut(|script| script.connected = Some((opts.extended_host_id, address)));
+        SCRIPT.with_borrow_mut(|script| {
+            script.connected = Some((opts.extended_host_id, address));
+            script.connected_host_id = Some(opts.host_id);
+        });
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
             NonNull::dangling().as_ptr()
         } else {

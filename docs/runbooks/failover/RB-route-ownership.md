@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -71,8 +71,13 @@ reads while it keeps serving. One reading is expected while a detached host's re
 volume's record still lists the pair
 (`VolumeRecord::registrant`, ENDED-NEVER-RETIRES in `failover/records.rs`):
 
-- **Listed:** a recorded pair of an ended attach (its host detached, its entry reads ended, or the host attached
-  again under a new entry). The owner past its fencing boundary drops it once a Report shows its key absent.
+- **Listed:** a recorded pair that pins no live attach (its host detached, its entry reads ended, or the host
+  attached again under a new entry). The owner past its fencing boundary drops it only where its entry reads
+  `Ended`, once a Report the owner submitted shows its key absent (`VolumeRecord::ended_pairs` and
+  `VolumeRecord::dropped` in `failover/records.rs`). A pair that pins an attach a later format-2 detach or
+  force-detach marks, as the earlier attach of a host that attached again, pins no `Ended` entry: it stays
+  recorded, and no owner drop frees it
+  ([RB-attach-slots step K1](RB-attach-slots.md#step-k1-find-the-registering-host)).
 - **Not listed:** an unrecorded pair under an ended attachment key: no recorded pair of a live or detach-marked
   attach carries its key, and its key is that of an entry numbered below the record's `next` that no live attach
   holds and whose retained entry, when the record still holds one, is an attach, ended or gone entry, so its
