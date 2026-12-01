@@ -84,14 +84,14 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 ///
 /// A refusal of [`check`] or [`check_shape`]; a pin outside the log's list of its kind; a campaign
 /// that names a policy and lacks a frame, statistics or revision; a revision contrast without a
-/// baseline, or a baseline or target beside another contrast; blocks, a calibration or a safety
-/// manifest without a contrast; under another policy than the records', a refusal of the second
-/// held read of the policy record, a held policy record that is no JSON or names another frame or
-/// statistics; under the records' policy, another frame or statistics pin; header keys other than
-/// those of [`HEADER`]; and a refusal of the binding. A fault of a callee, and a member that is
-/// missing or of the wrong type, end the report as a fault. A refused read of a record in
-/// [`registration`] or of a control's evidence or a cell's samples, and a refusal or fault of the
-/// samples reader, are reasons of the receipt or of its cell.
+/// baseline, or a baseline or target on a campaign without a revision contrast; blocks, a
+/// calibration or a safety manifest without a contrast; under another policy than the records', a
+/// refusal of the second held read of the policy record, a held policy record that is no JSON or
+/// names another frame or statistics; under the records' policy, another frame or statistics pin;
+/// header keys other than those of [`HEADER`]; and a refusal of the binding. A fault of a callee,
+/// and a member that is missing or of the wrong type, end the report as a fault. A refused read of
+/// a record in [`registration`] or of a control's evidence or a cell's samples, and a refusal or
+/// fault of the samples reader, are reasons of the receipt or of its cell.
 #[allow(clippy::too_many_arguments)]
 pub fn report(
     sources: &mut Sources,

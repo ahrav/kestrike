@@ -45,6 +45,16 @@ fn strings(value: &Value) -> Vec<String> {
     items(value).iter().map(string).collect()
 }
 
+fn quoted(path: &Value) -> String {
+    let path = string(path);
+    assert!(
+        path.bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'\'' && byte != b'\\'),
+        "Python writes {path:?} between single quotes as it stands"
+    );
+    format!("'{path}'")
+}
+
 fn reasons(receipt: &Value) -> Vec<String> {
     strings(at(receipt, "reasons"))
 }
@@ -829,8 +839,8 @@ fn no_control_counts_as_reached_without_a_judge_of_its_evidence() {
             "control always-miss observed 'retention-holds', not its declared 'retention-fails'"
                 .to_string(),
             format!(
-                "control leaked-capacity evidence '{}' is not the file its SHA-256 names",
-                string(&path)
+                "control leaked-capacity evidence {} is not the file its SHA-256 names",
+                quoted(&path)
             ),
             "control foreground-hog is unrun".to_string(),
             "control advertised-rate reports 'uncredited', but no judge on this revision derives \
@@ -1494,7 +1504,10 @@ fn raw_evidence_off_its_digest_makes_its_cell_inconclusive() {
     let receipt = taken(c.report(log(), manifest(), Seams::default().pair(bound(&cell))));
     holds(
         &reasons(only(&receipt)),
-        &format!("cell samples '{path}' is not the file its SHA-256 names"),
+        &format!(
+            "cell samples {} is not the file its SHA-256 names",
+            quoted(at(at(&cell, "samples"), "path"))
+        ),
     );
 }
 
@@ -2554,8 +2567,8 @@ fn a_second_path_under_a_kept_digest_is_checked_before_the_kept_summary() {
         let mut expected: Vec<String> = UNBOUND.map(String::from).to_vec();
         if !summarized {
             expected.push(format!(
-                "cell samples '{}' is not the file its SHA-256 names",
-                string(at(&reference, "path"))
+                "cell samples {} is not the file its SHA-256 names",
+                quoted(at(&reference, "path"))
             ));
         }
         assert_eq!(reasons(found[1]), expected, "{summarized}");
@@ -2573,10 +2586,17 @@ fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_
     let samples = missing(&c, "samples");
     object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples.clone());
     let cell = with(&cell, "samples", samples.clone());
-    let receipt = taken(c.report(log(), &supported(), Seams::default().pair(bound(&cell))));
+    let parses = Cell::new(0);
+    let counting = |data: &[u8], workload: &Text, policy: &Value, q: &Value, z: f64| {
+        parses.set(parses.get() + 1);
+        per_request(data, workload, policy, q, z)
+    };
+    let seams = Seams::default().pair(bound(&cell)).reader(counting);
+    let receipt = taken(c.report(log(), &supported(), seams));
+    assert_eq!(parses.get(), 0);
     let control = format!(
-        "control always-miss evidence '{}' is unreadable: ",
-        string(at(&evidence, "path"))
+        "control always-miss evidence {} is unreadable: ",
+        quoted(at(&evidence, "path"))
     );
     for found in [
         reasons(&receipt),
@@ -2590,8 +2610,8 @@ fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_
     assert_eq!(entry.len(), 3, "{entry:?}");
     assert_eq!(entry[..2], UNBOUND);
     let unreadable = format!(
-        "cell samples '{}' is unreadable: ",
-        string(at(&samples, "path"))
+        "cell samples {} is unreadable: ",
+        quoted(at(&samples, "path"))
     );
     assert!(entry[2].starts_with(&unreadable), "{entry:?}");
     assert!(members(only(&receipt)).get("summary").is_none());
