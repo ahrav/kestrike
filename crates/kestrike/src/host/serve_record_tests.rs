@@ -1332,6 +1332,63 @@ fn a_loaded_record_basis_bring_up_whose_authority_closed_ends_short_of_live() {
     );
 }
 
+/// Crosses the boundary, steps `end` into the authority while the bootstrap is loading and runs one more turn with
+/// a working store handle. With `probing`, the turns before `end` run until the bootstrap's first probe is
+/// outstanding, and the device holds that probe across `end`. Returns the turn's result, the tenure's target and the
+/// commands the owner retains and the readiness it reads after the turn.
+fn ended_while_loading(
+    end: crate::failover::serving::Event,
+    probing: bool,
+) -> (Rising, crate::failover::retire::Target, u32, Readiness) {
+    use crate::storage::Operation;
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        if probing {
+            let probe = (0..64).find_map(|_| {
+                let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                assert_eq!(rising, Rising::Initializing);
+                let held = control.held();
+                (held
+                    .iter()
+                    .find(|command| command.operation == Operation::Read))
+                .map(|read| read.token)
+            });
+            control.hold(probe.expect("premise: the bootstrap submitted a probe"));
+        }
+        assert!(owner.readiness().initializing(), "premise: loading");
+        owner.authority_event(end, world.now());
+        let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+        (
+            rising,
+            owner.tenure().target(),
+            owner.report().retained.commands,
+            owner.readiness(),
+        )
+    })
+}
+
+/// A record-basis authority that closes while the bootstrap is loading admits no further load command, so the next
+/// turn ends the bring-up held at the tenure. The owner keeps a probe that is outstanding at that turn. A
+/// withdrawal that requested a flip ends the bring-up `Retire` at that request.
+#[test]
+fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn() {
+    use crate::failover::serving::Event;
+    let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
+    assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
+    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(commands, 0, "premise: no naming read opened the window");
+    let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
+    assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
+    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(commands, 1, "the owner keeps the outstanding probe");
+    let (rising, target, ..) = ended_while_loading(Event::Withdraw(Cause::Attachment), false);
+    assert_eq!(rising, Rising::Short(Exit::Retire(target)));
+}
+
 #[test]
 fn a_load_that_completes_after_its_last_naming_read_aged_past_the_window_stays_short_of_live() {
     held_final_reset(
