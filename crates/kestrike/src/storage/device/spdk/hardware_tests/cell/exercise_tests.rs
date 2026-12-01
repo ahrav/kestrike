@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use super::channel::{Call, Desk, Replied, Reply, parse_reply, request_line};
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, last_start,
-    open_record, opening, record_name, serial_held, start_reading, start_record, started,
+    Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
+    last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
+    started,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -207,7 +208,7 @@ impl Cycle {
                 clean: clean(dir, last, &noted, &self.base).unwrap(),
                 event,
                 peer,
-                start_us: start_reading(&start, Some(BOOT)),
+                start_us: start_reading(&start, Some(BOOT), true),
             };
             let (ledger, mut book) = self.ledger();
             let clock = Rc::clone(&self.clock);
@@ -783,32 +784,57 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     assert!(started(cycle.dir(), 1, &foreign).is_err());
 }
 
-#[test]
-fn a_start_of_another_boot_gives_null_times() {
+fn admitted_times(boot: Option<&str>, host_time: bool) -> Value {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
-    cycle.filled(&mut rig, End::Clean);
+    dropped_then_admitted(&cycle, &mut rig);
     let pattern = pattern();
     let (_, value) = cycle.tenure(&mut rig, End::Clean, |call| {
-        let (noted, _) = opening(cycle.dir(), 2, &cycle.base).unwrap().unwrap();
-        let start = started(cycle.dir(), 2, &cycle.base).unwrap();
-        assert_eq!(start_reading(&start, Some(BOOT)), Some(start.monotonic_us));
-        assert_eq!(start_reading(&start, None), None, "an unknown boot");
+        let dir = cycle.dir();
+        let last = last_start(dir).unwrap();
+        let (noted, _) = opening(dir, last, &cycle.base).unwrap().unwrap();
+        assert_eq!((noted.open, noted.owner_file), (Opened::Cold, false));
+        let start = started(dir, last, &cycle.base).unwrap();
         let scene = Scene {
             pattern: &pattern,
             open: &noted,
-            clean: true,
+            clean: clean(dir, last, &noted, &cycle.base).unwrap(),
             event: Event::Plain,
             peer: None,
-            start_us: start_reading(&start, Some("boot-b")),
+            start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
-        check(&scene, (ledger, &mut book), call, &mut || Some(9)).unwrap()
+        let clock = Rc::clone(&cycle.clock);
+        let mut now = move || Some(clock.get() + CHECK_US);
+        check(&scene, (ledger, &mut book), call, &mut now).unwrap()
     });
-    assert_eq!(value["ok"].as_bool(), Some(true));
-    assert!(value["first_hit_ms"].is_null() && value["refill_s"].is_null());
+    assert_eq!(value["ok"].as_bool(), Some(true), "{value}");
+    value
 }
 
+/// Every reading is after the start, so a null time on a refilled admitted cold open comes from the time base alone.
+#[test]
+fn a_start_of_another_boot_or_a_reader_outside_the_hosts_time_namespace_gives_null_times() {
+    let value = admitted_times(Some(BOOT), true);
+    assert!(value["first_hit_ms"].is_u64(), "{value}");
+    assert!(value["refill_s"].is_f64(), "{value}");
+    for (boot, host_time) in [(Some("boot-b"), true), (None, true), (Some(BOOT), false)] {
+        let value = admitted_times(boot, host_time);
+        assert!(
+            value["first_hit_ms"].is_null() && value["refill_s"].is_null(),
+            "{boot:?} {host_time}: {value}"
+        );
+    }
+}
+
+#[test]
+fn the_host_time_namespace_is_known_by_its_fixed_inode() {
+    let scratch = Scratch::new();
+    std::fs::create_dir_all(scratch.path().join("self/ns")).unwrap();
+    std::fs::write(scratch.path().join("self/ns/time"), "").unwrap();
+    assert!(!in_host_time(scratch.path()).unwrap());
+    assert!(in_host_time(Path::new("/proc")).is_ok());
+}
 #[test]
 fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let cycle = Cycle::new();

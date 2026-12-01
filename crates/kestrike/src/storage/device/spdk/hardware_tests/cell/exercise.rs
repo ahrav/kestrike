@@ -325,9 +325,19 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
     })
 }
 
-/// Monotonic readings share a time base only within the same boot.
-pub(crate) fn start_reading(started: &Started, boot: Option<&str>) -> Option<u64> {
-    (boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+/// `start_reading` returns the start record's `CLOCK_MONOTONIC` reading where the reader shares its time base: the
+/// same boot and the host's time namespace (`host_time`).
+pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bool) -> Option<u64> {
+    (host_time && boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+}
+
+/// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
+/// `CLOCK_MONOTONIC` by its own amount under one boot id, and the kernel gives the initial time namespace's
+/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`.
+pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
+    Ok(std::fs::metadata(proc.join("self/ns/time"))?.ino() == PROC_TIME_INIT_INO)
 }
 
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
