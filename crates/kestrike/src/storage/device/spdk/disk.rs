@@ -45,15 +45,15 @@ use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
-use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, OwnerLock};
+use crate::bind::{
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
+};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
-use crate::failover::records::Reach;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Readiness, RegistrationId, Unregistered,
 };
-use crate::storage::device::reach_of;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(test)]
@@ -421,10 +421,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (
-                authority.pair(),
-                Some((&authority.record.binding().volume, authority.reach)),
-            ),
+            (authority.pair(), Some(&authority.mapped)),
             reservation_limits,
         )?;
         disk.install_authority(authority);
@@ -450,26 +447,23 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let (instance, boot) = host
             .instance_and_boot()
             .ok_or(SpdkAttachError::Authority(AdmissionError::Instance))?;
-        let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        let mut mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
         let binding = record.binding();
-        let mapped = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
-        if mappings.check_current(&instance, &boot).is_err()
-            || binding.instance != instance
-            || mapped != Some(binding.volume.as_str())
-        {
+        let current = mappings.check_current(&instance, &boot).is_ok();
+        let Some(mapped) = mappings.nvme.take().filter(|nvme| {
+            current && binding.instance == instance && nvme.volume == binding.volume
+        }) else {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
-        let reach =
-            (mappings.nvme.as_ref()).map_or(Reach::Shared, |nvme| reach_of(nvme.kind, nvme.pci));
+        };
         let mut disk = Self::connect_locked(
             host,
             lock,
             registration,
             config,
-            (record.pair(), Some((&record.binding().volume, reach))),
+            (record.pair(), Some(&mapped)),
             reservation_limits,
         )?;
-        disk.install_authority(AttachAuthority { record, reach });
+        disk.install_authority(AttachAuthority { record, mapped });
         Ok(disk)
     }
 
@@ -494,15 +488,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// `connect_locked` connects the controller that the locked mappings file records under `own`. With `admitted`,
-    /// the caller supplies the volume it checked against the record and the reach it derived from the mapping. If the
-    /// mapped volume or reach differs from the admitted value, `connect_locked` returns `AdmissionError::Binding`
-    /// before taking the device lock or connecting, so the check and the connect agree on one mapping.
+    /// the caller supplies the mapped device entry it checked. If the device entry of this second read differs from
+    /// the admitted one in any field, `connect_locked` returns `AdmissionError::Binding` before taking the device lock
+    /// or connecting, so the check and the connect use one device entry.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, admitted): (Pair, Option<(&str, Reach)>),
+        (own, admitted): (Pair, Option<&NvmeBinding>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -515,9 +509,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if admitted.is_some_and(|(volume, reach)| {
-            volume != binding.volume || reach != reach_of(binding.kind, binding.pci)
-        }) {
+        if admitted.is_some_and(|admitted| admitted != binding) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
@@ -1493,7 +1485,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
         (single && self.device.is_some() && self.ready()).then(|| {
             let pci = self.acceptance.identity().pci;
-            crate::storage::SingleReach::stated(self.own, reach_of(self.acceptance.kind(), pci))
+            crate::storage::SingleReach::stated(
+                self.own,
+                crate::storage::device::reach_of(self.acceptance.kind(), pci),
+            )
         })
     }
 

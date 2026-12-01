@@ -49,7 +49,7 @@ fn authority() -> AttachAuthority {
     let record = LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
     AttachAuthority {
         record,
-        reach: crate::failover::records::Reach::Shared,
+        mapped: crate::bind::mappings_tests::sample(None).nvme.unwrap(),
     }
 }
 

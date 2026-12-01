@@ -569,3 +569,21 @@ fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     );
     finish(held, registration);
 }
+
+#[test]
+fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_any_device_command()
+{
+    let bdf = "0000:5d:18.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let path = setup.state.join("mappings");
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().capacity += 4096;
+    mappings.write(&path).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
+    assert_eq!(refused, Err(SpdkAttachError::Geometry));
+    assert_eq!(device_commands(&calls()), 0, "no device command");
+    assert!(!attached().contains(bdf));
+}

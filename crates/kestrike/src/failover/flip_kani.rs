@@ -266,7 +266,8 @@ mod verification {
         let takeover = matches!(writer, Writer::Takeover { .. });
         let designation = matches!(writer, Writer::Designation { .. });
         let transfer = matches!(writer, Writer::Transfer { .. });
-        let bound = matches!(writer, Writer::Bound { .. }) && read.reach != Reach::Shared;
+        let bound_single_reach =
+            matches!(writer, Writer::Bound { .. }) && read.reach != Reach::Shared;
         let over_another_instance = match writer {
             Writer::Bound { binding } => read
                 .binding
@@ -290,9 +291,9 @@ mod verification {
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::NoSpare)));
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)));
         kani::cover!(next == exhausted && writer == Writer::Bump);
-        kani::cover!(next.is_ok() && bound && read.binding.is_none());
-        kani::cover!(next.is_ok() && bound && over_another_instance);
-        kani::cover!(next == exhausted && bound);
+        kani::cover!(next.is_ok() && bound_single_reach && read.binding.is_none());
+        kani::cover!(next.is_ok() && bound_single_reach && over_another_instance);
+        kani::cover!(next == exhausted && bound_single_reach);
         kani::cover!(next == exhausted && takeover);
         kani::cover!(next == stale && takeover);
         kani::cover!(next == stale && designation);
@@ -332,7 +333,10 @@ mod verification {
                         && read.standby == Some(target)
                         && read.owner != target
                         && read.checkpoint.is_none(),
-                    tenure && read.owner == target && read.checkpoint.is_some(),
+                    tenure
+                        && read.standby == Some(target)
+                        && read.owner == target
+                        && read.checkpoint.is_some(),
                 )
             }
             Writer::Flip

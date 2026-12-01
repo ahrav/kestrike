@@ -897,56 +897,83 @@ fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_conn
     );
 }
 
+/// Rewrites the mappings file of an Instance device during the admission by `remap` and requires the connect to
+/// refuse `Binding` before the native connect.
+fn remapped_during_admission_refuses_binding(
+    bdf: &str,
+    remap: impl Fn(&mut crate::bind::NvmeBinding),
+) {
+    let setup = bound_observing(bdf, None);
+    let path = setup.state.join("mappings");
+    let mut instance = setup.lock.mappings().unwrap();
+    let nvme = instance.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    instance.write(&path).unwrap();
+    let mut other = setup.lock.mappings().unwrap();
+    remap(other.nvme.as_mut().unwrap());
+    let expected = other.nvme.clone().unwrap();
+    let racing = Remapping { path, other };
+    let (env, arena) = (
+        Environment::detached(),
+        crate::storage::gate_fixture::arena(),
+    );
+    let mut registration = registration_tests::registered(&env, &arena);
+    let connected = connect_fresh::<Scripted>(
+        setup.host(),
+        &setup.lock,
+        &racing,
+        &mut registration,
+        CONFIG,
+        limits(),
+    );
+    assert_eq!(
+        setup.lock.mappings().unwrap().nvme.unwrap(),
+        expected,
+        "the admission's zone request rewrote the mappings file"
+    );
+    assert!(
+        matches!(
+            connected,
+            Err(ConnectError::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding
+            )))
+        ),
+        "{connected:?}"
+    );
+    assert!(
+        SCRIPT.with_borrow(|script| script.connected.is_none()),
+        "the refusal precedes the native connect"
+    );
+    assert!(!super::disk::attached().contains(bdf));
+}
+
 #[test]
 fn a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect()
  {
     in_child(
         "a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
         || {
-            let bdf = "0000:ab:10.0";
-            let setup = bound_observing(bdf, None);
-            let path = setup.state.join("mappings");
-            let mut instance = setup.lock.mappings().unwrap();
-            let nvme = instance.nvme.as_mut().unwrap();
-            (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
-            instance.write(&path).unwrap();
-            let mut other = setup.lock.mappings().unwrap();
-            let nvme = other.nvme.as_mut().unwrap();
-            (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061));
-            let racing = Remapping { path, other };
-            let (env, arena) = (
-                Environment::detached(),
-                crate::storage::gate_fixture::arena(),
-            );
-            let mut registration = registration_tests::registered(&env, &arena);
-            let connected = connect_fresh::<Scripted>(
-                setup.host(),
-                &setup.lock,
-                &racing,
-                &mut registration,
-                CONFIG,
-                limits(),
-            );
-            let remapped = setup.lock.mappings().unwrap().nvme.unwrap();
-            assert_eq!(
-                (remapped.kind, remapped.pci),
+            for (kind, pci) in [
                 (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061)),
-                "the admission's zone request rewrote the mappings file"
-            );
-            assert!(
-                matches!(
-                    connected,
-                    Err(ConnectError::Attach(SpdkAttachError::Authority(
-                        AdmissionError::Binding
-                    )))
-                ),
-                "{connected:?}"
-            );
-            assert!(
-                SCRIPT.with_borrow(|script| script.connected.is_none()),
-                "the refusal precedes the native connect"
-            );
-            assert!(!super::disk::attached().contains(bdf));
+                (crate::bind::DeviceKind::Hdd, (0x1d0f, 0x8061)),
+            ] {
+                remapped_during_admission_refuses_binding("0000:ab:10.0", |nvme| {
+                    (nvme.kind, nvme.pci) = (kind, pci);
+                });
+            }
+        },
+    );
+}
+
+#[test]
+fn a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect()
+{
+    in_child(
+        "a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
+        || {
+            remapped_during_admission_refuses_binding("0000:ab:10.1", |nvme| {
+                nvme.bdf = "0000:ab:10.2".into();
+            });
         },
     );
 }
