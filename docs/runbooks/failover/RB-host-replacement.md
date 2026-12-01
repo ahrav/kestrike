@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -31,11 +31,12 @@
   ([RB-handoff](RB-handoff.md) step 5). A later tick gives it no standby role (DRAIN-YIELDS in
   `failover/zone_loop/plan.rs`): step 1 states the rule. A
   `retired` host reads `Lost` from its retirement, which is a host loss (`host_evidence` in
-  `failover/zone_loop/evidence.rs`). A shard it still owns then needs a fresh host where its record names no
+  `failover/zone_loop/evidence.rs`). A shard it still owns at `E` above 0 then needs a fresh host where its record names no
   standby, or names one the loop reads lost: a standby with a lost verdict, with no live attach of the active
   volume, or with a live attach there that holds no enrolled pair (`need_of` in `failover/standbys.rs`). Where
   the record names a standby with an enrolled live attach that does not read lost, the loop needs nothing for
-  the shard and enrolls no host for it: its recovery is left to that standby's takeover. A shard whose record
+  the shard and enrolls no host for it: its recovery is left to that standby's takeover. A shard at `E = 0`,
+  whose fresh first acquisition has not run, reads no need (`need` in `failover/standbys.rs`). A shard whose record
   states single reach (`Reach::Instance` or `Reach::Attached`) reads no need: the volume-loss decision
   (`loss::decide`) retains it and the flip (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays
   with the host and takes no replacement.
