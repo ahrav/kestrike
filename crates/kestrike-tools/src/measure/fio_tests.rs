@@ -966,6 +966,14 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
         let raised = member(&raised, job, side, "runtime", 4004);
         let raised = latency(&raised, job, side, "max", 2_100_000_000);
         assert_eq!(refused(&raised), over, "{job} with both runtimes doubled");
+        let stretched = whole(&within, job, "job_runtime", 4003);
+        let stretched = member(&stretched, job, side, "runtime", 4004);
+        let stretched = latency(&stretched, job, side, "max", 2_100_000_000);
+        let judged = judge(&made(), stretched.as_bytes());
+        assert!(
+            judged.is_ok(),
+            "{job} at its rate with 4003 and 4004 ms behind a long request: {judged:?}"
+        );
         let late = member(&within, job, side, "runtime", 1985);
         let judged = judge(&made(), late.as_bytes());
         assert!(
@@ -976,7 +984,7 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
     let refusal = Refusal::OverRate("read", 3_208_863, 3_145_728, "bytes");
     assert_eq!(
         refusal.to_string(),
-        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and one request"
+        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and its slack"
     );
 }
 
@@ -1376,25 +1384,25 @@ fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
 
 #[test]
 fn a_rate_bound_past_u128_is_above_every_count() {
+    let above = |count: u128, slack: u128, rate: u128, runtime: u128| {
+        super::most(slack, rate, runtime).is_some_and(|most| count > most)
+    };
     let most = u128::from(u64::MAX);
-    assert!(!super::above(most, 0, u128::MAX / 100, most));
-    assert!(!super::above(most, u128::MAX / 1000, 1, 1));
-    assert!(super::above(most, 0, 1, 1000));
-    assert!(super::above(u128::MAX / 1000, 0, 1, 1000));
+    assert!(!above(most, 0, u128::MAX / 100, most));
+    assert!(!above(most, u128::MAX / 1000, 1, 1));
+    assert!(above(most, 0, 1, 1000));
+    assert!(above(u128::MAX / 1000, 0, 1, 1000));
     let scaled = u128::MAX / 202;
     assert!(scaled.checked_mul(101).is_some() && scaled.checked_mul(303).is_none());
+    assert!(!above(most, 0, scaled, 3), "the product with the runtime");
     assert!(
-        !super::above(most, 0, scaled, 3),
-        "the product with the runtime"
-    );
-    assert!(
-        !super::above(1, 0, 1 << 100, 1 << 28),
+        !above(1, 0, 1 << 100, 1 << 28),
         "a product of 101 * 2^128, which wraps to 0"
     );
     let whole = u128::MAX / 101;
     assert!((whole * 101).checked_add(100_000).is_none());
-    assert!(!super::above(most, 1, whole, 1), "the sum with the slack");
-    assert!(super::above(u128::MAX / 1000, 0, whole - 1, 1));
+    assert!(!above(most, 1, whole, 1), "the sum with the slack");
+    assert!(above(u128::MAX / 1000, 0, whole - 1, 1));
 }
 
 fn stamped(workload: &Workload, output: &str) -> String {
@@ -1886,6 +1894,18 @@ fn a_side_whose_runtime_is_below_its_jobs_by_over_one_percent_of_its_seconds_is_
         let at = member(OUTPUT, job, side, "runtime", total - tolerance);
         let judged = judge(&made(), at.as_bytes());
         assert!(judged.is_ok(), "{job} at its tolerance: {judged:?}");
+        let text = judged.expect("judged").text();
+        assert_eq!(text.lines().count(), 7, "{job}");
+        let rate = match job {
+            "read-rate" => Some(("raw-read-rate", 1_049_624_576u128)),
+            "write-rate" => Some(("raw-write-rate", 658_505_728)),
+            _ => None,
+        };
+        if let Some((measure, bytes)) = rate {
+            let value = bytes * 1000 / (total - tolerance);
+            let line = format!("\"target\": \"made.{measure}\", \"value\": {value},");
+            assert!(text.contains(&line), "{job}: {line} in {text}");
+        }
         let below = member(OUTPUT, job, side, "runtime", total - tolerance - 1);
         assert_eq!(refused(&below), Refusal::Behind(job), "{job}");
     }
@@ -1922,6 +1942,16 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
             "{job} one request below its bound"
         );
     }
+    for (job, side, unit, rate, bound, figure) in cases {
+        let late = whole(&long, job, "job_runtime", 100_900);
+        let late = member(&late, job, side, "runtime", 100_901);
+        let under = moved(&late, job, side, bound - 1, (bound - 1) * MIB);
+        assert_eq!(
+            judge(&workload, under.as_bytes()),
+            Err(Refusal::UnderRate(job, figure, rate, unit)),
+            "{job} below its bound in 100,900 ms: the figure divides by its seconds"
+        );
+    }
     for (job, side) in [("read", "read"), ("read-large", "read")] {
         let slow = moved(OUTPUT, job, side, 4, 4 * MIB);
         assert!(
@@ -1933,7 +1963,7 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
     }
     assert_eq!(
         Refusal::UnderRate("read", 2_097_152, 3_145_728, "bytes").to_string(),
-        "job read: 2097152 bytes a second is below its rate of 3145728 less 1 percent and one request"
+        "job read: 2097152 bytes a second is below its rate of 3145728 less 1 percent and its slack"
     );
 }
 
@@ -2090,7 +2120,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let long = member(&long, "read-rate", "read", "runtime", 1_000_000);
     assert_eq!(refused(&long), Refusal::Overtime("read-rate"));
     let slow = latency(OUTPUT, "read-rate", "read", "max", 5_000_000);
-    for (total, held) in [(1006u128, true), (1007, false)] {
+    for (total, held) in [(1015u128, true), (1016, false)] {
         let output = whole(&slow, "read-rate", "job_runtime", total);
         let output = member(&output, "read-rate", "read", "runtime", total + 1);
         let judged = judge(&made(), output.as_bytes());
@@ -2102,7 +2132,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let workload = flushed_mixed();
     let slow = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
     let slow = latency(&slow, "write-rate", "sync", "max", 2_500_000);
-    for (total, held) in [(1005u128, true), (1006, false)] {
+    for (total, held) in [(1014u128, true), (1015, false)] {
         let output = whole(&slow, "write-rate", "job_runtime", total);
         let output = member(&output, "write-rate", "write", "runtime", total + 1);
         let judged = judge(&workload, output.as_bytes());
@@ -2111,8 +2141,29 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
             false => assert_eq!(judged, Err(Refusal::Overtime("write-rate")), "{total} ms"),
         }
     }
+    let busy = latency(OUTPUT, "read", "read", "max", 962_000);
+    for (total, held) in [(2005u128, true), (2020, true), (2021, false)] {
+        let output = whole(&busy, "read", "job_runtime", total);
+        let output = member(&output, "read", "read", "runtime", total + 1);
+        let judged = judge(&made(), output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "read at {total} ms: {judged:?}"),
+            false => assert_eq!(judged, Err(Refusal::Overtime("read")), "{total} ms"),
+        }
+    }
+    let busy = latency(FLUSHED, "write-rate", "write", "max", 887_000);
+    let busy = latency(&busy, "write-rate", "sync", "max", 6_198_000);
+    for (total, held) in [(1009u128, true), (1017, true), (1018, false)] {
+        let output = whole(&busy, "write-rate", "job_runtime", total);
+        let output = member(&output, "write-rate", "write", "runtime", total + 1);
+        let judged = judge(&workload, output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "a flushed job at {total} ms: {judged:?}"),
+            false => assert_eq!(judged, Err(Refusal::Overtime("write-rate")), "{total} ms"),
+        }
+    }
     assert_eq!(
         Refusal::Overtime("read").to_string(),
-        "job read: job_runtime is above its seconds by more than its longest request and 1 ms"
+        "job read: job_runtime is above its seconds by more than its longest request and 1 percent of its seconds"
     );
 }

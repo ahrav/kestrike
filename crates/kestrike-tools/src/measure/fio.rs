@@ -358,7 +358,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Overtime(job) => write!(
                 f,
-                "job {job}: job_runtime is above its seconds by more than its longest request and 1 ms"
+                "job {job}: job_runtime is above its seconds by more than its longest request and 1 percent of its seconds"
             ),
             Refusal::Behind(job) => write!(
                 f,
@@ -391,11 +391,11 @@ impl fmt::Display for Refusal {
             ),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
-                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and one request"
+                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and its slack"
             ),
             Refusal::UnderRate(job, figure, rate, unit) => write!(
                 f,
-                "job {job}: {figure} {unit} a second is below its rate of {rate} less 1 percent and one request"
+                "job {job}: {figure} {unit} a second is below its rate of {rate} less 1 percent and its slack"
             ),
             Refusal::Jobs(count, expected) => {
                 write!(f, "jobs: {count} jobs where the job file holds {expected}")
@@ -451,9 +451,6 @@ fn one_device(name: &str) -> bool {
     !name.is_empty() && !separated
 }
 
-/// `above` is true where `count` units in `runtime` milliseconds exceed `rate` units a second
-/// plus 1 percent by more than `slack` units. fio paces whole requests, so a section's count can
-/// pass its rate by one request. A bound past `u128::MAX` is above every count.
 fn gcd(a: u128, b: u128) -> u128 {
     match b {
         0 => a,
@@ -461,15 +458,13 @@ fn gcd(a: u128, b: u128) -> u128 {
     }
 }
 
-fn above(count: u128, slack: u128, rate: u128, runtime: u128) -> bool {
-    let bound = rate
-        .checked_mul(101)
-        .and_then(|by| by.checked_mul(runtime))
-        .and_then(|bound| bound.checked_add(slack.checked_mul(100_000)?));
-    match bound {
-        Some(bound) => count.checked_mul(100_000).is_none_or(|count| count > bound),
-        None => false,
-    }
+/// `most` is the largest count of units that `runtime` milliseconds hold at `rate` units a second
+/// plus 1 percent and `slack` units. The slack accounts for fio pacing whole requests. A bound
+/// past `u128::MAX` gives `None`, which is above every count.
+fn most(slack: u128, rate: u128, runtime: u128) -> Option<u128> {
+    let bound = rate.checked_mul(101)?.checked_mul(runtime)?;
+    let bound = bound.checked_add(slack.checked_mul(100_000)?)?;
+    Some(bound / 100_000)
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
@@ -629,7 +624,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             let (latency, path) = child(members, "lat_ns", &path)?;
             integer(latency, "max", &path)
         };
-        let mut grace = longest(driven(job))? + 1_000_000;
+        let mut grace = longest(driven(job))? + seconds * 10_000_000;
         if option("fsync").is_some() {
             grace += longest("sync")?;
         }
@@ -664,7 +659,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             (None, None) => continue,
         };
         let window = total.min(seconds * 1000 + 1);
-        if above(count, slack, rate, window) {
+        if most(slack, rate, window).is_some_and(|most| count > most) {
             let figure = count * 1000 / window;
             return Err(Refusal::OverRate(job.name, figure, rate, unit));
         }
