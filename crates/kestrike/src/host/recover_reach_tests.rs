@@ -967,3 +967,112 @@ fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admissi
     );
     assert_eq!(shard_now(&store).attempts, 0, "no bump");
 }
+
+#[test]
+fn the_fencer_s_ready_wait_counts_a_statement_for_the_local_record_s_pair_alone_and_its_mint_needs_that_wait()
+ {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device, Statement};
+    let own = fresh_tests::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let session = crate::storage::session_at(3, 1);
+    let fencer_over = |stated_for, connected_as| {
+        let (disk, control) = disk_over(&device, Some(Reach::Instance), stated_for);
+        let fencer = Fencer::single_reach(
+            &gate,
+            &mapped(DeviceKind::Nvme),
+            (move || Ok((disk, connected_as)), admitted()),
+            &arena,
+        )
+        .expect("nvme is recorded as single-reach");
+        (fencer, control)
+    };
+    let single = Ok((Statement::SingleReach, Some(Reach::Instance)));
+    let neither = Ok((Statement::Neither, None));
+
+    let (mut fencer, control) = fencer_over(own, own);
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "a connected fencer whose ready wait read no statement mints nothing"
+    );
+    assert_eq!(Device::ready(&mut fencer, own), single);
+    assert!(Device::mint(&fencer, &session, own, Reach::Instance).is_some());
+    control.state_single_reach(foreign, Reach::Instance);
+    assert_eq!(Device::ready(&mut fencer, own), neither);
+    control.state_single_reach(own, Reach::Instance);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "a statement that returns behind a refused ready wait mints nothing until a ready wait reads it"
+    );
+    assert_eq!(Device::ready(&mut fencer, own), single);
+    assert!(Device::mint(&fencer, &session, own, Reach::Instance).is_some());
+    assert_eq!(medium(&control), 0);
+
+    let (mut fencer, control) = fencer_over(foreign, own);
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        neither,
+        "a statement made for another pair than the local record's"
+    );
+    assert!(Device::mint(&fencer, &session, own, Reach::Instance).is_none());
+    assert_eq!(medium(&control), 0);
+
+    let (mut fencer, control) = fencer_over(own, foreign);
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        neither,
+        "a connect that returned another pair than the local record's"
+    );
+    assert!(Device::mint(&fencer, &session, own, Reach::Instance).is_none());
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_restart_over_a_fencer_whose_driver_states_another_pair_refuses_its_statement_before_the_bump()
+{
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::Statement;
+    use crate::failover::single_reach::tests::restart_for;
+    let record = single(restart::tests::shard_record(3), Reach::Instance);
+    let own = restart::tests::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    for (stated_for, connected_as) in [(own, own), (foreign, own), (own, foreign)] {
+        let store = restart_store(record);
+        let (disk, control) = disk_over(&device, Some(Reach::Instance), stated_for);
+        let mut fencer = Fencer::single_reach(
+            &gate,
+            &mapped(DeviceKind::Nvme),
+            (move || Ok((disk, connected_as)), admitted()),
+            &arena,
+        )
+        .expect("nvme is recorded as single-reach");
+        let run = restart_for(restart::tests::restart().holder, Reach::Instance).run(
+            &mut client(&store),
+            &restart::tests::sample(),
+            &mut fencer,
+        );
+        let context = format!("stated for {stated_for:?}, connected as {connected_as:?}");
+        if (stated_for, connected_as) == (own, own) {
+            let (restarted, _) = run.expect("the local record's pair reaches FB");
+            assert_eq!(restarted.session().target().attempts, 4, "{context}");
+        } else {
+            let refused = run.map(drop).unwrap_err();
+            assert_eq!(
+                refused.check,
+                SingleReachCheck::Statement(Statement::Neither),
+                "{context}"
+            );
+            assert_eq!(shard_now(&store), record, "{context}: no bump");
+        }
+        assert_eq!(medium(&control), 0, "{context}");
+    }
+}

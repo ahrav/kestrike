@@ -42,6 +42,10 @@ pub(crate) fn execution_bytes() -> Execution {
     execution(b"incarnation-7")
 }
 
+pub(crate) fn rerun_execution() -> Execution {
+    execution(b"incarnation-8")
+}
+
 pub(crate) fn single(record: ShardRecord, reach: Reach) -> ShardRecord {
     ShardRecord {
         reach,
@@ -87,6 +91,11 @@ impl Script {
 
     fn call(&self, name: &'static str) -> bool {
         self.log.borrow_mut().push(name);
+        self.fire(name);
+        self.stop != Some(name)
+    }
+
+    fn fire(&self, name: &'static str) {
         let due = self
             .hook
             .borrow()
@@ -96,7 +105,6 @@ impl Script {
             let (_, hook) = self.hook.borrow_mut().take().unwrap();
             hook();
         }
-        self.stop != Some(name)
     }
 
     pub(crate) fn calls(&self) -> Vec<&'static str> {
@@ -110,6 +118,7 @@ impl Device for Script {
     }
 
     fn admit(&mut self, _: Reach) -> Result<(), Start> {
+        self.fire("admit");
         self.admission
             .clone()
             .map_or(Ok(()), |error| Err(Start::Attach(error)))
@@ -409,8 +418,11 @@ fn reruns(refused: &Refused, role: crate::host::Role) -> bool {
     !crate::host::recover::single_exit(refused, role).0.parks()
 }
 
-fn stored_binding(store: &Shared, holder: &Holder) -> bool {
-    shard_now(store).binding == Some(binding(holder, execution_bytes()))
+fn bound_by(holder: &Holder, execution: Execution) -> Option<TenureBinding> {
+    Some(TenureBinding {
+        instance: holder.instance,
+        execution,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -433,6 +445,7 @@ fn restart_crash_table(reach: Reach) {
         RestartCrash::Bump(Arm::Timeout { commit: true }),
         RestartCrash::Bump(Arm::Failure { commit: true }),
         RestartCrash::Bump(Arm::Delay),
+        RestartCrash::Bump(Arm::Hold),
         RestartCrash::Mint,
         RestartCrash::PartialFence,
     ];
@@ -501,6 +514,13 @@ fn restart_crash_table(reach: Reach) {
             RestartCrash::Mint | RestartCrash::PartialFence => 1,
         };
         assert_eq!(committed, expected, "{row:?}: E after the crash");
+        assert_eq!(
+            shard_now(&store).binding,
+            (committed == 1)
+                .then(|| bound_by(&holder, execution_bytes()))
+                .flatten(),
+            "{row:?}: a committed bump holds the stopped run's binding"
+        );
         let minted = matches!(row, RestartCrash::Mint | RestartCrash::PartialFence);
         assert_eq!(
             script.calls().contains(&"mint"),
@@ -509,9 +529,25 @@ fn restart_crash_table(reach: Reach) {
         );
         let read = shard_now(&store);
         let mut rerun = restart_script().mapping(reach);
-        let (restarted, _) = sequence
+        let again = Restart {
+            execution: rerun_execution(),
+            ..sequence
+        };
+        let (restarted, _) = again
             .run(&mut client(&store), &sample, &mut rerun)
             .expect("the rerun reaches FB");
+        if matches!(row, RestartCrash::Bump(Arm::Hold)) {
+            let released = store.release();
+            assert!(
+                matches!(
+                    released.as_slice(),
+                    [crate::storage::store::Outcome::NotCommitted(
+                        Refusal::Condition
+                    )]
+                ),
+                "{row:?}: the one held bump loses its version condition to the rerun's: {released:?}"
+            );
+        }
         assert_eq!(
             restarted.session().target().attempts,
             read.attempts + 1,
@@ -522,7 +558,11 @@ fn restart_crash_table(reach: Reach) {
             restarted.session().target(),
             "{row:?}: the rerun's own bump committed"
         );
-        assert!(stored_binding(&store, &holder), "{row:?}: the binding");
+        assert_eq!(
+            shard_now(&store).binding,
+            bound_by(&holder, rerun_execution()),
+            "{row:?}: the rerun's bump records the rerun's execution"
+        );
         assert!(
             fenced_under(&store, restarted.session()),
             "{row:?}: the rerun fences every page under its own session"
@@ -543,11 +583,11 @@ enum FreshCrash {
     Enroll(Arm),
     Bump(Arm),
     Connect,
-    Confirm,
+    Confirm(Arm),
     PartialFence,
 }
 
-const FRESH_ROWS: [FreshCrash; 11] = [
+const FRESH_ROWS: [FreshCrash; 13] = [
     FreshCrash::Persist,
     FreshCrash::Enroll(Arm::Timeout { commit: false }),
     FreshCrash::Enroll(Arm::Timeout { commit: true }),
@@ -556,7 +596,9 @@ const FRESH_ROWS: [FreshCrash; 11] = [
     FreshCrash::Bump(Arm::Hold),
     FreshCrash::Bump(Arm::Delay),
     FreshCrash::Connect,
-    FreshCrash::Confirm,
+    FreshCrash::Confirm(Arm::Unavailable),
+    FreshCrash::Confirm(Arm::Timeout { commit: false }),
+    FreshCrash::Confirm(Arm::Timeout { commit: true }),
     FreshCrash::PartialFence,
     FreshCrash::Bump(Arm::Unavailable),
 ];
@@ -572,16 +614,18 @@ fn fresh_stop<L: LocalRecords>(
         FreshCrash::Persist | FreshCrash::Connect | FreshCrash::PartialFence => 0,
         FreshCrash::Enroll(_) => 2,
         FreshCrash::Bump(_) => 3,
-        FreshCrash::Confirm => 4,
+        FreshCrash::Confirm(_) => 4,
     };
     let seeded = page_fence(store, 1);
+    let version = shard_version(store);
     for _ in 0..passes {
         store.schedule(Arm::Pass);
     }
     let mut script = fresh_script().mapping(reach);
     match row {
-        FreshCrash::Enroll(arm) | FreshCrash::Bump(arm) => store.schedule(arm),
-        FreshCrash::Confirm => store.schedule(Arm::Unavailable),
+        FreshCrash::Enroll(arm) | FreshCrash::Bump(arm) | FreshCrash::Confirm(arm) => {
+            store.schedule(arm)
+        }
         FreshCrash::Connect => script.stop = Some("start"),
         FreshCrash::Persist | FreshCrash::PartialFence => {}
     }
@@ -601,7 +645,7 @@ fn fresh_stop<L: LocalRecords>(
         }
         FreshCrash::Enroll(_) | FreshCrash::Bump(_) => unknown(&refused.check),
         FreshCrash::Connect => refused.check == SingleReachCheck::Driver(Driver::LiveQueues),
-        FreshCrash::Confirm => refused.check == SingleReachCheck::Confirm(StoreError::Unknown),
+        FreshCrash::Confirm(_) => refused.check == SingleReachCheck::Confirm(StoreError::Unknown),
         FreshCrash::PartialFence => {
             refused.check == SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 })
         }
@@ -609,9 +653,23 @@ fn fresh_stop<L: LocalRecords>(
     if matches!(row, FreshCrash::PartialFence) {
         assert_partial_fence(store, &refused, seeded);
     }
+    if let FreshCrash::Confirm(arm) = row {
+        let stopped = crate::storage::session_at(shard_now(store).generation.get(), 0).get();
+        let pages = shard_now(store).pages.get();
+        assert!(
+            (0..pages).all(|page| page_fence(store, page) != stopped),
+            "{row:?}: no page holds the fence of a session whose confirming write has no acknowledgment"
+        );
+        let writes = 1 + usize::from(arm == Arm::Timeout { commit: true });
+        assert_eq!(
+            shard_version(store),
+            version + writes,
+            "{row:?}: the bump, and the confirming write only where it committed"
+        );
+    }
     let bumped = matches!(
         row,
-        FreshCrash::Connect | FreshCrash::Confirm | FreshCrash::PartialFence
+        FreshCrash::Connect | FreshCrash::Confirm(_) | FreshCrash::PartialFence
     );
     assert!(
         bumped || script.calls().is_empty(),
@@ -637,13 +695,28 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
         FreshCrash::Bump(Arm::Timeout { commit }) => u32::from(commit),
         FreshCrash::Bump(Arm::Delay) => 1,
         FreshCrash::Bump(_) => 0,
-        FreshCrash::Connect | FreshCrash::Confirm | FreshCrash::PartialFence => 1,
+        FreshCrash::Connect | FreshCrash::Confirm(_) | FreshCrash::PartialFence => 1,
     };
     assert_eq!(after, expected, "{row:?}: E after the stop");
     let holder = fresh_fixture::holder();
+    assert_eq!(
+        shard_now(store).binding,
+        (after == 1)
+            .then(|| bound_by(&holder, execution_bytes()))
+            .flatten(),
+        "{row:?}: a committed bump holds the stopped run's binding"
+    );
+    let again = Fresh {
+        execution: rerun_execution(),
+        ..fresh_for(reach)
+    };
+    let restart = Restart {
+        execution: rerun_execution(),
+        ..restart_for(holder, reach)
+    };
     let (target, fenced) = match after {
         0 => {
-            let (activated, _) = fresh_for(reach)
+            let (activated, _) = again
                 .run(
                     &mut client(store),
                     local,
@@ -654,7 +727,7 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
             (activated.session().target(), fenced)
         }
         _ => {
-            let (restarted, _) = restart_for(holder, reach)
+            let (restarted, _) = restart
                 .run(
                     &mut client(store),
                     &*local,
@@ -683,7 +756,11 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
         target,
         "{row:?}: its own bump committed"
     );
-    assert!(stored_binding(store, &holder), "{row:?}: the binding");
+    assert_eq!(
+        shard_now(store).binding,
+        bound_by(&holder, rerun_execution()),
+        "{row:?}: the next start's bump records its own execution"
+    );
     assert!(fenced, "{row:?}: every page fenced again");
 }
 
@@ -1864,4 +1941,486 @@ fn a_sequence_started_for_shared_reach_refuses_before_any_device_call() {
     assert_eq!(refused.check, SingleReachCheck::Reach(Reach::Shared));
     assert!(script.calls().is_empty());
     assert_eq!(shard_now(&store), record);
+}
+
+fn releases_one_commit(parked: Shared) -> impl FnOnce() + 'static {
+    move || {
+        let released = parked.release();
+        assert!(
+            matches!(
+                released.as_slice(),
+                [crate::storage::store::Outcome::Committed(_)]
+            ),
+            "the parked bump commits: {released:?}"
+        );
+    }
+}
+
+fn third_execution() -> Execution {
+    execution(b"incarnation-9")
+}
+
+#[test]
+fn a_lost_bump_that_commits_behind_the_rerun_s_read_refuses_the_rerun_s_bump_and_no_run_mints_under_it()
+ {
+    let lost_condition = SingleReachCheck::Bump(StoreError::Refused(Refusal::Condition));
+    for reach in reaches() {
+        let n = 3;
+        let holder = restart_holder();
+        let store = restart_store(single(restart_fixture::shard_record(n), reach));
+        let sample = restart_fixture::sample();
+        let sequence = restart_for(holder, reach);
+        for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
+            store.schedule(arm);
+        }
+        let mut stopped = restart_script().mapping(reach);
+        let refused = sequence
+            .run(&mut client(&store), &sample, &mut stopped)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Bump(StoreError::Unknown));
+        assert_eq!(
+            shard_now(&store).attempts,
+            n,
+            "{reach:?}: the bump is parked"
+        );
+        let mut rerun = restart_script()
+            .mapping(reach)
+            .on("ready", releases_one_commit(store.clone()));
+        let again = Restart {
+            execution: rerun_execution(),
+            ..sequence
+        };
+        let refused = again
+            .run(&mut client(&store), &sample, &mut rerun)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, lost_condition, "{reach:?}");
+        assert!(reruns(&refused, crate::host::Role::Restart), "{reach:?}");
+        assert_eq!(stopped.calls(), ["start", "ready"], "{reach:?}: no mint");
+        assert_eq!(rerun.calls(), ["start", "ready"], "{reach:?}: no mint");
+        let lost = shard_now(&store);
+        assert_eq!(
+            (lost.attempts, lost.binding),
+            (n + 1, bound_by(&holder, execution_bytes())),
+            "{reach:?}: of the two bumps on one read version the parked one alone committed"
+        );
+        let third = Restart {
+            execution: third_execution(),
+            ..sequence
+        };
+        let (restarted, _) = third
+            .run(
+                &mut client(&store),
+                &sample,
+                &mut restart_script().mapping(reach),
+            )
+            .expect("the next start reaches FB");
+        assert_eq!(restarted.session().target().attempts, n + 2, "{reach:?}");
+        assert_eq!(
+            shard_now(&store).binding,
+            bound_by(&holder, third_execution()),
+            "{reach:?}"
+        );
+        assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+
+        let holder = fresh_fixture::holder();
+        let store = fresh_store(single(fresh_fixture::shard_record(0), reach));
+        let mut local = Locals::default();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
+            store.schedule(arm);
+        }
+        let mut stopped = fresh_script().mapping(reach);
+        let refused = fresh_for(reach)
+            .run(&mut client(&store), &mut local, &mut stopped)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Bump(StoreError::Unknown));
+        assert_eq!(
+            shard_now(&store).attempts,
+            0,
+            "{reach:?}: the bump is parked"
+        );
+        let mut rerun = fresh_script()
+            .mapping(reach)
+            .on("admit", releases_one_commit(store.clone()));
+        let again = Fresh {
+            execution: rerun_execution(),
+            ..fresh_for(reach)
+        };
+        let refused = again
+            .run(&mut client(&store), &mut local, &mut rerun)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, lost_condition, "{reach:?}");
+        assert!(reruns(&refused, crate::host::Role::Fresh), "{reach:?}");
+        assert!(
+            stopped.calls().is_empty() && rerun.calls().is_empty(),
+            "{reach:?}: no connect behind a bump with no acknowledgment"
+        );
+        let lost = shard_now(&store);
+        assert_eq!(
+            (lost.attempts, lost.binding),
+            (1, bound_by(&holder, execution_bytes())),
+            "{reach:?}: of the two bumps on one read version the parked one alone committed"
+        );
+        let third = Restart {
+            execution: third_execution(),
+            ..restart_for(holder, reach)
+        };
+        let (restarted, _) = third
+            .run(
+                &mut client(&store),
+                &local,
+                &mut fresh_script().mapping(reach),
+            )
+            .expect("the restart runs at E = 1");
+        assert_eq!(restarted.session().target().attempts, 2, "{reach:?}");
+        assert_eq!(
+            shard_now(&store).binding,
+            bound_by(&holder, third_execution()),
+            "{reach:?}"
+        );
+        assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+    }
+}
+
+fn logged(
+    store: &Shared,
+    log: &crate::storage::store::sim::MemLog,
+) -> Client<Shared, crate::storage::store::sim::MemLog> {
+    Client::open(store.clone(), log.clone()).unwrap()
+}
+
+#[test]
+fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_names_the_committed_e()
+ {
+    use crate::storage::store::sim::MemLog;
+    let fails = |log: &MemLog| {
+        let fail = std::rc::Rc::clone(&log.fail);
+        move || fail.set(true)
+    };
+    for reach in reaches() {
+        let n = 3;
+        let holder = restart_holder();
+        let store = restart_store(single(restart_fixture::shard_record(n), reach));
+        let sample = restart_fixture::sample();
+        let sequence = restart_for(holder, reach);
+        let log = MemLog::default();
+        let mut script = restart_script().mapping(reach).on("ready", fails(&log));
+        let refused = sequence
+            .run(&mut logged(&store, &log), &sample, &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Bump(StoreError::Log));
+        assert_eq!(script.calls(), ["start", "ready"], "{reach:?}: no mint");
+        let committed = shard_now(&store);
+        assert_eq!(committed.attempts, n + 1, "{reach:?}: the store committed");
+        assert_eq!(
+            refused.recovery,
+            Some(Target::of(&committed)),
+            "{reach:?}: the refusal names the committed E"
+        );
+        assert!(reruns(&refused, crate::host::Role::Restart), "{reach:?}");
+        log.fail.set(false);
+        let again = Restart {
+            execution: rerun_execution(),
+            ..sequence
+        };
+        let (restarted, _) = again
+            .run(
+                &mut logged(&store, &log),
+                &sample,
+                &mut restart_script().mapping(reach),
+            )
+            .expect("the next start reaches FB over the stopped run's log");
+        assert_eq!(restarted.session().target().attempts, n + 2, "{reach:?}");
+        assert_eq!(
+            shard_now(&store).binding,
+            bound_by(&holder, rerun_execution()),
+            "{reach:?}"
+        );
+        assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+
+        let holder = fresh_fixture::holder();
+        let store = fresh_store(single(fresh_fixture::shard_record(0), reach));
+        let mut local = Locals::default();
+        let log = MemLog::default();
+        let mut script = fresh_script().mapping(reach).on("admit", fails(&log));
+        let refused = fresh_for(reach)
+            .run(&mut logged(&store, &log), &mut local, &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Bump(StoreError::Log));
+        assert!(script.calls().is_empty(), "{reach:?}: no connect");
+        let committed = shard_now(&store);
+        assert_eq!(committed.attempts, 1, "{reach:?}: the store committed");
+        assert_eq!(
+            refused.recovery,
+            Some(Target::of(&committed)),
+            "{reach:?}: the refusal names the committed E"
+        );
+        assert!(reruns(&refused, crate::host::Role::Fresh), "{reach:?}");
+        log.fail.set(false);
+        let restart = Restart {
+            execution: rerun_execution(),
+            ..restart_for(holder, reach)
+        };
+        let (restarted, _) = restart
+            .run(
+                &mut logged(&store, &log),
+                &local,
+                &mut fresh_script().mapping(reach),
+            )
+            .expect("the restart runs at E = 1 over the stopped run's log");
+        assert_eq!(restarted.session().target().attempts, 2, "{reach:?}");
+        assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+    }
+}
+
+fn fences(store: &Shared) -> Vec<u64> {
+    (0..shard_now(store).pages.get())
+        .map(|page| page_fence(store, page))
+        .collect()
+}
+
+fn coverage_refusal_then_boundary(
+    store: &Shared,
+    holder: Holder,
+    reach: Reach,
+    local: &impl LocalSource,
+    script: fn() -> Script,
+) {
+    let n = shard_now(store).attempts;
+    let seeded = page_fence(store, 1);
+    let sequence = restart_for(holder, reach);
+    let refused = sequence
+        .run(
+            &mut failing_page(store),
+            local,
+            &mut script().mapping(reach),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 }),
+        "{reach:?}"
+    );
+    assert_partial_fence(store, &refused, seeded);
+    assert_eq!(shard_now(store).attempts, n + 1, "{reach:?}");
+    assert!(reruns(&refused, crate::host::Role::Restart), "{reach:?}");
+    let (restarted, _) = sequence
+        .run(&mut client(store), local, &mut script().mapping(reach))
+        .expect("the next start reaches FB");
+    assert_eq!(restarted.session().target().attempts, n + 2, "{reach:?}");
+    assert!(fenced_under(store, restarted.session()), "{reach:?}");
+}
+
+#[test]
+fn each_role_passes_a_mint_refusal_and_then_a_coverage_refusal_and_fences_every_page_under_a_higher_session()
+ {
+    for reach in reaches() {
+        let holder = restart_holder();
+        let store = restart_store(single(restart_fixture::shard_record(3), reach));
+        let before = fences(&store);
+        let mut script = restart_script().mapping(reach);
+        script.gone_after_ready = true;
+        let refused = restart_for(holder, reach)
+            .run(&mut client(&store), &restart_fixture::sample(), &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Mint, "{reach:?}");
+        assert_eq!(refused.recovery, Some(Target::of(&shard_now(&store))));
+        assert_eq!(shard_now(&store).attempts, 4, "{reach:?}");
+        assert_eq!(
+            fences(&store),
+            before,
+            "{reach:?}: a refused mint fences no page"
+        );
+        assert!(reruns(&refused, crate::host::Role::Restart), "{reach:?}");
+        let sample = restart_fixture::sample();
+        coverage_refusal_then_boundary(&store, holder, reach, &sample, restart_script);
+
+        let holder = fresh_fixture::holder();
+        let store = fresh_store(single(fresh_fixture::shard_record(0), reach));
+        let before = fences(&store);
+        let mut local = Locals::default();
+        let mut script = fresh_script().mapping(reach);
+        script.gone_after_ready = true;
+        let refused = fresh_for(reach)
+            .run(&mut client(&store), &mut local, &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Mint, "{reach:?}");
+        assert_eq!(refused.recovery, Some(Target::of(&shard_now(&store))));
+        assert_eq!(shard_now(&store).attempts, 1, "{reach:?}");
+        assert_eq!(
+            fences(&store),
+            before,
+            "{reach:?}: a refused mint fences no page"
+        );
+        assert!(reruns(&refused, crate::host::Role::Fresh), "{reach:?}");
+        coverage_refusal_then_boundary(&store, holder, reach, &local, fresh_script);
+    }
+}
+
+fn fresh_refused_with_no_write(
+    record: ShardRecord,
+    volume: VolumeRecord,
+    mut local: Locals,
+) -> (SingleReachCheck, Locals) {
+    let store = created(record, |shared| {
+        fresh_fixture::store(shared, volume.clone())
+    });
+    let key = Key::Volume(volume.volume);
+    let commits = store.0.borrow().commit_count(&key);
+    let mut script = fresh_script();
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert!(
+        script.calls().is_empty(),
+        "{:?}: no device call",
+        refused.check
+    );
+    assert_eq!(shard_now(&store), record, "{:?}: no bump", refused.check);
+    assert_eq!(
+        store.0.borrow().commit_count(&key),
+        commits,
+        "{:?}: no enrollment write",
+        refused.check
+    );
+    assert_eq!(local.markers, 0, "{:?}: no marker", refused.check);
+    (refused.check, local)
+}
+
+#[test]
+fn each_record_check_of_the_fresh_sequence_refuses_before_the_local_record_and_any_write() {
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let retired = VolumeRecord {
+        state: VolumeState::Retired,
+        ..fresh_fixture::volume_record()
+    };
+    let (check, local) = fresh_refused_with_no_write(record, retired, Locals::default());
+    assert!(matches!(check, SingleReachCheck::Volume(_)), "{check:?}");
+    assert_eq!(local.persists, 0);
+    let spent = ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+        ..record
+    };
+    let (check, local) =
+        fresh_refused_with_no_write(spent, fresh_fixture::volume_record(), Locals::default());
+    assert_eq!(
+        check,
+        SingleReachCheck::Exhausted(SessionRefusal::GenerationExhausted)
+    );
+    assert_eq!(local.persists, 0);
+    let failing = Locals {
+        fail_persist: true,
+        ..Locals::default()
+    };
+    let (check, local) =
+        fresh_refused_with_no_write(record, fresh_fixture::volume_record(), failing);
+    assert_eq!(
+        check,
+        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        "the unchanged fixture passes every record check and reaches the local record"
+    );
+    assert_eq!(local.persists, 1);
+}
+
+#[test]
+fn a_host_local_record_bound_to_another_instance_refuses_the_fresh_sequence_before_its_enrollment()
+{
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let own = fresh_fixture::local_record();
+    let elsewhere = LocalRecord::fresh(
+        crate::failover::record::Binding {
+            instance: "i-0fedcba9876543210".into(),
+            ..own.binding().clone()
+        },
+        crate::failover::records::attachment_key(0).unwrap(),
+        || Some(own.pair().exhid.bytes()),
+    )
+    .unwrap();
+    let local = Locals {
+        record: Some(elsewhere),
+        ..Locals::default()
+    };
+    let (check, local) = fresh_refused_with_no_write(record, fresh_fixture::volume_record(), local);
+    assert_eq!(check, SingleReachCheck::Local(Local::Binding));
+    assert_eq!(
+        local.persists, 1,
+        "the refusal follows the local record's read"
+    );
+}
+
+#[test]
+fn a_confirm_that_loses_its_version_condition_to_a_same_value_write_confirms_by_a_second_write() {
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let before = shard_version(&store);
+    let writer = store.clone();
+    let mut script = fresh_script().on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+    });
+    let (activated, _) = activated(&store, &mut Locals::default(), &mut script)
+        .expect("a same-value write behind the bump leaves the tenure");
+    assert_eq!(
+        shard_version(&store),
+        before + 3,
+        "the bump, the other writer's rewrite and the second confirming write"
+    );
+    assert_eq!(shard_now(&store).attempts, 1);
+    assert!(fenced_under(&store, activated.session()));
+}
+
+#[test]
+fn single_reach_check_origin_on_a_volume_of_snapshot_or_clone_lineage() {
+    for lineage in [Lineage::Snapshot, Lineage::Clone] {
+        let record = single(fresh_fixture::shard_record(0), instance());
+        let volume = VolumeRecord {
+            lineage,
+            ..fresh_fixture::volume_record()
+        };
+        let (check, local) = fresh_refused_with_no_write(record, volume, Locals::default());
+        assert_eq!(check, SingleReachCheck::Origin, "{lineage:?}");
+        assert_eq!(local.persists, 0, "{lineage:?}");
+    }
+}
+
+fn rewrites_the_same_value(writer: Shared) -> impl FnOnce() + 'static {
+    move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+    }
+}
+
+#[test]
+fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_with_no_page_fenced()
+{
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let before = fences(&store);
+    let mut script = fresh_script().on("mint", rewrites_the_same_value(store.clone()));
+    let again: Box<dyn FnOnce()> = Box::new(rewrites_the_same_value(store.clone()));
+    let mut racing = Client::open(
+        BeforeShardWrite(store.clone(), 3, Some(again)),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap();
+    let refused = fresh_for(instance())
+        .run(&mut racing, &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Confirm(StoreError::Refused(Refusal::Condition)),
+        "a final confirming write with no acknowledgment confirms nothing"
+    );
+    assert_eq!(shard_now(&store).attempts, 1);
+    assert_eq!(fences(&store), before, "no page fenced");
+    assert!(reruns(&refused, crate::host::Role::Fresh));
 }
