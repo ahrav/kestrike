@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Block, blocked, decoded, enclosed, heading, inset, line_ends, lines, marks, tagged, unspanned,
+    visible,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -247,8 +248,9 @@ pub fn cited_sections(
 /// returns false where a line of a comment block holds `<` behind its first `-->`, and at the first
 /// line outside a block that fails one of three tests: headings that [`heading`] recognizes contain
 /// only ASCII letters, digits, single spaces and the marks `.,;()/'"?#-`, with a colon only before a
-/// blank or the end, and any other line opens with no run of `#` behind quote and list markers; the
-/// line with its code spans removed satisfies [`tagged`]; and a line of `=` or `-` behind quote markers
+/// blank or the end, and any other line opens with no run of `#` behind quote and list markers; a line
+/// that contains `<` must have a text entry in `unspanned(visible(readme))` at its line index, and that
+/// text satisfies [`tagged`]; and a line of `=` or `-` behind quote markers
 /// and blanks must immediately follow a line that is empty once spaces, tabs and `>` are stripped from
 /// its ends.
 pub fn sectioned(readme: &str) -> bool {
@@ -257,6 +259,7 @@ pub fn sectioned(readme: &str) -> bool {
     if readme.matches("<!--").count() != opened || parts.iter().any(|line| inset(line)) {
         return false;
     }
+    let rest = unspanned(visible(readme));
     for (at, line, block) in blocked(readme) {
         let behind = line.split_once("-->").map_or("", |(_, behind)| behind);
         if block == Some(Block::Comment) && behind.contains('<') {
@@ -271,7 +274,12 @@ pub fn sectioned(readme: &str) -> bool {
         };
         let underlined = UNDERLINE.is_match(line)
             && (at == 0 || !parts[at - 1].trim_matches([' ', '\t', '>']).is_empty());
-        if !worded || !tagged(&unspanned(line)) || underlined {
+        let shown = !line.contains('<')
+            || rest
+                .get(&at)
+                .and_then(|text| text.as_deref())
+                .is_some_and(tagged);
+        if !worded || !shown || underlined {
             return false;
         }
     }

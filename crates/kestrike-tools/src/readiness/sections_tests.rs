@@ -279,7 +279,7 @@ fn an_edit_of_a_readme_section_a_runbook_links_reads_its_entry_stale() {
 fn a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form() {
     carried_holds(
         "a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form",
-        276,
+        318,
     );
 }
 
@@ -447,12 +447,12 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 98);
+    assert_eq!(documents_support::pairs_hold(&rows), 101);
 }
 
 #[test]
 fn every_carried_row_belongs_to_one_of_the_six_cases() {
-    assert_eq!(rows_of("carried").len(), 5 + 276 + 7 + 13 + 84 + 19);
+    assert_eq!(rows_of("carried").len(), 5 + 318 + 7 + 13 + 84 + 19);
 }
 
 /// Every text of up to `length` tokens of `alphabet`, shortest first and in the order of the tokens.
