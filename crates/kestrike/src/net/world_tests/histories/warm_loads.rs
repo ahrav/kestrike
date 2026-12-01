@@ -938,11 +938,7 @@ fn probing_session(
         generation,
         ..restart_tests::shard_record(first.attempts)
     };
-    let volume = VolumeRecord {
-        layout: warm.layout,
-        ..with_c()
-    };
-    let mut host = client(&restart_tests::store(seeded, volume));
+    let mut host = client(&restart_tests::store(seeded, with_c()));
     let read = host.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
     let bumped = host.bump(&read).ok()?;
     let cut = named(bumped.committed().value());
