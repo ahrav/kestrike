@@ -59,7 +59,7 @@ fn record(open: Opened) -> OpenRecord {
         reason_code: "Open".to_owned(),
         generation: Some(3),
         session: Some((3 << 32) + 2),
-        owner_file: false,
+        owner_file: open == Opened::Warm,
         fallback: false,
         unproven: false,
         stop: None,
