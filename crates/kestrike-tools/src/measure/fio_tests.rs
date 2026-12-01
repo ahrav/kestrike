@@ -201,7 +201,9 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
     assert!(unaligned.contains("writes of 12288 bytes"), "{unaligned}");
     let no_large = "sizes: the class of large_object_bytes has weight 0, so the raw mode has no large read to measure";
     assert_eq!(unfit(&weights("8192, 12288", "1, 0")), no_large);
-    assert_eq!(unfit(&weights("4096, 2097152", "1, 0")), no_large);
+    let oversized = unfit(&weights("4096, 2097152", "1, 0"));
+    let block = "a block of 2097152 bytes is larger than 1/1024 of the span";
+    assert!(oversized.contains(block), "{oversized}");
     let no_write = "rates: miss_share is 0, so the raw mode has no write to measure";
     let unwritten = workload_with(&[("\"miss_share\": 0.25", "\"miss_share\": 0")]);
     assert_eq!(unfit(&unwritten), no_write);
@@ -702,6 +704,22 @@ fn a_backslash_escapes_the_colon_behind_it_and_no_other_byte() {
     }
 }
 
+fn member(output: &str, job: &str, side: &str, key: &str, value: u128) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let side_at = output[at..]
+        .find(&format!("\"{side}\" : {{"))
+        .expect("the side stands")
+        + at;
+    let from = output[side_at..]
+        .find(&format!("\"{key}\" : "))
+        .expect("the key stands");
+    let start = side_at + from + key.len() + 5;
+    let end = start + output[start..].find(',').expect("a comma ends the value");
+    format!("{}{value}{}", &output[..start], &output[end..])
+}
+
 fn rated_job(
     output: &str,
     job: &str,
@@ -710,23 +728,8 @@ fn rated_job(
     value: u128,
     runtime: u128,
 ) -> String {
-    let at = output
-        .find(&format!("\"jobname\" : \"{job}\""))
-        .expect("the job stands");
-    let side_at = output[at..]
-        .find(&format!("\"{side}\" : {{"))
-        .expect("the side stands")
-        + at;
-    let mut text = output[side_at..].to_owned();
-    let replace = |text: &mut String, key: &str, value: u128| {
-        let from = text.find(&format!("\"{key}\" : ")).expect("the key stands");
-        let start = from + key.len() + 5;
-        let end = start + text[start..].find(',').expect("a comma ends the value");
-        text.replace_range(start..end, &value.to_string());
-    };
-    replace(&mut text, count, value);
-    replace(&mut text, "runtime", runtime);
-    format!("{}{text}", &output[..side_at])
+    let counted = member(output, job, side, count, value);
+    member(&counted, job, side, "runtime", runtime)
 }
 
 #[test]
@@ -1159,4 +1162,61 @@ fn every_section_of_the_job_file_holds_the_workload_files_digest_behind_stonewal
     let renamed = job_file(&other).expect("the renamed workload fits");
     assert_ne!(renamed, text);
     assert_eq!(renamed.replace(other.sha256(), made.sha256()), text);
+}
+
+fn sized(volume_gib: u64, sizes: &str, shares: &str) -> Workload {
+    let metadata = vec!["0"; sizes.split(',').count()].join(", ");
+    let large = sizes.rsplit(", ").next().expect("a size");
+    workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            &format!("\"large_object_bytes\": {large}"),
+        ),
+        ("[4096, 1048576]", &format!("[{sizes}]")),
+        ("[64, 256]", &format!("[{metadata}]")),
+        ("[0, 1]", &format!("[{shares}]")),
+        (
+            "\"volume_gib\": 1",
+            &format!("\"volume_gib\": {volume_gib}"),
+        ),
+    ])
+}
+
+#[test]
+fn a_span_beyond_fios_range_or_a_block_beyond_one_transfer_is_refused_by_both_words() {
+    assert_eq!(fit(&sized(8_589_934_591, "4096, 1048576", "0, 1")), Ok(()));
+    let span = unfit(&sized(8_589_934_592, "4096, 1048576", "0, 1"));
+    assert_eq!(
+        span,
+        "sizes: the span of 9223372036854775808 bytes is above 9223372036854775807, the largest size fio reads"
+    );
+    assert_eq!(fit(&sized(1 << 27, "4096, 2147418112", "1, 1")), Ok(()));
+    let block = unfit(&sized(1 << 27, "4096, 2147422208", "1, 1"));
+    assert_eq!(
+        block,
+        "sizes: a block of 2147422208 bytes is above 2147418112, the most one read or write call transfers"
+    );
+    let large = unfit(&sized(1 << 27, "4096, 8192, 2147422208", "1, 1, 0"));
+    assert_eq!(large, block);
+}
+
+#[test]
+fn a_measured_side_that_reports_a_short_transfer_is_refused() {
+    for (job, side) in [
+        ("read", "read"),
+        ("read-large", "read"),
+        ("write", "write"),
+        ("read-rate", "read"),
+        ("write-rate", "write"),
+    ] {
+        let short = member(OUTPUT, job, side, "short_ios", 1);
+        assert_ne!(short, OUTPUT);
+        assert_eq!(refused(&short), Refusal::Partial(job), "{job}");
+    }
+    let unmeasured = member(OUTPUT, "read", "write", "short_ios", 1);
+    assert!(judge(&made(), unmeasured.as_bytes()).is_ok());
+    assert_eq!(
+        Refusal::Partial("read").to_string(),
+        "job read: short_ios is above 0"
+    );
 }

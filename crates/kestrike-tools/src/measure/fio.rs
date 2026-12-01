@@ -6,7 +6,7 @@ use std::fmt;
 use super::judge::{Line, Unit, Verdict};
 use super::reader::{self, Fault, Value};
 use super::targets::RAW;
-use super::workload::Workload;
+use super::workload::{RATE_MAX, Workload};
 
 pub const MEASURES: [&str; 7] = RAW;
 
@@ -14,6 +14,9 @@ const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
 const SPLIT_MAX: usize = 63;
 const SPAN_PARTS: u128 = 1024;
+const SPAN_MAX: u128 = i64::MAX as u128;
+const BLOCK_MAX: u128 = 0x7fff_0000;
+const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +92,11 @@ fn percents(groups: &[Group]) -> Vec<u128> {
 /// remainder.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let span = u128::from(workload.volume_gib()) << 30;
+    if span > SPAN_MAX {
+        return Err(Refusal::Unfit(format!(
+            "sizes: the span of {span} bytes is above {SPAN_MAX}, the largest size fio reads"
+        )));
+    }
     let groups = groups(workload);
     let lost: Vec<String> = groups
         .iter()
@@ -112,15 +120,15 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     }
     let kept = split(workload);
     let large = rounded(workload.large_object_bytes());
-    let sizes = kept.iter().map(|share| share.0);
-    if let Some(size) = sizes.into_iter().find(|&size| size * SPAN_PARTS > span) {
+    let blocks = || kept.iter().map(|share| share.0).chain([large]);
+    if let Some(size) = blocks().find(|&size| size > BLOCK_MAX) {
         return Err(Refusal::Unfit(format!(
-            "sizes: a block of {size} bytes is larger than 1/{SPAN_PARTS} of the span of {span} bytes"
+            "sizes: a block of {size} bytes is above {BLOCK_MAX}, the most one read or write call transfers"
         )));
     }
-    if large > span {
+    if let Some(size) = blocks().find(|&size| size * SPAN_PARTS > span) {
         return Err(Refusal::Unfit(format!(
-            "sizes: the large object's block of {large} bytes is larger than the span of {span} bytes"
+            "sizes: a block of {size} bytes is larger than 1/{SPAN_PARTS} of the span of {span} bytes"
         )));
     }
     let smallest = kept.iter().map(|share| share.0).min().unwrap_or(BLOCK);
@@ -295,6 +303,7 @@ pub enum Refusal {
     Samples(&'static str),
     Order(&'static str),
     Short(&'static str),
+    Partial(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -331,6 +340,7 @@ impl fmt::Display for Refusal {
                     "job {job}: runtime is below 99 percent of its configured seconds"
                 )
             }
+            Refusal::Partial(job) => write!(f, "job {job}: short_ios is above 0"),
             Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
@@ -535,6 +545,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             .iter()
             .any(|(key, value)| *key == "rw" && value == "write");
         let (members, path) = side(job.name, if write { "write" } else { "read" })?;
+        if integer(members, "short_ios", &path)? != 0 {
+            return Err(Refusal::Partial(job.name));
+        }
         let runtime = integer(members, "runtime", &path)?;
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name));
