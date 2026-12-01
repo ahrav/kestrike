@@ -9,7 +9,7 @@ use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 use crate::process::{Interrupt, Interrupted};
 use crate::process_support::{Stat, marker, records};
 use crate::restart::{Start, runs_its_own_rows, started_again};
@@ -3025,4 +3025,86 @@ fn a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s() {
         );
         start.expect_taken();
     }
+}
+
+fn descriptors_beneath(top: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(top))
+        .count()
+}
+
+#[test]
+fn opened_at_opens_each_set_of_flags_its_callers_pass() {
+    use std::os::fd::AsFd;
+    let scratch = Scratch::new("opened-at-flags");
+    let top = &scratch.0;
+    fs::create_dir(top.join("dir")).expect("the directory is made");
+    fs::write(top.join("file"), b"x").expect("the file is written");
+    let parent = fs::File::open(top).expect("the top opens");
+    for (entry, flags) in [
+        (c"file", libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY),
+        (c"dir", libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW),
+        (
+            c"dir",
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY,
+        ),
+        (
+            c"file",
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        ),
+        (c"dir", libc::O_DIRECTORY),
+    ] {
+        let opened = super::opened_at(parent.as_fd(), entry, flags);
+        assert!(opened.is_ok(), "{entry:?} with {flags:#o}: {opened:?}");
+    }
+}
+
+#[test]
+fn opened_at_refuses_a_creation_and_opens_nothing() {
+    use std::os::fd::AsFd;
+    let scratch = Scratch::new("opened-at-creation");
+    let top = &scratch.0;
+    let parent = fs::File::open(top).expect("the top opens");
+    for (entry, flags) in [
+        (c"new", libc::O_CREAT | libc::O_RDONLY),
+        (c"new", libc::O_CREAT | libc::O_WRONLY | libc::O_EXCL),
+        (c".", libc::O_TMPFILE | libc::O_RDWR),
+        (c".", libc::O_TMPFILE | libc::O_WRONLY),
+    ] {
+        let refused = super::opened_at(parent.as_fd(), entry, flags)
+            .expect_err("the guard refuses the flags");
+        assert_eq!(
+            (refused.kind(), refused.raw_os_error()),
+            (std::io::ErrorKind::InvalidInput, None),
+            "{entry:?} with {flags:#o}"
+        );
+        assert!(names_in(top).is_empty(), "{flags:#o} makes no entry");
+        assert_eq!(
+            descriptors_beneath(top),
+            1,
+            "{flags:#o} opens no descriptor"
+        );
+    }
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(top.join("new"))
+        .expect("the control makes the entry");
+    assert_eq!(names_in(top), ["new"], "the control's entry is seen");
+    assert_eq!(
+        descriptors_beneath(top),
+        2,
+        "the control's descriptor is seen"
+    );
+    drop(made);
 }

@@ -1262,7 +1262,7 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the latest turn passed to the agent: its shard, volume, process id and phase.
+    /// Each process status the latest turn passed to the agent: its shard, volume, run and phase.
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -3584,8 +3584,9 @@ impl<'c> Fleet<'c> {
 
     /// The volumes attached to `member`'s instance that it serves through no bound tenure. In a reconciler scenario
     /// they are the zone double's attachment listings that name the instance, outside the volumes the host serves; a
-    /// volume the zone double does not list is not attached. A host scenario attaches no volume after seeding, so its
-    /// count is the seeded attaches of the cells the host does not serve.
+    /// volume the zone double does not list is not attached, and the read stops on a missing double of the member's
+    /// zone. A host scenario attaches no volume after seeding, so its count is the seeded attaches of the cells the
+    /// host does not serve.
     pub(super) fn attached_unbound(&self, member: usize, live: &Live<'_>) -> Option<u64> {
         let of = self.topology.members[member];
         let served: Vec<crate::failover::records::VolumeId> = (0..self.cells.len())
@@ -3598,7 +3599,7 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| cell.attached().contains(&member));
             return Some(unbound.count() as u64);
         }
-        let double = self.zones.iter().find(|double| double.zone == of.zone)?;
+        let double = &self.zones[self.double_at(of.zone)];
         let unbound = (double.volumes.iter())
             .filter(|listed| !served.contains(&listed.volume))
             .filter(|listed| {
@@ -3668,7 +3669,7 @@ impl<'c> Fleet<'c> {
     /// - a standby wait, for each shard the host waits on as standby and does not hold, on a volume no other process
     ///   of the host publishes ([`Cell::waiting`](super::Cell) names the waiting process and its target): the status
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
-    ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
+    ///   host), its report entry included, with this process's run, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
     ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
     ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
