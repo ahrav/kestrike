@@ -303,6 +303,7 @@ pub enum Refusal {
     Order(&'static str),
     Short(&'static str),
     Partial(&'static str),
+    Overrun(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -336,10 +337,11 @@ impl fmt::Display for Refusal {
             Refusal::Short(job) => {
                 write!(
                     f,
-                    "job {job}: runtime is below 99 percent of its configured seconds"
+                    "job {job}: its runtime is below its configured seconds less 1 ms"
                 )
             }
             Refusal::Partial(job) => write!(f, "job {job}: short_ios is above 0"),
+            Refusal::Overrun(job) => write!(f, "job {job}: runtime is above job_runtime plus 1 ms"),
             Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
@@ -551,8 +553,16 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name));
         }
-        if runtime * 100 < seconds * 1000 * 99 {
+        let (_, whole, at) = checked
+            .iter()
+            .find(|(name, _, _)| *name == job.name)
+            .expect("the jobs of the derivation are checked");
+        let total = integer(whole, "job_runtime", at)?;
+        if runtime.min(total) + 1 < seconds * 1000 {
             return Err(Refusal::Short(job.name));
+        }
+        if runtime > total + 1 {
+            return Err(Refusal::Overrun(job.name));
         }
     }
     for job in &expected {

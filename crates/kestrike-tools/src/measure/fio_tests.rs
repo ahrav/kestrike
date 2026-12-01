@@ -720,6 +720,18 @@ fn member(output: &str, job: &str, side: &str, key: &str, value: u128) -> String
     format!("{}{value}{}", &output[..start], &output[end..])
 }
 
+fn whole(output: &str, job: &str, key: &str, value: u128) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let from = output[at..]
+        .find(&format!("\n      \"{key}\" : "))
+        .expect("the key stands");
+    let start = at + from + key.len() + 12;
+    let end = start + output[start..].find(',').expect("a comma ends the value");
+    format!("{}{value}{}", &output[..start], &output[end..])
+}
+
 fn rated_job(
     output: &str,
     job: &str,
@@ -745,6 +757,7 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
         ("write", 1_029_189_632, 300_001),
     ];
     for ((job, side, count, rate, unit), (_, value, runtime)) in cases.into_iter().zip(cell) {
+        let long = whole(OUTPUT, job, "job_runtime", runtime - 1);
         let scaled = |figure: u128| {
             let made_rate = match job {
                 "read" => 3_145_728u128,
@@ -753,19 +766,19 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
             };
             figure * made_rate / rate
         };
-        let at_rate = rated_job(OUTPUT, job, side, count, scaled(value), runtime);
+        let at_rate = rated_job(&long, job, side, count, scaled(value), runtime);
         assert!(
             judge(&made(), at_rate.as_bytes()).is_ok(),
             "{job} at its rate"
         );
-        let above = rated_job(OUTPUT, job, side, count, scaled(value) * 102 / 100, runtime);
+        let above = rated_job(&long, job, side, count, scaled(value) * 102 / 100, runtime);
         match judge(&made(), above.as_bytes()) {
             Err(Refusal::OverRate(name, _, _, named)) => {
                 assert_eq!((name, named), (job, unit), "{job}");
             }
             other => panic!("{job} 2 percent above its rate: {other:?}"),
         }
-        let below = rated_job(OUTPUT, job, side, count, scaled(value) / 10, runtime);
+        let below = rated_job(&long, job, side, count, scaled(value) / 10, runtime);
         assert!(
             judge(&made(), below.as_bytes()).is_ok(),
             "{job} far below its rate"
@@ -810,14 +823,58 @@ fn a_latency_of_no_sample_or_of_falling_percentiles_is_refused() {
 
 #[test]
 fn a_timed_job_that_ran_short_of_its_seconds_is_refused() {
-    let first = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
-    let side = OUTPUT[first..].find("\"read\" : {").expect("the read side") + first;
-    let at = OUTPUT[side..].find("\"runtime\" : ").expect("a runtime") + side + 12;
-    let end = at + OUTPUT[at..].find(',').expect("a comma");
-    let short = format!("{}1979{}", &OUTPUT[..at], &OUTPUT[end..]);
-    assert_eq!(refused(&short), Refusal::Short("read"));
-    let enough = format!("{}1990{}", &OUTPUT[..at], &OUTPUT[end..]);
-    assert!(judge(&made(), enough.as_bytes()).is_ok());
+    for (job, side, millis) in [
+        ("read", "read", 2000u128),
+        ("read-large", "read", 2000),
+        ("write", "write", 2000),
+        ("read-rate", "read", 1000),
+        ("write-rate", "write", 1000),
+    ] {
+        let edge = whole(OUTPUT, job, "job_runtime", millis - 1);
+        let edge = member(&edge, job, side, "runtime", millis);
+        let judged = judge(&made(), edge.as_bytes());
+        assert!(judged.is_ok(), "{job}: {judged:?}");
+        let short = whole(&edge, job, "job_runtime", millis - 2);
+        let short = member(&short, job, side, "runtime", millis - 1);
+        assert_eq!(refused(&short), Refusal::Short(job), "{job}");
+        let side_short = member(&edge, job, side, "runtime", millis - 2);
+        assert_eq!(refused(&side_short), Refusal::Short(job), "{job}");
+    }
+    let early = member(OUTPUT, "read", "read", "runtime", 1990);
+    assert_eq!(refused(&early), Refusal::Short("read"));
+    assert_eq!(
+        Refusal::Short("read").to_string(),
+        "job read: its runtime is below its configured seconds less 1 ms"
+    );
+}
+
+#[test]
+fn a_side_whose_runtime_is_above_the_jobs_is_refused_ahead_of_its_rate() {
+    let doubled = member(OUTPUT, "read", "read", "io_bytes", 12_582_912);
+    let doubled = member(&doubled, "read", "read", "total_ios", 12);
+    assert!(matches!(refused(&doubled), Refusal::OverRate("read", ..)));
+    let stretched = member(&doubled, "read", "read", "runtime", 4004);
+    assert_eq!(refused(&stretched), Refusal::Overrun("read"));
+    for (job, side, total) in [
+        ("read", "read", 2001u128),
+        ("read-large", "read", 2001),
+        ("write", "write", 2003),
+        ("read-rate", "read", 1002),
+        ("write-rate", "write", 1000),
+    ] {
+        let at = member(OUTPUT, job, side, "runtime", total + 1);
+        assert_eq!(
+            at, OUTPUT,
+            "{job}: the made side ran one millisecond past its job"
+        );
+        let past = member(OUTPUT, job, side, "runtime", total + 2);
+        assert_eq!(whole(OUTPUT, job, "job_runtime", total), OUTPUT, "{job}");
+        assert_eq!(refused(&past), Refusal::Overrun(job), "{job}");
+    }
+    assert_eq!(
+        Refusal::Overrun("read").to_string(),
+        "job read: runtime is above job_runtime plus 1 ms"
+    );
 }
 
 #[test]
