@@ -1,0 +1,451 @@
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use super::{
+    ANCHORS_ONLY, ANGLED, BARE, CITED, CITES, LIFTED, Source, UNDERLINE, WORD, WORDED,
+    cited_anchors, cited_sections, fragments, rested_digest, section_spans, sectioned, unresolved,
+};
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{self, Object, Value};
+use crate::python;
+use crate::readiness::documents_support::{self, admitted, text, text_of};
+
+const VALUES: &str = include_str!("sections_recorded.json");
+const ABSENT: &str = "the README does not hold";
+
+static RECORDED: LazyLock<Object> =
+    LazyLock::new(|| admitted(VALUES).unwrap_or_else(|why| panic!("{why}")));
+
+fn number(number: usize) -> Value {
+    Value::Integer(number.into())
+}
+
+fn texts<'t>(items: impl IntoIterator<Item = &'t str>) -> Value {
+    Value::Array(items.into_iter().map(text).collect())
+}
+
+fn bytes_text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap_or_else(|why| panic!("a section is UTF-8: {why}"))
+}
+
+/// A fault reads as null, the value a row records where the interpreter raises.
+fn faulted(found: Result<Value, Refusal>) -> Value {
+    found.unwrap_or_else(|refusal| {
+        assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+        Value::Null
+    })
+}
+
+fn sections_value((sections, missing): (Vec<Vec<u8>>, Vec<String>)) -> Value {
+    Value::Array(vec![
+        texts(sections.iter().map(|section| bytes_text(section))),
+        texts(missing.iter().map(String::as_str)),
+    ])
+}
+
+fn spans_value(readme: &str) -> Vec<Value> {
+    let (spans, parts, ends) = section_spans(readme);
+    let spans = spans
+        .into_iter()
+        .map(|(anchor, span)| {
+            Value::Array(vec![text(&anchor), number(span.start), number(span.end)])
+        })
+        .collect();
+    vec![Value::Array(spans), texts(parts), texts(ends)]
+}
+
+fn anchors(value: Option<&Value>) -> BTreeSet<String> {
+    let Some(Value::Array(anchors)) = value else {
+        panic!("a list of anchors, not {value:?}");
+    };
+    anchors
+        .iter()
+        .map(|anchor| {
+            text_of(Some(anchor))
+                .unwrap_or_else(|| panic!("an anchor, not {anchor:?}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+fn sources(value: &Value) -> Vec<Source> {
+    let owned = |value: &Value| match value {
+        Value::String(part) => part.clone(),
+        other => panic!("a part of a source is text, not {other:?}"),
+    };
+    let Value::Array(sources) = value else {
+        panic!("a list of sources, not {value:?}");
+    };
+    sources
+        .iter()
+        .map(|source| match source {
+            Value::Array(source) if source.len() == 3 => {
+                let Value::Array(pairs) = &source[1] else {
+                    panic!("a source's pairs are a list: {source:?}");
+                };
+                let pairs = pairs
+                    .iter()
+                    .map(|pair| match pair {
+                        Value::Array(pair) if pair.len() == 2 => (owned(&pair[0]), owned(&pair[1])),
+                        other => panic!("a pair of an anchor and a symbol, not {other:?}"),
+                    })
+                    .collect();
+                (owned(&source[0]), pairs, owned(&source[2]))
+            }
+            other => panic!("a source of a path, pairs and a digest, not {other:?}"),
+        })
+        .collect()
+}
+
+fn arguments(input: &str) -> Vec<Value> {
+    match json::parse_unique(input) {
+        Ok(Value::Array(arguments)) => arguments,
+        other => panic!("the arguments {input:?} are a JSON list, not {other:?}"),
+    }
+}
+
+fn readme_of(value: &Value) -> Option<&str> {
+    match value {
+        Value::Null => None,
+        other => Some(text_of(Some(other)).unwrap_or_else(|| panic!("a README, not {other:?}"))),
+    }
+}
+
+fn digest(data: &Value, sections: &Value, named: &Value) -> Value {
+    let data = text_of(Some(data)).unwrap_or_else(|| panic!("runbook bytes, not {data:?}"));
+    let Value::Array(sections) = sections else {
+        panic!("a list of sections, not {sections:?}");
+    };
+    let sections: Vec<Vec<u8>> = sections
+        .iter()
+        .map(|section| {
+            text_of(Some(section))
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec()
+        })
+        .collect();
+    faulted(rested_digest(data.as_bytes(), &sections, &sources(named)).map(|found| text(&found)))
+}
+
+fn matched(pattern: &LazyLock<regex::Regex>, input: &str) -> Value {
+    Value::Bool(pattern.is_match(input))
+}
+
+fn used(used: &str, input: &str) -> Value {
+    match used {
+        "cited_anchors" => {
+            faulted(cited_anchors(input).map(|cited| texts(cited.iter().map(String::as_str))))
+        }
+        "sectioned" => Value::Bool(sectioned(input)),
+        "section_spans" => Value::Array(spans_value(input)),
+        "cited_sections" => {
+            let arguments = arguments(input);
+            sections_value(cited_sections(
+                &anchors(arguments.first()),
+                readme_of(&arguments[1]),
+            ))
+        }
+        "rested_digest" => {
+            let arguments = arguments(input);
+            digest(&arguments[0], &arguments[1], &arguments[2])
+        }
+        "unresolved" => text(unresolved(Some(input), ABSENT)),
+        "cites" => Value::Array(
+            CITES
+                .captures_iter(input)
+                .map(|found| {
+                    Value::Array(
+                        (1..found.len())
+                            .map(|group| {
+                                found
+                                    .get(group)
+                                    .map_or(Value::Null, |part| text(part.as_str()))
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        ),
+        "cited" => matched(&CITED, input),
+        "word" => matched(&WORD, input),
+        "fragments" => texts(fragments(input)),
+        "lifted" => matched(&LIFTED, input),
+        "underline" => matched(&UNDERLINE, input),
+        "worded" => matched(&WORDED, input),
+        "anchors_only" => matched(&ANCHORS_ONLY, input),
+        other => panic!("a row of the sections has no use {other}"),
+    }
+}
+
+fn rows_of(name: &str) -> &'static [Value] {
+    match RECORDED.get(name) {
+        Some(Value::Array(rows)) => rows,
+        other => panic!("the values file holds a list {name}, not {other:?}"),
+    }
+}
+
+fn member<'r>(row: &'r Object, key: &str) -> &'r Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("the row {row:?} holds {key}"))
+}
+
+fn runbook_holds(row: &Object) {
+    let runbook = text_of(row.get("runbook")).unwrap_or_else(|| panic!("{row:?} holds a runbook"));
+    let readme = readme_of(member(row, "readme"));
+    let cited = cited_anchors(runbook).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        &texts(cited.iter().map(String::as_str)),
+        member(row, "cited_anchors"),
+        "{row:?}"
+    );
+    let (sections, missing) = cited_sections(&cited, readme);
+    let found = sections_value((sections.clone(), missing));
+    assert_eq!(
+        &found,
+        &Value::Array(vec![
+            member(row, "sections").clone(),
+            member(row, "missing").clone()
+        ]),
+        "{row:?}"
+    );
+    let formed = readme.map_or(Value::Null, |readme| Value::Bool(sectioned(readme)));
+    assert_eq!(&formed, member(row, "sectioned"), "{row:?}");
+    let rested =
+        rested_digest(runbook.as_bytes(), &sections, &[]).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(Some(rested.as_str()), text_of(row.get("rested")), "{row:?}");
+    assert_eq!(
+        Some(unresolved(readme, ABSENT)),
+        text_of(row.get("unresolved")),
+        "{row:?}"
+    );
+}
+
+/// Each row the carried case `case` recorded gives the script's values, and the count of rows is `count`.
+fn carried_holds(case: &str, count: usize) {
+    let mut held = 0;
+    for row in rows_of("carried") {
+        let Value::Object(row) = row else {
+            panic!("a carried row is an object, not {row:?}");
+        };
+        if text_of(row.get("case")) != Some(case) {
+            continue;
+        }
+        match text_of(row.get("kind")) {
+            Some("runbook") => runbook_holds(row),
+            Some("sections") => {
+                let found =
+                    cited_sections(&anchors(row.get("cited")), readme_of(member(row, "readme")));
+                let expected = vec![
+                    member(row, "sections").clone(),
+                    member(row, "missing").clone(),
+                ];
+                assert_eq!(sections_value(found), Value::Array(expected), "{row:?}");
+            }
+            Some("readme") => {
+                let readme =
+                    text_of(row.get("readme")).unwrap_or_else(|| panic!("{row:?} holds a README"));
+                assert_eq!(
+                    &Value::Bool(sectioned(readme)),
+                    member(row, "sectioned"),
+                    "{row:?}"
+                );
+                assert_eq!(&spans_value(readme)[0], member(row, "spans"), "{row:?}");
+            }
+            Some("digest") => {
+                let found = digest(
+                    member(row, "data"),
+                    member(row, "sections"),
+                    &Value::Array(Vec::new()),
+                );
+                assert_eq!(&found, member(row, "rested"), "{row:?}");
+            }
+            other => panic!("a carried row of no kind {other:?}"),
+        }
+        held += 1;
+    }
+    assert_eq!(held, count, "{case}");
+}
+
+#[test]
+fn an_edit_of_a_readme_section_a_runbook_links_reads_its_entry_stale() {
+    carried_holds(
+        "an_edit_of_a_readme_section_a_runbook_links_reads_its_entry_stale",
+        5,
+    );
+}
+
+#[test]
+fn a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form() {
+    carried_holds(
+        "a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form",
+        276,
+    );
+}
+
+#[test]
+fn bytes_moved_between_a_runbook_and_a_readme_section_it_links_read_its_entry_stale() {
+    carried_holds(
+        "bytes_moved_between_a_runbook_and_a_readme_section_it_links_read_its_entry_stale",
+        7,
+    );
+}
+
+#[test]
+fn an_explicit_anchor_behind_a_marker_labels_the_heading_below_it() {
+    carried_holds(
+        "an_explicit_anchor_behind_a_marker_labels_the_heading_below_it",
+        13,
+    );
+}
+
+#[test]
+fn a_readme_link_in_any_spelling_cites_what_its_destination_names() {
+    carried_holds(
+        "a_readme_link_in_any_spelling_cites_what_its_destination_names",
+        84,
+    );
+}
+
+#[test]
+fn an_explicit_readme_anchor_above_a_heading_cites_the_section_of_that_heading() {
+    carried_holds(
+        "an_explicit_readme_anchor_above_a_heading_cites_the_section_of_that_heading",
+        19,
+    );
+}
+
+#[test]
+fn each_form_compiles() {
+    for form in [
+        &CITES,
+        &CITED,
+        &WORD,
+        &ANGLED,
+        &BARE,
+        &LIFTED,
+        &UNDERLINE,
+        &WORDED,
+        &ANCHORS_ONLY,
+    ] {
+        LazyLock::force(form);
+    }
+}
+
+#[test]
+fn the_values_are_recorded_by_the_release_and_the_command_at_the_documents_commit() {
+    let Some(Value::Object(head)) = RECORDED.get("recorded") else {
+        panic!("the values file opens with an object recorded");
+    };
+    assert_eq!(
+        text_of(head.get("commit")),
+        Some(documents_support::head("commit"))
+    );
+    assert_eq!(
+        text_of(head.get("script")),
+        Some(documents_support::head("script"))
+    );
+    assert_eq!(text_of(head.get("python")), Some("3.9.25"));
+    assert!(
+        text_of(head.get("command")).is_some_and(|command| command.starts_with("python3 -I -B ")),
+        "{head:?}"
+    );
+}
+
+#[test]
+fn a_values_file_that_names_another_recording_is_refused() {
+    assert!(admitted(VALUES).is_ok());
+    let digest = python::hexdigest(include_bytes!("documents_recorded.json"));
+    let named = format!("\"{}\"", documents_support::DOCUMENTS_FILE);
+    for (key, recorded, other) in [
+        ("documents", named.as_str(), "\"other.json\""),
+        ("documents_sha256", digest.as_str(), "0000"),
+        (
+            "commit",
+            documents_support::head("commit"),
+            "0000000000000000000000000000000000000000",
+        ),
+        ("script", documents_support::head("script"), "0000"),
+    ] {
+        assert!(VALUES.contains(recorded), "{key}");
+        let changed = VALUES.replacen(recorded, other, 1);
+        let why = admitted(&changed).err().unwrap_or_default();
+        assert!(why.contains(&format!("another {key}")), "{key}: {why}");
+    }
+}
+
+#[test]
+fn each_runbook_gives_the_recorded_citations_sections_and_digest() {
+    let readme = documents_support::document(crate::readiness::README);
+    let mut held = 0;
+    for row in rows_of("documents") {
+        let Value::Object(row) = row else {
+            panic!("a document row is an object, not {row:?}");
+        };
+        let path = text_of(row.get("path")).unwrap_or_else(|| panic!("{row:?} holds a path"));
+        let runbook = documents_support::document(path);
+        let cited = cited_anchors(runbook).unwrap_or_else(|why| panic!("{path}: {why}"));
+        assert_eq!(
+            &texts(cited.iter().map(String::as_str)),
+            member(row, "cited_anchors"),
+            "{path}"
+        );
+        let (sections, missing) = cited_sections(&cited, Some(readme));
+        let digests: Vec<String> = sections
+            .iter()
+            .map(|section| python::hexdigest(section))
+            .collect();
+        assert_eq!(
+            &texts(digests.iter().map(String::as_str)),
+            member(row, "sections"),
+            "{path}"
+        );
+        assert_eq!(
+            &texts(missing.iter().map(String::as_str)),
+            member(row, "missing"),
+            "{path}"
+        );
+        let rested =
+            rested_digest(runbook.as_bytes(), &sections, &[]).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(Some(rested.as_str()), text_of(row.get("rested")), "{path}");
+        held += 1;
+    }
+    assert_eq!(held, 28);
+    assert_eq!(documents_support::documents().count(), held + 1);
+}
+
+#[test]
+fn the_readme_keeps_its_form_and_gives_the_recorded_spans() {
+    let Some(Value::Object(recorded)) = RECORDED.get("readme") else {
+        panic!("the values file holds an object readme");
+    };
+    let readme = documents_support::document(crate::readiness::README);
+    assert_eq!(
+        text_of(recorded.get("path")),
+        Some(crate::readiness::README)
+    );
+    assert_eq!(recorded.get("sectioned"), Some(&Value::Bool(true)));
+    assert!(sectioned(readme));
+    assert_eq!(&spans_value(readme)[0], member(recorded, "spans"));
+}
+
+#[test]
+fn each_row_gives_the_script_s_recorded_result() {
+    let rows = documents_support::rows(&RECORDED);
+    assert!(rows.len() > 200, "{} rows", rows.len());
+    for row in &rows {
+        assert_eq!(
+            &used(row.used, row.input),
+            row.result,
+            "{}: {:?}",
+            row.name,
+            row.input
+        );
+    }
+}
+
+#[test]
+fn each_paired_row_differs_from_its_pair_in_one_character() {
+    let rows = documents_support::rows(&RECORDED);
+    assert_eq!(documents_support::pairs_hold(&rows), 79);
+}
