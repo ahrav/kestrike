@@ -1465,19 +1465,6 @@ fn a_step_whose_end_passes_during_a_halt_ends_when_the_device_resumes() {
     }
 }
 
-/// A control character in CD02's model field makes decoding fail while its raw cache bit stays set.
-fn malformed_cd02() -> AttachFacts {
-    let mut facts = facts_sized(CD02, CAPACITY / 512);
-    let mut controller = Box::new(*facts.identify.raw().controller());
-    controller[39] = 0x07;
-    let namespace = Box::new(*facts.identify.raw().namespace());
-    facts.identify = IdentifySnapshot::new(
-        IdentifyRaw::from_parts(1, controller, namespace),
-        facts.identify.transfer(),
-    );
-    facts
-}
-
 #[test]
 #[should_panic(expected = "a cache delivery the facts contradict")]
 fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
