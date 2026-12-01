@@ -5,7 +5,7 @@
 //!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a
 //!   later-generation receipt names when its volume ID differs from the active ID and any spare ID (CENSUS-COVERS
 //!   in `failover::standbys`). When a read shard's active volume has an error run on the tick
-//!   (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation, the call then reads the
+//!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
 //!   receipt of each shard in `ZoneLoop::issuers` the call's directory does not list. Last it reads the record of each
 //!   listed volume whose health is impaired, lost or unvalued and whose ID is absent from the call's shard records,
 //!   in ascending volume ID order, one read per volume. `ZoneLoop::judge` continues with the remaining lookups after
