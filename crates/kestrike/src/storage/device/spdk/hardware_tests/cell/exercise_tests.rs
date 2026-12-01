@@ -90,6 +90,7 @@ struct Cycle {
     scratch: Scratch,
     base: Base,
     clock: Rc<Cell<u64>>,
+    pattern: super::pattern::Pattern,
 }
 
 impl Cycle {
@@ -102,6 +103,14 @@ impl Cycle {
             scratch,
             base,
             clock: Rc::new(Cell::new(1_000_000)),
+            pattern: pattern(),
+        }
+    }
+
+    fn based(base: u64) -> Self {
+        Self {
+            pattern: pattern().starting_at(base).unwrap(),
+            ..Self::new()
         }
     }
 
@@ -159,7 +168,12 @@ impl Cycle {
 
     fn filled(&self, rig: &mut Sim<'_>, end: End) -> Opening {
         let (opening, filled) = self.tenure(rig, end, |call| {
-            fill(call.unwrap(), self.dir(), &header(&self.base), &pattern())
+            fill(
+                call.unwrap(),
+                self.dir(),
+                &header(&self.base),
+                &self.pattern,
+            )
         });
         filled.unwrap();
         opening
@@ -178,7 +192,7 @@ impl Cycle {
         peer: Option<(&Opening, &Ledger)>,
         plant: impl FnOnce(&mut dyn Call) -> Box<dyn Call + '_>,
     ) -> (Opening, Result<Value, String>) {
-        let pattern = pattern();
+        let pattern = self.pattern.clone();
         self.tenure(rig, End::Clean, |call| {
             let dir = self.dir();
             let last = last_start(dir).unwrap();
@@ -548,22 +562,32 @@ fn a_refused_open_passes_only_as_a_returned_device_refused_as_superseded() {
 
 #[test]
 fn a_successor_alone_answers_hits_behind_its_open() {
-    let (former, successor) = (Cycle::new(), Cycle::new());
+    let former = Cycle::new();
     let (first, second) = (arena(), arena());
     let (mut old, mut new) = (rig(&first), rig(&second));
     new.attempts = 40;
     let before = former.filled(&mut old, End::Clean);
+    let (theirs, _) = former.ledger();
+    let highest = theirs.lines.iter().map(|line| line.version).max().unwrap();
+    let successor = Cycle::based(highest + 1);
     let after = successor.filled(&mut new, End::Clean);
     assert!(after.session > before.session);
-    let (mut theirs, _) = former.ledger();
-    let once = pattern();
-    theirs
-        .lines
-        .retain(|line| once.fate(line.key) == Fate::Once);
+    let (own, _) = successor.ledger();
+    assert!(own.lines.iter().all(|line| line.version > highest));
     let (_, result) =
         successor.checked(&mut new, Event::Successor, Some((&before, &theirs)), plain);
     assert!(verdict(&result).0, "{result:?}");
-    let (own, _) = successor.ledger();
+    let repeated = Cycle::new();
+    let mut again = rig(&second);
+    again.attempts = 80;
+    repeated.filled(&mut again, End::Clean);
+    let (_, result) = repeated.checked(
+        &mut again,
+        Event::Successor,
+        Some((&before, &theirs)),
+        plain,
+    );
+    assert_eq!(verdict(&result), (false, "check:6".to_owned()));
     let (_, result) = former.checked(&mut old, Event::Successor, Some((&after, &own)), plain);
     assert_eq!(verdict(&result), (false, "check:6".to_owned()));
     let (_, result) = former.checked(&mut old, Event::Successor, None, plain);
