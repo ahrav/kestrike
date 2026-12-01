@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
-| Verification | No shard record names the old host owner; once enrollment runs, none names it standby and the census lists no entry for it; in a replacement, the new host reads `active` in `{directory_file}`, its instance reads running in `describe-instance-status` and `live` under `verdicts` equals the number of hosts of this zone that `{directory_file}` lists short of `retired` (item 2 of the capacity proof gives the count's scope and the reading where the equality fails), and its report is accepted under its key, names a build era at or above `MIN_ERA` and reads headroom; where enrollment gave it a role, its entry for that shard reads standby or serving. |
+| Verification | No shard record names the old host owner; once enrollment runs, none names it standby and the census lists no entry for it (step 4 stops ahead of the retirement where an entry or a live attach of the old host stands beside a shard record of single reach, which the loop keeps); in a replacement, the new host reads `active` in `{directory_file}`, its instance reads running in `describe-instance-status` and `live` under `verdicts` equals the number of hosts of this zone that `{directory_file}` lists short of `retired` (item 2 of the capacity proof gives the count's scope and the reading where the equality fails), and its report is accepted under its key, names a build era at or above `MIN_ERA` and reads headroom; where enrollment gave it a role, its entry for that shard reads standby or serving. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action. |
 | Evidence | The directory versions and the shard records, in `{evidence_store}`. |
@@ -42,7 +42,9 @@
   with the host and takes no replacement.
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
-  `release`, `reserve`, `designate`). On this tree each of those steps takes `StandbyGate`, whose constructor is
+  `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
+  and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
+  census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructor is
   test-only, so the reconciler service runs none of them: every expectation of the loop below reads
   `TBD - BLOCKS EXECUTION` here.
 
@@ -117,7 +119,14 @@
 ### Step 4: Retire the old host
 
 - **Effect:** IRREVERSIBLE (the host number is retired for good), TWO-PERSON-REQUIRED
-- **Precondition:** step 2 left no shard record naming the old host owner; `{approver}` checked the reads. In a
+- **Precondition:** step 2 left no shard record naming the old host owner; `{approver}` checked the reads. No
+  census entry of the old host and no live attach of it stands beside a shard record of single reach
+  (`Reach::Instance` or `Reach::Attached`): read the census `standbys#<zone number>`, the shard record
+  `shard#<shard>` of each entry that names the old host, and the active volume record of each shard whose record
+  states single reach ([reading a store record](README.md#reading-a-store-record)). Where one does, stop here,
+  ahead of the stop of the host's processes and the directory edit, and escalate to `{escalation_owner}` with the
+  census entry, the shard record and the volume record: the loop releases no such entry and ends no such attach,
+  and the retirement cannot be undone. In a
   replacement, the replacement host reads live and reports capacity before this step's stop: its reports issued
   after step 3 are accepted under the report key step 3 wrote
   ([reading a host report](README.md#reading-a-host-report)). Its verdict reads live, read as item 2 of
