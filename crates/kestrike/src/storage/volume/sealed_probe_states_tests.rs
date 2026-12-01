@@ -10,6 +10,7 @@ use super::bootstrap_tests::{
 use super::sealed_older_root_tests::older_root;
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, constructed_as, wide_root};
 use super::volume_tests::storage as plain;
+use crate::failover::records::MAX_ROOT_UNIT;
 
 const OLDER: u16 = 0x8003;
 
@@ -26,6 +27,14 @@ const UNITS: [u32; 7] = [
 
 fn folds(unit: u32) -> bool {
     unit > 4096 && unit.is_multiple_of(4096) && unit <= WIDER_READ
+}
+
+/// For a torn slot A, the scan uses `unit` as the older layout's slot B byte offset when `folds(unit)` holds and `unit` exceeds `MAX_ROOT_UNIT`.
+fn older_unit(a: SlotA) -> Option<u32> {
+    match a {
+        SlotA::Torn { unit } if folds(unit) && u64::from(unit) > MAX_ROOT_UNIT => Some(unit),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -107,6 +116,16 @@ struct State {
     a: SlotA,
     b: SlotB,
     wide: [Offset; 3],
+    /// The block at the byte [`older_unit`] names for `a`; `Absent` for every other slot A.
+    older: Offset,
+}
+
+impl State {
+    /// Each slot B position the scan reads for this state, in read order, with what it holds.
+    fn positions(self) -> Vec<(u64, Offset)> {
+        let older = older_unit(self.a).map(|unit| (u64::from(unit), self.older));
+        CANDIDATES.into_iter().zip(self.wide).chain(older).collect()
+    }
 }
 
 fn impossible(state: State) -> Option<&'static str> {
@@ -122,9 +141,10 @@ fn impossible(state: State) -> Option<&'static str> {
             );
         }
     }
-    for (low, &start) in CANDIDATES.iter().enumerate() {
-        for (high, &at) in CANDIDATES.iter().enumerate().skip(low + 1) {
-            if state.wide[low].whole() && at < 2 * start && state.wide[high].header() {
+    let positions = state.positions();
+    for (low, &(start, lower)) in positions.iter().enumerate() {
+        for &(at, held) in &positions[low + 1..] {
+            if lower.whole() && at < 2 * start && held.header() {
                 return Some(
                     "a whole longer root at a lower offset covers the offset, whose bytes are its padding",
                 );
@@ -137,18 +157,25 @@ fn impossible(state: State) -> Option<&'static str> {
 fn possible() -> (Vec<State>, BTreeMap<&'static str, usize>) {
     let (mut states, mut dropped) = (Vec::new(), BTreeMap::new());
     for a in SlotA::all() {
+        let olders = match older_unit(a) {
+            Some(_) => &Offset::ALL[..],
+            None => &[Offset::Absent][..],
+        };
         for b in SlotB::ALL {
             for x in Offset::ALL {
                 for y in Offset::ALL {
                     for z in Offset::ALL {
-                        let state = State {
-                            a,
-                            b,
-                            wide: [x, y, z],
-                        };
-                        match impossible(state) {
-                            Some(reason) => *dropped.entry(reason).or_default() += 1,
-                            None => states.push(state),
+                        for &older in olders {
+                            let state = State {
+                                a,
+                                b,
+                                wide: [x, y, z],
+                                older,
+                            };
+                            match impossible(state) {
+                                Some(reason) => *dropped.entry(reason).or_default() += 1,
+                                None => states.push(state),
+                            }
                         }
                     }
                 }
@@ -160,6 +187,13 @@ fn possible() -> (Vec<State>, BTreeMap<&'static str, usize>) {
 
 fn disagree(block: &mut [u8]) {
     block[2048..2056].copy_from_slice(&4u64.to_le_bytes());
+}
+
+fn whole_root(unit: u32, older: bool, slot: Slot) -> Vec<u8> {
+    match u64::from(unit) <= MAX_ROOT_UNIT {
+        true => wide_root(unit, older, slot),
+        false => older_root(unit, older, slot),
+    }
 }
 
 fn planted(state: State) -> (Media, Vec<u64>) {
@@ -174,10 +208,7 @@ fn planted(state: State) -> (Media, Vec<u64>) {
         SlotA::Plain => constructed_as(plain, &store, Slot::A, |_| {}, false),
         SlotA::Disagree => constructed(&store, Slot::A, disagree, true),
         SlotA::Wide { unit, older } => {
-            let whole = match unit <= 16_384 {
-                true => wide_root(unit, older, Slot::A),
-                false => older_root(unit, older, Slot::A),
-            };
+            let whole = whole_root(unit, older, Slot::A);
             store.borrow_mut()[..whole.len()].copy_from_slice(&whole);
         }
         SlotA::Torn { unit: 4096 } => constructed(&store, Slot::A, torn, false),
@@ -194,19 +225,19 @@ fn planted(state: State) -> (Media, Vec<u64>) {
         SlotB::TornLonger => constructed(&store, Slot::B, records(12_288), false),
         SlotB::Unreadable => unreadable.push(4096),
     }
-    for (&at, held) in CANDIDATES.iter().zip(state.wide) {
-        let unit = u32::try_from(at).expect("an offset inside the root area");
+    for (at, held) in state.positions() {
+        let unit = u32::try_from(at).expect("an offset of at most the wider read's bound");
         let range = at as usize..2 * at as usize;
         match held {
             Offset::Absent => {}
             Offset::Unreadable => unreadable.push(at),
             Offset::Torn => {
-                let mut root = wide_root(unit, false, Slot::B);
+                let mut root = whole_root(unit, false, Slot::B);
                 root[5000] ^= 1;
                 store.borrow_mut()[range].copy_from_slice(&root);
             }
             Offset::Layout | Offset::Older => {
-                let root = wide_root(unit, held == Offset::Older, Slot::B);
+                let root = whole_root(unit, held == Offset::Older, Slot::B);
                 store.borrow_mut()[range].copy_from_slice(&root);
             }
         }
@@ -298,11 +329,12 @@ fn oracle(state: State) -> Ending {
             version: OLDER,
         })
     };
+    let positions = state.positions();
     let offset = |at: u64| {
-        CANDIDATES
+        positions
             .iter()
-            .position(|&c| c == at)
-            .map(|i| state.wide[i])
+            .find(|&&(start, _)| start == at)
+            .map(|&(_, held)| held)
     };
     let bad = |at: u64| match at {
         4096 => state.b == SlotB::Unreadable,
@@ -339,7 +371,7 @@ fn oracle(state: State) -> Ending {
     }
     let own = matches!(state.a, SlotA::Own | SlotA::Plain)
         || matches!(state.b, SlotB::Own | SlotB::Plain);
-    for at in CANDIDATES {
+    for &(at, _) in &positions {
         match read(at) {
             Read::NoRoot => {}
             Read::Failed => return unreadable(Slot::B),
@@ -372,7 +404,18 @@ fn oracle(state: State) -> Ending {
 const NONE: [Offset; 3] = [Offset::Absent; 3];
 
 fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
-    let state = |a, b, wide| State { a, b, wide };
+    let state = |a, b, wide| State {
+        a,
+        b,
+        wide,
+        older: Offset::Absent,
+    };
+    let beside_torn = |unit, b, older| State {
+        a: SlotA::Torn { unit },
+        b,
+        wide: NONE,
+        older,
+    };
     let torn = SlotA::Torn { unit: 4096 };
     let longer = SlotA::Torn { unit: 12_288 };
     let at = |held| [Offset::Absent, held, Offset::Absent];
@@ -489,13 +532,49 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             ),
             MetadataOutcome::Unformatted,
         ),
+        (
+            "a whole older root at byte 32,768 beside a torn slot A that records 32,768 bytes",
+            beside_torn(32_768, SlotB::Absent, Offset::Older),
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::B,
+                version: OLDER,
+            },
+        ),
+        (
+            "that older root beside the device's own root at byte 4096",
+            beside_torn(32_768, SlotB::Own, Offset::Older),
+            MetadataOutcome::Unsupported {
+                slot: Slot::B,
+                version: OLDER,
+            },
+        ),
+        (
+            "a whole root of this version at the wider read's bound beside a torn slot A that records it",
+            beside_torn(WIDER_READ, SlotB::Own, Offset::Layout),
+            MetadataOutcome::FormatMismatch,
+        ),
+        (
+            "the root at byte 32,768 with one byte changed",
+            beside_torn(32_768, SlotB::Absent, Offset::Torn),
+            MetadataOutcome::Unformatted,
+        ),
+        (
+            "zero bytes at byte 32,768 beside the device's own root at byte 4096",
+            beside_torn(32_768, SlotB::Own, Offset::Absent),
+            MetadataOutcome::Open,
+        ),
+        (
+            "a failed read at byte 32,768 beside the device's own root at byte 4096",
+            beside_torn(32_768, SlotB::Own, Offset::Unreadable),
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        ),
     ]
 }
 
-/// A state qualifies if it plants a whole root in slot A with a unit admitted by [`folds`], or at a longer layout's slot B candidate. The predicate counts planted roots even when a probe read fails.
+/// A state qualifies if it plants a whole root in slot A with a unit admitted by [`folds`], or at a slot B position the scan reads: a longer layout's, or the older layout's at the byte [`older_unit`] names. The predicate counts planted roots even when a probe read fails.
 fn verifies_whole(state: State) -> bool {
     matches!(state.a, SlotA::Wide { unit, .. } if folds(unit))
-        || state.wide.iter().any(|held| held.whole())
+        || state.positions().iter().any(|(_, held)| held.whole())
 }
 
 /// Over a state [`verifies_whole`] admits, the attach and a format request write nothing and the media stays unchanged.
@@ -558,8 +637,8 @@ fn every_state_of_the_sealed_cold_probe_ends_as_the_cold_root_decision_rules() {
     );
 }
 
-const STATES: usize = 7675;
-const DROPPED: usize = 15950;
+const STATES: usize = 13345;
+const DROPPED: usize = 20780;
 
 #[test]
 fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_root_unit() {
@@ -587,6 +666,21 @@ fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_r
         failed.iter().any(|failure| failure.contains("unit: 32768")),
         "the assertion fails over the whole root of 32,768 bytes when the read is capped"
     );
+    let at_older = |held: Offset| {
+        let state = State {
+            a: SlotA::Torn { unit: 32_768 },
+            b: SlotB::Absent,
+            wide: NONE,
+            older: held,
+        };
+        failed
+            .iter()
+            .any(|failure| failure.starts_with(&format!("{state:?}:")))
+    };
+    assert!(
+        at_older(Offset::Layout) && at_older(Offset::Older),
+        "the assertion fails over a whole root at byte 32,768 beside a torn slot A when the read is capped"
+    );
 }
 
 #[test]
@@ -597,7 +691,12 @@ fn a_probe_that_skips_the_sector_identity_opens_over_a_root_whose_sector_identit
         (SlotA::NoMagic, SlotB::Disagree),
     ];
     for (a, b) in states {
-        let state = State { a, b, wide: NONE };
+        let state = State {
+            a,
+            b,
+            wide: NONE,
+            older: Offset::Absent,
+        };
         let (kept, unchanged) = ended(state);
         assert_eq!(kept, oracle(state));
         assert_eq!(

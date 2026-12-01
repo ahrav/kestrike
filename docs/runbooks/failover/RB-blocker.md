@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -635,8 +635,20 @@ The code tells a volume of another format from a damaged one by the root pair:
   unformatted end stands. A sealed cold attach so makes five root-area reads ahead of its first write, and more
   where a header records a longer unit. A read of those that fails or comes short ends
   `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and `beside` in `storage/recovery/root.rs`).
-  Those positions stop at byte 16384, so beside a torn slot A the slot B of a layout whose unit is 32,768 bytes
-  or more is not read, and a whole root there does not hold the attach.
+- Beside a torn slot A whose header records a unit `U` above 16,384 bytes that the read at the recorded length
+  admits (a whole number of 4096-byte blocks of at most 262,144 bytes), the attach reads one more position after
+  those three, before it writes: the block at byte `U` at length `U`, where a layout of the earlier encoding
+  version `0x8003` puts slot B. A whole root there refuses as a whole root at the three positions does, with no
+  write, also beside a valid sealed root at byte 4096 and behind a format request. A block there without the
+  magic, with another recorded unit or with a failed crc changes nothing: the RESET or the unformatted end
+  stands. A read there that fails, comes short or would end past the device's usable capacity ends
+  `MetadataOutcome::SlotUnreadable { slot }` at slot B with no write, and a valid sealed root at byte 4096 does
+  not change that. The attach reads byte `U` only after slot A's read at its recorded length completed with a
+  failed crc (`candidates` in `storage/recovery/root.rs`). Two limits stay. A slot A header that lost its magic
+  names no byte `U`, so an intact slot B at 32,768 bytes or more does not hold the attach then. The read at byte
+  `U` ends by byte 524,288: on a device whose usable capacity ends inside that span the attach ends
+  `SlotUnreadable` where the first 4096 bytes at byte `U` end past the device's end, or hold the magic and that
+  unit.
 - A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
   longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
   attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach

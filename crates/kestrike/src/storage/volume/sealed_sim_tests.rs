@@ -764,7 +764,11 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
     }
     let torn_at = |unit: u64| -> Vec<u64> {
         let slot_a = (0..unit / 4096).map(|piece| piece * 4096);
-        slot_a.chain([4096]).chain(CANDIDATES).collect()
+        slot_a
+            .chain([4096])
+            .chain(CANDIDATES)
+            .chain([unit])
+            .collect()
     };
     for recorded in [32_768u32, 20_480] {
         let mut past = wide_root(16_384, false, Slot::A);
@@ -778,7 +782,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
                 torn_at(u64::from(recorded))
             ),
             "a recorded unit of {recorded} bytes on a block that verifies at no length is read at that length, \
-             reads torn and the cold decision goes on to slot B and the candidates"
+             reads torn and the cold decision goes on to slot B, the candidates and the block at byte {recorded}"
         );
     }
     let mut past = wide_root(16_384, false, Slot::A);
@@ -1108,7 +1112,7 @@ fn beside_wide(a: Sealed, b: Sealed, at: Option<(u64, bool)>) -> Media {
     store
 }
 
-fn beside_valid(other_version: bool) -> MetadataOutcome {
+pub(super) fn beside_valid(other_version: bool) -> MetadataOutcome {
     match other_version {
         false => MetadataOutcome::FormatMismatch,
         true => MetadataOutcome::Unsupported {

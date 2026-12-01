@@ -739,18 +739,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Decision::Refused(_)
         );
         if self.metadata.area.block_write() == BlockWrite::Sealed && writes {
-            let block = *candidates(&self.metadata.area).start();
-            self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
-            self.metadata.phase = Phase::Scan {
-                pair: Box::new((a, probed)),
-                block,
-            };
-            return;
+            return self.scan(Box::new((a, probed)), Slot::B.block());
         }
         self.decided(&a, &probed);
     }
 
-    /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap checks for a longer layout's slot B root.
+    /// Stages the read of the scan's next slot B candidate above area block `after`, or decides `pair` once each candidate was read. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A.
+    fn scan(&mut self, pair: Box<(Probed, Probed)>, after: u64) {
+        let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
+        let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
+        match next {
+            Some(block) => {
+                self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                self.metadata.phase = Phase::Scan { pair, block };
+            }
+            None => self.decided(&pair.0, &pair.1),
+        }
+    }
+
+    /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap checks each slot B candidate for a whole root: a verified one ends the bootstrap with the refusal from `beside`, and any other read moves the scan on.
     fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block } = std::mem::replace(&mut self.metadata.phase, Phase::Ended)
         else {
@@ -761,12 +768,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return self.end(beside(&pair.0, &pair.1, whole));
         }
-        if let Some(next) = candidates(&self.metadata.area).find(|&next| next > block) {
-            self.metadata.wider = Some(Wide::candidate(&self.metadata.area, next));
-            self.metadata.phase = Phase::Scan { pair, block: next };
-            return;
-        }
-        self.decided(&pair.0, &pair.1);
+        self.scan(pair, block);
     }
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
