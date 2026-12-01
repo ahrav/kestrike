@@ -325,21 +325,13 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
 #[test]
 fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_the_former() {
     let pattern = pattern();
-    let key = pattern.acts()[0].key;
+    let acts = pattern.acts();
+    let at = (acts.iter())
+        .position(|act| act.op == Op::Invalidate)
+        .unwrap();
+    let key = acts[at].key;
     let peer = opening(Opened::Cold, session(3, 2));
-    let fill = Line {
-        seq: 0,
-        op: Op::Fill,
-        key,
-        version: 1,
-        session: session(3, 2),
-    };
-    let invalidation = Line {
-        seq: 1,
-        op: Op::Invalidate,
-        ..fill
-    };
-    let theirs = ledger_of(vec![fill, invalidation]);
+    let theirs = ledger_of(lines(&acts[..=at], &vec![session(3, 2); at + 1]));
     let warm = opening(Opened::Warm, session(3, 6));
     let mut answers = misses();
     answers[key as usize] = hit(&pattern, key, 1);
@@ -358,10 +350,8 @@ fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_t
         Some("6"),
         "the unjudged fill repeats a version the former invalidated"
     );
-    let repeated = ledger_of(vec![Line {
-        session: session(3, 6),
-        ..fill
-    }]);
+    let through = key as usize + 1;
+    let repeated = ledger_of(lines(&acts[..through], &vec![session(3, 6); through]));
     let again = Scene {
         ledger: &repeated,
         ..unwritten
@@ -375,11 +365,10 @@ fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_t
     let based = pattern.clone().starting_at(2).unwrap();
     let mut fresh = misses();
     fresh[key as usize] = hit(&based, key, 2);
-    let filled = ledger_of(vec![Line {
-        version: 2,
-        session: session(3, 6),
-        ..fill
-    }]);
+    let filled = ledger_of(lines(
+        &based.acts()[..through],
+        &vec![session(3, 6); through],
+    ));
     let above = Scene {
         pattern: &based,
         ledger: &filled,
@@ -980,4 +969,107 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         !follows(&pattern, &behind),
         "a refill of an invalidated key"
     );
+}
+
+#[test]
+fn a_case_refuses_answers_and_records_its_rules_cannot_judge() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let plain = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    let mut moved = misses();
+    moved[4] = hit(&pattern, 3, 1);
+    assert!(plain.judged(&moved).is_err(), "a hit in another key's slot");
+
+    let returned = Opening {
+        reason_code: superseded(),
+        ..opening(Opened::Refused, session(3, 6))
+    };
+    let back = Scene {
+        open: &returned,
+        event: Event::Return,
+        ..plain
+    };
+    let mut past = misses();
+    past.push(hit(&pattern, 0, 1));
+    assert!(back.judged(&past).is_err(), "an answer past the key count");
+    assert_eq!(back.judged(&misses()[..3]), Ok(None));
+
+    let skewed = Opening {
+        generation: Some(4),
+        ..warm.clone()
+    };
+    for (open, peer) in [(&skewed, None), (&warm, Some(&skewed))] {
+        let scene = Scene {
+            open,
+            event: Event::Successor,
+            peer: peer.map(|peer| (peer, &first)),
+            ..plain
+        };
+        assert!(scene.judged(&misses()).is_err(), "{open:?} {peer:?}");
+    }
+    let elsewhere = Opening {
+        cycle: 5,
+        ..warm.clone()
+    };
+    let foreign = Scene {
+        open: &elsewhere,
+        ..plain
+    };
+    assert!(
+        foreign.judged(&misses()).is_err(),
+        "a ledger of another cycle"
+    );
+
+    let peer = opening(Opened::Cold, session(3, 2));
+    let mut off = first.clone();
+    off.lines.swap(0, 1);
+    (off.lines.iter_mut().enumerate()).for_each(|(seq, line)| line.seq = seq as u64);
+    let successor = Scene {
+        event: Event::Successor,
+        peer: Some((&peer, &off)),
+        boundary: Some(observed(&off)),
+        ..plain
+    };
+    assert!(
+        successor.judged(&misses()).is_err(),
+        "a peer ledger off the pattern"
+    );
+}
+
+#[test]
+fn a_hit_is_intact_only_at_its_class_length_and_a_class_past_one_gib_is_refused() {
+    let pattern = pattern();
+    let key = 3;
+    let whole = pattern.content(key, 1);
+    assert!(pattern.intact(key, 1, &whole));
+    let short = &whole[..whole.len() - 1];
+    let mut long = whole.clone();
+    long.push(0);
+    for bytes in [short, &long[..]] {
+        let answer = Answer::hit(&pattern, key, 1, bytes, Some(0));
+        assert!(
+            matches!(answer, Answer::Hit { intact: false, .. }),
+            "{}",
+            bytes.len()
+        );
+    }
+    let limit = super::inputs::MAX_RECORD as usize;
+    let at = |metadata, body| vec![Class { metadata, body }];
+    assert!(Pattern::new(SEED, KEYS, at(0, limit), &[1]).is_ok());
+    assert!(Pattern::new(SEED, KEYS, at(64, limit - 64), &[1]).is_ok());
+    assert!(Pattern::new(SEED, KEYS, at(1, limit), &[1]).is_err());
+    assert!(Pattern::new(SEED, KEYS, at(usize::MAX, 1), &[1]).is_err());
 }

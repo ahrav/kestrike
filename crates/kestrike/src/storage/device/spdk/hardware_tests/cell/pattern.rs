@@ -48,9 +48,12 @@ impl Pattern {
         if classes.is_empty() || classes.len() != weights.len() {
             return Err("the workload's classes and weights differ in count".to_owned());
         }
-        let sized = |class: &Class| class.metadata.checked_add(class.body).is_some();
+        let sized = |class: &Class| {
+            (class.metadata.checked_add(class.body))
+                .is_some_and(|length| length as u64 <= super::inputs::MAX_RECORD)
+        };
         if !classes.iter().all(sized) {
-            return Err("a class's metadata and body lengths overflow".to_owned());
+            return Err("a class's metadata and body lengths overflow or pass 1 GiB".to_owned());
         }
         let total = (weights.iter())
             .try_fold(0u64, |sum, &weight| sum.checked_add(weight))
@@ -107,6 +110,12 @@ impl Pattern {
             Fate::Twice => self.base + 1,
             Fate::Once | Fate::Invalidated => self.base,
         }
+    }
+
+    pub(crate) fn intact(&self, key: u64, version: u64, bytes: &[u8]) -> bool {
+        let class = self.classes[self.class(key)];
+        bytes.len() == class.metadata + class.body
+            && super::ops::Pattern::new(self.seed, key, version).matches(bytes)
     }
 
     pub(crate) fn content(&self, key: u64, version: u64) -> Vec<u8> {
