@@ -7,7 +7,7 @@ mod admit;
 mod constants;
 mod expression;
 
-pub use admit::{Admitted, Context, MAX_AT_DEPTH, admit};
+pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 

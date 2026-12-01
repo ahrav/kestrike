@@ -161,7 +161,18 @@ struct Files {
 impl Files {
     fn new() -> Self {
         let scratch = Scratch::new("sizing-admit");
-        let prefix = format!("{}/", scratch.0.to_str().expect("an ASCII scratch path"));
+        let prefix = format!(
+            "{}/",
+            scratch
+                .0
+                .to_str()
+                .expect("TMPDIR and the scratch path are UTF-8")
+        );
+        assert_eq!(
+            Text::from(prefix.as_str()).repr().to_string(),
+            format!("'{prefix}'"),
+            "TMPDIR holds a character that repr escapes, so a sentence's path keeps no `@` form"
+        );
         let files = Self { scratch, prefix };
         for (name, content) in object(member(&RECORDED, "files")).iter() {
             let mut file = OpenOptions::new()
@@ -211,15 +222,25 @@ impl Files {
 type Outcome = Result<(Option<Value>, Vec<Text>), Kind>;
 
 fn run(row: &Object) -> Vec<Outcome> {
-    refusals(row)
+    outcomes(refusals(row))
+}
+
+fn outcomes(results: Vec<Result<super::Admitted, crate::hit_gate::Refusal>>) -> Vec<Outcome> {
+    results
         .into_iter()
         .map(|outcome| outcome.map_err(|refusal| refusal.kind()))
         .collect()
 }
 
 fn refusals(row: &Object) -> Vec<Result<super::Admitted, crate::hit_gate::Refusal>> {
-    let documents = Documents::of(row);
-    let files = Files::new();
+    calls_in(row, &Documents::of(row), &Files::new())
+}
+
+fn calls_in(
+    row: &Object,
+    documents: &Documents,
+    files: &Files,
+) -> Vec<Result<super::Admitted, crate::hit_gate::Refusal>> {
     let context = object(member(row, "context"));
     let receipt = match member(context, "problem") {
         Value::Null => Ok(&documents.receipt),
@@ -277,8 +298,30 @@ fn recorded(outcome: &Value) -> Outcome {
 }
 
 fn expected(row: &Object) -> Vec<Outcome> {
-    let outcomes = row.get("library").unwrap_or_else(|| member(row, "script"));
-    array(outcomes).iter().map(recorded).collect()
+    let script = array(member(row, "script")).iter().map(recorded).collect();
+    let Some(library) = row.get("library") else {
+        return script;
+    };
+    let id = plain(member(row, "row"));
+    assert!(
+        row.get("differs")
+            .is_some_and(|line| !plain(line).is_empty()),
+        "row {id} holds a library outcome and names no stated difference"
+    );
+    let library: Vec<Outcome> = array(library).iter().map(recorded).collect();
+    assert_ne!(library, script, "row {id}");
+    library
+}
+
+#[test]
+fn a_library_outcome_without_a_stated_difference_is_refused() {
+    let mut unmarked = row("590-past-digits").clone();
+    unmarked.remove("differs");
+    assert!(std::panic::catch_unwind(|| expected(&unmarked)).is_err());
+    let mut alike = row("590-past-digits").clone();
+    alike.insert("library", member(&alike, "script").clone());
+    assert!(std::panic::catch_unwind(|| expected(&alike)).is_err());
+    assert_eq!(expected(row("590-past-digits")), vec![Err(Kind::Fault)]);
 }
 
 #[test]
@@ -288,7 +331,25 @@ fn each_recorded_row_gives_the_script_s_value_conditions_or_fault() {
         assert_eq!(run(row), expected(row), "row {}", plain(member(row, "row")));
         count += 1;
     }
-    assert_eq!(count, 137);
+    assert_eq!(count, 178);
+}
+
+#[test]
+fn a_condition_that_another_kind_reads_leaves_the_outcome_as_it_stands() {
+    for (id, control) in [
+        ("structural-problem", "structural"),
+        ("envelope-problem", "envelope"),
+        ("owner-problem", "owner"),
+        ("578-problem", "578"),
+        ("measured-calibration", "measured"),
+        ("calibrated-598", "calibrated"),
+        ("calibration-empty", "calibrated"),
+    ] {
+        let (row, control) = (row(id), row(control));
+        assert!(differs_in_one_member(row, control), "{id}");
+        assert_eq!(run(row), run(control), "{id}");
+        assert_eq!(run(row), expected(row), "{id}");
+    }
 }
 
 #[test]
@@ -421,9 +482,9 @@ fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
         ("631-before-637", "631", "637"),
         ("637-before-644", "637", "644"),
         ("586-before-589", "586", "589"),
-        ("589-before-592", "589", "592"),
         ("581-before-598", "581", "598"),
         ("612-before-615", "612", "615"),
+        ("637-first", "637", "637"),
     ];
     for (id, earlier, later) in pairs {
         let row = row(id);
@@ -432,8 +493,8 @@ fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
         assert_eq!(line(control), later, "{id}");
         assert!(differs_in_one_member(row, control), "{id}");
         assert_eq!(run(row), expected(row), "{id}");
+        assert_ne!(run(row), run(control), "{id}");
     }
-    assert_eq!(line(row("612-before-615")), "612");
 }
 
 #[test]
@@ -479,6 +540,65 @@ fn a_context_reads_one_reference_once_and_a_fresh_context_reads_it_again() {
 }
 
 #[test]
+fn a_fresh_context_over_the_same_files_reads_the_reference_again() {
+    for (first, fresh) in [
+        ("table-once", "table-fresh"),
+        ("table-problem-kept", "table-problem-fresh"),
+    ] {
+        let (first, fresh) = (row(first), row(fresh));
+        assert_eq!(edits(first), edits(fresh));
+        let documents = Documents::of(first);
+        let files = Files::new();
+        assert_eq!(
+            outcomes(calls_in(first, &documents, &files)),
+            expected(first)
+        );
+        assert_eq!(
+            outcomes(calls_in(fresh, &documents, &files)),
+            expected(fresh)
+        );
+    }
+}
+
+fn detection_key() -> &'static str {
+    let values = object(member(&RECORDED, "values"));
+    plain(member(
+        object(&array(member(values, "detection"))[0]),
+        "cell",
+    ))
+}
+
+#[test]
+fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
+    let mut documents = Documents::of(row("measured"));
+    let path = json::parse(r#"["values", "detection", 0, "evidence", "path"]"#).expect("a path");
+    documents.put(array(&path), Value::String(Text::from("/proc/self/mem")));
+    let mut context = Context::new(
+        &documents.frame,
+        &documents.inputs,
+        &documents.values,
+        Ok(&documents.receipt),
+        None,
+    );
+    let name = Text::from("detection");
+    let entry = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection");
+    for _ in 0..2 {
+        let refusal =
+            admit(&name, entry, &documents.scenario, &mut context).expect_err("the read faults");
+        assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+        assert!(
+            refusal
+                .sentence()
+                .to_string()
+                .starts_with("sizing input 'detection': "),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
 fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
     let mut lines: Vec<&str> = rows()
         .filter(|row| line(row) == "fault")
@@ -504,7 +624,8 @@ fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
     assert_eq!(
         lines,
         [
-            "571", "587", "590", "610", "621", "622", "626", "629", "645", "cycle"
+            "571", "587", "590", "599", "602", "603", "610", "621", "622", "626", "629", "635",
+            "645", "cycle"
         ]
     );
     let documents = Documents::of(row("fault-629"));
@@ -612,10 +733,21 @@ fn the_recorded_document_names_its_commit_interpreter_frame_digest_and_command()
     );
 }
 
-/// `chained` copies `detection` into measured inputs `m0` to `m<links>`. Before `m<links>`, each input's
-/// `at.objects_measured` names the next input. Each corresponding measurement has `value` 4194304.0.
-fn chained(links: usize) -> Documents {
+/// `chained` copies `detection` into measured inputs `m0` to `m<levels>`. Each measurement has `value`
+/// 4194304.0.
+fn chained(levels: usize, branches: usize) -> Documents {
     let mut documents = Documents::of(row("measured"));
+    documents.put(
+        &[
+            "receipt",
+            "cells",
+            detection_key(),
+            "header",
+            "platform_row",
+        ]
+        .map(|step| Value::String(Text::from(step))),
+        Value::Float(4194304.0),
+    );
     let base = object(&documents.inputs)
         .get("detection")
         .expect("the worksheet holds detection")
@@ -631,15 +763,18 @@ fn chained(links: usize) -> Documents {
     else {
         panic!("the inputs and values are objects");
     };
-    for at in 0..=links {
+    for at in 0..=levels {
         let mut entry = object(&base).clone();
-        if at < links {
-            let mut next = Object::new();
-            next.insert(
-                "objects_measured",
-                Value::String(Text::from(format!("m{}", at + 1))),
-            );
-            entry.insert("at", Value::Object(next));
+        if at < levels {
+            let next = Value::String(Text::from(format!("m{}", at + 1)));
+            let mut members = Object::new();
+            for key in ["objects_measured", "platform_row"]
+                .into_iter()
+                .take(branches)
+            {
+                members.insert(key, next.clone());
+            }
+            entry.insert("at", Value::Object(members));
         }
         inputs.insert(format!("m{at}"), Value::Object(entry));
         let mut measured = object(&value).clone();
@@ -653,7 +788,8 @@ fn chained(links: usize) -> Documents {
 }
 
 #[test]
-fn a_chain_of_at_inputs_admits_to_max_at_depth_and_faults_past_it() {
+fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
+    assert_eq!(super::MAX_AT_INPUTS, 64);
     let files = Files::new();
     let outcomes = |documents: &Documents, names: &[&str]| {
         let values = files.localized(&documents.values);
@@ -676,11 +812,16 @@ fn a_chain_of_at_inputs_admits_to_max_at_depth_and_faults_past_it() {
             })
             .collect::<Vec<_>>()
     };
-    let deepest = chained(super::MAX_AT_DEPTH);
+    let deepest = chained(64, 1);
     assert_eq!(outcomes(&deepest, &["m0", "m0"]), vec![Ok(true), Ok(true)]);
-    let past = chained(super::MAX_AT_DEPTH + 1);
+    let past = chained(65, 1);
     assert_eq!(
         outcomes(&past, &["m0", "m1", "m0"]),
         vec![Err(Kind::Fault), Ok(true), Err(Kind::Fault)]
+    );
+    assert_eq!(outcomes(&chained(5, 2), &["m0"]), vec![Ok(true)]);
+    assert_eq!(
+        outcomes(&chained(6, 2), &["m0", "m1"]),
+        vec![Err(Kind::Fault), Ok(true)]
     );
 }
