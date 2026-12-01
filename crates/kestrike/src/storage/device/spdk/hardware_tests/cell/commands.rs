@@ -386,6 +386,9 @@ fn start_command(var: Var<'_>) -> i32 {
     let Ok(last) = last_start(dir) else {
         return usage("the state directory is unreadable");
     };
+    if let Err(reason) = super::units::none_above(dir, last) {
+        return usage(&reason);
+    }
     let Some(ordinal) = last.checked_add(1) else {
         return usage("the cycle's starts are past u64");
     };

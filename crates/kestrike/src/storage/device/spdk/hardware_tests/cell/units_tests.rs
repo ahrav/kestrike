@@ -14,8 +14,8 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
     LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, census, drain_s,
-    ended, jobs_words, list_words, live_units, named, queued_units, ran, run_words, stop_exit,
-    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    ended, jobs_words, list_words, live_units, named, none_above, queued_units, ran, run_words,
+    stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -197,7 +197,65 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         &start_record(&base, 2, "boot", (9, None, None)),
     );
     publish(dir, "end", 2, &end_record(2, Ended::Clean));
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "a clean end with no open"
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
+}
+
+#[test]
+fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let other = super::inputs::Base {
+        run: "other-run".to_owned(),
+        ..base.clone()
+    };
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&other, 1, "boot", (5, None, None)),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Cold)),
+    );
+    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    let foreign = stop_exit(dir, &base, false).unwrap_err();
+    assert!(foreign.contains("another"), "{foreign}");
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for kind in ["open", "end"] {
+        let line = match kind {
+            "open" => open_record(&base, 2, &record(Opened::Cold)),
+            _ => end_record(2, Ended::Clean),
+        };
+        publish(dir, kind, 2, &line);
+        let orphan = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            orphan.contains(&format!("cell-{kind}.2 stands above")),
+            "{orphan}"
+        );
+        assert_eq!(none_above(dir, 1), Err(orphan));
+        assert_eq!(none_above(dir, 2), Ok(()));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    assert_eq!(none_above(dir, 1), Ok(()));
 }
 
 #[test]
