@@ -455,10 +455,47 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "{text}"
         );
     }
+    let text = stderr(&judge(&[]));
+    for sentence in [
+        "Exit 0 once the lines are written whole.",
+        "These statuses hold for the faults the tool detects.",
+        "an allocation the allocator refuses ends the process by a signal",
+        "first-recovered-hit reads restart_span_s on its line",
+    ] {
+        assert!(text.contains(sentence), "{sentence}: {text}");
+    }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
     assert!(run.stdout.is_empty());
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
+}
+
+#[test]
+fn the_usage_text_states_each_byte_limit() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for limit in [
+        "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
+        "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+    ] {
+        assert!(flat.contains(limit), "{limit}: {text}");
+    }
+}
+
+#[test]
+fn the_usage_text_states_what_its_exit_statuses_cover() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for sentence in [
+        "These statuses hold for the faults the tool detects.",
+        "an allocation the allocator refuses ends the process by a signal.",
+    ] {
+        assert!(flat.contains(sentence), "{sentence}: {text}");
+    }
 }
 
 #[test]
@@ -479,8 +516,7 @@ fn the_sealed_listing_holds_both_roots() {
 
 #[test]
 fn samples_to_a_pipe_with_no_reader_exits_3() {
-    let (reader, writer) = std::io::pipe().expect("the pipe is made");
-    drop(reader);
+    let writer = super::unread_pipe();
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let run = Command::new(BINARY)
         .arg(package().join("../.."))
@@ -575,42 +611,15 @@ fn the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservati
     assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));
 }
 
-fn ignores(signal: i32) -> bool {
-    let status = fs::read_to_string("/proc/self/status").expect("the process status reads");
-    let ignored = status
-        .lines()
-        .find_map(|line| line.strip_prefix("SigIgn:"))
-        .expect("the status holds SigIgn");
-    let ignored = u64::from_str_radix(ignored.trim(), 16).expect("a hexadecimal mask");
-    ignored >> (signal - 1) & 1 == 1
-}
-
 #[test]
 fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_or_exits_3_where_it_is_ignored() {
-    use std::os::unix::process::ExitStatusExt;
     let scratch = Scratch::new();
-    let lines = scratch.file("lines.txt", b"");
-    let out = fs::OpenOptions::new().write(true).open(&lines);
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
-    let mut limited = Command::new("sh");
-    limited
-        .args(["-c", "ulimit -f 0 && exec \"$@\"", "sh", BINARY])
-        .arg(package().join("../.."))
-        .args(["measure-judge", "samples", "--workload", &workload])
-        .args(["--samples", &samples])
-        .stdout(out.expect("the output file opens"));
-    let run = limited.output().expect("the shell starts");
-    match ignores(libc::SIGXFSZ) {
-        true => {
-            assert_eq!(run.status.code(), Some(3), "{}", stderr(&run));
-            assert!(stderr(&run).contains("not written whole"));
-        }
-        false => {
-            assert_eq!(run.status.signal(), Some(libc::SIGXFSZ), "{}", stderr(&run));
-            assert_eq!(run.status.code(), None);
-        }
-    }
-    assert!(read(Path::new(&lines)).is_empty());
+    let tool = ["measure-judge", "samples", "--workload", &workload];
+    let (run, written) =
+        super::limited(&scratch.0, &[&tool[..], &["--samples", &samples]].concat());
+    super::ends_at_the_file_size_limit(&run, "not written whole");
+    assert!(written.is_empty());
 }
 
 #[test]
