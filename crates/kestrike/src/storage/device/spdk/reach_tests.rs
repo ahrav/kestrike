@@ -639,9 +639,24 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
     let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let before = calls();
     let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
     assert_eq!(refused, Err(SpdkAttachError::Geometry));
-    assert_eq!(device_commands(&calls()), 0, "no device command");
+    assert_eq!(
+        calls()[before.len()..],
+        [
+            Call::ConnectOptions,
+            Call::Connect,
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::Detach
+        ],
+        "the refusal follows the connect and the identity and geometry reads alone"
+    );
     assert!(!attached().contains(bdf));
 }
 
