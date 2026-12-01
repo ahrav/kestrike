@@ -437,7 +437,7 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
     }
     assert_eq!(
         documents_support::head("commit"),
-        "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9"
+        "f6da591884b36061e8624e3df2a96bd5a705e45a"
     );
     assert_eq!(
         documents_support::head("script"),
