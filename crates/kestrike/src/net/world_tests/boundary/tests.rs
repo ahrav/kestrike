@@ -427,14 +427,15 @@ fn a_root_outside_the_collision_table_earns_no_line() {
 #[test]
 fn a_run_edited_out_of_the_collision_table_is_refused_by_the_state_it_left() {
     let label = format!("root {ROOT}");
-    let judged = |edit: fn(&mut Ran), first: Option<Failure>| {
+    type Edit = fn(&mut Ran);
+    let judged = |edit: Edit, first: Option<Failure>| {
         let (mut ran, observed) = collision_ran(ROOT, None).unwrap();
         assert_eq!(observed, None);
         edit(&mut ran);
         tabled(ran, first.as_ref(), &label).map(|_| ())
     };
     assert_eq!(judged(|_| (), None), Ok(()));
-    let edits: [(fn(&mut Ran), Option<Failure>, &str); 6] = [
+    let edits: [(Edit, Option<Failure>, &str); 6] = [
         (
             |_| (),
             Some(Failure::Unsuccessful("a premise")),
