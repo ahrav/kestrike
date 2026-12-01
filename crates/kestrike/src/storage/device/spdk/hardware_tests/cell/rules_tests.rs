@@ -1251,3 +1251,80 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
         "the former's cell hits"
     );
 }
+
+#[test]
+fn a_pattern_draws_its_fates_in_thirds_and_its_classes_by_weight_and_seed() {
+    let keys = 30_000;
+    let pattern = Pattern::new(SEED, keys, classes(), &[1, 3]).unwrap();
+    let count = |holds: &dyn Fn(u64) -> bool| (0..keys).filter(|&key| holds(key)).count();
+    for fate in [Fate::Once, Fate::Twice, Fate::Invalidated] {
+        let drawn = count(&|key| pattern.fate(key) == fate);
+        assert!((9_000..11_000).contains(&drawn), "{fate:?} {drawn}");
+    }
+    let large = count(&|key| pattern.class(key) == 1);
+    assert!((21_500..23_500).contains(&large), "{large}");
+    let other = Pattern::new(SEED + 1, keys, classes(), &[1, 3]).unwrap();
+    let moved = count(&|key| pattern.class(key) != other.class(key));
+    assert!(moved > 5_000, "another seed draws other classes: {moved}");
+    let fates = count(&|key| pattern.fate(key) != other.fate(key));
+    assert!(fates > 10_000, "another seed draws other fates: {fates}");
+}
+
+#[test]
+fn each_admissibility_term_refuses_its_own_case() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let successor = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&peer, &former)),
+        boundary: Some(observed(&former)),
+    };
+    assert!(successor.judged(&misses()).is_ok());
+    let mut unactivated = former.clone();
+    unactivated.lines[0].session = 3 << 32;
+    let mut counted = former.clone();
+    counted.header.keys += 1;
+    let mut cycled = former.clone();
+    cycled.header.cycle += 1;
+    for (what, theirs) in [
+        ("an unactivated peer line", &unactivated),
+        ("a peer of another key count", &counted),
+        ("a peer of another cycle", &cycled),
+    ] {
+        let scene = Scene {
+            peer: Some((&peer, theirs)),
+            ..successor
+        };
+        assert!(scene.judged(&misses()).is_err(), "{what}");
+    }
+    let empty = ledger_of(Vec::new());
+    let cold = opening(Opened::Cold, session(4, 2));
+    for event in [Event::Replace, Event::Cut] {
+        let scene = Scene {
+            ledger: &empty,
+            open: &cold,
+            event,
+            peer: None,
+            boundary: None,
+            ..successor
+        };
+        assert!(
+            scene.verdict(&misses()).is_some(),
+            "{event:?} over an empty ledger"
+        );
+    }
+}
