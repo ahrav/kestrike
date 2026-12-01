@@ -13,7 +13,7 @@ mod documents;
 mod generator;
 mod judgment;
 mod number;
-mod parse;
+pub(crate) mod parse;
 mod qualification;
 mod read;
 mod refusal;

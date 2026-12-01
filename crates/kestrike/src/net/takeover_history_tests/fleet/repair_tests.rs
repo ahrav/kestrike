@@ -2226,7 +2226,8 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// latency and unknown replies of the serving duties on root 2, with the hit-read controls of latency and unknown
 /// replies and the plants past the last cell on root 1. The restart cells on root 2 (outage, latency, the unknown
 /// bump that committed, the kill arms) and the unknown bump that did not commit on roots 1 and 2; the reconciler's
-/// store outage and the control-plane outage that never heal, and the restart controls, on root 1. The takeover cells
+/// store outage and the control-plane outage that never heal, and the restart controls with the takeover cells'
+/// latency and unhealed controls (restart-controls), on root 1. The takeover cells
 /// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
 /// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
 /// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its

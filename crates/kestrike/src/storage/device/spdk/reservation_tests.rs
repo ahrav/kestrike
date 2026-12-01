@@ -2938,7 +2938,7 @@ fn host_id_confirmed_before_reservation_command() {
     use super::attach_tests::{configure_with, script};
     use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig};
     use crate::native::{Environment, registration_tests};
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct Case {
         name: &'static str,
         host_id: [u8; 16],
@@ -2965,83 +2965,83 @@ fn host_id_confirmed_before_reservation_command() {
     };
     let unconfirmed = |failure| Err(SpdkAttachError::HostIdUnconfirmed(failure));
     for case in [
-        confirmed,
+        confirmed.clone(),
         Case {
             name: "phase",
             status: 0x0001,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "flags",
             status: 0xF001,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "other",
             host_id: *b"another-host-id!",
             expected: Err(SpdkAttachError::HostIdMismatch),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "failed",
             status: 0x2 << 1,
             expected: unconfirmed(HostIdFailure::Status(0x2 << 1)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "type",
             status: 1 << 9,
             expected: unconfirmed(HostIdFailure::Status(1 << 9)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "refused",
             rc: -12,
             expected: unconfirmed(HostIdFailure::Submit(-12)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "poll-failed",
             held: true,
             admin_rc: Some(-6),
             expected: unconfirmed(HostIdFailure::Poll(-6)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "poll-failed-after-completion",
             admin_rc: Some(-6),
             expected: unconfirmed(HostIdFailure::Poll(-6)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "outstanding",
             held: true,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "zero-timeout",
             timeout_us: 0,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "zero-timeout-outstanding",
             held: true,
             timeout_us: 0,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "inline",
             inline: true,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "outstanding-detach-refused",
             held: true,
             detach_rc: -16,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
     ] {
         let name = case.name;

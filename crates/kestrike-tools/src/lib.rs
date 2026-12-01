@@ -56,6 +56,7 @@ pub mod red_green;
 mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
+pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
 pub mod sizing_worksheet;

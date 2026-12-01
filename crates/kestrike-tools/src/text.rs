@@ -73,6 +73,21 @@ pub fn newlines(text: String) -> String {
     }
 }
 
+/// Rust source readers report `LONE_RETURN` when [`lone_return`] returns `Some`.
+pub const LONE_RETURN: &str = "a carriage return with no line feed behind it";
+
+/// `lone_return` counts lines from 1 by LF and returns the line of the first CR whose next byte is not
+/// LF, a CR at the end of `text` included. Callers pass the text with the file's own line endings. Rust
+/// line comments extend across a lone CR, so treating that CR as a newline can expose text that Rust
+/// treats as part of the comment.
+pub fn lone_return(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let (at, _) = text
+        .match_indices('\r')
+        .find(|&(at, _)| bytes.get(at + 1) != Some(&b'\n'))?;
+    Some(1 + bytes[..at].iter().filter(|&&byte| byte == b'\n').count())
+}
+
 /// `strip_str` trims leading and trailing whitespace, including U+001C through U+001F.
 pub fn strip_str(text: &str) -> &str {
     text.trim_matches(|c: char| is_space(u32::from(c)))

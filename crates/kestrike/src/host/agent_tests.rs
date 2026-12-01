@@ -3789,6 +3789,45 @@ fn a_waiting_standby_beside_an_owned_shard_reads_as_no_owner() {
     );
 }
 
+/// A waiting process that stops publishes no further status, and the health bit follows the last synced record of
+/// its role. The host owns shard 1 with a standby on host 11 and waits as shard 2's standby; shard 1's process keeps
+/// publishing. One restart grace after the wait's last status the host reads healthy while the record names it
+/// standby, and the sync keeps the row because it lists the role for this host. A record that names this host owner
+/// with no standby, as a takeover or a planned transfer leaves it, keeps the host healthy. The sync whose record
+/// names a standby on another host turns the bit false in its own turn: the kept row's receipt is older than the
+/// grace, and the bit is host-wide, so it reads false beside the fresh entry of shard 1's serving owner.
+#[test]
+fn a_stopped_waiting_process_moves_the_health_bit_only_once_a_sync_names_its_host_owner_with_a_standby_elsewhere()
+ {
+    let grace = RESTART_GRACE_US;
+    let owned = record(1, OWN, Some(11));
+    let serving = [status(1, Phase::Serving)];
+    let standby = [owned, record(2, 12, Some(OWN))];
+    let mut agent = synced(&standby, &[serving[0], waiting_status(2)]);
+    let healthy = |out: &Outputs| beat_to(out, 11).0.healthy;
+    let waited = sync_at(&mut agent, grace + H, &standby, &serving);
+    assert!(
+        healthy(&waited),
+        "a wait silent past the grace under a record that names this host standby"
+    );
+    let unprotected = [owned, record(2, OWN, None)];
+    let promoted = sync_at(&mut agent, grace + 2 * H, &unprotected, &serving);
+    assert!(healthy(&promoted), "this host owner with no standby");
+    let protected = [owned, record(2, OWN, Some(11))];
+    let designated = sync_at(&mut agent, grace + 3 * H, &protected, &serving);
+    let (header, entries) = beat_to(&designated, 11);
+    assert!(
+        !header.healthy,
+        "this host owner with a standby on another host: the kept row reads silent at once"
+    );
+    let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
+    assert_eq!(
+        shards,
+        [1],
+        "shard 1's serving owner is fresh under the false bit"
+    );
+}
+
 /// The refusal class of a restart that read `read` and held after a bump whose reply is unknown.
 pub(crate) fn unknown_bump(read: Target) -> crate::failover::report::RecoveryRefusal {
     use crate::failover::restart::{Check, Refused};
