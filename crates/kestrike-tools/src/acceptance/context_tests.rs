@@ -13,6 +13,7 @@ use crate::hit_gate::{
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::frame_support::Tree;
 use crate::measurement_frame::records_support::{committed, object};
+use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{self as mf, CLASSES, RECORDS_PATH, Sources};
 use crate::python::hexdigest;
 use crate::recovery_packages::{self as rp, KINDS};
@@ -160,10 +161,9 @@ fn listed(catalog: &mut Value) -> &mut Vec<Value> {
 }
 
 fn ids(catalog: &Value) -> Vec<Value> {
-    let mut catalog = catalog.clone();
-    listed(&mut catalog)
-        .iter_mut()
-        .map(|record| at(record, &["id"]).clone())
+    items(members(catalog).get("records").expect("records"))
+        .iter()
+        .map(|record| members(record).get("id").expect("an id").clone())
         .collect()
 }
 
@@ -187,6 +187,10 @@ fn unrated(manifest: &mut Value) {
 
 fn qualified(manifest: &mut Value) {
     *at(manifest, &["qualification", "preservation", "qualified"]) = Value::Bool(true);
+}
+
+fn unqualified(manifest: &mut Value) {
+    object(manifest).remove("qualification");
 }
 
 fn uncredited(manifest: &mut Value) {
@@ -289,8 +293,8 @@ fn quint_parse(case: &mut Case) -> Refusal {
         .expect_err("the Quint manifest is no JSON")
 }
 
-/// The refusal a defect gives: a sentence of `context` itself, or the refusal of the owner that
-/// reads the edited document, whose sentence holds the named part.
+/// The refusal a defect gives: a sentence of `context` itself, or the refusal that the function
+/// computes from the case's edited documents, whose sentence holds the named part.
 #[derive(Clone, Copy)]
 enum Expected {
     Sentence(Kind, &'static str),
@@ -418,6 +422,11 @@ fn defects() -> Vec<Defect> {
             fault("obligation id 2 is of type list, which is no set member"),
         ),
         defect(
+            "a record that is no object behind an array id",
+            &[(OBLIGATIONS, Bytes(b"{\"records\": [{\"id\": []}, 5]}"))],
+            fault("catalog holds record 1 of type int, where an object with an id is read"),
+        ),
+        defect(
             "a repeated record",
             &[(OBLIGATIONS, Json(first_twice))],
             Sentence(Kind::Refused, "malformed catalog: a record id repeats"),
@@ -431,6 +440,11 @@ fn defects() -> Vec<Defect> {
             "a qualification the hit gate refuses",
             &[(MANIFEST, Json(unrated))],
             Owner("malformed qualification: offered_rate", gate_check),
+        ),
+        defect(
+            "a manifest without a qualification",
+            &[(MANIFEST, Json(unqualified))],
+            Owner("malformed qualification: keys", gate_check),
         ),
         defect(
             "an unreadable frame record",
@@ -532,10 +546,11 @@ fn the_earlier_of_two_steps_refuses() {
     }
 }
 
-/// The frame's refusal of a preservation marked qualified comes after every anchor's reply was
-/// read, so `unread` is empty in the control and in the refused case alike.
 #[test]
 fn the_owning_judges_validate_the_records_and_manifest() {
+    let mut early = Case::new(&[(SIZING, Edit::Removed)]);
+    early.refusal();
+    assert!(!early.tree.unread().is_empty());
     let mut control = Case::new(&[]);
     control.passes();
     assert!(
@@ -590,18 +605,19 @@ fn the_unedited_documents_give_their_digests_items_catalog_and_log() {
         assert_eq!((&Value::String(key.clone()), value), (id, entry));
     }
     let set = ObligationIds::of(&ids).expect("the committed ids form a set");
-    let mut named = hit_gate::check(&manifest, &set).expect("the hit gate passes");
-    named.extend(
-        mf::check(
-            &mut case.sources,
-            records,
-            &log,
-            qualification(&manifest),
-            None,
-        )
-        .expect("the frame passes"),
-    );
-    named.extend(rp::check(&manifest).expect("the packages pass"));
+    let gate = hit_gate::check(&manifest, &set).expect("the hit gate passes");
+    let frame = mf::check(
+        &mut case.sources,
+        records,
+        &log,
+        qualification(&manifest),
+        None,
+    )
+    .expect("the frame passes");
+    let packages = rp::check(&manifest).expect("the packages pass");
+    assert!(!gate.is_empty() && !packages.is_empty());
+    assert!(frame.iter().any(|item| !gate.contains(item)));
+    let named = [gate, frame, packages].concat();
     let mut expected: Vec<Text> = Vec::new();
     for item in named {
         if !expected.contains(&item) {
@@ -643,14 +659,32 @@ fn an_item_two_owners_name_stands_once_at_its_first_place() {
     let item = text!("platform row ", running_row(&manifest), " is unsupported");
     let set = ObligationIds::of(&ids(&case.value(OBLIGATIONS))).expect("the ids form a set");
     let gate = hit_gate::check(&manifest, &set).expect("the hit gate passes");
+    let (records, log) = committed();
+    let frame = mf::check(
+        &mut case.sources,
+        records,
+        log,
+        qualification(&manifest),
+        None,
+    )
+    .expect("the frame passes");
     let packages = rp::check(&manifest).expect("the packages pass");
     assert!(gate.contains(&item) && packages.contains(&item), "{item}");
+    let mut first: Vec<Text> = Vec::new();
+    for named in [gate, frame, packages].concat() {
+        if !first.contains(&named) {
+            first.push(named);
+        }
+    }
     let places: Vec<usize> = (0..context.open.len())
         .filter(|at| context.open[*at] == item)
         .collect();
     assert_eq!(
         places,
-        [gate.iter().position(|named| *named == item).expect("named")]
+        [first
+            .iter()
+            .position(|named| *named == item)
+            .expect("named")]
     );
 }
 
@@ -680,6 +714,10 @@ fn the_sizing_worksheet_stands_in_the_context_as_the_bytes_read() {
     let (context, _) = Case::new(&[(SIZING, Edit::Bytes(bytes))]).passes();
     assert_eq!(context.sizing, bytes);
     assert_eq!(context.sizing_sha256, hexdigest(bytes));
+    assert_eq!(
+        context.sizing_sha256,
+        "5374c7a1eb8670d34b4c5d137bb48db8608f049922aefbe7c67d84fd8e75157b"
+    );
 }
 
 #[test]
@@ -724,5 +762,8 @@ fn the_record_path_names_the_committed_acceptance_record() {
     let what = Text::from("acceptance record");
     let data = read_file(&top().join(RECORD), Form::Path, &what, None)
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert!(matches!(parse(&data, &what), Ok(Value::Object(_))));
+    let record = parse(&data, &what).unwrap_or_else(|refusal| panic!("{refusal}"));
+    for key in ["sources", "classes", "columns"] {
+        assert!(members(&record).get(key).is_some(), "{key}");
+    }
 }

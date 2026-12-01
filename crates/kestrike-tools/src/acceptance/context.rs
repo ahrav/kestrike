@@ -17,7 +17,15 @@ use crate::text::{Text, text};
 /// The acceptance record's path below the checkout's top.
 pub const RECORD: &str = "verification/measurement/acceptance.json";
 
-const NAMES: [&str; 3] = [CLASSES[0].0, CLASSES[1].0, CLASSES[2].0];
+const NAMES: [&str; CLASSES.len()] = {
+    let mut names = [""; CLASSES.len()];
+    let mut at = 0;
+    while at < CLASSES.len() {
+        names[at] = CLASSES[at].0;
+        at += 1;
+    }
+    names
+};
 
 /// `context` reads the manifest at `manifest`, the catalog at `obligations`, the Quint manifest at
 /// `quint`, the measurement records of the directory `records` and the sizing worksheet at `sizing`,
@@ -25,8 +33,8 @@ const NAMES: [&str; 3] = [CLASSES[0].0, CLASSES[1].0, CLASSES[2].0];
 /// items of [`hit_gate::check`], [`mf::check`] and [`rp::check`] in that order, each item once at
 /// its first place.
 ///
-/// The caller must supply a `sources` whose root is an absolute, resolved path. [`mf::check`]
-/// starts its children under the limit of `sources`.
+/// The caller must supply a `sources` whose root is an absolute, resolved path, and names documents
+/// it trusts. [`mf::check`] starts its children under the limit of `sources`.
 ///
 /// # Errors
 ///
@@ -66,15 +74,10 @@ pub fn context(
     let mut open = hit_gate::check(&document, &set)?;
     let (records, log) = mf::load(records)?;
     let sizing = read_file(sizing, Form::Path, &Text::from("sizing worksheet"), None)?;
-    open.extend(mf::check(
-        sources,
-        &records,
-        &log,
-        qualification(&document)?,
-        None,
-    )?);
+    let qualification = qualification(&document)?;
+    open.extend(mf::check(sources, &records, &log, qualification, None)?);
     open.extend(rp::check(&document)?);
-    let catalog = by_id(&entries)?;
+    let catalog = by_id(&entries, &ids)?;
     let quint = parse(&quint_data, &Text::from("Quint manifest"))?;
     let context = Context {
         document,
@@ -129,10 +132,10 @@ fn id(at: usize, entry: &Value) -> Result<&Value, Refusal> {
         .ok_or_else(|| Refusal::fault(text!("catalog holds record ", at, " without an id")))
 }
 
-fn by_id(entries: &[Value]) -> Result<Object, Refusal> {
+fn by_id(entries: &[Value], ids: &[Value]) -> Result<Object, Refusal> {
     let mut catalog = Object::new();
-    for (at, entry) in entries.iter().enumerate() {
-        match id(at, entry)? {
+    for (at, (entry, id)) in entries.iter().zip(ids).enumerate() {
+        match id {
             Value::String(key) => catalog.insert(key.clone(), entry.clone()),
             other => {
                 return Err(Refusal::fault(text!(
