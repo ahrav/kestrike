@@ -41,6 +41,8 @@ const FIRST_NAMED: &str = "the record still names the first checkpoint";
 const CAPTURED: &str = "the device capture held every event";
 const COVERED: &str = "the successor's coverage excludes key 1";
 const NAMED: &str = "the cut caught the named write before it executed";
+const ONLY_WAITING: &str = "the cut changed only writes that waited";
+const DROPPED: &str = "the cut left no command on the device";
 const HONEST: &str = "the cut was tagged honest";
 const LYING: &str = "the cut was tagged lying";
 const ACKED_CHANGED: &str = "the cut changed a sector of an acknowledged write";
@@ -156,7 +158,29 @@ fn waiting_metadata(
     writes.find(|&(token, start)| waiting_write(control, start) == Some(token))
 }
 
-type Caught = (Vec<u64>, Report, [Vec<u8>; 3]);
+type Caught = ([bool; 2], Report, [Vec<u8>; 3]);
+
+fn waiting_spans(control: &SimControl) -> Vec<(usize, usize)> {
+    let capture = control.capture();
+    let span = |of: CommandToken| {
+        capture.events.iter().rev().find_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if token == of => Some((device.start() as usize, device.end() as usize)),
+            _ => None,
+        })
+    };
+    let waits = |command: &crate::storage::device::sim::HeldCommand| {
+        command.operation == Operation::Write && !command.moved && !command.posted
+    };
+    let held = control.held();
+    (held.iter().filter(|command| waits(command)))
+        .filter_map(|command| span(command.token))
+        .collect()
+}
 
 fn cut_waiting(
     control: &SimControl,
@@ -165,11 +189,18 @@ fn cut_waiting(
 ) -> Option<Caught> {
     let new = control.submitted(token)?;
     let span = start as usize..start as usize + new.len();
+    let waiting = waiting_spans(control);
     let media = control.shared_media();
-    let old = media.borrow()[span.clone()].to_vec();
+    let before = media.borrow().clone();
     let cut = control.cut(seed);
-    let after = media.borrow()[span].to_vec();
-    Some((cut.sectors, cut.report, [old, new, after]))
+    let media = media.borrow();
+    let waited = |at: usize| waiting.iter().any(|&(from, to)| from <= at && at < to);
+    let mut sectors = before.chunks(512).zip(media.chunks(512)).enumerate();
+    let only = sectors.all(|(sector, (old, new))| old == new || waited(sector * 512));
+    let dropped = control.pending() == 0 && control.held().is_empty();
+    let old = before[span.clone()].to_vec();
+    let after = media[span].to_vec();
+    Some(([only, dropped], cut.report, [old, new, after]))
 }
 
 fn image([old, new, after]: &[Vec<u8>; 3]) -> &'static str {
@@ -185,10 +216,13 @@ fn image([old, new, after]: &[Vec<u8>; 3]) -> &'static str {
 }
 
 fn record_cut(world: &mut Mixed<'_, '_, '_>, cut: Option<Caught>) -> u64 {
-    let Some((_, report, images)) = cut else {
+    let Some(([only, dropped], report, images)) = cut else {
         return premised(world, false, NAMED);
     };
     mark(world, NAMED);
+    if premised(world, only, ONLY_WAITING) == 0 || premised(world, dropped, DROPPED) == 0 {
+        return 0;
+    }
     let read = image(&images);
     IMAGE.set(Some(read));
     mark(world, read);
@@ -459,10 +493,11 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     let probed = warm.probed.as_ref();
     let served = |n: u8| probed.is_none() && warm.served.contains(&n);
-    let restored = |n: u8| match probed {
+    let resident = |n: u8| match probed {
         Some(resident) => resident.contains(&n),
-        None => served(n) && resident_unit(storage, n).is_some(),
+        None => resident_unit(storage, n).is_some(),
     };
+    let restored = |n: u8| resident(n) && (probed.is_some() || served(n));
     let tenure = Tenure {
         g: warm.successor >> 32,
         a: warm.successor & 0xFFFF_FFFF,
@@ -481,7 +516,7 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         }
         rows.activate(REOPEN, Some(tenure), Some(CUT));
         rows.in_tenure(Some(tenure));
-        if n != 1 && restored(n) {
+        if (n == 1 && resident(n)) || (n != 1 && restored(n)) {
             rows.restore(KeyId(n), label, CUT);
         }
         if served(n) {
@@ -521,6 +556,15 @@ const TENURE: [Step; 6] = [
 ];
 
 const RECORD: [Step; 7] = joined([ARM], TENURE);
+
+const CAPTURED_1: [Step; 6] = [
+    ARM,
+    step("fence-pages", always, fence_pages),
+    step("fill-2", always, fill_2),
+    step("publish-2", fill_written, publish_2),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+];
 
 const LANDED_3: [Step; 5] = [
     step("open-suffix", always, open_tenure_suffix),
@@ -562,12 +606,13 @@ const PC1_UNIT: [Step; 15] = joined(
 );
 
 const PC1_BLOCK: [Step; 16] = joined(
-    RECORD,
-    joined::<5, 4, 9>(
+    CAPTURED_1,
+    joined::<6, 4, 10>(
         [
             step("open-suffix", always, open_tenure_suffix),
             step("fill-3", always, fill_3),
             step("publish-3", fill_written, publish_3_halted),
+            step("invalidate-1", always, invalidate_1),
             step("cut-block", always, cut_block),
             step("close-owner", always, close_first),
         ],
@@ -575,7 +620,20 @@ const PC1_BLOCK: [Step; 16] = joined(
     ),
 );
 
-const PC1_NO_CUT: [Step; 16] = joined(RECORD, joined::<5, 4, 9>(LANDED_3, REOPENED));
+const PC1_NO_CUT: [Step; 16] = joined(
+    CAPTURED_1,
+    joined::<6, 4, 10>(
+        [
+            step("open-suffix", always, open_tenure_suffix),
+            step("fill-3", always, fill_3),
+            step("publish-3", fill_written, publish_3),
+            step("invalidate-1", always, invalidate_1),
+            step("suffix-landed", suffix_landed, mark_landed),
+            step("close-owner", always, close_first),
+        ],
+        REOPENED,
+    ),
+);
 
 const PC2_HIDDEN: [Step; 17] = joined(
     joined::<2, 6, 8>(
@@ -604,6 +662,8 @@ const PC1_ROOT_WITNESSES: &[&str] = &[
     PASS_PUBLISHED,
     OWNER_CLOSED,
     NAMED,
+    ONLY_WAITING,
+    DROPPED,
     HONEST,
     RELAUNCHED,
     LOADED_OPEN,
@@ -623,6 +683,8 @@ const PC1_UNIT_WITNESSES: &[&str] = &[
     SECOND_STARTED,
     OTHER_SLOT,
     NAMED,
+    ONLY_WAITING,
+    DROPPED,
     HONEST,
     OWNER_CLOSED,
     RELAUNCHED,
@@ -644,6 +706,8 @@ const PC1_BLOCK_WITNESSES: &[&str] = &[
     SUFFIX_OPENED,
     KEY_3,
     NAMED,
+    ONLY_WAITING,
+    DROPPED,
     HONEST,
     OWNER_CLOSED,
     RELAUNCHED,
@@ -875,8 +939,9 @@ mod tests {
     use super::super::tests::{ends_as_declared_at, first_failure};
     use super::super::{Expect, Failure, History, Mixed, Step, every, named, replaced, step};
     use super::{
-        ACKED_CHANGED, CAPTURED, IMAGE, IMAGE_TORN, MIXED, PC1_BLOCK, PC1_NO_CUT, PC2_HIDDEN,
-        POWER_CUTS, PROFILE, cut_hidden, differs, hide_cache, publish_3_halted, relaunchable,
+        ACKED_CHANGED, CAPTURED, IMAGE, IMAGE_TORN, LOADED_OPEN, MIXED, MetadataOutcome, PC1_BLOCK,
+        PC1_NO_CUT, PC2_HIDDEN, POWER_CUTS, PROFILE, RELAUNCHED, bumped, cut_hidden, differs,
+        hide_cache, premised, publish_3_halted, relaunchable, warm_state,
     };
 
     /// In `pc1-root`, a cut at root 66 leaves the sealed root slot with both whole old sectors and whole new sectors.
@@ -939,17 +1004,27 @@ mod tests {
             premise: &[],
             ..POWER_CUTS[2]
         };
+        let renamed = History {
+            name: "pc1-other",
+            ..POWER_CUTS[0]
+        };
         let altered = [
-            (passing, &PROFILE[4]),
-            (uncut, &PROFILE[0]),
-            (unsealed, &PROFILE[1]),
-            (History { ..POWER_CUTS[2] }, &PROFILE[3]),
-            (unwitnessed, &PROFILE[2]),
+            (passing, &PROFILE[4], "ends"),
+            (uncut, &PROFILE[0], "cuts at"),
+            (unsealed, &PROFILE[1], "runs under"),
+            (renamed, &PROFILE[0], "stands in the row of"),
+            (
+                History { ..POWER_CUTS[2] },
+                &PROFILE[3],
+                "witnesses no mark",
+            ),
+            (unwitnessed, &PROFILE[2], "witnesses no mark"),
         ];
-        for (history, row) in &altered {
+        for (history, row, reason) in &altered {
+            let differed = differs(history, row);
             assert!(
-                differs(history, row).is_some(),
-                "{} against {}",
+                differed.as_ref().is_some_and(|why| why.contains(reason)),
+                "{} against {}: {differed:?}",
                 history.name,
                 row.name
             );
@@ -959,10 +1034,16 @@ mod tests {
     #[test]
     fn every_cut_history_ends_as_declared_under_its_pinned_roots() {
         for name in ["pc1-root", "pc1-unit", "pc1-block"] {
+            let mut neither = 0;
             for root in ROOTS {
                 ends_as_declared_at(listed(name), root);
                 assert_eq!(IMAGE.get(), Some(IMAGE_TORN), "{name} at {root}");
+                neither += usize::from(!MIXED.get());
             }
+            assert!(
+                neither > 0,
+                "{name}: a pinned root leaves a sector of neither write"
+            );
         }
     }
 
@@ -1038,6 +1119,43 @@ mod tests {
         for root in CONTROL_ROOTS {
             let failed = ended_under(&OVERFLOWED, "pc1-block", root);
             assert_eq!(failed, Some(Failure::Unsuccessful(CAPTURED)), "at {root}");
+        }
+    }
+
+    fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let layout = warm_state(world).layout;
+        let store = warm_state(world).records.clone();
+        let bumped = bumped(world);
+        let fenced = bumped.and_then(|(record, session)| {
+            let fencing = super::super::covered_successors::fenced_pages(&store, &session)?;
+            Some((record, session, fencing))
+        });
+        let Some((record, session, fencing)) = fenced else {
+            return premised(world, false, RELAUNCHED);
+        };
+        let loaded = world.relaunch_warm(now, (&record, layout, session), None);
+        if premised(world, loaded == MetadataOutcome::Open, LOADED_OPEN) == 0 {
+            return 0;
+        }
+        let installed = world.scene.owner.install_coverage(fencing).is_ok();
+        premised(world, installed, RELAUNCHED)
+    }
+
+    const UNCOVERED: [Step; 16] = replaced(
+        PC1_BLOCK,
+        "relaunch",
+        step("relaunch", relaunchable, relaunch_uncovered),
+    );
+
+    #[test]
+    fn a_reopen_that_restores_the_invalidated_key_fails_through_the_covered_restore_rule() {
+        let covered = "a recorded restore of a covered version";
+        for root in CONTROL_ROOTS {
+            assert_eq!(
+                ended_under(&UNCOVERED, "pc1-block", root),
+                Some(Failure::Violation(Obligation::History, covered)),
+                "at {root}"
+            );
         }
     }
 
