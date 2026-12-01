@@ -241,7 +241,9 @@ impl Case<'_> {
     }
 
     fn former(&self) -> bool {
-        let peer = self.peer.and_then(|(peer, _)| peer.session);
+        let peer = (self.peer)
+            .filter(|(peer, _)| peer.open != Opened::Refused)
+            .and_then(|(peer, _)| peer.session);
         (self.open.session.zip(peer)).is_some_and(|(own, other)| own < other)
     }
 

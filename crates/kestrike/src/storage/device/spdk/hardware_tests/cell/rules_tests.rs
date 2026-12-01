@@ -1073,3 +1073,86 @@ fn a_hit_is_intact_only_at_its_class_length_and_a_class_past_one_gib_is_refused(
     assert!(Pattern::new(SEED, KEYS, at(1, limit), &[1]).is_err());
     assert!(Pattern::new(SEED, KEYS, at(usize::MAX, 1), &[1]).is_err());
 }
+
+#[test]
+fn rule_3_lifts_for_a_former_alone_behind_a_peer_that_opened() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let later = Opening {
+        reason_code: "store".to_owned(),
+        ..opening(Opened::Refused, session(3, 8))
+    };
+    let behind = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: true,
+        event: Event::Successor,
+        peer: Some((&later, &ledger_of(Vec::new()))),
+        boundary: Some(observed(&first)),
+    };
+    assert_eq!(behind.verdict(&misses()), Some("3"), "a refused peer");
+}
+
+#[test]
+fn rule_3_demands_a_hit_of_each_key_whose_last_line_is_a_fill() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let whole = ledger_of(lines(&acts, &vec![session(3, 4); acts.len()]));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let scene = Scene {
+        pattern: &pattern,
+        ledger: &whole,
+        open: &warm,
+        clean: true,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    let answered: Vec<Answer> = (0..KEYS)
+        .map(|key| match pattern.fate(key) {
+            Fate::Invalidated => Answer::Miss,
+            _ => hit(&pattern, key, pattern.issued(key)),
+        })
+        .collect();
+    assert_eq!(scene.verdict(&answered), None);
+    let gone = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Invalidated)
+        .unwrap();
+    assert_eq!(filled(&whole, gone), None);
+    let twice = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Twice)
+        .unwrap();
+    let mut missed = answered.clone();
+    missed[twice as usize] = Answer::Miss;
+    assert_eq!(scene.verdict(&missed), Some("3"));
+}
+
+#[test]
+fn a_whole_unterminated_last_row_is_dropped_and_cut() {
+    let _live = Live::enter();
+    let header = Header::new("made-run-1", 4, SEED, KEYS);
+    let row = |seq| {
+        serde_json::to_string(&Line {
+            seq,
+            op: Op::Fill,
+            key: seq,
+            version: 1,
+            session: session(3, 2),
+        })
+        .unwrap()
+    };
+    let text = format!("{}\n{}\n{}", serde_json::json!(header), row(0), row(1));
+    assert_eq!(Ledger::parse(&text, Some(&header)).unwrap().lines.len(), 1);
+    let scratch = Scratch::new();
+    std::fs::write(scratch.path().join(LEDGER), &text).unwrap();
+    let (ledger, _) = Book::open(scratch.path(), &header).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    let kept = std::fs::read_to_string(scratch.path().join(LEDGER)).unwrap();
+    assert_eq!(kept, format!("{}\n{}\n", serde_json::json!(header), row(0)));
+}
