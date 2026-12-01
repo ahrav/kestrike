@@ -152,8 +152,8 @@ const DIFFERENCES: [Difference; 12] = [
     },
     Difference {
         id: "medium-gate",
-        simulated: "a device whose control half states no single reach serves reads and writes with no `admit_medium` call",
-        production: "a running driver that holds an attach authority refuses every read and write `NotVerified` until `admit_medium` names its own pair after the volume's gate passed; on a reserving driver the admission also needs the range its reservation gate verified",
+        simulated: "a device whose control half never stated single reach serves reads and writes with no `admit_medium` call",
+        production: "a running driver that holds an attach authority refuses every read and write `NotVerified` until `admit_medium` names its own pair, and the admission opens the medium only over the arena range `enable_reservations` verified, on a reserving driver and a single-reach driver alike",
         reason: "the simulated device holds no attach authority; the driver's authority withholds the medium until the volume's gate passes",
         treatment: Treatment::Outside(
             "the contract never calls `admit_medium`, and the hardware leg attaches through the qualification path, which installs no attach authority",
@@ -165,9 +165,9 @@ const DIFFERENCES: [Difference; 12] = [
     },
     Difference {
         id: "single-reach-gate",
-        simulated: "after `SimControl::state_single_reach` the device states single reach for the given pair until a quiesce starts or the device is gone, and refuses every read and write `NotVerified` until `admit_medium` names that pair",
-        production: "the driver states single reach for its attach's pair only while its record's S3 slot reads `SingleReach`, it holds the device lock and the controller reads enabled and ready with its fatal status and failure flag clear, and its attach authority withholds the medium until `admit_medium` names that pair",
-        reason: "the simulated device takes the statement and its pair from its control half; the driver derives the statement from its attach and its registers",
+        simulated: "after `SimControl::state_single_reach` the device states single reach for the given pair, refuses every read and write `NotVerified` until `admit_medium` names that pair, and states nothing once a quiesce starts",
+        production: "an attached single-reach driver refuses every read and write `NotVerified` until `admit_medium` names its own pair, and its statement mints a gate value for that pair alone; the obligation record `a-single-reach-mint-needs-evidence` holds the conditions under which the driver states single reach",
+        reason: "the simulated device takes the statement and its pair from its control half; the driver states single reach from its own attach",
         treatment: Treatment::Outside(
             "the contract never states single reach and never calls `admit_medium`",
         ),
