@@ -1911,7 +1911,8 @@ const EXTENDED_HOST_ID: u32 = 1;
 /// # Safety
 ///
 /// `ctrlr` is connected and polled only on this thread, and no other application-submitted admin command is
-/// outstanding, so `admin_done` is the only callback during these polls that writes application memory.
+/// outstanding, so during these polls SPDK writes application memory only in `request`: its payload, and its status
+/// through `admin_done`.
 /// No callback SPDK runs inside these polls fails, resets or disconnects `ctrlr`.
 /// When `N`'s admin poll runs SPDK's notice handler, the caller must connect `ctrlr` with
 /// `disable_read_changed_ns_list_log_page` set to 1. When SPDK's notice handler processes a Namespace Attribute
