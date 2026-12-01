@@ -237,7 +237,7 @@ const REFUSALS: &str = r#"
 "path":"a.rs", |  | inputs[0].path: the key is missing
 "}] | ","size":1}] | inputs[0].size: the key is unknown
 "kind":"ebs" | "kind":1 | kind: is not a string
-"kind":"ebs" | "kind":"" | kind: is empty
+"kind":"ebs" | "kind":"" | kind: is not 1 to 32 bytes of lower-case ASCII letters, digits and hyphens
 "inputs":[{ | "inputs":[1,{ | inputs[0]: is not an object
 "inputs":[{"path":"a.rs","sha256":"{zeros}"}] | "inputs":{} | inputs: is not an array
 "path":"a.rs" | "path":"" | inputs[0].path: is empty
@@ -304,5 +304,39 @@ fn bytes_the_reader_refuses_are_refused_whole_with_no_path() {
         let (path, problem) = refused(&text);
         assert_eq!(path, "");
         assert!(matches!(problem, Problem::Unreadable(_)), "{problem:?}");
+    }
+}
+
+#[test]
+fn a_kind_reads_as_1_to_32_bytes_of_lower_case_letters_digits_and_hyphens() {
+    let workload = Workload::read(base().as_bytes()).expect("ebs reads");
+    assert_eq!(workload.kind(), "ebs");
+    let longest = format!("ebs-{}", "a1".repeat(14));
+    assert_eq!(longest.len(), 32);
+    let text = changed("\"kind\":\"ebs\"", &format!("\"kind\":\"{longest}\""));
+    let workload = Workload::read(text.as_bytes()).expect("a kind of 32 bytes reads");
+    assert_eq!(workload.kind(), longest);
+    for kind in ["a", "7", "-", "1-ebs", "-ebs"] {
+        let text = changed("\"kind\":\"ebs\"", &format!("\"kind\":\"{kind}\""));
+        let workload = Workload::read(text.as_bytes())
+            .unwrap_or_else(|refusal| panic!("the kind {kind:?} reads: {refusal}"));
+        assert_eq!(workload.kind(), kind);
+    }
+    for kind in [
+        format!("{longest}b"),
+        "eBs".to_owned(),
+        "e bs".to_owned(),
+        "e_bs".to_owned(),
+        "e.bs".to_owned(),
+        "\u{e9}bs".to_owned(),
+        "e\\\"bs".to_owned(),
+        "e\\u0001bs".to_owned(),
+    ] {
+        let text = changed("\"kind\":\"ebs\"", &format!("\"kind\":\"{kind}\""));
+        assert_eq!(
+            refused(&text),
+            ("kind".to_owned(), Problem::Kind),
+            "{kind:?}"
+        );
     }
 }

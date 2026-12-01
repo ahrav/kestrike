@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -103,8 +103,9 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   reads `entries.hold` `clear` and class `withdrawn`, which `withdrawn-unverified` tickets, and step 3 routes it
   by the withdrawal label whatever the hold reads. While
   `entries.recovery.outcome` reads `completed`: the sequence reached its fencing boundary and the bring-up after it
-  ended short of `Live`; an entry that reads `entries.metadata` `foreign-format` or `unsupported`, or `entries.ended`
-  `fault`, is routed by step 3 by that label.
+  ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported` or `unloadable`, or
+  `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends `unloadable` is part of that
+  bring-up: only the sequence's step 9 builds its source (`Restarted::complete` in `failover/restart.rs`).
 - **Timeout:** none.
 - **Deviation:** no report entry exists for the owner: the host is silent. Read the telemetry route's rows
   (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`.
@@ -614,10 +615,20 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
   checks, and a checkpoint with a data unit ends `Unloadable(StaleWrite)` with no write, the labels a stale write
-  on a slot of a volume this build formatted reads as well; the bring-up holds. A named checkpoint of one unit,
-  which an empty capture writes, loses no entry to its failed unit: with no missing block below a certified end the
-  load opens with an empty cache, the owner reaches `Live` and its entry reads `serving`, so no hold arises for
-  that volume and step M2's list does not show it. At a 16384-byte unit a volume of the earlier layout whose
+  on a slot of a volume this build formatted reads as well; the bring-up holds. Where the shard record names a
+  suffix longer than this build's delta region of `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`),
+  the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
+  slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
+  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal. Where
+  the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
+  with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
+  the entry to the recovery guide's `load-refused` row. This build records no suffix past its own region
+  (`reserve_suffix` in `storage/checkpoint.rs`), so such a record is another build's: the layout before the root
+  area started its slots at unit 1, and its region held `ROOT_UNITS` (8) more blocks. A named checkpoint of one
+  unit, which an empty capture writes, loses no entry to its failed unit: with no missing block below a certified
+  end and no suffix longer than the region the load opens with an empty cache, the owner reaches `Live` and its
+  entry reads `serving`, so no hold arises for that volume and step M2's list does not show it. At a 16384-byte
+  unit a volume of the earlier layout whose
   checkpoint units overwrote root A past its first 4096 bytes reads `Unsupported`, not `foreign-format`, since that
   overwrite broke the root's crc: a cold attach holds and step M1 diagnoses it, and a warm attach goes on to the
   load this item describes.
@@ -635,6 +646,14 @@ The code tells a volume of another format from a damaged one by the root pair:
   `volume attach: Metadata(Layout { refusal: <reason>, unit: <bytes> })` with the same unit. The unit is the one
   `PersistenceProfile::derive` takes from the device's identify data (`storage/device/profile.rs`), so every
   incarnation and every standby that attaches the same volume refuses again.
+- A volume record whose prefix `M` is below this build's floor of `9 + K*S` units refuses before any attach. The
+  restart's step 1 refuses `Check::Volume` on it (`Layout::check_floor` in `failover/records.rs`, which `recorded`
+  in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
+  `failover/restart.rs`): the process parks with `Exit::Retire`, its entry reads `entries.recovery.check` `volume`
+  with `next` `flip`, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md). A takeover
+  refuses the same check at its step 1, before its compare-and-swap, with no flip request and no recovery status
+  (`takeover::Next::Stop` in `failover/takeover.rs`), so a standby raises no request for it. The layout before the
+  root area started its slots at unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`). No alarm
   row reads `entries.metadata` `foreign-format` or `unsupported`. On this tree the serving duties are the one
@@ -689,7 +708,8 @@ While the remedy is open, the operator does not:
   refused root area: `entries.ended` `fault` with no `entries.metadata`, and an exit text that names `RootArea`, or
   `Layout`, with a unit above 16384 bytes.
 - **Timeout:** none.
-- **Deviation:** `entries.metadata` reads another label: return to step 3. The entry reads `serving` on a later
+- **Deviation:** `entries.metadata` reads another label and `entries.ended` does not read `fault`: return to
+  step 3. The entry reads `serving` on a later
   report: the refusal came from an earlier attach; record it and stop. A `foreign-format` entry whose version, where
   it can be read, is above this build's `VERSION`: the volume is a newer build's; do not take step M3 while a
   rollback is open, and escalate to `{escalation_owner}`. An entry that reads `unsupported` or `unloadable` with
@@ -697,8 +717,16 @@ While the remedy is open, the operator does not:
   this build's own format; `unsupported` names a root block's version field, and `unloadable` a slot, which the
   recovery guide's row `load-refused` covers: escalate to `{escalation_owner}` with the label. Where the last
   serving build or its format set cannot be read, an `unsupported` or `unloadable` entry has an unknown cause:
-  record that and escalate with both readings. An `entries.ended` `fault` whose exit text names no unit above 16384
-  bytes: another setup fault, which this procedure does not cover; escalate to `{escalation_owner}` with the text.
+  record that and escalate with both readings. An `entries.ended` `fault` beside any `entries.metadata` label, or
+  whose exit text names no `RootArea` or `Layout` with a unit above 16384 bytes: another setup fault, which this
+  procedure does not cover; escalate to `{escalation_owner}` with the text, and do not return to step 3, whose
+  `fault` row matches the entry again. A setup step that refuses after the attach leaves a volume whose outcome
+  still reads `bootstrapping` (`start_up` in `host/serve.rs`), and the report takes an entry's metadata label and
+  its process's exit label from two fields of the owner's status (`seal` in `host/agent.rs`), so a `fault` can
+  stand beside a label. The text `volume attach: RecoveryLimits { unit: <bytes> }` names the host's recovery
+  limits and no refused root area: its `unit` is the length a limit was compared against, the metadata block, at
+  most 16384 bytes, a warm source's slot read, a power of two up to 262144 bytes, or one 4096-byte unit
+  (`AttachError::RecoveryLimits` in `storage/volume/config.rs`, `read_len` in `storage/volume/warm.rs`).
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry's fields and sequence, the shard row, and the version, slot, exit text or unit where read.
@@ -711,8 +739,14 @@ While the remedy is open, the operator does not:
   ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** list every shard of the zone whose owner entry reads `entries.metadata` `foreign-format` or whose row
   reads `RetirementRequested` beside such an entry, and apart from them every shard whose entry reads
-  `unsupported`, `unloadable` with `stale-write` on a volume last served by a build of another `recovery block`
-  version, or `entries.ended` `fault` with an exit text that names a unit above 16384 bytes. Read the zone's
+  `unsupported`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
+  `recovery block` version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
+  that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
+  build's version is unread: the tool that prints a build's format set reads `TBD - BLOCKS EXECUTION` (step M1), so
+  until it exists the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
+  two builds' `build.digest`. List apart again every shard whose entry reads `entries.recovery.check` `volume` with
+  `next` `flip`: the label names no trigger, so a prefix below this build's floor reads as the check's other
+  triggers do, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md) for each. Read the zone's
   replacements in flight and its correlated hold in `status.json` (the receipts of `zones.receipts`, the blocker
   `CorrelatedHold`).
 - **Expected invariant:** a `foreign-format` entry stays at the same `(g, owner, E)`: the bring-up parked with its

@@ -891,6 +891,7 @@ fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
 
 #[test]
 fn the_store_listing_reads_none_for_an_absent_store_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
     let state = state("store-listing");
     let store = state.join(STORE_DIR);
     let absent = store_files(&state);
@@ -904,6 +905,7 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
     fs::remove_dir(&store).unwrap();
     fs::write(&store, b"a file").unwrap();
     let file = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    let beneath_a_file = std::panic::catch_unwind(|| store_files(&store)).is_err();
     fs::remove_file(&store).unwrap();
     let elsewhere = state.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
@@ -913,6 +915,20 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
     fs::remove_file(&store).unwrap();
     fs::remove_file(elsewhere.join("a")).unwrap();
     fs::remove_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    let dangling = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&store).is_err();
+    let unlisted = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(store.join("b")).unwrap();
+    let unread = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_dir(store.join("b")).unwrap();
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_dir(&store).unwrap();
     remove(&state);
     assert_eq!(absent, None);
     assert_eq!(empty, Some(Vec::new()));
@@ -925,6 +941,72 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
     );
     assert!(file, "a store path that is a file panics");
     assert!(link, "a store path that is a symbolic link panics");
+    assert!(
+        dangling,
+        "a store path that is a symbolic link to an absent target panics"
+    );
+    let lenient: Vec<&str> = [
+        (
+            beneath_a_file,
+            "a metadata error other than not-found on the store path",
+        ),
+        (!denied || unlisted, "a store whose listing is denied"),
+        (unread, "an entry whose read fails beside a readable file"),
+    ]
+    .into_iter()
+    .filter_map(|(panicked, arm)| (!panicked).then_some(arm))
+    .collect();
+    assert_eq!(lenient, Vec::<&str>::new(), "each of these panics");
+}
+
+/// The soak store records the first session's `ebs` volume.
+#[test]
+fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let other = NvmeBinding {
+        volume: "vol-0b".into(),
+        serial: "vol0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let other_by_volume_alone = NvmeBinding {
+        volume: "vol-0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let state = state("second-ebs-volume");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    let malformed = NvmeBinding {
+        volume: "vol0a".into(),
+        ..ebs.clone()
+    };
+    let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let no_store = store_files(&state);
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    let before = store_files(&state);
+    let refused = session(&mut lock, &other).map(|session| session.epoch().get());
+    let by_volume_alone =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
+    let after = store_files(&state);
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        malformed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "an ebs binding whose volume ID does not parse refuses"
+    );
+    assert_eq!(no_store, None, "the refused volume ID leaves no store");
+    for error in [refused.unwrap_err(), by_volume_alone.unwrap_err()] {
+        assert!(
+            error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
+            "{error}"
+        );
+    }
+    assert!(
+        (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
+        "premise: the first session left its shard record: {before:?}"
+    );
+    assert_eq!(after, before);
+    assert_eq!((first, second), (2, 4));
 }
 
 /// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or

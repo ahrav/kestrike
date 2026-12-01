@@ -159,7 +159,7 @@ fn incomplete_sections_are_refused() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o777)
+    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o700)
 }
 
 #[test]

@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}` (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -51,15 +51,21 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5.
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. No census
+  entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
+  [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
+  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
+  added host number, and escalate to `{escalation_owner}` as that precondition states.
 - **Target proof:** the host's number and instance in `{directory_file}`.
 - **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
 - **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
   can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
   drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
   `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
-  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
-  plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
+  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and,
+  for a shard record of shared reach, the
+  plan ends its live attach of the active volume (`Zone::ends`); beside a record of single reach the attach
+  stays live and the entry stays listed, which step 1's precondition stops for. A draining slot host whose attach takes no end
   yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
@@ -90,7 +96,9 @@
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
-  `StandbyGate` on this tree); do not retire the host.
+  `StandbyGate` on this tree); do not retire the host. A shard the old host owns whose record states single
+  reach (`Reach::Instance` or `Reach::Attached`) cannot be handed off at all: the loop names no standby for it,
+  and neither a standby's takeover nor a fresh host recovers it (What the code does); do not retire the host.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** a second handoff.
 - **Evidence:** as that runbook.
@@ -99,7 +107,9 @@
 
 - **Effect:** IRREVERSIBLE (the host number stays used for good: a later directory lists every host an earlier one
   listed, `Directory::succeeds`), TWO-PERSON-REQUIRED
-- **Precondition:** a replacement; a decommission with no replacement skips this step. The new machine has its
+- **Precondition:** a replacement; a decommission with no replacement skips this step. Step 1's read found no
+  census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
+  procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
@@ -121,12 +131,18 @@
 - **Effect:** IRREVERSIBLE (the host number is retired for good), TWO-PERSON-REQUIRED
 - **Precondition:** step 2 left no shard record naming the old host owner; `{approver}` checked the reads. No
   census entry of the old host and no live attach of it stands beside a shard record of single reach
-  (`Reach::Instance` or `Reach::Attached`): read the census `standbys#<zone number>`, the shard record
-  `shard#<shard>` of each entry that names the old host, and the active volume record of each shard whose record
-  states single reach ([reading a store record](README.md#reading-a-store-record)). Where one does, stop here,
+  (`Reach::Instance` or `Reach::Attached`), and the old host owns no shard whose record states single reach: read
+  the census `standbys#<zone number>`, the shard record
+  `shard#<shard>` of each entry that names the old host, every shard record that names the old host owner, and the active volume record of each shard whose record
+  states single reach ([reading a store record](README.md#reading-a-store-record)). Find the shard records that
+  name the old host owner by reading every shard record of the store table: list the keys that begin `shard#`
+  from the table itself, to its last page, with the scan of
+  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), run as that
+  step writes it. Where such an entry, attach or owned shard stands, or the scan fails or its output is cut
+  short, stop here,
   ahead of the stop of the host's processes and the directory edit, and escalate to `{escalation_owner}` with the
   census entry, the shard record and the volume record: the loop releases no such entry and ends no such attach,
-  and the retirement cannot be undone. In a
+  and the retirement cannot be undone. This read repeats step 1's as this step's fresh proof. In a
   replacement, the replacement host reads live and reports capacity before this step's stop: its reports issued
   after step 3 are accepted under the report key step 3 wrote
   ([reading a host report](README.md#reading-a-host-report)). Its verdict reads live, read as item 2 of
@@ -156,7 +172,8 @@
   the loop reads that standby lost and enrolls another (`need_of`, `Need::Standby`; `TBD - BLOCKS EXECUTION` on this
   tree, behind `StandbyGate`). So this step stops the old host's processes before the edit, and each such shard then
   runs without a standby that can act until that enrollment; record the list and watch its rows.
-- **Target proof:** a fresh read of every shard record of the zone, and the proof
+- **Target proof:** a fresh read of every shard record of the zone, their keys listed by the scan of
+  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
   disabling their supervisor, which otherwise reruns them. Use a stop that a start undoes: do not terminate the
@@ -183,7 +200,8 @@
   host standby runs without a standby that can act. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
-  (`need-fresh`). Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
+  the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
   host only once no record names it owner.
