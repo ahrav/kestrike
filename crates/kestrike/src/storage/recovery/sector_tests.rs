@@ -743,38 +743,87 @@ fn the_sealed_encoders_reproduce_the_committed_root_slot_and_delta_blocks() {
 
 #[test]
 fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_values() {
+    const WRITER: u64 = 0x0000_0003_0000_0004;
+    let literal = |slot: u64, version: u64, extents: std::ops::Range<u64>| {
+        let mut key = [0; 32];
+        key[0] = slot as u8;
+        CaptureEntry {
+            key,
+            allocation: slot << 32 | 2,
+            session: WRITER,
+            version,
+            deadline_ns: 0,
+            lifetime_ms: 0,
+            tail: 0,
+            extents: extents.map(|start| 0x0100_0000_0000 | start).collect(),
+        }
+    };
     assert_eq!(FIXTURE_ROOT.len(), UNIT_LEN);
-    assert_eq!(FIXTURE_ROOT[8..10], 0x8005u16.to_le_bytes());
+    assert_eq!(FIXTURE_ROOT[8..10], [0x05, 0x80]);
     assert_eq!(
         tags(FIXTURE_ROOT),
         [(0x0000_0005_0000_0006, 0x0A0B_0C0D_0E0F_1011); 7]
     );
+    let root = Root {
+        generation: 0x0000_0005_0000_0006,
+        sequence: 0x0A0B_0C0D_0E0F_1011,
+        history: 0x0000_0005_0000_0006,
+        incarnation: 0x0000_0005_0000_0006,
+        journal: 0..0,
+        clock: [
+            1, 1, 64, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9, 61, 0, 0, 0, 0, 0,
+        ],
+        feed: [
+            254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 1, 0,
+            0, 0,
+        ],
+    };
     assert_eq!(
         read_root(SEALED, FIXTURE_ROOT),
-        Ok((FORMAT, fixture_root()))
+        Ok((FormatId([7; 16]), root))
     );
 
     assert_eq!(FIXTURE_SLOT.len(), 3 * UNIT_LEN);
-    let mut fed = Fed::of_sectored(3, FIXTURE_CAPTURE);
-    for (at, unit) in FIXTURE_SLOT.as_chunks::<UNIT_LEN>().0.iter().enumerate() {
+    let mut fed = Fed::of_sectored(3, 5);
+    let units = FIXTURE_SLOT.as_chunks::<UNIT_LEN>().0;
+    let unit_tags = [
+        (WRITER, 0x0000_0005_0000_0000),
+        (WRITER, 0x0000_0005_0000_0001),
+        (WRITER, 0x0000_0005_0000_0002),
+    ];
+    for (at, (unit, tag)) in units.iter().zip(unit_tags).enumerate() {
         assert_eq!(unit[16..24], *b"IMGCKCS1");
-        assert_eq!(tags(unit), [tags(unit)[0]; 7]);
+        assert_eq!(tags(unit), [tag; 7]);
         fed.land(at, unit);
     }
     let loaded = fed.finish();
     assert_eq!(loaded.damage, None);
-    assert_eq!(loaded.load(), GuardedLoad::Warm(fixture_entries()));
+    let entries = (0..43)
+        .map(|slot| {
+            let version = match slot {
+                1 => 0x0203_0405_0607_0832,
+                _ => 0x0203_0405_0607_0831,
+            };
+            literal(slot, version, 8 * slot..8 * slot + 1)
+        })
+        .collect();
+    assert_eq!(loaded.load(), GuardedLoad::Warm(entries));
 
     assert_eq!(FIXTURE_DELTA.len(), 2 * UNIT_LEN);
     let mut assembler = super::delta::Assembler::default();
     let mut records = Vec::new();
-    for (at, unit) in FIXTURE_DELTA.as_chunks::<UNIT_LEN>().0.iter().enumerate() {
-        let lsn = FIXTURE_LSN + at as u64;
+    let blocks = FIXTURE_DELTA.as_chunks::<UNIT_LEN>().0;
+    for (unit, lsn) in blocks.iter().zip([0x21, 0x22]) {
         assert_eq!(unit[16..24], *b"IMGCKDS1");
-        assert_eq!(tags(unit), [(SESSION, lsn); 7]);
+        assert_eq!(tags(unit), [(WRITER, lsn); 7]);
+        let expected = super::delta::Block {
+            shard: crate::net::ownership::Shard::new(7).unwrap(),
+            session: WRITER,
+            lsn,
+        };
         let mut bytes = unit.to_vec();
         let crc = Crc32c::detect();
-        let parts = open(crc, SEALED, block(lsn), SESSION, &mut bytes, Vec::new()).unwrap();
+        let parts = open(crc, SEALED, expected, WRITER, &mut bytes, Vec::new()).unwrap();
         assembler.admit(&parts).unwrap();
         for part in parts {
             if let Some(body) = assembler.feed(part).unwrap() {
@@ -782,7 +831,18 @@ fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_value
             }
         }
     }
-    assert_eq!(records, fixture_records());
+    let versions = [0x0102_0304_0506_0721, 2, 2, 2, 0x0102_0304_0506_0722];
+    let mut inserted: Vec<Record> = (0..5)
+        .map(|slot| {
+            Record::Insert(literal(
+                slot,
+                versions[slot as usize],
+                8 * slot..8 * slot + 1,
+            ))
+        })
+        .collect();
+    inserted.push(Record::Insert(literal(7, 1, 4096..4696)));
+    assert_eq!(records, inserted);
 }
 
 #[test]
