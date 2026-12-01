@@ -137,7 +137,7 @@ pub(crate) fn run(
         }
         let (mut started, mut served) = (0, false);
         while flights.len() < slots && started < slots {
-            if answers.is_empty() && !startable(next) {
+            if !left(at, next, &answers) {
                 break;
             }
             at = now()?;
