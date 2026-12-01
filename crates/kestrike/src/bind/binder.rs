@@ -254,15 +254,38 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 /// canonical form; one walk then checks both chains and the path is returned
 /// as given.
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    let check = |component: &Path| {
-        fs::symlink_metadata(component)
-            .ok()
-            .filter(|meta| {
-                (meta.uid() == 0 || meta.uid() == owner)
-                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
-            })
-            .ok_or_else(|| component.to_owned())
-    };
+    canonical_where(state_dir, |component| private(component, owner))
+}
+
+pub(crate) fn private_canonical_outside_proc(
+    state_dir: &Path,
+    owner: u32,
+    proc_mounts: &[PathBuf],
+) -> Result<PathBuf, PathBuf> {
+    canonical_where(state_dir, |component| {
+        if component.starts_with("/proc")
+            || proc_mounts.iter().any(|mount| component.starts_with(mount))
+        {
+            return Err(component.to_owned());
+        }
+        private(component, owner)
+    })
+}
+
+fn private(component: &Path, owner: u32) -> Result<fs::Metadata, PathBuf> {
+    fs::symlink_metadata(component)
+        .ok()
+        .filter(|meta| {
+            (meta.uid() == 0 || meta.uid() == owner)
+                && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+        })
+        .ok_or_else(|| component.to_owned())
+}
+
+fn canonical_where(
+    state_dir: &Path,
+    check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
+) -> Result<PathBuf, PathBuf> {
     // In such a path every entry it names is one of its ancestors, each
     // spelled without a trailing separator, so each lstat reports the entry
     // itself, whether link, directory or file.
