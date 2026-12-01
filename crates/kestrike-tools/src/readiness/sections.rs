@@ -24,6 +24,12 @@ macro_rules! target {
     };
 }
 
+macro_rules! lead {
+    () => {
+        r"<[^\s\x1c-\x1f<>#]{0,300}?README\.md[^\s\x1c-\x1f<>#]*#"
+    };
+}
+
 macro_rules! escaped {
     () => {
         r"\\[!-/:-@\[-`{-~]"
@@ -41,13 +47,9 @@ static CITES: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CITED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:(?:\./)*README\.md)\z"));
 static WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:[A-Za-z0-9_-]+)\z"));
-static ANGLED: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(concat!(
-        r"<[^\s\x1c-\x1f<>#]{0,300}?README\.md[^\s\x1c-\x1f<>#]*#((?:[^<>\n\\]|",
-        escaped!(),
-        r")*)",
-    ))
-});
+static LEAD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(lead!()));
+static ANGLED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(lead!(), r"((?:[^<>\n\\]|", escaped!(), r")*)")));
 static BARE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"README\.md[^\s\x1c-\x1f<>#]*#([^\s\x1c-\x1f]*)"));
 static LIFTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -104,6 +106,7 @@ pub fn cited_anchors(content: &str) -> Result<BTreeSet<String>, Refusal> {
     let links: Vec<(&str, Option<&str>, bool)> = CITES
         .captures_iter(content)
         .map(|found| {
+            // Groups 1 to 3 are the angled arm's file, anchor and closer, and groups 4 to 6 the bare arm's.
             let arm = if found.get(1).is_some() { 1 } else { 4 };
             let group = |at: usize| found.get(arm + at).map(|part| part.as_str());
             (group(0).unwrap_or_default(), group(1), group(2).is_some())
@@ -136,7 +139,6 @@ pub fn cited_anchors(content: &str) -> Result<BTreeSet<String>, Refusal> {
 
 #[derive(Clone, Copy)]
 struct Fragment<'t> {
-    start: usize,
     end: usize,
     text: &'t str,
 }
@@ -145,7 +147,6 @@ fn angled_at(text: &str, at: usize) -> Option<Fragment<'_>> {
     let found = ANGLED.captures_at(text, at)?;
     let (whole, fragment) = (found.get(0)?, found.get(1)?);
     Some(Fragment {
-        start: whole.start(),
         end: whole.end(),
         text: fragment.as_str(),
     })
@@ -155,33 +156,34 @@ fn bare_at(text: &str, at: usize) -> Option<Fragment<'_>> {
     let found = BARE.captures_at(text, at)?;
     let (whole, fragment) = (found.get(0)?, found.get(1)?);
     Some(Fragment {
-        start: whole.start(),
         end: whole.end(),
         text: enclosed(fragment.as_str()),
     })
 }
 
-/// `fragments` returns the fragments following `README.md` and `#` in `text`, from left to right. An
-/// angled match starts with `<`; a bare match starts with `R`. The scan resumes at the end of each
-/// match.
+/// `fragments` returns the fragments following `README.md` and `#` in `text`, from left to right. At
+/// each place the walk takes an angled match, which starts with `<`, or else a bare match, which starts
+/// with `R`, and it resumes at the end of the match it takes.
 ///
-/// The opening bytes distinguish the two starts, so the scan takes the earlier match. A bare match's
-/// text up to its `#` holds no `<`, so a bare match that starts before the angled start `before` is
-/// visible to `BARE.find_at` in `text[..before]`; `bare_at` reads the full match from `text`. An
-/// angled match contains `<` only as its first byte, so angled matches are disjoint. If a bare match
-/// ends inside the cached angled match, `angled_at` searches again from that end.
+/// The opening bytes distinguish the two starts, so the walk takes the earlier one. The tail of an
+/// angled match can be empty, so an angled match starts where a match of `LEAD` starts. A lead contains
+/// `<` only as its first byte, so leads are disjoint. The scan searches for the next lead from the end
+/// of any match that advances `at` past the cached lead's start. A bare match's text up to its `#`
+/// holds no `<`, so a bare match that starts before the lead `before` is visible to `BARE.find_at` in
+/// `text[..before]`, and `bare_at` reads the full match from `text`.
 fn fragments(text: &str) -> Vec<&str> {
     let (mut found, mut at) = (Vec::new(), 0);
-    let mut angled = angled_at(text, 0);
+    let mut lead = LEAD.find_at(text, 0).map(|next| next.start());
     loop {
-        if angled.is_some_and(|next| next.start < at) {
-            angled = angled_at(text, at);
+        if lead.is_some_and(|start| start < at) {
+            lead = LEAD.find_at(text, at).map(|next| next.start());
         }
-        let before = angled.map_or(text.len(), |next| next.start);
-        let bare = BARE
-            .find_at(&text[..before], at)
-            .and_then(|next| bare_at(text, next.start()));
-        let Some(taken) = bare.or(angled) else {
+        let before = lead.unwrap_or(text.len());
+        let taken = match BARE.find_at(&text[..before], at) {
+            Some(next) => bare_at(text, next.start()),
+            None => lead.and_then(|start| angled_at(text, start)),
+        };
+        let Some(taken) = taken else {
             return found;
         };
         found.push(taken.text);
@@ -227,9 +229,8 @@ pub fn cited_sections(
     let sections = held
         .into_iter()
         .map(|span| {
-            let span = span.start..span.end.max(span.start);
             let mut bytes = Vec::new();
-            for (part, end) in parts[span.clone()].iter().zip(&ends[span]) {
+            for (part, end) in parts[span.clone()].iter().zip(&ends[span.clone()]) {
                 bytes.extend_from_slice(part.as_bytes());
                 bytes.extend_from_slice(end.as_bytes());
             }
@@ -308,12 +309,9 @@ pub fn section_spans(readme: &str) -> (BTreeMap<String, Range<usize>>, Vec<&str>
         .iter()
         .enumerate()
         .map(|(at, &line)| {
-            let floor = at.checked_sub(1).map(|before| starts[before]);
+            let low = at.checked_sub(1).map_or(0, |before| starts[before] + 1);
             let mut first = line;
-            while first > 0
-                && floor.is_none_or(|floor| first - 1 > floor)
-                && ANCHORS_ONLY.is_match(parts[first - 1])
-            {
+            while first > low && ANCHORS_ONLY.is_match(parts[first - 1]) {
                 first -= 1;
             }
             first
@@ -402,6 +400,7 @@ fn from_hex(digest: &Text) -> Result<Vec<u8>, Refusal> {
         bytes
             .get(at)
             .and_then(|&byte| char::from(byte).to_digit(16))
+            .and_then(|digit| u8::try_from(digit).ok())
     };
     let (mut read, mut at) = (Vec::with_capacity(bytes.len() / 2), 0);
     loop {
@@ -421,13 +420,14 @@ fn from_hex(digest: &Text) -> Result<Vec<u8>, Refusal> {
                 " is no hexadecimal text of whole bytes"
             )));
         };
-        read.extend(u8::try_from(high << 4 | low).ok());
+        read.push(high << 4 | low);
         at += 2;
     }
 }
 
 /// `unresolved` returns the reason a cited anchor failed to resolve: `absent` if `readme` is `None` or
-/// passes [`sectioned`], and `UNFORMED` otherwise.
+/// passes [`sectioned`], and otherwise "resolve only while the README keeps the form its rules for
+/// changing a runbook state".
 pub fn unresolved<'a>(readme: Option<&str>, absent: &'a str) -> &'a str {
     match readme {
         Some(readme) if !sectioned(readme) => UNFORMED,

@@ -120,7 +120,7 @@ fn digest(data: &Value, sections: &Value, named: &Value) -> Value {
         .iter()
         .map(|section| {
             text_of(Some(section))
-                .unwrap_or_default()
+                .unwrap_or_else(|| panic!("a section is text, not {section:?}"))
                 .as_bytes()
                 .to_vec()
         })
@@ -447,5 +447,149 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 79);
+    assert_eq!(documents_support::pairs_hold(&rows), 98);
+}
+
+#[test]
+fn every_carried_row_belongs_to_one_of_the_six_cases() {
+    assert_eq!(rows_of("carried").len(), 5 + 276 + 7 + 13 + 84 + 19);
+}
+
+/// Every text of up to `length` tokens of `alphabet`, shortest first and in the order of the tokens.
+fn texts_of(alphabet: &[&str], length: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    for count in 0..=length {
+        let mut at = vec![0; count];
+        loop {
+            found.push(at.iter().map(|&token| alphabet[token]).collect());
+            let Some(last) = at.iter().rposition(|&token| token + 1 < alphabet.len()) else {
+                break;
+            };
+            at[last] += 1;
+            at[last + 1..].fill(0);
+        }
+    }
+    found
+}
+
+fn encoded(items: Vec<Vec<Option<&str>>>) -> String {
+    let items: Vec<String> = items
+        .into_iter()
+        .map(|parts| {
+            parts
+                .into_iter()
+                .map(|part| part.map_or("-".to_owned(), |part| format!("+{}:{part}", part.len())))
+                .collect()
+        })
+        .collect();
+    format!("{}\n", items.join(";"))
+}
+
+fn listed(used: &str, input: &str) -> String {
+    match used {
+        "fragments" => encoded(
+            fragments(input)
+                .into_iter()
+                .map(|found| vec![Some(found)])
+                .collect(),
+        ),
+        "cites" => encoded(
+            CITES
+                .captures_iter(input)
+                .map(|found| {
+                    (1..found.len())
+                        .map(|group| found.get(group).map(|part| part.as_str()))
+                        .collect()
+                })
+                .collect(),
+        ),
+        other => panic!("a corpus of lists has no use {other}"),
+    }
+}
+
+#[test]
+fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
+    let Some(Value::Array(corpus)) = RECORDED.get("corpus") else {
+        panic!("the values file holds a list corpus");
+    };
+    assert_eq!(corpus.len(), 8);
+    for entry in corpus {
+        let Value::Object(entry) = entry else {
+            panic!("a corpus is an object, not {entry:?}");
+        };
+        let used = text_of(entry.get("use")).unwrap_or_else(|| panic!("{entry:?} holds a use"));
+        let Some(Value::Array(alphabet)) = entry.get("alphabet") else {
+            panic!("{entry:?} holds an alphabet");
+        };
+        let alphabet: Vec<&str> = alphabet
+            .iter()
+            .filter_map(|token| text_of(Some(token)))
+            .collect();
+        let Some(Value::Integer(length)) = entry.get("length") else {
+            panic!("{entry:?} holds a length");
+        };
+        let length: usize = length
+            .to_string()
+            .parse()
+            .unwrap_or_else(|why| panic!("{why}"));
+        let texts = texts_of(&alphabet, length);
+        if let Some(bits) = text_of(entry.get("bits")) {
+            let found: Vec<bool> = texts.iter().map(|input| used_bool(used, input)).collect();
+            let hexed: String = found
+                .chunks(4)
+                .map(|bits| {
+                    let nibble = bits.iter().enumerate().fold(0u32, |nibble, (at, &bit)| {
+                        nibble | u32::from(bit) << (3 - at)
+                    });
+                    char::from_digit(nibble, 16).unwrap_or('?')
+                })
+                .collect();
+            assert_eq!(hexed, bits, "{used}");
+        } else {
+            let Some(Value::Array(chunks)) = entry.get("chunks") else {
+                panic!("{entry:?} holds chunks");
+            };
+            let found: Vec<String> = texts
+                .chunks(4096)
+                .map(|inputs| {
+                    python::hexdigest(
+                        inputs
+                            .iter()
+                            .map(|input| listed(used, input))
+                            .collect::<String>()
+                            .as_bytes(),
+                    )
+                })
+                .collect();
+            let expected: Vec<&str> = chunks
+                .iter()
+                .filter_map(|chunk| text_of(Some(chunk)))
+                .collect();
+            assert_eq!(found, expected, "{used}");
+        }
+    }
+}
+
+fn used_bool(used: &str, input: &str) -> bool {
+    match used {
+        "worded" => WORDED.is_match(input),
+        "lifted" => LIFTED.is_match(input),
+        "underline" => UNDERLINE.is_match(input),
+        "anchors_only" => ANCHORS_ONLY.is_match(input),
+        "cited" => CITED.is_match(input),
+        "word" => WORD.is_match(input),
+        other => panic!("a corpus of truth values has no use {other}"),
+    }
+}
+
+#[test]
+fn cited_anchors_reads_long_texts_of_overlapping_names_in_one_pass() {
+    let overlapping = "README.md#\\<README.md# ".repeat(40_000);
+    assert_eq!(fragments(&overlapping).len(), 40_000);
+    let leads = format!("](<{}", "b".repeat(299)).repeat(3_000);
+    assert!(cited_anchors(&leads).is_ok_and(|cited| cited.is_empty()));
+    let angled = "README.md#a<".repeat(80_000);
+    assert_eq!(fragments(&angled).len(), 1);
+    let runs = format!("<{} README.md#a ", "x".repeat(300)).repeat(3_000);
+    assert_eq!(fragments(&runs).len(), 3_000);
 }
