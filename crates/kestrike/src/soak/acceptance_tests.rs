@@ -17,7 +17,7 @@ use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect::stop;
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
-    scripted_device_commanded,
+    scripted_connect_host_id, scripted_device_commanded,
 };
 use crate::storage::{
     CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
@@ -58,6 +58,8 @@ struct Ran {
     stopped: bool,
     printed: Result<(), String>,
     calls: Vec<Call>,
+    /// The extended host identifier the connect's options carried.
+    host_id: Option<[u8; 16]>,
     commanded: bool,
     maps: usize,
     state: (Vec<std::ffi::OsString>, Vec<std::ffi::OsString>),
@@ -109,6 +111,7 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
         stopped: stepped.watchdog.is_some(),
         printed: stepped.printed,
         calls: calls(),
+        host_id: scripted_connect_host_id(),
         commanded: scripted_device_commanded(),
         maps: maps(),
         state: (before, entries(&setup.state)),
@@ -154,6 +157,9 @@ const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statemen
 
 const PAIR: &str = "host_id=7065727369737465642d657868696421 key=0000000100000001";
 
+/// The record's pair line where the connect's options carried a zero host identifier.
+const UNSENT: &str = "host_id=00000000000000000000000000000000 key=0000000100000001";
+
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
 
@@ -178,6 +184,11 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
             ]
             .join("\n");
             assert_eq!(out, expected);
+            assert_eq!(
+                ran.host_id,
+                Some(own().exhid.bytes()),
+                "the record's pair line is the connect's"
+            );
             assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
             assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
             stopped_after_the_flush(&at_flush, &ran);
@@ -235,7 +246,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
-                    PAIR.to_owned(),
+                    UNSENT.to_owned(),
                     format!("S1 {durable}"),
                     format!("S2 {atomic}"),
                     format!("S3 Mechanism::SingleReach {ownership} share_fits=true {FACTS}"),
@@ -245,6 +256,11 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                 ]
                 .join("\n");
                 assert_eq!(out, expected, "row {row}");
+                assert_eq!(
+                    ran.host_id,
+                    Some([0; 16]),
+                    "row {row}: the record's pair line is the connect's"
+                );
                 assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
                 assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
                 assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);

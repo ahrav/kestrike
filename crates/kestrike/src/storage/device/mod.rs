@@ -201,8 +201,8 @@ pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
-    scripted_device_commanded, scripted_reserving, scripted_silent, scripted_silent_at,
-    scripted_table, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_reserving, scripted_silent,
+    scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
     EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,

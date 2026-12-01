@@ -93,16 +93,6 @@ const REACH_FACTS: &str =
     "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
 impl Mechanism {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
-            Self::IdentifyAtomicUnit => "identify-atomic-unit",
-            Self::NvmeReservations => "nvme-reservations",
-            Self::SingleReach => "single-reach",
-            Self::ControlPlaneListing => "control-plane-listing",
-        }
-    }
-
     pub const fn supply(self) -> Supply {
         match self {
             Self::CompletionWithoutVolatileCache => Supply::Durable,
@@ -306,6 +296,17 @@ pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
+/// The extended host identifier in the options of a connect to a device of `kind`: `own`'s where the kind's S3
+/// mechanism is NVMe reservations, and zero for every other kind. The driver's connect and the record's pair line
+/// both take it from here.
+pub(super) fn connect_host_id(kind: DeviceKind, own: Pair) -> [u8; 16] {
+    if mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations) {
+        own.exhid.bytes()
+    } else {
+        [0; 16]
+    }
+}
+
 /// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
 /// [`UNIT_BYTES`] on `nvme` and `hdd`, the smallest unit the metadata layout
 /// tiles. On `ebs` S2 accepts every derived unit, and the volume's attach
@@ -501,7 +502,8 @@ impl DeviceAcceptance {
 }
 
 /// `instance` and `boot` identify the mappings file the attach read; `own`
-/// is the pair the controller used to connect.
+/// is the pair the caller gave the attach. The report prints `own`'s key beside
+/// the host identifier `connect_host_id` gives a connect of the record's kind.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'r> {
     pub instance: &'r str,
@@ -550,7 +552,7 @@ impl fmt::Display for AcceptanceReport<'_> {
         )?;
         if let Some(Provenance { own, .. }) = self.provenance {
             f.write_str("host_id=")?;
-            for byte in own.exhid.bytes() {
+            for byte in connect_host_id(record.kind, own) {
                 write!(f, "{byte:02x}")?;
             }
             writeln!(f, " key={:016x}", own.key.encode())?;

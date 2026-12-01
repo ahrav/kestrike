@@ -20,7 +20,8 @@ use sys::{
 };
 
 use super::super::acceptance::{
-    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict,
+    connect_host_id, mechanism,
 };
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
@@ -146,31 +147,15 @@ pub enum SpdkAttachError {
     Unsupplied(Box<DeviceAcceptance>),
 }
 
-/// The code is the variant's name in lowercase words joined by `-`.
+/// The refusal's code as [`OpenReason`](crate::storage::OpenReason) writes it. An `Unsupplied` refusal then writes
+/// its record on the lines that follow.
 impl std::fmt::Display for SpdkAttachError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Config => f.write_str("config"),
-            Self::Authority(error) => write!(f, "authority error={error:?}"),
-            Self::ExtendedReportUnsupported => f.write_str("extended-report-unsupported"),
-            Self::ReservationLimits => f.write_str("reservation-limits"),
-            Self::Mappings => f.write_str("mappings"),
-            Self::Stale => f.write_str("stale"),
-            Self::AlreadyAttached => f.write_str("already-attached"),
-            Self::DeviceLock(kind) => write!(f, "device-lock error={kind:?}"),
-            Self::Connect => f.write_str("connect"),
-            Self::Identity(part) => write!(f, "identity {part}"),
-            Self::Limits(error) => write!(f, "limits error={error:?}"),
-            Self::Geometry => f.write_str("geometry"),
-            Self::Capture => f.write_str("capture"),
-            Self::Qpair => f.write_str("qpair"),
-            Self::HostIdMismatch => f.write_str("host-id-mismatch"),
-            Self::HostIdUnconfirmed(failure) => {
-                write!(f, "host-id-unconfirmed failure={failure:?}")
-            }
-            Self::KernelBinding => f.write_str("kernel-binding"),
-            Self::Unsupplied(record) => write!(f, "unsupplied\n{record}"),
+        crate::storage::volume::Coded::write_code(self, f)?;
+        if let Self::Unsupplied(record) = self {
+            write!(f, "\n{record}")?;
         }
+        Ok(())
     }
 }
 
@@ -587,11 +572,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
-        let host_id = if reserves(binding.kind) {
-            own.exhid.bytes()
-        } else {
-            [0; 16]
-        };
+        let host_id = connect_host_id(binding.kind, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of

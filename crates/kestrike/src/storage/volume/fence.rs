@@ -104,7 +104,8 @@ impl Fenced {
         Self::restarted(report, own, &[], bounds)
     }
 
-    /// Mints the gate for `own` from `evidence`, a statement borrowed from the attached driver.
+    /// Mints the gate for `own` from `evidence`, a statement borrowed from the attached driver, when `own` is the
+    /// pair the statement names.
     pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Option<Self> {
         (evidence.own() == own).then_some(Self { own })
     }
@@ -310,21 +311,21 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let Some(reach) = self.table.single_reach() else {
             return ReachArm::Unstated;
         };
-        let own = reach.own();
-        let held = self.serving_token();
-        if held.is_some_and(|token| token.exhid != own.exhid || token.key != own.key) {
-            return ReachArm::Foreign;
-        }
+        let held = self.serving_token().map(|token| Pair {
+            exhid: token.exhid,
+            key: token.key,
+        });
         if let Some(pending) = &self.authority.pending_fence {
-            return if pending.own() == own {
+            let own = reach.own();
+            return if pending.own() == own && held.is_none_or(|held| held == own) {
                 ReachArm::Pending
             } else {
                 ReachArm::Foreign
             };
         }
         match held {
-            Some(_) => {
-                Fenced::single_reach(&reach, own).map_or(ReachArm::Foreign, ReachArm::Minted)
+            Some(held) => {
+                Fenced::single_reach(&reach, held).map_or(ReachArm::Foreign, ReachArm::Minted)
             }
             None => ReachArm::Wait,
         }

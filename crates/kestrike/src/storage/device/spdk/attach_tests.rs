@@ -2194,99 +2194,117 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
     use crate::failover::admission::AdmissionError;
     let record = unsupplied_record();
     let cases = [
-        (SpdkAttachError::Config, "config".to_owned()),
+        (
+            SpdkAttachError::Config,
+            "SpdkAttachError::Config".to_owned(),
+        ),
         (
             SpdkAttachError::Authority(AdmissionError::Binding),
-            "authority error=Binding".to_owned(),
+            "SpdkAttachError::Authority error=Binding".to_owned(),
         ),
         (
             SpdkAttachError::ExtendedReportUnsupported,
-            "extended-report-unsupported".to_owned(),
+            "SpdkAttachError::ExtendedReportUnsupported".to_owned(),
         ),
         (
             SpdkAttachError::ReservationLimits,
-            "reservation-limits".to_owned(),
+            "SpdkAttachError::ReservationLimits".to_owned(),
         ),
-        (SpdkAttachError::Mappings, "mappings".to_owned()),
-        (SpdkAttachError::Stale, "stale".to_owned()),
+        (
+            SpdkAttachError::Mappings,
+            "SpdkAttachError::Mappings".to_owned(),
+        ),
+        (SpdkAttachError::Stale, "SpdkAttachError::Stale".to_owned()),
         (
             SpdkAttachError::AlreadyAttached,
-            "already-attached".to_owned(),
+            "SpdkAttachError::AlreadyAttached".to_owned(),
         ),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
-            "device-lock error=WouldBlock".to_owned(),
+            "SpdkAttachError::DeviceLock error=WouldBlock".to_owned(),
         ),
-        (SpdkAttachError::Connect, "connect".to_owned()),
+        (
+            SpdkAttachError::Connect,
+            "SpdkAttachError::Connect".to_owned(),
+        ),
         (
             SpdkAttachError::Identity(IdentityPart::Record),
-            "identity part=record".to_owned(),
+            "SpdkAttachError::Identity part=record".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Row),
-            "identity part=row".to_owned(),
+            "SpdkAttachError::Identity part=row".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::SerialRule),
-            "identity part=serial-rule".to_owned(),
+            "SpdkAttachError::Identity part=serial-rule".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Controller),
-            "identity part=controller".to_owned(),
+            "SpdkAttachError::Identity part=controller".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Namespace),
-            "identity part=namespace".to_owned(),
+            "SpdkAttachError::Identity part=namespace".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Serial {
                 read: Some("AWS 1".to_owned()),
             }),
-            "identity part=serial read=\"AWS 1\"".to_owned(),
+            "SpdkAttachError::Identity part=serial read=\"AWS 1\"".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Serial { read: None }),
-            "identity part=serial read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=serial read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Model {
                 read: Some(INSTANCE_MODEL.to_owned()),
             }),
-            format!("identity part=model read={INSTANCE_MODEL:?}"),
+            format!("SpdkAttachError::Identity part=model read={INSTANCE_MODEL:?}"),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Model { read: None }),
-            "identity part=model read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=model read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Pci {
                 read: Some((0x1d0f, 0xcd00)),
             }),
-            "identity part=pci read=1d0f:cd00".to_owned(),
+            "SpdkAttachError::Identity part=pci read=1d0f:cd00".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
-            "identity part=pci read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=pci read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Limits(LimitsError::SectorSize(3)),
-            "limits error=SectorSize(3)".to_owned(),
+            "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
-        (SpdkAttachError::Geometry, "geometry".to_owned()),
-        (SpdkAttachError::Capture, "capture".to_owned()),
-        (SpdkAttachError::Qpair, "qpair".to_owned()),
+        (
+            SpdkAttachError::Geometry,
+            "SpdkAttachError::Geometry".to_owned(),
+        ),
+        (
+            SpdkAttachError::Capture,
+            "SpdkAttachError::Capture".to_owned(),
+        ),
+        (SpdkAttachError::Qpair, "SpdkAttachError::Qpair".to_owned()),
         (
             SpdkAttachError::HostIdMismatch,
-            "host-id-mismatch".to_owned(),
+            "SpdkAttachError::HostIdMismatch".to_owned(),
         ),
         (
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-5)),
-            "host-id-unconfirmed failure=Poll(-5)".to_owned(),
+            "SpdkAttachError::HostIdUnconfirmed failure=Poll(-5)".to_owned(),
         ),
-        (SpdkAttachError::KernelBinding, "kernel-binding".to_owned()),
+        (
+            SpdkAttachError::KernelBinding,
+            "SpdkAttachError::KernelBinding".to_owned(),
+        ),
         (
             SpdkAttachError::Unsupplied(Box::new(record.clone())),
-            format!("unsupplied\n{record}"),
+            format!("SpdkAttachError::Unsupplied\n{record}"),
         ),
     ];
     for (error, text) in cases {
