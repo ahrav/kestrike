@@ -318,7 +318,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         if let Some(fenced) = self.authority.pending_fence.take() {
-            if fenced.basis() != Basis::Report {
+            if fenced.basis() != Basis::Report && !self.held_by_another(&fenced) {
                 self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
                 return 0;
             }
@@ -380,6 +380,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
             None => ReachArm::Wait,
         }
+    }
+
+    fn held_by_another(&self, fenced: &Fenced) -> bool {
+        let own = fenced.own();
+        self.serving_token()
+            .is_some_and(|token| (token.exhid, token.key) != (own.exhid, own.key))
     }
 
     /// Whether a gate step runs at this tick; `metadata_ready` and `metadata_step` both read this predicate. Before the fencing boundary, a step runs under a pending value or a serving token and decides the gate. With neither value, a step runs for a driver that states both reservation limits and single reach, or states neither, and ends that driver's gate `Unfenced(Unsupported)`; a driver that states exactly one of the two waits. In a test build with the ungated pass set, its default, the step for a driver that states neither leaves the gate waiting while the authority holds neither value.
@@ -492,9 +498,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.metadata.fenced.is_none() && matches!(self.metadata.phase, Phase::Gate { .. }),
             "the gate passes once, from its own phase"
         );
-        if let Some(token) = self.serving_token()
-            && (token.exhid, token.key) != (fenced.own().exhid, fenced.own().key)
-        {
+        if self.held_by_another(&fenced) {
             self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
             return;
         }

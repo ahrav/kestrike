@@ -929,7 +929,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
         match &shard {
-            Some(read) if names => match read.naming(owner.tenure()) {
+            // A view that ends the turn preserves the record window even when its shard leg names the tenure.
+            Some(read) if names => match read.naming(owner.tenure()).filter(|_| !ended) {
                 Some(naming) => {
                     owner.authority_renewal(naming, now);
                 }
@@ -1177,6 +1178,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         Cause::Unheld
                     };
                     owner.authority_event(Event::Withdraw(cause), now);
+                }
+                // `Verdict::Withdraw` ends a record-basis incarnation on the turn that produces the verdict.
+                if owner.window_basis() == Some(crate::storage::Basis::Record) {
+                    let exit = super::serve::ended(owner);
+                    return Some(exit.unwrap_or(Exit::Rerun(Rerun::Withdrawn)));
                 }
             }
         }

@@ -118,7 +118,9 @@ impl World {
 
     fn over(store: Shared) -> Self {
         if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
-            crate::failover::takeover::tests::rewrite(&store, single_reach);
+            rewrite(&store, |record| {
+                *record = crate::storage::store_tests::instance_reach(*record)
+            });
         }
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
@@ -643,7 +645,8 @@ fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting(
 /// refresh that renewed would move a bound. When a `Naming` identifies a later tenure of the shard,
 /// `owner.authority_renewal` rejects it and keeps the window.
 #[test]
-fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_the_window() {
+fn a_bare_refresh_on_a_record_basis_tenure_updates_the_withhold_alone_and_a_naming_read_opens_the_window()
+ {
     use crate::failover::serving::{Event, Outcome, Reason, Rejection};
     let world = World::new();
     let mut client = world.client();
@@ -731,6 +734,278 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
         assert_eq!(owner.serving_window(), closed);
     });
 }
+/// Returns the `Naming` of a read, sent at `at`, of a store of its own whose bump committed `record`. The `Naming`
+/// names the shard, `(g, owner, E)` and active volume of `record`.
+fn naming_of(record: ShardRecord, at: u64) -> crate::storage::store::Naming {
+    let before = ShardRecord {
+        attempts: record.attempts - 1,
+        ..record
+    };
+    let store = crate::storage::store_tests::planted(&before);
+    let mut writer = crate::storage::store_tests::client(&store);
+    let key = Key::Shard(record.shard);
+    let read = writer.read::<ShardRecord>(key).expect("the record");
+    let session = Session::activate(writer.bump(&read).expect("the bump")).expect("a session");
+    let mut reader = crate::storage::store_tests::client(&store);
+    let fetched = reader.read_sent::<ShardRecord>(Key::Shard(record.shard), at);
+    let naming = fetched.expect("the bumped record").naming(&session);
+    naming.expect("the read names the session of its own store")
+}
+
+/// The receiving authority compares a `Naming` with its own tenure field by field. A `Naming` whose shard,
+/// generation, owner, attempt or active volume differs alone from the tenure's is rejected and opens no window, and
+/// the `Naming` that agrees in all five opens the window at its own send sample.
+#[test]
+fn the_receiving_authority_rejects_a_naming_that_differs_in_one_field_and_takes_the_matching_one() {
+    use crate::failover::records::Host;
+    use crate::failover::serving::{Outcome, Rejection};
+    use crate::net::ownership::{Shard, ShardGeneration};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        let tenure = owner.tenure();
+        assert_eq!(
+            (named.shard, named.active),
+            (tenure.shard(), tenure.active())
+        );
+        assert_eq!(
+            crate::failover::retire::Target::of(&named),
+            tenure.target(),
+            "premise: the store's record names the owner's tenure"
+        );
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        let others = [
+            (
+                "shard",
+                ShardRecord {
+                    shard: Shard::new(named.shard.get() + 1).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "generation",
+                ShardRecord {
+                    generation: ShardGeneration::new(named.generation.get() + 1).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "owner",
+                ShardRecord {
+                    owner: Host::new(99).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "attempt",
+                ShardRecord {
+                    attempts: named.attempts + 1,
+                    ..named
+                },
+            ),
+            (
+                "active volume",
+                ShardRecord {
+                    active: VolumeId::new("vol-0f").unwrap(),
+                    ..named
+                },
+            ),
+        ];
+        for (field, record) in others {
+            assert_eq!(
+                owner.authority_renewal(naming_of(record, at), world.now()),
+                Outcome::Rejected(Rejection::Unsupported {
+                    state: State::Recovering
+                }),
+                "a Naming of another {field}"
+            );
+            assert_eq!(
+                owner.serving_window(),
+                (None, None, None),
+                "a Naming of another {field} opens no window"
+            );
+        }
+        owner.authority_renewal(naming_of(named, at), world.now());
+        assert_eq!(
+            owner.serving_window(),
+            (Some(at), Some(at + DELTA), None),
+            "the Naming that agrees in all five fields opens the window at its send sample"
+        );
+    });
+}
+
+/// The renewal's step samples the serving clock, and a `Naming` renews only where its send sample lies at or below
+/// that sample. A `Naming` sent one microsecond above it is rejected and opens no window, and the `Naming` sent at
+/// the sample opens the window there.
+#[test]
+fn a_naming_sent_above_the_sample_its_renewal_steps_at_is_rejected_and_one_at_that_sample_renews() {
+    use crate::failover::serving::{Outcome, Rejection};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        assert_eq!(
+            owner.authority_renewal(naming_of(named, at + 1), world.now()),
+            Outcome::Rejected(Rejection::Unsupported {
+                state: State::Recovering
+            }),
+            "a send sample above the step's sample"
+        );
+        assert_eq!(owner.serving_window(), (None, None, None));
+        owner.authority_renewal(naming_of(named, at), world.now());
+        assert_eq!(
+            owner.serving_window(),
+            (Some(at), Some(at + DELTA), None),
+            "the control: a send sample equal to the step's sample renews"
+        );
+    });
+}
+
+/// Crosses the boundary, rewrites the stored shard record through `edit` and runs one read of the renewal. Returns
+/// the read's result, the send sample of the read, the serving window, the authority's state and withdrawal cause
+/// after it, and the withhold's last refresh.
+type ReadAfterCrossing = (
+    Result<(), StoreError>,
+    u64,
+    (Option<u64>, Option<u64>, Option<u64>),
+    (State, Option<Cause>),
+    Option<u64>,
+);
+
+fn read_after_crossing(edit: impl FnOnce(&mut ShardRecord)) -> ReadAfterCrossing {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        rewrite(&world.store, edit);
+        let (_, read) = shard_now(&world.store);
+        assert_eq!(
+            (
+                read.shard,
+                read.generation,
+                read.owner,
+                read.attempts,
+                read.active
+            ),
+            (
+                named.shard,
+                named.generation,
+                named.owner,
+                named.attempts,
+                named.active
+            ),
+            "premise: the rewritten record names the tenure's own fields"
+        );
+        advance(&mut owner, &world, STEP);
+        let result = renewal.read(&mut owner, world.now());
+        (
+            result,
+            renewal.sent_at().expect("a read was sent"),
+            owner.serving_window(),
+            (owner.authority_state(), owner.authority_withdrawal()),
+            owner.withhold().refreshed_at(),
+        )
+    })
+}
+
+/// A naming read of the tenure's own shard, `(g, owner, E)` and active volume on a record of shared reach renews no
+/// record-basis window: the window stays absent and the tenure stays `Recovering` with no withdrawal.
+#[test]
+fn a_naming_read_of_a_record_of_shared_reach_renews_no_record_basis_window() {
+    use crate::failover::records::Reach;
+    let (result, _, window, authority, refreshed) = read_after_crossing(|record| {
+        *record = ShardRecord {
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
+            ..*record
+        };
+    });
+    assert_eq!(result, Ok(()), "the read itself answers");
+    assert_eq!(window, (None, None, None), "no window opens");
+    assert_eq!(refreshed, None, "the refusal steps no refresh");
+    assert_eq!(
+        authority,
+        (State::Recovering, None),
+        "the refusal withdraws nothing"
+    );
+    let (result, _, window, authority, refreshed) = read_after_crossing(|record| {
+        *record = ShardRecord {
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
+            standby: Some(crate::failover::records::Host::new(99).unwrap()),
+            ..*record
+        };
+    });
+    assert_eq!(
+        (result, window, authority, refreshed),
+        (Ok(()), (None, None, None), (State::Recovering, None), None),
+        "a shared record that names a standby"
+    );
+}
+
+/// The authority answers a `Naming` of a shared-reach record that names the tenure with the unsupported rejection
+/// and steps no refresh: the withhold's inputs and the absent window stay as they were.
+#[test]
+fn the_authority_rejects_a_naming_of_shared_reach_and_steps_no_refresh() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        let shared = ShardRecord {
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
+            ..named
+        };
+        let before = owner.withhold();
+        assert_eq!(
+            owner.authority_renewal(naming_of(shared, at), world.now()),
+            Outcome::Rejected(Rejection::Unsupported {
+                state: State::Recovering
+            })
+        );
+        assert_eq!(owner.withhold(), before, "the refusal refreshes nothing");
+        assert_eq!(owner.serving_window(), (None, None, None));
+    });
+}
+
+/// The control of the shared-reach case: the same read on the single-reach record opens the window at its own send
+/// sample.
+#[test]
+fn a_naming_read_of_a_record_of_single_reach_opens_the_record_basis_window() {
+    let (result, sent_at, window, authority, refreshed) = read_after_crossing(|_| {});
+    assert_eq!(result, Ok(()));
+    assert_eq!(window, (Some(sent_at), Some(sent_at + DELTA), None));
+    assert_eq!(authority, (State::Recovering, None));
+    assert_eq!(
+        refreshed,
+        Some(sent_at),
+        "the renewal refreshes the withhold"
+    );
+    let attached =
+        |record: &mut ShardRecord| record.reach = crate::failover::records::Reach::Attached;
+    let (result, sent_at, window, authority, _) = read_after_crossing(attached);
+    assert_eq!(result, Ok(()), "a record of attached reach");
+    assert_eq!(window, (Some(sent_at), Some(sent_at + DELTA), None));
+    assert_eq!(authority, (State::Recovering, None));
+}
+
 /// In `State::Serving`, a bare `Event::Refresh` preserves `window_start`, `window_end` and `expired_at` while the
 /// window is open and after it closed. The open-window refresh samples after the naming read's `sent_at` and the
 /// closed-window refresh samples after `closed_at`, so a bare refresh that renewed would move a bound.
@@ -971,20 +1246,8 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     })
 }
 
-fn single_reach(record: ShardRecord) -> ShardRecord {
-    ShardRecord {
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
-        ..record
-    }
-}
-
 fn holding(record: &ShardRecord) -> Shared {
-    let mut store = Shared::new();
-    let outcome = store.write(&key(), &Write::Create(single_reach(*record).encode()));
-    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
-    store
+    crate::storage::store_tests::planted(record)
 }
 
 fn fault(name: &str) -> Rising {
@@ -1318,7 +1581,8 @@ fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World), closes: boo
             let close = crate::failover::serving::Event::Close;
             owner.authority_event(close, world.now());
             let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
-            assert!(matches!(rising, Rising::Short(_)), "{rising:?}");
+            let recovery = owner.tenure().target();
+            assert_eq!(rising, Rising::Short(Exit::Held { recovery }));
             return;
         }
         heal(&world);
@@ -1348,6 +1612,60 @@ fn a_loaded_record_basis_bring_up_whose_authority_closed_ends_short_of_live() {
         |_| {},
         true,
     );
+}
+
+/// Crosses the boundary, steps `end` into the authority while the bootstrap is loading and runs one more turn with
+/// a working store handle. With `probing`, the turns before `end` run until the bootstrap's first probe is
+/// outstanding, and the device holds that probe across `end`. Returns the turn's result, the tenure's target and the
+/// commands the owner retains and the readiness it reads after the turn.
+fn ended_while_loading(
+    end: crate::failover::serving::Event,
+    probing: bool,
+) -> (Rising, crate::failover::retire::Target, u32, Readiness) {
+    use crate::storage::Operation;
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        if probing {
+            let probe = (0..64).find_map(|_| {
+                let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                assert_eq!(rising, Rising::Initializing);
+                let held = control.held();
+                (held
+                    .iter()
+                    .find(|command| command.operation == Operation::Read))
+                .map(|read| read.token)
+            });
+            control.hold(probe.expect("premise: the bootstrap submitted a probe"));
+        }
+        assert!(owner.readiness().initializing(), "premise: loading");
+        owner.authority_event(end, world.now());
+        let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+        (
+            rising,
+            owner.tenure().target(),
+            owner.report().retained.commands,
+            owner.readiness(),
+        )
+    })
+}
+
+/// A record-basis authority that closes while the bootstrap is loading admits no further load command, so the next
+/// turn ends the bring-up held at the tenure. The owner keeps a probe that is outstanding at that turn.
+#[test]
+fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn() {
+    use crate::failover::serving::Event;
+    let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
+    assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
+    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(commands, 0, "premise: no naming read opened the window");
+    let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
+    assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
+    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(commands, 1, "the owner keeps the outstanding probe");
 }
 
 #[test]
@@ -1421,9 +1739,12 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
             (State::Withdrawn, Some(Cause::HolderVolume)),
         );
         assert!(!owner.has_successor(), "no read showed a successor");
+        assert_eq!(owner.authority_flip(), None, "no read, no flip request");
     });
 }
 
+/// A holder of another volume observed on a tenure that an earlier cause withdrew with no flip request keeps that
+/// cause and requests no flip.
 #[test]
 fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip() {
     let world = World::new();
@@ -1431,25 +1752,24 @@ fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
+        use crate::failover::serving::Event;
         rise(&mut owner, &control, &gate, &mut renewal, &world);
-        advance(&mut owner, &world, STEP);
-        let unheld = crate::failover::serving::Event::Withdraw(Cause::Unheld);
-        owner.authority_event(unheld, world.now());
-        assert_eq!(
-            (owner.authority_state(), owner.authority_flip()),
-            (State::Withdrawn, None),
-            "premise: a withdrawal with no flip request"
-        );
         let other = VolumeId::new("vol-0f").unwrap();
+        advance(&mut owner, &world, STEP);
+        owner.authority_event(Event::Withdraw(Cause::Unheld), world.now());
+        assert_eq!(owner.authority_flip(), None, "premise: a no-flip cause");
         owner.observe_shard_view(other, None, None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Unheld)),
+            "the earlier withdrawal keeps its cause"
+        );
         assert_eq!(
             owner.authority_flip(),
             None,
-            "the mismatch raises no flip request"
+            "the mismatch raises no flip request on a withdrawn tenure"
         );
-        assert!(!owner.has_successor());
-        let attachment = crate::failover::serving::Event::Withdraw(Cause::Attachment);
-        owner.authority_event(attachment, world.now());
+        owner.authority_event(Event::Withdraw(Cause::Attachment), world.now());
         assert_eq!(
             owner.authority_flip(),
             Some(owner.tenure().target()),
@@ -1597,16 +1917,25 @@ type DutyTurn = (
     VolumeId,
 );
 
-fn first_duty_turn(holder: fn(VolumeId) -> VolumeId) -> DutyTurn {
+/// With `latched`, an observation before the crossing binds the owner's view to that volume and the turn runs with
+/// no view adopted since. Without it, the owner's view observes the naming record of the bump's volume before the
+/// turn.
+fn first_duty_turn(holder: fn(VolumeId) -> VolumeId, latched: Option<VolumeId>) -> DutyTurn {
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
+        if let Some(other) = latched {
+            assert_eq!(owner.window_basis(), None, "premise: before the crossing");
+            owner.observe_shard_view(other, None, None, None, world.now());
+        }
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let active = owner.tenure().active();
-        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        if latched.is_none() {
+            let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+            owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        }
         let volume = holder(active);
         rewrite(&world.store, |record| record.active = volume);
         let records = crate::host::duties::Records {
@@ -1649,7 +1978,8 @@ fn first_duty_turn(holder: fn(VolumeId) -> VolumeId) -> DutyTurn {
 fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_with_no_job() {
     use crate::failover::report::Phase;
     let other = || VolumeId::new("vol-0f").unwrap();
-    let (exit, reads, withdrawn, status, _) = first_duty_turn(|_| VolumeId::new("vol-0f").unwrap());
+    let (exit, reads, withdrawn, status, _) =
+        first_duty_turn(|_| VolumeId::new("vol-0f").unwrap(), None);
     assert_eq!(
         exit,
         Some(Exit::Fault(
@@ -1672,7 +2002,7 @@ fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_
         ),
         "the idle form under the holder's header"
     );
-    let (exit, reads, withdrawn, status, active) = first_duty_turn(|active| active);
+    let (exit, reads, withdrawn, status, active) = first_duty_turn(|active| active, None);
     assert_eq!((exit, withdrawn), (None, None), "the twin keeps serving");
     assert_eq!(
         reads.len(),
@@ -1686,6 +2016,101 @@ fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_
         Some(active),
         "premise: the owner's entry names the bump's volume"
     );
+}
+
+/// A view that an observation before the crossing bound to volume B is anchored to the bump's volume A when the
+/// owner observes the record-basis crossing. The first duties turn under a holder of A, with no view adopted since
+/// the crossing, publishes its owner entry for A under the header of A.
+#[test]
+fn the_first_status_of_a_correct_holder_names_the_bump_s_volume_over_a_volume_latched_before_the_crossing()
+ {
+    let other = VolumeId::new("vol-0f").unwrap();
+    let (exit, _, withdrawn, status, active) = first_duty_turn(|active| active, Some(other));
+    assert_ne!(active, other, "premise: the bump committed another volume");
+    assert_eq!((exit, withdrawn), (None, None), "the tenure keeps serving");
+    let status = status.expect("the first status");
+    assert_eq!(
+        status.volume, active,
+        "the header names the holder's volume"
+    );
+    assert_eq!(
+        status.entry.map(|entry| entry.volume),
+        Some(active),
+        "the entry names the volume of its header"
+    );
+}
+
+/// Before the crossing the owner's view judges volume B current from a shard record and a volume record that both
+/// name B. The bump committed volume A, and the bring-up's naming reads open the record window. An ownership claim
+/// built before the first Live view asserts neither `SERVING` nor `LIVE`. A view that no observation bound stays
+/// unbound through the crossing and publishes no owner entry.
+#[test]
+fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_before_the_crossing()
+ {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::report::Observed;
+    use crate::net::ownership::Validity;
+    let other = VolumeId::new("vol-0f").unwrap();
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        let (_, bumped) = shard_now(&world.store);
+        assert_ne!(bumped.active, other, "premise: the bump committed A");
+        let mut seed = crate::storage::store_tests::client(&world.store);
+        let first = (seed.read::<ShardRecord>(key())).expect("the bumped record");
+        let latched = VolumeRecord {
+            volume: other,
+            ..fresh_tests::volume_record()
+        };
+        let volume = (seed.create(Key::Volume(other), latched)).expect("the record of B");
+        rewrite(&world.store, |record| record.active = other);
+        let shard = (seed.read::<ShardRecord>(key())).expect("the record naming B");
+        assert_eq!(owner.window_basis(), None, "premise: before the crossing");
+        owner.observe_shard_view(other, Some(&shard), Some(&volume), None, world.now());
+        assert_eq!(owner.authority_withdrawal(), None, "premise: no withdrawal");
+        rewrite(&world.store, |record| record.active = bumped.active);
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        assert_eq!(
+            owner.authority_state(),
+            State::Serving,
+            "premise: a Serving turn"
+        );
+        let claim = owner.ownership_claim().expect("a serving token");
+        assert_eq!(
+            claim.0 & (Validity::SERVING | Validity::LIVE),
+            0,
+            "the judgment of the latched volume grants the tenure's claim no bit"
+        );
+        let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+        assert_eq!(
+            entry.map(|entry| entry.volume),
+            Some(bumped.active),
+            "the view is anchored to the bump's volume"
+        );
+        assert!(first.version() < shard.version(), "premise: an older read");
+        assert_eq!(Some(first.value()), Some(&bumped), "premise: it names A");
+        owner.observe_shard_view(bumped.active, Some(&first), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Regression)),
+            "the version of the record accepted before the crossing still bounds a later read"
+        );
+    });
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+        assert_eq!(entry.map(|entry| entry.volume), None);
+    });
 }
 
 #[test]
@@ -1916,6 +2341,137 @@ fn from_live_a_view_read_of_a_later_tenure_withdraws_the_record_basis_tenure_and
     });
 }
 
+/// `amend` injects test state through a direct `Write::Exact` against the version of the own volume's record.
+fn amend(store: &Shared, edit: impl FnOnce(&mut crate::failover::records::VolumeRecord)) {
+    use crate::failover::records::VolumeRecord;
+    let key = Key::Volume(volume());
+    let item = (store.0.borrow().current(&key).cloned()).expect("the volume record");
+    let mut record = VolumeRecord::decode(&item.value).expect("a volume record");
+    edit(&mut record);
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let outcome = store.clone().write(&key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+/// A view whose volume record shows the own attach entry ended gives the owner poll's `Withdraw` verdict. A
+/// record-basis tenure has no Report for a later poll to judge, so the turn that takes the verdict withdraws the
+/// tenure with no flip request and ends the incarnation `Rerun::Withdrawn`.
+#[test]
+fn from_live_a_withdraw_verdict_ends_the_record_basis_incarnation_on_its_turn_with_no_flip() {
+    use crate::host::Rerun;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "premise: the tenure serves");
+        amend(&world.store, |record| {
+            record.events[0].kind = crate::failover::records::EventKind::Ended;
+        });
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Unheld)),
+            "the verdict withdraws the tenure"
+        );
+        assert_eq!(owner.authority_flip(), None, "no flip request");
+        assert_eq!(exit, Some(Exit::Rerun(Rerun::Withdrawn)));
+    });
+}
+
+/// A view that ends the turn on a fatal error of its volume leg renews no window, though its shard leg names the
+/// tenure. With the window open, its bounds stay those of the last naming view; with the window closed by a failed
+/// view, it stays closed.
+#[test]
+fn from_live_a_view_that_ends_the_turn_renews_nothing_though_its_shard_leg_names_the_tenure() {
+    use crate::host::Rerun;
+    for expired in [false, true] {
+        live_with_duties(|world, owner, duties, control, _| {
+            let (_, exit) = next_view(owner, duties, control, world);
+            assert_eq!(exit, None, "premise: the tenure serves");
+            if expired {
+                world.timed.outage.set((world.now(), u64::MAX));
+                let (_, exit) = next_view(owner, duties, control, world);
+                assert_eq!(exit, None);
+                world.timed.outage.set((0, 0));
+            }
+            let before = owner.serving_window();
+            assert_eq!(
+                before.2.is_some(),
+                expired,
+                "premise: the window is closed only in the expired case"
+            );
+            let key = Key::Volume(volume());
+            let held = (world.store.0.borrow().current(&key).cloned()).expect("the volume record");
+            let garbled = Write::Exact {
+                expect: held.version,
+                value: vec![7; 9],
+            };
+            let outcome = world.store.clone().write(&key, &garbled);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            let (_, exit) = next_view(owner, duties, control, world);
+            assert_eq!(
+                exit,
+                Some(Exit::Rerun(Rerun::Withdrawn)),
+                "premise: the volume leg's error ends the turn, expired {expired}"
+            );
+            assert_eq!(
+                owner.serving_window(),
+                before,
+                "the ended view renews nothing, expired {expired}"
+            );
+        });
+    }
+}
+
+/// From `Live`, a view whose shard record names the tenure's own fields on a record of shared reach extends no open
+/// window: both bounds stay those of the last single-reach view, the tenure stays `Serving` with no withdrawal, and
+/// admission stops at that window's end.
+#[test]
+fn from_live_a_view_of_a_record_of_shared_reach_extends_no_open_record_basis_window() {
+    use crate::failover::records::Reach;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let open = (Some(sent_at), Some(sent_at + DELTA), None);
+        assert_eq!(
+            owner.serving_window(),
+            open,
+            "premise: a single-reach view renewed the window"
+        );
+        rewrite(&world.store, |record| {
+            *record = ShardRecord {
+                reach: Reach::Shared,
+                label: None,
+                binding: None,
+                ..*record
+            };
+        });
+        let (shared_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "the refusal ends no incarnation");
+        assert!(
+            sent_at < shared_at && shared_at < sent_at + DELTA,
+            "premise: the shared-reach view is sent inside the window"
+        );
+        assert_eq!(
+            owner.serving_window(),
+            open,
+            "a view of shared reach extends no bound"
+        );
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Serving, None),
+            "the refusal withdraws nothing"
+        );
+        advance(owner, world, sent_at + DELTA - world.serving());
+        assert_eq!(
+            owner.authority_report().refusal,
+            expired(),
+            "admission stops at the end of the last single-reach window"
+        );
+    });
+}
+
 #[test]
 fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_report() {
     use crate::net::ownership::Validity;
@@ -1952,6 +2508,100 @@ fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_repo
             Some((0, 0)),
             "outside its window the owner asserts no validity bit"
         );
+    });
+}
+
+#[test]
+fn a_clock_fault_at_the_claim_builder_publishes_no_bit_and_closes_the_record_window() {
+    use crate::net::ownership::Validity;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let serving = Some((Validity::SERVING | Validity::LIVE, 0));
+        let read = world.samples.get();
+        assert_eq!(
+            owner.ownership_claim(),
+            serving,
+            "premise: inside its window the owner asserts SERVING and LIVE"
+        );
+        assert_eq!(
+            world.samples.get() - read,
+            1,
+            "on a healthy clock the claim reads the serving clock once"
+        );
+        world.faults.set(1);
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((0, 0)),
+            "a claim built on a faulted reading asserts no validity bit"
+        );
+        assert_eq!(world.faults.get(), 0, "premise: one faulted reading");
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((0, 0)),
+            "a good reading after the fault finds the window closed"
+        );
+        assert_eq!(
+            owner.authority_report().refusal,
+            Some(AuthorityRefusal::Clock)
+        );
+        let (resumed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window().0,
+            Some(resumed),
+            "premise: a naming view read sent after the fault reopened the window"
+        );
+        assert_eq!(owner.ownership_claim(), serving);
+    });
+}
+
+/// A claim reads the serving clock itself. With no fault and no view in between, the claim whose sample lies one
+/// microsecond inside the window asserts `SERVING` and `LIVE`, and the claim whose sample lies at the window's
+/// exclusive end asserts no validity bit.
+#[test]
+fn a_claim_whose_own_sample_reaches_the_window_s_end_asserts_no_bit() {
+    use crate::net::ownership::Validity;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let end = sent_at + DELTA;
+        assert_eq!(owner.serving_window(), (Some(sent_at), Some(end), None));
+        world.clock.set(world.now() + (end - 1 - world.serving()));
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((Validity::SERVING | Validity::LIVE, 0)),
+            "one microsecond inside the window"
+        );
+        world.clock.set(world.now() + 1);
+        assert_eq!(world.serving(), end, "premise: the window's exclusive end");
+        assert_eq!(owner.ownership_claim(), Some((0, 0)), "at the window's end");
+        assert_eq!(world.faults.get(), 0, "premise: no clock fault");
+        assert_eq!(owner.authority_report().refusal, expired());
+    });
+}
+
+/// A claim whose deadline pass latches a clock fault carries the report of a failed reading: no Report age, no read
+/// age and the clock's refusal.
+#[test]
+fn a_claim_whose_reading_faults_carries_the_report_of_a_failed_reading() {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let healthy = owner.claimed_report().expect("a serving token");
+        assert!(
+            healthy.freshness_age_us.is_some() && healthy.refusal.is_none(),
+            "premise: a healthy claim's report carries a read age: {healthy:?}"
+        );
+        world.faults.set(1);
+        let faulted = owner.claimed_report().expect("a serving token");
+        assert_eq!(world.faults.get(), 0, "premise: one faulted reading");
+        assert_eq!(
+            (faulted.report_age_us, faulted.freshness_age_us),
+            (None, None),
+            "a failed reading dates no age"
+        );
+        assert_eq!(faulted.refusal, Some(AuthorityRefusal::Clock));
     });
 }
 

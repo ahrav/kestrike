@@ -71,6 +71,25 @@ pub(crate) fn client(store: &Shared) -> Client<Shared, MemLog> {
     Client::open(store.clone(), MemLog::default()).unwrap()
 }
 
+/// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby.
+pub(crate) fn instance_reach(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: crate::failover::records::Reach::Instance,
+        spare: None,
+        standby: None,
+        ..record
+    }
+}
+
+/// A store holding `record` alone, created by a direct store write. The client's create refuses a single-reach
+/// record, so a test that needs one in a store plants it here.
+pub(crate) fn planted(record: &ShardRecord) -> Shared {
+    let mut store = Shared::new();
+    let created = store.write(&Key::Shard(record.shard), &Write::Create(record.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    store
+}
+
 /// A store holding [`record`] and its pages.
 pub(crate) fn seeded() -> Shared {
     let store = Shared::new();
