@@ -29,6 +29,7 @@ use std::time::Duration;
 use super::binder::{
     BindError, BindRequest, Binder, VfioPosture, mappings_path, prepare_state_dir,
 };
+use super::fixture::status_quiet;
 use super::host::{Host, SysfsKernel, device_number};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
@@ -62,7 +63,7 @@ fn repartition(namespace: &str, table: &[u8; 512], present: bool) {
     drop(disk);
     // A guest that runs udev settles its probes of the new partitions, which
     // open them, before the case's use checks; a guest without it has none.
-    let _ = std::process::Command::new("udevadm").arg("settle").status();
+    let _ = status_quiet(std::process::Command::new("udevadm").arg("settle"));
     let entry = Path::new("/sys/class/block").join(format!("{namespace}p1"));
     for _ in 0..50 {
         if entry.exists() == present {

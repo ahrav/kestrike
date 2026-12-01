@@ -53,7 +53,8 @@ use super::binder_tests::{
 };
 use super::eni::{Eni, EniError, NetState};
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, output_quiet,
+    status_quiet, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -985,7 +986,7 @@ impl Namespace {
 
 impl Drop for Namespace {
     fn drop(&mut self) {
-        let _ = Command::new("umount").arg(&self.sys).status();
+        let _ = status_quiet(Command::new("umount").arg(&self.sys));
         let _ = fs::remove_dir(&self.sys);
     }
 }
@@ -1015,7 +1016,7 @@ fn binding(net: NetState) -> EniBinding {
 /// Runs `program` with `args` and returns its standard output, panicking on
 /// a failed run.
 fn run(program: &str, args: &[&str]) -> String {
-    let output = Command::new(program).args(args).output().unwrap();
+    let output = output_quiet(Command::new(program).args(args)).unwrap();
     assert!(
         output.status.success(),
         "{program} {args:?}: {}",
@@ -1538,12 +1539,13 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
             );
             ip("link add d2 type dummy\nlink set d2 up");
             assert!(
-                !Command::new("ip")
-                    .args("route add 10.23.0.0/16 via inet6 fe80::1 dev d2".split(' '))
-                    .output()
-                    .unwrap()
-                    .status
-                    .success(),
+                !output_quiet(
+                    Command::new("ip")
+                        .args("route add 10.23.0.0/16 via inet6 fe80::1 dev d2".split(' '))
+                )
+                .unwrap()
+                .status
+                .success(),
                 "the kernel took an IPv6 gateway on a device with IPv6 disabled"
             );
             ip("link del d2");
