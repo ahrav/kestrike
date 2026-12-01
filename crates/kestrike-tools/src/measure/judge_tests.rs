@@ -778,14 +778,14 @@ fn a_row_at_the_floor_of_a_fractional_part_edge_counts_in_the_part_before_it() {
     let mut made = made();
     made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
     made.phases[2].2 = r#"{"phase":"saturation","end_us":5000015}"#.to_owned();
-    *made.rows(2) = [5_000_001, 5_000_002]
+    *made.rows(2) = [5_000_001, 5_000_002, 5_000_003]
         .into_iter()
         .map(|end| row(5_000_000, end, "get", 0, 150, "hit"))
         .collect();
     let verdict = made.verdict().expect("judged");
     assert_eq!(
         line_of(&verdict, "hit-throughput"),
-        (20_000_000, 0, 100_000_000)
+        (30_000_000, 0, 100_000_000)
     );
 }
 
@@ -976,4 +976,50 @@ fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_cl
     let verdict = judge(&three, &samples).expect("judged");
     assert_eq!(line_of(&verdict, "hit-latency-large-p99"), (377, 372, 380));
     assert_eq!(line_of(&verdict, "hit-latency-p99").0, 5015);
+}
+
+#[test]
+fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
+    let with_stratum = |count: u64| {
+        let mut made = made();
+        made.rows(1).clear();
+        for latency in 1..=400 {
+            let intended = 3_000_000 + 1000 * latency;
+            let bytes = if latency <= count { LARGE } else { 4096 };
+            let (start, end) = (intended + latency - 1, intended + latency);
+            let hit = started(intended, start, end, "get", 0, bytes, "hit");
+            made.rows(1).push(hit);
+        }
+        for latency in 1..=count {
+            let intended = 3_500_000 + 1000 * latency;
+            let (start, end) = (intended + latency - 1, intended + latency);
+            let key = 8 + latency;
+            let fill = started(intended, start, end, "fill", key, LARGE, "acked");
+            made.rows(1).push(fill);
+        }
+        made.verdict().expect("judged")
+    };
+    let line = |name: &str, value: &str, low: &str, high: &str| {
+        format!(
+            "MEASURE {{\"target\": \"made.{name}\", \"value\": {value}, \"low\": {low}, \"high\": {high}}}\n"
+        )
+    };
+    let all = line("hit-latency-p99", "0.396", "0.392", "0.400");
+    let strata = ["hit-latency-large-p99", "fill-latency-p99"];
+    let below = with_stratum(367);
+    let text = below.text();
+    assert!(text.contains(&all), "{text}");
+    for name in strata {
+        assert!(!text.contains(&format!("\"made.{name}\"")), "{text}");
+        let note = format!("{name}: 367 rows give no upper order rank at 95 percent");
+        assert!(noted(&below, &note), "{:?}", below.notes());
+    }
+    let at = with_stratum(368);
+    let text = at.text();
+    assert!(text.contains(&all), "{text}");
+    for name in strata {
+        let printed = line(name, "0.365", "0.360", "0.368");
+        assert!(text.contains(&printed), "{text}");
+        assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
+    }
 }
