@@ -1258,7 +1258,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
 
 /// The measured run on a bound EBS volume; it ends the process with the command's status, since libtest's own failure status is 101.
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
     std::process::exit(command(&|name| std::env::var(name).ok()));
 }
