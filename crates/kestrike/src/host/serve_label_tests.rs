@@ -506,3 +506,25 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
         assert_eq!((run.writes, resident), (0, 0), "{label:?}");
     }
 }
+
+#[test]
+fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_flip() {
+    let device = media(MEDIA);
+    let root = crate::host::serve::tests::EARLIER_ROOT;
+    device.borrow_mut()[..root.len()].copy_from_slice(root);
+    let before = device.borrow().clone();
+    let run = bring_up_over(&device, None, &[]);
+    assert!(
+        matches!(run.outcome, MetadataOutcome::ForeignFormat { .. }),
+        "{run:?}"
+    );
+    assert_eq!(
+        run.rising,
+        Rising::Short(Exit::Fault(
+            crate::host::serve::SINGLE_REACH_FOREIGN.to_owned()
+        )),
+        "a single-reach tenure parks with no retirement request"
+    );
+    assert_eq!(run.writes, 0);
+    assert!(*device.borrow() == before, "the media is unchanged");
+}

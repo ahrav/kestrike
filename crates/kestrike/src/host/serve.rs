@@ -285,7 +285,10 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         _ => Rising::Short(short_of_live(
             &owner.authority_report(),
             owner.volume_metadata_outcome(),
-            owner.tenure().target(),
+            (
+                owner.tenure().target(),
+                owner.window_basis() == Some(crate::storage::Basis::Record),
+            ),
         )),
     }
 }
@@ -373,16 +376,23 @@ fn planted(plant: Plant) -> bool {
 /// runs in the next incarnation's sequence, so it holds as well. A lapsed deferral's withdrawal
 /// (`Cause::Unverified`) requests no flip and holds the same way: no owner poll of this incarnation judges the pair,
 /// and the next incarnation's sequence does.
-fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target: Target) -> Exit {
+fn short_of_live(
+    authority: &AuthorityReport,
+    metadata: MetadataOutcome,
+    (target, single_reach): (Target, bool),
+) -> Exit {
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
+    let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
-        _ if stands && matches!(metadata, MetadataOutcome::ForeignFormat { .. }) => {
-            Exit::Retire(target)
-        }
+        _ if stands && foreign && single_reach => Exit::Fault(SINGLE_REACH_FOREIGN.to_owned()),
+        _ if stands && foreign => Exit::Retire(target),
         _ => Exit::Held { recovery: target },
     }
 }
+
+pub(crate) const SINGLE_REACH_FOREIGN: &str =
+    "serve: a single-reach tenure found a foreign format and requests no flip";
 
 /// The bring-up's steps before the owner's first poll: the attach over the tenure's arena, the facade and its
 /// registration, the owner's start and the coverage fencing's install. Returns the owner unpolled; [`turn_up`]

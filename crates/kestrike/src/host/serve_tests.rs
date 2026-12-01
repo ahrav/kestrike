@@ -777,7 +777,7 @@ fn control_a_turn_that_formats_early_or_polls_past_the_end_differs_from_bring_up
 }
 
 /// Root slot A's root of encoding version `0x8003`, which a volume an earlier build formatted carries.
-const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empty-range.block");
+pub(crate) const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empty-range.block");
 
 /// Rewrites `media`, written under the warm fixtures' records layout, as a volume an earlier build formatted holds
 /// the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k` starts at
@@ -928,7 +928,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         for state in [State::Withdrawn, State::Closed] {
             let withdrawn = authority(state, 10, Some(cause));
             assert_eq!(
-                short_of_live(&withdrawn, foreign, target),
+                short_of_live(&withdrawn, foreign, (target, false)),
                 held,
                 "{cause:?} {state:?}"
             );
@@ -937,7 +937,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
         let standing = authority(state, 10, None);
         assert_eq!(
-            short_of_live(&standing, foreign, target),
+            short_of_live(&standing, foreign, (target, false)),
             Exit::Retire(target),
             "{state:?}"
         );
@@ -946,7 +946,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         slot: crate::storage::Slot::B,
     };
     let standing = authority(State::Recovering, 10, None);
-    assert_eq!(short_of_live(&standing, unread, target), held);
+    assert_eq!(short_of_live(&standing, unread, (target, false)), held);
     let other = Target {
         attempts: target.attempts + 1,
         ..target
@@ -956,7 +956,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         ..authority(State::Withdrawn, 10, Some(Cause::ForceDetach))
     };
     assert_eq!(
-        short_of_live(&requested, foreign, target),
+        short_of_live(&requested, foreign, (target, false)),
         Exit::Retire(other)
     );
 }
