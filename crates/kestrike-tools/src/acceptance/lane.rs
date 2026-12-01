@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::time::Duration;
 
 use crate::environ::{self, Environ};
@@ -41,15 +42,21 @@ pub fn lane_pins(catalog: &Path, quint: &Path) -> Result<[Text; 2], Refusal> {
     ])
 }
 
-#[derive(Clone, Debug)]
+/// Use absolute paths for `verifier`, `catalog` and `quint`: the adapter reads these paths from the
+/// caller's working directory, while the child runs in `top`.
+#[derive(Clone)]
 pub struct LaneAdapter {
     /// The program that runs the verifier, given the verifier's path as its first argument.
     pub interpreter: PathBuf,
+    /// The verifier the child runs; `judge_sha256` is the digest of its bytes.
     pub verifier: PathBuf,
+    /// The obligation catalog, whose digest is the first of `pinned`.
     pub catalog: PathBuf,
+    /// The Quint manifest, whose digest is the second of `pinned`.
     pub quint: PathBuf,
     /// The child's working directory.
     pub top: PathBuf,
+    /// The time the child may take, written in whole seconds in the refusal at the limit.
     pub limit: Duration,
     /// The digests [`lane_pins`] must return for `catalog` and `quint`.
     pub pinned: [Text; 2],
@@ -72,14 +79,15 @@ impl LaneAdapter {
     ///
     /// # Errors
     ///
-    /// `lane` returns [`Refusal::refused`] for the first of these failures: pins that differ from
-    /// `pinned`, a refusal from [`plain_tree`], [`read_file`] or [`parse`], an `inputs` object that
-    /// names an absolute path or a `..` component, a child that outlasts `limit`, a second read that
-    /// differs from the first, and a report that is not an object or lacks `obligations`. `lane`
-    /// returns [`Refusal::fault`] for an evidence text, a job, a module or a revision that holds a
-    /// surrogate outside U+DC80 to U+DCFF, an evidence path that does not resolve, a child that does
-    /// not start, a fault of the child's run, and a report nested deeper than [`json::MAX_DEPTH`]
-    /// levels.
+    /// `lane` returns the first refusal or fault of these steps. [`plain_tree`], [`read_file`] and
+    /// [`parse`] give theirs as they word them. [`Refusal::refused`] holds for pins that differ from
+    /// `pinned`, an `inputs` object that names an absolute path or a `..` component, a child that
+    /// outlasts `limit`, a second read that differs from the first, and a report that is not an object
+    /// or lacks `obligations`. [`Refusal::fault`] holds, ahead of the pins, for a relative `verifier`,
+    /// `catalog` or `quint`; and for an evidence text, a job, a module or a revision that holds a
+    /// surrogate outside U+DC80 to U+DCFF, an evidence path that fails to resolve, a child startup
+    /// failure (including the refusal to start under an ignored `SIGCHLD`), a child execution fault,
+    /// and a report nested deeper than [`json::MAX_DEPTH`] levels.
     pub fn lane(
         &self,
         job: &Text,
@@ -99,6 +107,21 @@ impl LaneAdapter {
         revision: &Text,
         resolve: &dyn Fn(&Path) -> io::Result<PathBuf>,
     ) -> Result<Value, Refusal> {
+        for (member, path) in [
+            ("verifier", &self.verifier),
+            ("catalog", &self.catalog),
+            ("quint", &self.quint),
+        ] {
+            if path.is_relative() {
+                return Err(Refusal::fault(text!(
+                    "the lane adapter's ",
+                    member,
+                    " ",
+                    Text::from_os(path.as_os_str()).repr(),
+                    " is a relative path"
+                )));
+            }
+        }
         if lane_pins(&self.catalog, &self.quint)? != self.pinned {
             return Err(Refusal::refused(text!(
                 "the lane judge credits against the committed catalog and Quint manifest, not the ",
@@ -192,41 +215,45 @@ impl LaneAdapter {
                 ", the committed catalog or the lane judge changed while it was judged"
             )));
         }
-        let first = output.stdout.split(|&byte| byte == b'\n').next();
-        let line = String::from_utf8_lossy(first.unwrap_or_default()).into_owned();
-        let report = match json::parse(&line) {
-            Ok(report) => Some(report),
-            Err(error) if error.reason() == json::DEPTH_REASON => {
-                return Err(Refusal::fault(text!(
-                    "the report of verify-receipts credit nests deeper than ",
-                    json::MAX_DEPTH,
-                    " levels"
-                )));
-            }
-            Err(_) => None,
-        };
-        let crash = match report {
-            Some(Value::Object(mut report)) if report.get("obligations").is_some() => {
-                report.insert("receipt_sha256", Value::String(hexdigest(&data).into()));
-                report.insert("judge_sha256", Value::String(hexdigest(&judge_data).into()));
-                return Ok(Value::Object(report));
-            }
-            Some(Value::Object(report)) => report
-                .get("crash")
-                .map_or_else(|| Text::from("None"), str_of),
-            _ if line.is_empty() => Text::from("no report"),
-            _ => Text::from(line),
-        };
-        let stderr = Text::from(String::from_utf8_lossy(&output.stderr).into_owned());
-        Err(Refusal::refused(text!(
-            "verify-receipts credited nothing (exit ",
-            returncode(output.status),
-            "): ",
-            crash,
-            "; ",
-            stderr.strip().rpartition(b'\n').1
-        )))
+        report(&output, &data, &judge_data)
     }
+}
+
+fn report(output: &Output, data: &[u8], judge_data: &[u8]) -> Result<Value, Refusal> {
+    let first = output.stdout.split(|&byte| byte == b'\n').next();
+    let line = String::from_utf8_lossy(first.unwrap_or_default()).into_owned();
+    let report = match json::parse(&line) {
+        Ok(report) => Some(report),
+        Err(error) if error.reason() == json::DEPTH_REASON => {
+            return Err(Refusal::fault(text!(
+                "the report of verify-receipts credit nests deeper than ",
+                json::MAX_DEPTH,
+                " levels"
+            )));
+        }
+        Err(_) => None,
+    };
+    let crash = match report {
+        Some(Value::Object(mut report)) if report.get("obligations").is_some() => {
+            report.insert("receipt_sha256", Value::String(hexdigest(data).into()));
+            report.insert("judge_sha256", Value::String(hexdigest(judge_data).into()));
+            return Ok(Value::Object(report));
+        }
+        Some(Value::Object(report)) => report
+            .get("crash")
+            .map_or_else(|| Text::from("None"), str_of),
+        _ if line.is_empty() => Text::from("no report"),
+        _ => Text::from(line),
+    };
+    let stderr = Text::from(String::from_utf8_lossy(&output.stderr).into_owned());
+    Err(Refusal::refused(text!(
+        "verify-receipts credited nothing (exit ",
+        returncode(output.status),
+        "): ",
+        crash,
+        "; ",
+        stderr.strip().rpartition(b'\n').1
+    )))
 }
 
 fn outside(name: &Text) -> bool {
