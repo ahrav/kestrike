@@ -4506,7 +4506,8 @@ fn a_hooked_store_keeps_an_actors_arm_from_the_requests_its_hook_makes() {
 
 /// A hook's step that schedules an arm on the shared store while a faulted actor's request runs leaves that arm
 /// queued: the actor's request takes its own arm, and the next request on the store takes the step's arm, at each
-/// hook point.
+/// hook point. The actor's write arm commits and the step's arm does not, so the version the write commits shows
+/// that it took its own arm, also at `BeforeWrite`, where the step's arm is scheduled first.
 #[test]
 fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
     use super::store::sim::{ActorFaults, Faulted};
@@ -4520,7 +4521,12 @@ fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
             actor: 1,
             faults: faults.clone(),
         };
-        faults.borrow_mut().arm(1, Arm::Unavailable);
+        let own = if point == Point::AfterRead {
+            Arm::Unavailable
+        } else {
+            Arm::Timeout { commit: true }
+        };
+        faults.borrow_mut().arm(1, own);
         if point == Point::AfterRead {
             assert_eq!(
                 a.read(&key),
@@ -4533,10 +4539,16 @@ fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
                 expect: item.version,
                 value: item.value,
             };
+            let versions = store.0.borrow().versions(&key).len();
             assert_eq!(
                 a.write(&key, &write),
                 Outcome::Unknown,
                 "{point:?}: A's write takes its arm"
+            );
+            assert_eq!(
+                store.0.borrow().versions(&key).len(),
+                versions + 1,
+                "{point:?}: A's write took its own committing arm"
             );
         }
         assert_eq!(faults.borrow().queued(1), 0);
