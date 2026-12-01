@@ -17,7 +17,7 @@ use super::disk_tests::{
     Answer, Call, Notices, SCRIPT, Script, Scripted, calls, notice_at_next_admin_poll,
 };
 use super::limits::NamespaceFacts;
-use super::native::Native;
+use super::native::{Native, Spdk};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock};
 use crate::native::{ArenaRegistration, Environment, registration_tests};
@@ -426,6 +426,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             refused == Some(SpdkAttachError::Identity(IdentityPart::Namespace)),
             admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
             log.last() == Some(&Call::Detach),
+            log.iter().filter(|&&call| call == Call::Detach).count() == 1,
             !log.contains(&Call::AllocQpair),
             notices.served == 1 && notices.list_reads == 0,
             free(&setup, &bdf),
@@ -435,6 +436,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
                 "refused as Namespace",
                 "second read behind the poll",
                 "detach last",
+                "one detach",
                 "no qpair",
                 "one notice, no list read",
                 "address free",
@@ -466,7 +468,21 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         timeout_admin_us: 3_600_000_000,
         ..CONFIG
     };
-    let arms: [Arm; 5] = [
+    let arms: [Arm; 6] = [
+        (
+            "the first poll reaps the notice alone and the second completes",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.feature_held = true;
+                    script.admin_rc.extend([1, 1, -libc::EIO]);
+                });
+                notice_at_next_admin_poll(move |script| {
+                    change(script);
+                    script.feature_held = false;
+                });
+            },
+            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
+        ),
         (
             "the first poll serves the change and the second completes",
             |change| {
@@ -550,6 +566,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         assert_eq!(behind_last, reread, "{name}: {log:?}");
         assert!(!log.contains(&Call::AllocQpair), "{name}");
         assert_eq!(log.last(), Some(&Call::Detach), "{name}");
+        assert_eq!(count(Call::Detach), 1, "{name}: {log:?}");
         assert_eq!(
             notices,
             Notices {
@@ -622,6 +639,19 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
         }
     );
     assert!(free(&setup, bdf));
+}
+
+#[test]
+fn the_spdk_connect_options_with_no_host_identifier_zero_both_identifier_fields() {
+    let mut opts = sys::spdk_nvme_ctrlr_opts {
+        host_id: [0xa5; 8],
+        extended_host_id: [0xa5; 16],
+        ..Default::default()
+    };
+    // SAFETY: the options structure is writable and fully sized.
+    unsafe { Spdk::connect_options(&mut opts, None) };
+    assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
+    assert_eq!(opts.opts_size, size_of_val(&opts));
 }
 
 #[test]
