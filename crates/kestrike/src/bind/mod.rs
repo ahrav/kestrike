@@ -104,7 +104,8 @@
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
 //!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
-//!   of the fixed path `/proc/thread-self` and opens its lock entry under
+//!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
+//!   its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/self/fd/<n>`, where `<n>` is
 //!   the device directory's file descriptor; that path resolves `<n>` in the

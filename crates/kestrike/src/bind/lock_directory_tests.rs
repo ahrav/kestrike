@@ -371,7 +371,7 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     if count(&body, &OWNER_CHECK) != 1 {
         found.push("meta's user ID is not compared once with the expected owner".to_owned());
     }
-    if count(&body, &HELD) != 1 {
+    if count(&body, &["let", "held"]) != 1 || count(&body, &HELD) != 1 {
         found.push("held is not the open_directory descriptor of dir".to_owned());
     }
     if count(&body, &["let", "path"]) != 1 || count(&body, &BY_DESCRIPTOR) != 1 {
@@ -428,6 +428,10 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             "if meta.uid() != owner",
             "if meta.gid() != owner".to_owned(),
         ),
+        (
+            "let path = ",
+            "let held = open_directory(dir)?;\n        let path = ".to_owned(),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -445,6 +449,7 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 "meta is not read once from held's descriptor".to_owned(),
                 "meta's mode is not masked once with 0o077".to_owned(),
                 "meta's user ID is not compared once with the expected owner".to_owned(),
+                "held is not the open_directory descriptor of dir".to_owned(),
             ]
             .map(|finding| (true, vec![finding]))
         )
