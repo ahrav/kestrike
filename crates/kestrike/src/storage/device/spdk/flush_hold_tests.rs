@@ -116,8 +116,12 @@ fn try_read(
 }
 
 fn pick(disk: &mut SpdkDisk<'_, Scripted>) -> Vec<(u64, u16)> {
-    let mut out = Vec::with_capacity(8);
-    disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    pick_within(disk, 8)
+}
+
+fn pick_within(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<(u64, u16)> {
+    let mut out = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
     out.iter()
         .map(|completion| match completion.status {
             DeviceStatus::Nvme(raw) => (completion.token.raw(), raw),
@@ -315,6 +319,32 @@ fn the_pick_submits_a_flush_on_the_attached_namespace_before_its_poll_once_a_wri
                 "the Flush runs on a callback context of its own"
             );
         });
+    });
+}
+
+#[test]
+fn a_pick_whose_deliveries_fill_its_sink_submits_no_flush() {
+    holding("0000:c2:08.4", |disk, page| {
+        write(disk, page, 1);
+        read(disk, page, 2);
+        write(disk, page, 3);
+        finishing(&[2, 1, 1]);
+        assert_eq!(pick(disk), []);
+        assert_eq!(
+            pick(disk),
+            [],
+            "the second write completes behind the first Flush's submit"
+        );
+        assert_eq!(pick_within(disk, 1), [(1, 0)]);
+        let mark = calls().len();
+        assert_eq!(pick_within(disk, 1), [(2, 0)]);
+        assert_eq!(
+            calls_since(mark),
+            [],
+            "the pick has no room left for a poll, so it leaves the held write's Flush to the next pick"
+        );
+        assert_eq!(pick(disk), [(3, 0)]);
+        assert_eq!(count(Call::Flush), 2);
     });
 }
 
