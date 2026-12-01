@@ -1651,7 +1651,9 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
     let pattern = pattern();
-    let key = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Once).unwrap();
+    let key = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Once)
+        .unwrap();
     let (dir, shape) = (cycle.dir(), shape());
     let storages = Storages::default();
     let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
@@ -1661,10 +1663,16 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     assert_eq!((outcome, ops.verified.is_none()), (Outcome::Error, true));
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
-    assert_eq!(outcome, Outcome::Error, "the owner's own judgment is unchanged");
+    assert_eq!(
+        outcome,
+        Outcome::Error,
+        "the owner's own judgment is unchanged"
+    );
     let kept = ops.verified.take().unwrap();
     assert_eq!((kept.version, kept.bytes), (1, pattern.content(key, 1)));
-    let absent = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Invalidated).unwrap();
+    let absent = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Invalidated)
+        .unwrap();
     let (outcome, _) = read(&mut ops, absent, pattern.class(absent));
     assert_eq!((outcome, ops.verified.is_none()), (Outcome::Miss, true));
     drop(ops);

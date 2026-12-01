@@ -542,7 +542,11 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
     assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
     drop(remote);
     let heard = peer.join().unwrap();
-    assert_eq!(heard[0].len(), 2, "the peer heard no request behind the failed one: {heard:?}");
+    assert_eq!(
+        heard[0].len(),
+        2,
+        "the peer heard no request behind the failed one: {heard:?}"
+    );
 }
 
 #[test]
