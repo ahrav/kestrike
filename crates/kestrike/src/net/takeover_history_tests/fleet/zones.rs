@@ -847,10 +847,13 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// The create, attach and detach requests the loop sent into `zone`, zeros in a fleet with no zone double.
-    fn zone_requests_of(&self, zone: Zone) -> [u32; 3] {
-        let at = self.zones.iter().position(|double| double.zone == zone);
-        at.map_or([0; 3], |at| self.zone_requests[at])
+    /// The create, attach and detach requests the loop sent into `zone`, zeros in a fleet with no zone double. In a
+    /// fleet that holds zone doubles the read stops on a missing double of `zone`.
+    pub(super) fn zone_requests_of(&self, zone: Zone) -> [u32; 3] {
+        if self.zones.is_empty() {
+            return [0; 3];
+        }
+        self.zone_requests[self.double_at(zone)]
     }
 }
 

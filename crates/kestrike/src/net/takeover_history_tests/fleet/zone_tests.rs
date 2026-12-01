@@ -1914,3 +1914,88 @@ fn a_host_that_stops_again_before_its_queued_restart_queues_each_cell_once() {
     zones::returned(&mut returns, &mut held, 2);
     assert_eq!(returns, [(1, 0), (4, 2), (5, 2)]);
 }
+
+/// A capturing cell's further INVALIDATEs on the two-zone layout, where the fleet judges the fence-before-admission
+/// check. In the zone-loss run s0's duties run under a capture policy, and s0's boot workload acknowledges, after
+/// its own INVALIDATE, an INVALIDATE of the other object of the group the history oracle judges its first
+/// checkpoint object in ([`Fleet::also_invalidated`]). `Fleet::invalidate_each` stamps no admission for that
+/// INVALIDATE. The check needs none: it judges a tenure's first admitted operation, the operation submitted
+/// first, and s0's boot tenure submitted the first hit of its sweep before its workload ran. The stamp is that
+/// hit's, and it reads fewer page commits than the shard's pages hold when the run ends, the workload's coverage
+/// writes among them. The returning tenure restarts from a checkpoint the boot tenure published, is stamped by
+/// its own sweep's first hit, and that sweep counts and receives the six seeded objects outside the two
+/// INVALIDATEs. The fence check, retention and one owner pass, and the six returning owners acknowledge their
+/// workloads.
+#[test]
+fn a_capturing_cells_further_invalidate_on_two_zones_leaves_its_tenures_stamped_by_their_sweeps() {
+    use crate::oracle::MAX_KEYS;
+    const CAPTURING: usize = 0;
+    let config = Config::zone_loss(1);
+    let mut draws = draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let objects = &fleet.cells[CAPTURING].world.objects;
+    let numbers: Vec<u8> = objects.iter().map(|object| object.n).collect();
+    let mut groups = numbers.chunks(MAX_KEYS);
+    let group = groups.find(|group| group.contains(&BOOT_INVALIDATE));
+    let group = group.expect("the group of the first checkpoint object");
+    let other = group.iter().copied().find(|n| *n != BOOT_INVALIDATE);
+    let other = other.expect("a whole group");
+    // The return's workload invalidates object 2, which the boot workload must leave to it.
+    assert_ne!(other, 2, "the group's other object");
+    fleet.capturing = vec![CAPTURING];
+    fleet.also_invalidated = vec![other];
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let shard = &report.shards[CAPTURING];
+    let (boot, returned) = (shard.recoveries[0], shard.recoveries[1]);
+    assert_eq!(shard.recoveries.len(), 2, "the boot and the return");
+    assert_eq!(
+        shard.invalidated,
+        BTreeSet::from([BOOT_INVALIDATE, 2, other])
+    );
+    assert_eq!((boot.sweep, returned.sweep), (Some((8, 8)), Some((6, 6))));
+    let (_, versions) = &report.evidence.histories[CAPTURING];
+    let bump = versions.iter().find(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2)
+            == (returned.tenure.g, returned.tenure.a)
+    });
+    let named = bump.expect("the return's bump").checkpoint;
+    let session = named.expect("a named checkpoint").session;
+    assert_eq!(
+        tenure_of(session),
+        boot.tenure,
+        "the return loaded a checkpoint the boot tenure published"
+    );
+    let (_, pages) = &report.evidence.fences[CAPTURING];
+    let committed: usize = pages.iter().map(Vec::len).sum();
+    for tenure in [boot.tenure, returned.tenure] {
+        let stamps = report.evidence.admissions.iter();
+        let stamp = stamps
+            .into_iter()
+            .find(|of| of.shard == shard.placement.shard && of.tenure == tenure);
+        let stamp = stamp.expect("the tenure's first admission");
+        assert_eq!(stamp.admitted, Admitted::Hit, "{tenure:?}");
+        assert!(stamp.pages.iter().sum::<usize>() < committed, "{tenure:?}");
+    }
+    assert_eq!(report.zones.acknowledged, 6, "{:?}", report.zones.restarts);
+    assert_eq!(
+        report.verdicts.fenced,
+        Some(Verdict::Pass),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
