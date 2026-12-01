@@ -466,9 +466,10 @@ fn a_sigterm_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_stat
 }
 
 #[test]
-fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_no_finish() {
+fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_keeps_the_registration_live()
+ {
     child(
-        "a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_no_finish",
+        "a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_keeps_the_registration_live",
         || {
             for (function, closed) in [(0, false), (1, true)] {
                 let bdf = format!("0000:5c:19.{function}");
