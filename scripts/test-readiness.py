@@ -5713,13 +5713,14 @@ class Runbooks(unittest.TestCase):
                      "rule frees included",
                      "it bounds the kept ones from above and does not count them",
                      "that the census keeps",
-                     "An unlisted entry that the rule frees is no reason for a raise",
+                     "An unlisted entry beside a shard record of shared reach that the rule frees is no reason for a raise",
                      "Each tick that plans steps gives one unlisted entry a release step, and the turns run over "
                      "every unlisted entry in shard order, the kept ones included",
                      "over an unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn "
                      "(`Zone::release_outside` in `failover/zone_loop/plan.rs`)",
-                     "A turn on an entry the rule frees drops it, on a write the listed shards leave, and its "
-                     "place then admits a listed shard; a turn on a kept entry releases none",
+                     "A turn on an entry of a shared-reach shard that the rule frees drops it, on a write the listed "
+                     "shards leave, and its place then admits a listed shard; a turn on a kept entry releases none, "
+                     "and a turn on an entry beside a shard record of single reach is refused `SingleReach`",
                      "Read the census record and, for each unlisted entry, its shard record and that record's "
                      "active volume record, and count the entries the rule keeps",
                      "until the gate opens every unlisted entry stays, and the count is all of them",

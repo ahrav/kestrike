@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -61,8 +61,10 @@
   can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
   drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
   `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
-  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
-  plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
+  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and,
+  for a shard record of shared reach, the
+  plan ends its live attach of the active volume (`Zone::ends`); beside a record of single reach the attach
+  stays live and the entry stays listed, which step 1's precondition stops for. A draining slot host whose attach takes no end
   yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
@@ -104,7 +106,9 @@
 
 - **Effect:** IRREVERSIBLE (the host number stays used for good: a later directory lists every host an earlier one
   listed, `Directory::succeeds`), TWO-PERSON-REQUIRED
-- **Precondition:** a replacement; a decommission with no replacement skips this step. The new machine has its
+- **Precondition:** a replacement; a decommission with no replacement skips this step. Step 1's read found no
+  census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
+  procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.

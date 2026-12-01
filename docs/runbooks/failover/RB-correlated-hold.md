@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -266,7 +266,10 @@ rehearse the release on a volume whose contents matter.
 
 `volume-lost` (page, from the device guide): the loop reads an active volume lost, EC2 state `error` on
 `loss_ticks` (2) complete observations in a row (`failover/zone_loop/evidence.rs`). With no other impaired or lost
-volume in the zone, `loss::decide` provisions a replacement without an operator (LOSS-NEEDS-EVIDENCE); beside
+volume in the zone, `loss::decide` provisions a replacement for a shard record of shared reach without an
+operator (LOSS-NEEDS-EVIDENCE) and retains every record of single reach: such a shard's row then reads
+`StandbyUnknown` while `volume-lost` keeps counting its volume, so the absence of a loss row does not end the
+incident; escalate to `{escalation_owner}` with the row and the volume. Beside
 another, it holds, and this runbook's step 1 applies. At the last generation a replacement can activate it
 provisions none: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
 [an exhausted generation](#an-exhausted-generation) applies in place of step A1.
@@ -283,7 +286,7 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
   acts on no volume, so it needs the shard alone.
 - **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
   with its `phase`, or `ReplacementHeld` (go to step 1).
-- **Expected invariant:** one replacement per shard, from a receipt that records each attempt's token before its
+- **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
 - **Deviation:** `Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -168,11 +168,12 @@
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). `census` less the shard rows that print a `target` is the number of all unlisted entries, those the
   census's own rule frees included: it bounds the kept ones from above and does not count them. An unlisted
-  entry that the rule frees is no reason for a raise. Each tick that plans steps gives one unlisted entry a
+  entry beside a shard record of shared reach that the rule frees is no reason for a raise. Each tick that plans steps gives one unlisted entry a
   release step, and the turns run over every unlisted entry in shard order, the kept ones included: over an
   unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn (`Zone::release_outside`
-  in `failover/zone_loop/plan.rs`). A turn on an entry the rule frees drops it, on a write the listed shards
-  leave, and its place then admits a listed shard; a turn on a kept entry releases none (`Reconciler::release`
+  in `failover/zone_loop/plan.rs`). A turn on an entry of a shared-reach shard that the rule frees drops it, on a write the listed shards
+  leave, and its place then admits a listed shard; a turn on a kept entry releases none, and a turn on an entry
+  beside a shard record of single reach is refused `SingleReach` (`Reconciler::release`
   in `failover/reconcile.rs`, which the loop's `Step::Release` calls in `failover/zone_loop/actuate.rs`). Read
   the census record and, for each unlisted entry, its shard record and that record's active volume record, and
   count the entries the rule keeps (What the code does); an unlisted entry beside a shard record of single reach
@@ -188,7 +189,8 @@
   A kept entry stays until its shard's record changes or, where its host's live attach of the record's active
   volume is what keeps it, until that attach ends or the loop reads the host lost: the release counts a host it
   reads lost as holding no live attach (`Reconciler::release`, with the loss evidence of `Tick::lost` in
-  `failover/zone_loop/actuate.rs`). No operator act of this runbook moves any of the three, so the part of this
+  `failover/zone_loop/actuate.rs`). An entry kept beside a shard record of single reach stays whatever its host
+  reads, since the release refuses it on every turn. No operator act of this runbook moves any of these, so the part of this
   raise that passes a kept entry stands as long: this raise is irreversible as every raise of this step is.
   This step takes no smaller value, because the operator cannot fix which shards a smaller one admits. Each tick
   the plan takes the shards that have no census entry in its own order: a fresh need first, then the longer
