@@ -31,7 +31,7 @@ pub(crate) struct Plan {
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,
-    pub(crate) cut: Option<String>,
+    pub(crate) cut: Option<Cut>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -310,7 +310,7 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
         return Ran {
             samples,
             opens,
-            cut: Some("concurrency".to_owned()),
+            cut: Some(Cut::new("concurrency")),
         };
     };
     let mut runner = Runner {
@@ -326,8 +326,7 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| runner.all())
-        .err()
-        .map(|cut| cut.what);
+        .err();
     Ran {
         samples: runner.samples,
         opens: runner.opens,
