@@ -1339,6 +1339,33 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
     });
 }
 
+/// A pre-crossing observation latches volume B. The first observation after the crossing, a holder of the bump's
+/// volume and a record naming B, withdraws the tenure with `Cause::Flipped`.
+#[test]
+fn a_first_live_view_of_a_record_naming_the_latched_volume_withdraws_the_tenure() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        let other = VolumeId::new("vol-0f").unwrap();
+        owner.observe_shard_view(other, None, None, None, world.now());
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        rewrite(&world.store, |record| record.active = other);
+        let read = (world.client().read::<ShardRecord>(key())).expect("the rewritten record");
+        let active = owner.tenure().active();
+        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Flipped)),
+        );
+    });
+}
+
 /// A pre-crossing observation latches a volume different from the bump's. A holder and a record that both name the
 /// bump's volume keep the tenure serving inside its window, and a later record naming the latched volume withdraws it.
 #[test]
