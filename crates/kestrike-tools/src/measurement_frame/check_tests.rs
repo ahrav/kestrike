@@ -1165,10 +1165,10 @@ fn a_tree_refuses_a_path_outside_it_before_it_writes() {
         .expect("a scratch path is absolute")
         .to_str()
         .expect("a scratch path is UTF-8");
-    let climbed = "../".repeat(64);
-    let absolute = format!("/{below_root}/report.rs");
-    let upward = format!("crates/{climbed}{below_root}/report.rs");
-    let file = format!("{climbed}{below_root}/outside.json");
+    let climbed = "../".repeat(outside.0.components().count() + 2);
+    let absolute = format!("/{below_root}/crates/report.rs");
+    let upward = format!("crates/{climbed}{below_root}/crates/report.rs");
+    let file = format!("{climbed}{below_root}/crates/outside.json");
     let made = Tree::new(&anchored_at("crates/report.rs"), &[], &[]);
     assert!(made.root().join("crates/report.rs").is_file());
     assert!(made.root().join("crates/Cargo.toml").is_file());
