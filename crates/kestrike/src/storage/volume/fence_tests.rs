@@ -186,9 +186,7 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
 
 #[test]
 fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/volume/fence.rs");
-    let source = std::fs::read_to_string(path).unwrap();
-    let tokens = crate::oracle::guard_tests::tokens(&source);
+    let tokens = crate::oracle::guard_tests::tokens(include_str!("fence.rs"));
     let declarations = tokens
         .windows(2)
         .enumerate()

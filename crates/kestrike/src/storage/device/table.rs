@@ -883,7 +883,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     }
 
     pub fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
-        custody::reaches_driver(self.admission)
+        custody::admits_submit(self.admission)
             .then(|| self.disk.single_reach())
             .flatten()
     }
