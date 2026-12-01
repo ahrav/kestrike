@@ -1013,8 +1013,8 @@ pub(crate) fn single_exit(
         | C::Origin
         | C::Local(_)
         | C::EnrollRefused(_)
-        | C::Reread(_) => parked(),
-        C::Named if bumped => parked(),
+        | C::Reread(_)
+        | C::Named => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1025,8 +1025,7 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_)
-        | C::Named => rerun,
+        | C::Confirm(_) => rerun,
     };
     let next = match (&exit, &refused.check) {
         (Exit::Held { .. }, _) => RecoveryNext::Hold,

@@ -320,10 +320,6 @@ fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_ste
             };
             let (exit, refusal) = super::recover::single_exit(&refused, role);
             let bumped = attempts > 0;
-            let class = match check {
-                SingleReachCheck::Named if !bumped => "reruns",
-                _ => class,
-            };
             let (expected, next) = match (class, role) {
                 ("deposed", _) => (Exit::Deposed, RecoveryNext::Stop),
                 ("records", _) if check == SingleReachCheck::Restart => {
@@ -822,9 +818,38 @@ fn a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_
     };
     assert_eq!(
         super::recover::single_exit(&at_zero, Role::Fresh).0,
-        Exit::Rerun(Rerun::Unactivated),
-        "a step-1 Named at E = 0 refuses again on the next start"
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Named)),
+        "a step-1 Named at E = 0 parks"
     );
+}
+
+#[test]
+fn a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write() {
+    use crate::failover::single_reach::tests::named_checkpoint;
+    for reach in reaches() {
+        let record = ShardRecord {
+            checkpoint: Some(named_checkpoint()),
+            cut: 5,
+            ..single(fresh_tests::shard_record(0), reach)
+        };
+        let store = fresh_store(record);
+        let version = |store: &Shared| {
+            let key = crate::storage::store::Key::Shard(shard());
+            store.0.borrow().commit_count(&key)
+        };
+        let before = version(&store);
+        let device = media(MEDIA);
+        let arena = arena_with(16, 9);
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        assert_eq!(
+            ended(recovery),
+            Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Named)),
+            "{reach:?}: the incarnation parks"
+        );
+        assert_eq!(shard_now(&store), record, "{reach:?}: E stays 0");
+        assert_eq!(version(&store), before, "{reach:?}: no shard write");
+        assert_eq!(medium(&control), 0, "{reach:?}");
+    }
 }
 
 #[test]

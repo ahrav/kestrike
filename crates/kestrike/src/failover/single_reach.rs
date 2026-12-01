@@ -27,12 +27,13 @@
 //!   acknowledged (NoEpochReuse)
 //!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`).
 //! - NamedAtStepOne: the fresh sequence refuses `SingleReachCheck::Named` before any write when its step-1 record names
-//!   a checkpoint, so `E` stays 0 and every start refuses again
+//!   a checkpoint, so `E` stays 0
 //!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
 //!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
-//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). That refusal parks the incarnation under the
-//!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
-//!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). `Named` parks the incarnation at `E = 0` and at
+//!   `E = 1`; at `E = 1` a restart loads the checkpoint the record names
+//!   (`host::recover_reach_tests::a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write`,
+//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
 //! - RereadJudges: the fresh sequence rereads the shard record after a confirming write that loses its version
 //!   condition or returns `StoreError::Unknown`. A later tenure yields `Superseded`, a named checkpoint yields
 //!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
