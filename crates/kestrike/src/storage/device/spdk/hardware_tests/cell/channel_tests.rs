@@ -569,3 +569,29 @@ fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_thr
     assert_eq!(called.map(|reply| reply.replied), Ok(Replied::Acked));
     peer.join().unwrap();
 }
+
+#[test]
+fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row() {
+    let _live = crate::bind::fixture::Live::enter();
+    let scratch = Scratch::new();
+    let foreign = format!("{}\n", told(0, 9, "foreign")).into_bytes();
+    let peer = peer(scratch.path(), vec![foreign]);
+    let mut remote = remote(scratch.path(), LIMIT_US);
+    let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
+    let refused = super::exercise::fill(&mut remote, scratch.path(), &header, &pattern());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.contains("another run")),
+        "{refused:?}"
+    );
+    drop(remote);
+    let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
+        .unwrap()
+        .unwrap();
+    assert!(
+        ledger.lines.is_empty(),
+        "no row stands for the refused fill"
+    );
+    peer.join().unwrap();
+}
