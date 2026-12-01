@@ -5,6 +5,7 @@ const WORKLOAD: &str = include_str!("../../tests/measure/workload.json");
 const OUTPUT: &str = include_str!("../../tests/measure/fio.json");
 const FLUSHED: &str = include_str!("../../tests/measure/fio-flush-mixed.out");
 const RESTARTED: &str = include_str!("../../tests/measure/fio-flush-restarts.out");
+const PACED: &str = include_str!("../../tests/measure/fio-flush-paced.out");
 const NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 fn workload_with(changes: &[(&str, &str)]) -> Workload {
@@ -1317,11 +1318,11 @@ fn a_rated_section_may_pass_its_rate_by_one_request_of_its_largest_block_and_no_
         judge(&workload, output.as_bytes())
     };
     assert!(judged(1, 8192).is_ok(), "one request of 8192 bytes");
-    let both = judged(2, 12_288);
-    assert!(both.is_ok(), "a slack of the largest block: {both:?}");
+    let both = judged(3, 20_480);
+    assert!(both.is_ok(), "a slack of two largest blocks: {both:?}");
     assert_eq!(
-        judged(2, 16_384),
-        Err(Refusal::OverRate("read", 16367, 6144, "bytes"))
+        judged(3, 24_576),
+        Err(Refusal::OverRate("read", 24551, 6144, "bytes"))
     );
     let one = moved(&paced, "read", "read", 1, 8192);
     let three = moved(&one, "read-large", "read", 3, 24_576);
@@ -1912,5 +1913,41 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
     assert_eq!(
         Refusal::UnderRate("read", 2_097_152, 3_145_728, "bytes").to_string(),
         "job read: 2097152 bytes a second is below its rate of 3145728 less 1 percent and one request"
+    );
+}
+
+#[test]
+fn a_byte_rated_split_takes_two_of_its_largest_blocks_of_slack_on_both_sides() {
+    let workload = workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 4]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ]);
+    let rate = option_of(&workload, "write", "rate");
+    assert_eq!(rate.as_deref(), Some("11469"));
+    let verdict = judge(&workload, PACED.as_bytes()).expect("the run is judged");
+    assert_eq!(verdict.lines().len(), 7);
+    assert_eq!(moved(PACED, "write", "write", 3, 36_864), PACED);
+    let four = member(PACED, "write", "sync", "total_ios", 3);
+    let at = moved(&four, "write", "write", 4, 45_056);
+    let judged = judge(&workload, at.as_bytes());
+    assert!(judged.is_ok(), "45,056 bytes in 2001 ms: {judged:?}");
+    let past = moved(&four, "write", "write", 4, 49_152);
+    assert_eq!(
+        judge(&workload, past.as_bytes()),
+        Err(Refusal::OverRate("write", 24_563, 11_469, "bytes"))
+    );
+    assert_eq!(moved(PACED, "read", "read", 7, 73_728), PACED);
+    let held = moved(PACED, "read", "read", 5, 45_056);
+    let judged = judge(&workload, held.as_bytes());
+    assert!(judged.is_ok(), "45,056 bytes in 2 s: {judged:?}");
+    let under = moved(PACED, "read", "read", 5, 40_960);
+    assert_eq!(
+        judge(&workload, under.as_bytes()),
+        Err(Refusal::UnderRate("read", 20_480, 34_407, "bytes"))
     );
 }

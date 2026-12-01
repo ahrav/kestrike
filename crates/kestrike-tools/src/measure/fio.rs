@@ -619,6 +619,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             }
         }
         let (rate, count, unit, slack) = match (number("rate"), number("rate_iops")) {
+            (Some(rate), _) if sizes.len() > 1 => (rate, bytes, "bytes", 2 * largest),
             (Some(rate), _) => (rate, bytes, "bytes", largest),
             (None, Some(rate)) => (rate, requests, "requests", 1),
             (None, None) => continue,

@@ -40,12 +40,13 @@ and write-rate at most 1 in 100 of a pass's sequential writes is of a size the s
 both words refuse a split that could pass that bound. The two write sections of a split of several
 sizes hold randseed=137, so a pass that begins again continues the draw of sizes where the pass
 before it ended; a pass's share of each size still differs from the weights by its draws. A rated job with a size split is paced in
-bytes: fio starts a request once the bytes before it fit the rate, so a section's bytes can pass
-rate times its runtime by one request, the gap after a request grows with its size, and the
+bytes: fio starts a request once the bytes before it fit the rate and one more at its deadline, so
+a section's bytes can pass rate times its runtime by two requests, the gap after a request grows with its size, and the
 requests a second stay at or under requests_per_second on average. measure-judge fio refuses a rated
-section that moved more than its rate plus 1 percent and one request over its job_runtime, counted
-up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and one request
-over its seconds.
+section that moved more than its rate plus 1 percent and its slack over its job_runtime, counted
+up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its slack
+over its seconds. The slack is two largest blocks for a byte rate over a split of several sizes,
+one block for a byte rate over one size, and one request for a rate in requests.
 Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
 less 1 ms or whose side's runtime is 0, above its job_runtime plus 1 ms or below its job_runtime by
