@@ -1,10 +1,14 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod classes;
 mod constants;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 
+pub use classes::{
+    acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
+};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
