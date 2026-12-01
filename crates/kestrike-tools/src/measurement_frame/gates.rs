@@ -1,3 +1,11 @@
+//! [`parent_gates`] decides whether a Rust file is test-only: every `mod` line that declares it
+//! carries a `test` gate, on the line or on a module above it.
+//!
+//! The walk reads the tracked files above the target (`mod.rs`, `lib.rs`, `main.rs` and the file
+//! named for the directory) and the tracked Rust files beside it, and recurses into each file whose
+//! ungated line declares the target. A crate root ends a walk as ungated. Each recursive call adds
+//! a distinct file to the trail, and a trail of [`DEPTH`] files ends the walk with a fault.
+
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io;
@@ -94,33 +102,17 @@ impl Place {
 const DEPTH: usize = 512;
 
 impl Walk<'_> {
-    fn entered(&self, target: &Place, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
-        let came: Vec<&Place> = files(below).collect();
-        if came.len() >= DEPTH {
-            return Err(Refusal::fault(text!(
+    fn entered(&self, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
+        match files(below).skip(DEPTH - 1).last() {
+            Some(first) => Err(Refusal::fault(text!(
                 "the walk above ",
-                self.relative(came[came.len() - 1])?,
+                self.relative(first)?,
                 " is deeper than ",
                 DEPTH,
                 " modules"
-            )));
+            ))),
+            None => Ok(()),
         }
-        let repeated = came
-            .iter()
-            .position(|file| *file == target)
-            .is_some_and(|visit| {
-                came[..=visit]
-                    .iter()
-                    .all(|file| came[visit + 1..].contains(file))
-            });
-        if repeated {
-            return Err(Refusal::fault(text!(
-                "the walk meets ",
-                self.relative(target)?,
-                " again through the same files"
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -277,8 +269,11 @@ impl Walk<'_> {
             self.names(&place.parent())
                 .is_some_and(|names| names.contains(&name))
         };
-        places.iter().any(|place| place.as_bytes() == inner)
-            && places.iter().filter(tracked).count() == 1
+        places
+            .iter()
+            .filter(tracked)
+            .map(|place| place.as_bytes())
+            .eq([inner])
     }
 
     fn rooted(&self, target: &Place) -> Result<bool, Refusal> {
@@ -315,7 +310,7 @@ impl Walk<'_> {
     }
 
     fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
-        self.entered(target, below)?;
+        self.entered(below)?;
         if self.rooted(target)? {
             return Ok(false);
         }
@@ -345,6 +340,9 @@ impl Walk<'_> {
         }
         let mut gates = Vec::new();
         for parent in &parents {
+            if files(below).any(|file| file == parent) {
+                continue;
+            }
             let rows = {
                 let data = self
                     .read(parent, "source")
@@ -468,6 +466,25 @@ impl Walk<'_> {
     }
 }
 
+/// `parent_gates` returns `Ok(true)` when every `mod` line that declares `target` is gated out of a
+/// build without `test`, on the line itself or on a module above it. It returns `Ok(false)` when
+/// `target` is a crate root or a chain of ungated lines reaches one.
+///
+/// A file that a binary's name alone places (automatic discovery off, and a `bin` table with that
+/// name and without a `path`) is a crate root when it is the only tracked file the name matches.
+/// The walk skips a declaring file that is already on its current trail.
+///
+/// `target` is a path below `sources.root()`, used as given. The call lists the tracked files
+/// through `sources`, builds and starts the lister for the sources it lists, and runs on its own
+/// thread.
+///
+/// # Errors
+///
+/// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
+/// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns a
+/// fault when `target` is outside the root, when the walk is deeper than [`DEPTH`] modules, when
+/// `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a NUL byte in
+/// the path, when the lister faults, and when the walk's thread fails to start.
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     on_stack(WALK_STACK + STACK, "the walk's thread", || {
         walked(sources, target)

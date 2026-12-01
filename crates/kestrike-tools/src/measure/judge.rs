@@ -1,0 +1,438 @@
+//! [`judge`] computes the `MEASURE` lines of a measured run from its workload file and samples
+//! file.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use super::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
+use super::samples::{Op, Outcome, PHASES, Phase, PhaseName, Row, Samples};
+use super::tape::quoted;
+use super::targets::{SAMPLES, Targets};
+use super::workload::Workload;
+
+pub const MEASURES: [&str; 10] = SAMPLES;
+
+const MICROS: u128 = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    MicrosAsMillis,
+    MicrosAsSeconds,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    name: &'static str,
+    unit: Unit,
+    value: u128,
+    low: u128,
+    high: u128,
+}
+
+impl Line {
+    accessors!(copied { name: &'static str, value: u128, low: u128, high: u128 } borrowed {});
+
+    pub fn clamped(name: &'static str, unit: Unit, value: u128, low: u128, high: u128) -> Line {
+        Line {
+            name,
+            unit,
+            value,
+            low: low.min(value),
+            high: high.max(value),
+        }
+    }
+
+    fn render(&self, kind: &str) -> String {
+        let number = |n: u128| match self.unit {
+            Unit::MicrosAsMillis => format!("{}.{:03}", n / 1000, n % 1000),
+            Unit::MicrosAsSeconds => format!("{}.{:06}", n / MICROS, n % MICROS),
+            Unit::Count => n.to_string(),
+        };
+        format!(
+            "MEASURE {{\"target\": {}, \"value\": {}, \"low\": {}, \"high\": {}}}",
+            quoted(&format!("{kind}.{}", self.name)),
+            number(self.value),
+            number(self.low),
+            number(self.high)
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    kind: String,
+    measures: &'static [&'static str],
+    lines: Vec<Line>,
+    notes: Vec<String>,
+}
+
+impl Verdict {
+    accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
+
+    pub fn text(&self) -> String {
+        let lines = self.lines.iter();
+        lines
+            .map(|line| format!("{}\n", line.render(&self.kind)))
+            .collect()
+    }
+
+    /// `select` keeps the lines the targets name and notes each measure they leave out.
+    pub fn select(mut self, targets: &Targets) -> Result<Verdict, Refusal> {
+        if targets.kind() != self.kind {
+            return Err(Refusal::TargetsKind);
+        }
+        let id = |name: &str| format!("{}.{name}", self.kind);
+        self.lines.retain(|line| targets.holds(&id(line.name)));
+        for name in self
+            .measures
+            .iter()
+            .filter(|name| !targets.holds(&id(name)))
+        {
+            let note = format!(
+                "{:?}: left out; the targets file holds no such target",
+                id(name)
+            );
+            self.notes.push(note);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Digest,
+    Kind,
+    TargetsKind,
+    Seed,
+    Absent(PhaseName),
+    Rows { measure: &'static str, count: usize },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Digest => write!(f, "the samples file names another workload file's digest"),
+            Refusal::Kind => write!(f, "the samples file names another kind"),
+            Refusal::TargetsKind => write!(f, "the targets file names another kind"),
+            Refusal::Seed => write!(f, "the samples file's seed is none of the workload's seeds"),
+            Refusal::Absent(name) => write!(f, "the samples file lacks the phase {}", name.word()),
+            Refusal::Rows { measure, count } => {
+                write!(
+                    f,
+                    "{measure} counts {count} rows, above the limit of one measure"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub fn judge(workload: &Workload, samples: &Samples) -> Result<Verdict, Refusal> {
+    judge_within(workload, samples, COUNT_MAX)
+}
+
+fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verdict, Refusal> {
+    let header = samples.header();
+    if header.workload_sha256() != workload.sha256() {
+        return Err(Refusal::Digest);
+    }
+    if header.kind() != workload.kind() {
+        return Err(Refusal::Kind);
+    }
+    if !workload.seeds().contains(&header.seed()) {
+        return Err(Refusal::Seed);
+    }
+    let phases = PHASES
+        .iter()
+        .map(|&name| samples.phase(name).ok_or(Refusal::Absent(name)))
+        .collect::<Result<Vec<&Phase>, Refusal>>()?;
+    let [load, steady, saturation, restart, refill] = phases[..] else {
+        unreachable!("one phase per name of PHASES");
+    };
+    let mut tally = Tally {
+        cap,
+        lines: Vec::new(),
+        notes: Vec::new(),
+    };
+    let span_end = span_end(workload, restart);
+    for phase in &phases {
+        let count = |outcome| {
+            phase
+                .rows()
+                .iter()
+                .filter(|row| row.outcome() == outcome)
+                .count()
+        };
+        let (refused, error) = (count(Outcome::Refused), count(Outcome::Error));
+        let word = phase.name().word();
+        let note = match phase.name() {
+            PhaseName::Restart => {
+                let fetched = phase.rows().iter().filter(|row| {
+                    row.op() == Op::Fill
+                        && matches!(row.outcome(), Outcome::Refused | Outcome::Error)
+                        && u128::from(row.end_us()) <= span_end
+                });
+                format!(
+                    "phase {word}: {refused} refused and {error} error rows; the {} of them that are \
+                     fills ending inside the span count for origin-load alone, the others for no measure",
+                    fetched.count()
+                )
+            }
+            _ => format!(
+                "phase {word}: {refused} refused and {error} error rows count for no measure"
+            ),
+        };
+        tally.notes.push(note);
+    }
+    let latency = |row: &Row| row.end_us() - row.intended_us();
+    let large = workload.large_object_bytes();
+    let steady_hits = || hits(steady).map(latency);
+    let large_hits = || hits(steady).filter(|row| row.bytes() == large).map(latency);
+    let all = tally.sorted("hit-latency-p50", steady_hits)?;
+    for (name, q) in [
+        ("hit-latency-p50", P50),
+        ("hit-latency-p90", P90),
+        ("hit-latency-p99", P99),
+    ] {
+        tally.quantile(name, q, steady, &all);
+    }
+    let large_sorted = tally.sorted("hit-latency-large-p99", large_hits)?;
+    tally.quantile("hit-latency-large-p99", P99, steady, &large_sorted);
+    let fills = tally.sorted("fill-latency-p99", || acked(steady).map(latency))?;
+    tally.quantile("fill-latency-p99", P99, steady, &fills);
+    tally.throughput("hit-throughput", saturation, || hits(saturation))?;
+    tally.throughput("fill-throughput", load, || acked(load))?;
+    tally.restarted(workload, restart, span_end)?;
+    tally.refilled(workload, refill)?;
+    Ok(Verdict {
+        kind: workload.kind().to_owned(),
+        measures: &MEASURES,
+        lines: tally.lines,
+        notes: tally.notes,
+    })
+}
+
+fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64, u64> {
+    let mut filled: HashMap<u64, u64> = HashMap::new();
+    let inside = |fill: &&Row| u128::from(fill.end_us()) <= span_end && fill.key() < population;
+    for fill in acked(restart).filter(inside) {
+        let end = filled.entry(fill.key()).or_insert(fill.end_us());
+        *end = (*end).min(fill.end_us());
+    }
+    filled
+}
+
+fn hits(phase: &Phase) -> impl Iterator<Item = &Row> {
+    let hit = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Hit;
+    phase.rows().iter().filter(hit)
+}
+
+fn acked(phase: &Phase) -> impl Iterator<Item = &Row> {
+    let acked = |row: &&Row| row.op() == Op::Fill && row.outcome() == Outcome::Acked;
+    phase.rows().iter().filter(acked)
+}
+
+struct Tally {
+    cap: u64,
+    lines: Vec<Line>,
+    notes: Vec<String>,
+}
+
+fn span_end(workload: &Workload, restart: &Phase) -> u128 {
+    let command = restart
+        .command_us()
+        .expect("a restart phase holds command_us");
+    u128::from(command) + u128::from(workload.restart_span_s()) * MICROS
+}
+
+impl Tally {
+    fn counted(&self, measure: &'static str, count: usize) -> Result<(), Refusal> {
+        match count as u64 > self.cap {
+            true => Err(Refusal::Rows { measure, count }),
+            false => Ok(()),
+        }
+    }
+
+    fn sorted<I: Iterator<Item = u64>>(
+        &self,
+        name: &'static str,
+        values: impl Fn() -> I,
+    ) -> Result<Vec<u64>, Refusal> {
+        self.counted(name, values().count())?;
+        let mut sorted: Vec<u64> = values().collect();
+        sorted.sort_unstable();
+        Ok(sorted)
+    }
+
+    fn quantile(&mut self, name: &'static str, q: Quantile, phase: &Phase, sorted: &[u64]) {
+        if sorted.is_empty() {
+            let word = phase.name().word();
+            self.notes
+                .push(format!("{name}: phase {word} holds no counting row"));
+            return;
+        }
+        let n = sorted.len() as u64;
+        let ranks = bounds::ranks(n, q);
+        let (low, high) = match (ranks.low(), ranks.high()) {
+            (Some(low), Some(high)) => (low, high),
+            (low, high) => {
+                let side = match (low, high) {
+                    (None, None) => "lower or upper",
+                    (None, _) => "lower",
+                    _ => "upper",
+                };
+                self.notes.push(format!(
+                    "{name}: {n} rows give no {side} order rank at 95 percent"
+                ));
+                return;
+            }
+        };
+        let at = |rank: u64| u128::from(sorted[rank as usize - 1]);
+        let value = at(q.nearest_rank(n));
+        self.lines.push(Line::clamped(
+            name,
+            Unit::MicrosAsMillis,
+            value,
+            at(low),
+            at(high),
+        ));
+    }
+
+    fn throughput<'r, I: Iterator<Item = &'r Row>>(
+        &mut self,
+        name: &'static str,
+        phase: &Phase,
+        rows: impl Fn() -> I,
+    ) -> Result<(), Refusal> {
+        let count = rows().count();
+        self.counted(name, count)?;
+        let word = phase.name().word();
+        if count == 0 {
+            self.notes
+                .push(format!("{name}: phase {word} holds no counting row"));
+            return Ok(());
+        }
+        let (begin, end) = (u128::from(phase.begin_us()), u128::from(phase.end_us()));
+        let span = end - begin;
+        if span == 0 {
+            self.notes
+                .push(format!("{name}: phase {word} spans no time"));
+            return Ok(());
+        }
+        let mut parts = [0u128; 10];
+        let mut total = 0u128;
+        for row in rows() {
+            let offset = u128::from(row.end_us()) - begin;
+            let at = usize::try_from(offset * 10 / span).map_or(9, |at| at.min(9));
+            parts[at] += u128::from(row.bytes());
+            total += u128::from(row.bytes());
+        }
+        let rates = parts.map(|bytes| bytes * MICROS * 10 / span);
+        let low = rates.iter().copied().min().unwrap_or(0);
+        let high = rates.iter().copied().max().unwrap_or(0);
+        let value = total * MICROS / span;
+        self.lines
+            .push(Line::clamped(name, Unit::Count, value, low, high));
+        Ok(())
+    }
+
+    fn restarted(
+        &mut self,
+        workload: &Workload,
+        restart: &Phase,
+        span_end: u128,
+    ) -> Result<(), Refusal> {
+        let command = restart
+            .command_us()
+            .expect("a restart phase holds command_us");
+        let span_s = u128::from(workload.restart_span_s());
+        let within = |row: &Row| u128::from(row.end_us()) <= span_end;
+        let population = workload.population_objects();
+        let fetched = restart
+            .rows()
+            .iter()
+            .filter(|row| row.op() == Op::Fill && within(row))
+            .count();
+        self.counted("origin-load", fetched)?;
+        let filled = acknowledged(restart, span_end, population);
+        let recovered = || {
+            hits(restart)
+                .filter(|hit| within(hit) && hit.key() < population)
+                .filter(|hit| {
+                    filled
+                        .get(&hit.key())
+                        .is_none_or(|&end| end >= hit.end_us())
+                })
+        };
+        self.counted("first-recovered-hit", recovered().count())?;
+        let value = match recovered().map(|hit| hit.end_us()).min() {
+            Some(end) => u128::from(end - command),
+            None => {
+                self.notes.push(format!(
+                    "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
+                     command_us; the line reads restart_span_s"
+                ));
+                span_s * MICROS
+            }
+        };
+        let inside = restart.rows().iter().any(within);
+        let load = fetched as u128;
+        let name = "first-recovered-hit";
+        self.lines.push(Line::clamped(
+            name,
+            Unit::MicrosAsSeconds,
+            value,
+            value,
+            value,
+        ));
+        if !inside {
+            let rows = restart.rows().len();
+            self.notes.push(format!(
+                "origin-load: phase restart holds no row inside the span ({rows} rows in the phase)"
+            ));
+        } else {
+            self.lines
+                .push(Line::clamped("origin-load", Unit::Count, load, load, load));
+        }
+        Ok(())
+    }
+
+    fn refilled(&mut self, workload: &Workload, refill: &Phase) -> Result<(), Refusal> {
+        self.counted("refill-time", acked(refill).count())?;
+        let population = workload.population_objects();
+        let mut keys: Vec<u64> = acked(refill).map(|fill| fill.key()).collect();
+        keys.retain(|&key| key < population);
+        keys.sort_unstable();
+        keys.dedup();
+        let held = keys.len() as u64;
+        if held < population {
+            self.notes.push(format!(
+                "refill-time: the acknowledged fills hold {held} of {population} keys below \
+                 population_objects"
+            ));
+            return Ok(());
+        }
+        let command = refill
+            .command_us()
+            .expect("a refill phase holds command_us");
+        let last = acked(refill)
+            .map(|fill| fill.end_us())
+            .max()
+            .unwrap_or(command);
+        let value = u128::from(last - command);
+        self.lines.push(Line::clamped(
+            "refill-time",
+            Unit::MicrosAsSeconds,
+            value,
+            value,
+            value,
+        ));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "judge_tests.rs"]
+mod tests;

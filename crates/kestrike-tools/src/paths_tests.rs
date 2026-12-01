@@ -14,6 +14,23 @@ use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, resolve, single, within,
 };
 
+const MAIN_THREAD_STACK: usize = 8 << 20;
+
+/// `on_main_thread_stack` runs `body` on a thread of [`MAIN_THREAD_STACK`] bytes that carries the calling
+/// thread's name, and resumes a panic of `body` on the caller. In an unoptimized build the walk of
+/// [`DEPTH`] nested links overflows a thread's default 2 MiB stack.
+pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
+    let mut builder = std::thread::Builder::new().stack_size(MAIN_THREAD_STACK);
+    if let Some(name) = std::thread::current().name() {
+        builder = builder.name(name.to_owned());
+    }
+    builder
+        .spawn(body)
+        .expect("the thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
@@ -159,22 +176,25 @@ fn a_walk_reads_every_component_up_to_a_link_that_leads_back_to_itself() {
 
 #[test]
 fn links_nested_past_the_depth_are_refused() {
-    let scratch = Scratch::new("paths-depth");
-    let base = &scratch.0;
-    for at in 0..=DEPTH {
-        symlink(format!("l{}", at + 1), base.join(format!("l{at}"))).expect("the link is made");
-    }
-    assert_eq!(
-        resolve(&base.join("l1")).expect("a chain of DEPTH links resolves"),
-        base.join(format!("l{}", DEPTH + 1))
-    );
-    let error = resolve(&base.join("l0")).expect_err("a chain past DEPTH is refused");
-    assert!(
-        error
-            .to_string()
-            .starts_with(&format!("links nest more than {DEPTH} deep at ")),
-        "{error}"
-    );
+    assert_eq!(DEPTH, 993);
+    on_main_thread_stack(|| {
+        let scratch = Scratch::new("paths-depth");
+        let base = &scratch.0;
+        for at in 0..=DEPTH {
+            symlink(format!("l{}", at + 1), base.join(format!("l{at}"))).expect("the link is made");
+        }
+        assert_eq!(
+            resolve(&base.join("l1")).expect("a chain of DEPTH links resolves"),
+            base.join(format!("l{}", DEPTH + 1))
+        );
+        let error = resolve(&base.join("l0")).expect_err("a chain past DEPTH is refused");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("links nest more than {DEPTH} deep at ")),
+            "{error}"
+        );
+    });
 }
 
 /// `realpath` reads the components after a link loop as written, so a repeated separator there starts the

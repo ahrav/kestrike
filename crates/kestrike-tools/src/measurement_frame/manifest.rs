@@ -52,10 +52,13 @@ impl Roots {
 
 /// - `library` holds where `lib` is absent, a table without `path`, or a table whose text `path`
 ///   normalizes to `src/lib.rs`.
-/// - `autobins` defaults to `true`. When `package` is a table containing `autobins`, only boolean
-///   `true` enables automatic binary discovery.
+/// - `autobins` holds where `package` is absent, or is a table whose `autobins` is absent or the
+///   boolean `true`. A `package` of another kind than a table gives `false`.
 /// - `manifest_roots` leaves both sets empty if `bin` has a non-array value, an array element has a
 ///   non-table value, or an explicit `path` has a non-string value.
+/// - `inferred` holds the candidate paths of each `bin` table that has a text `name` and lacks a
+///   `path`, when `package` is a table with a non-empty text `name`, the binary's name is free of
+///   `/` and exactly one `bin` table gives that name.
 ///
 /// # Errors
 ///
@@ -96,9 +99,15 @@ pub(super) fn decode(manifest: &str) -> Roots {
     }
     let document = document.get_ref();
     let member = |key: &str| document.get(key).map(|value| value.get_ref());
-    let package = match member("package") {
-        Some(DeValue::Table(package)) => Some(package),
-        _ => None,
+    let (package, autobins) = match member("package") {
+        None => (None, true),
+        Some(DeValue::Table(package)) => {
+            let autobins = package
+                .get("autobins")
+                .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true)));
+            (Some(package), autobins)
+        }
+        Some(_) => (None, false),
     };
     let library = match member("lib") {
         None => true,
@@ -109,9 +118,6 @@ pub(super) fn decode(manifest: &str) -> Roots {
         },
         Some(_) => false,
     };
-    let autobins = package
-        .and_then(|package| package.get("autobins"))
-        .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true)));
     let tables = match member("bin") {
         None => Some(Vec::new()),
         Some(DeValue::Array(items)) => items
