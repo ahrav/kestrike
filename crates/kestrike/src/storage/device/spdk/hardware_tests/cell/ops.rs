@@ -215,18 +215,20 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.volume.storage();
+        let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
+        let reader = storage.register().ok()?;
+        let (volume, marks) = tenure.parts();
         Some(Self {
             rig,
             storage,
-            volume: &mut tenure.volume,
-            marks: &mut tenure.marks,
-            reader: storage.register().ok()?,
+            volume,
+            marks,
+            reader,
             seed,
             classes,
             fills: Vec::new(),
@@ -252,7 +254,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn retire(&mut self) -> bool {
-        self.marks.retire()
+        self.marks.retire().is_ok()
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
@@ -497,7 +499,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             return Some(Outcome::Error);
         };
         let ready = match &prepared {
-            Some(prepared) => prepared.ready,
+            Some(prepared) => prepared.ready && (request.op == Op::Get || self.marks.retired()),
             None => request.op == Op::Get || self.retire(),
         };
         if !ready {
@@ -523,8 +525,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        let journal = self.volume.journal_settled();
-        if let Some(outcome) = settled(journal, self.volume.metadata_outcome()) {
+        let journal = self.volume.is_lost() || self.volume.journal_settled();
+        let metadata = self.volume.metadata_outcome();
+        let outcome = settled(journal, metadata).map(|outcome| match self.volume.is_lost() {
+            true => Outcome::Error,
+            false => outcome,
+        });
+        if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
         }
