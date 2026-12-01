@@ -124,6 +124,7 @@ struct Write {
     bytes: Vec<u8>,
     moved: usize,
     flipped: bool,
+    modeled: bool,
 }
 
 impl Write {
@@ -241,6 +242,7 @@ struct Run<'a> {
     control: SimControl,
     buffers: Vec<Buffer<'a>>,
     writes: Vec<Write>,
+    raws: Vec<(usize, usize, Vec<u8>)>,
     delivered: Vec<CommandToken>,
     statuses: Vec<Classification>,
     early: Vec<CommandToken>,
@@ -287,6 +289,7 @@ impl<'a> Run<'a> {
             control,
             buffers: Vec::new(),
             writes: Vec::new(),
+            raws: Vec::new(),
             delivered: Vec::new(),
             statuses: Vec::new(),
             early: Vec::new(),
@@ -312,8 +315,15 @@ impl<'a> Run<'a> {
             range,
             moved: bytes.len(),
             flipped: false,
+            modeled: true,
             bytes,
         });
+    }
+
+    fn raw(&mut self, start: usize, bytes: &[u8]) {
+        let executed = self.executed().len();
+        self.control.write_device(start, bytes);
+        self.raws.push((executed, start, bytes.to_vec()));
     }
 
     fn script(&mut self, raw: u64, fault: Fault) {
@@ -321,13 +331,17 @@ impl<'a> Run<'a> {
             .rev()
             .find(|write| write.token == token(raw))
             .unwrap();
-        let scripted = match fault {
-            Fault::TornWrite { sectors } => sectors as usize * SECTOR,
-            Fault::Short { units } => units as usize * IO_UNIT,
-            _ => write.bytes.len(),
+        let len = write.bytes.len();
+        let (moved, modeled) = match fault {
+            Fault::TornWrite { sectors } => (sectors as usize * SECTOR, true),
+            Fault::Short { units } => (units as usize * IO_UNIT, true),
+            Fault::Status(_) | Fault::DropCommand => (0, true),
+            Fault::CorruptSuccess | Fault::DropCompletion | Fault::Omit(_) => (len, true),
+            _ => (len, false),
         };
-        write.moved = scripted.min(write.bytes.len());
+        write.moved = moved.min(len);
         write.flipped = fault == Fault::CorruptSuccess;
+        write.modeled = modeled;
         self.control.fault(token(raw), fault);
     }
 
@@ -358,17 +372,24 @@ impl<'a> Run<'a> {
 
     fn executed(&self) -> Vec<(CommandToken, usize)> {
         assert_eq!(self.control.evicted(), 0, "the event ring holds the run");
-        let mut executed = Vec::new();
+        let mut executed: Vec<(CommandToken, usize)> = Vec::new();
         for event in self.control.events() {
-            if let Event::Executed { token, len, .. } = event
-                && let Some(write) = self.writes.iter().find(|write| write.token == token)
-            {
-                assert_eq!(
-                    len, write.moved,
-                    "{token:?} moves the bytes its script names"
-                );
-                executed.push((token, write.moved));
+            let (token, len) = match event {
+                Event::Executed { token, len, .. } => (token, Some(len)),
+                Event::Posted(token) | Event::Lost(token) => (token, None),
+                _ => continue,
+            };
+            let ours = self.writes.iter().any(|write| write.token == token);
+            if !ours || executed.iter().any(|(seen, _)| *seen == token) {
+                continue;
             }
+            let moved = self.latest(token).moved;
+            assert_eq!(
+                len.unwrap_or(0),
+                moved,
+                "{token:?} moves the bytes its script names"
+            );
+            executed.push((token, moved));
         }
         executed
     }
@@ -389,7 +410,9 @@ impl<'a> Run<'a> {
         let (mut executed, mut step, mut durable) = (HashSet::new(), None, HashSet::new());
         for event in self.control.events() {
             match event {
-                Event::Executed { token, .. } if ours(&token) => {
+                Event::Executed { token, .. } | Event::Posted(token) | Event::Lost(token)
+                    if ours(&token) =>
+                {
                     executed.insert(token);
                 }
                 Event::FlushBegan => step = Some(executed.clone()),
@@ -405,29 +428,25 @@ impl<'a> Run<'a> {
 
     fn image(&self) -> Vec<u8> {
         let mut image = self.base.clone();
-        for (token, len) in self.executed() {
-            let write = self
-                .writes
-                .iter()
-                .find(|write| write.token == token)
-                .unwrap();
+        let executed = self.executed();
+        for at in 0..=executed.len() {
+            for (_, start, bytes) in self.raws.iter().filter(|raw| raw.0 == at) {
+                image[*start..start + bytes.len()].copy_from_slice(bytes);
+            }
+            let Some(&(token, len)) = executed.get(at) else {
+                break;
+            };
+            let write = self.latest(token);
             let start = write.range.start() as usize;
             image[start..start + len].copy_from_slice(&write.moved_bytes());
         }
         image
     }
 
-    fn unmoved(&self) -> HashSet<CommandToken> {
-        let moved: HashSet<CommandToken> = (self.executed().into_iter())
-            .map(|(token, _)| token)
-            .collect();
-        (self.control.events().into_iter())
-            .filter_map(|event| match event {
-                Event::Posted(token) | Event::Lost(token) => Some(token),
-                _ => None,
-            })
-            .filter(|token| !moved.contains(token))
-            .collect()
+    fn latest(&self, token: CommandToken) -> &Write {
+        (self.writes.iter().rev())
+            .find(|write| write.token == token)
+            .unwrap()
     }
 
     fn landed(&self, seed: u64) -> Vec<u8> {
@@ -438,21 +457,29 @@ impl<'a> Run<'a> {
         };
         let mut image = self.base.clone();
         let mut journaled = Vec::new();
-        for &(token, len) in &executed {
-            let write = (self.writes.iter())
-                .find(|write| write.token == token)
-                .unwrap();
+        for at in 0..=executed.len() {
+            for (_, start, bytes) in self.raws.iter().filter(|raw| raw.0 == at) {
+                image[*start..start + bytes.len()].copy_from_slice(bytes);
+            }
+            let Some(&(token, len)) = executed.get(at) else {
+                break;
+            };
+            let write = self.latest(token);
             let start = write.range.start() as usize;
             let old = image[start..start + len].to_vec();
             image[start..start + len].copy_from_slice(&write.moved_bytes());
             if !durable.contains(&token) {
-                journaled.push((write, old));
+                let mut kept = vec![false; len];
+                for (_, first, bytes) in self.raws.iter().filter(|raw| raw.0 > at) {
+                    for byte in (*first).max(start)..(first + bytes.len()).min(start + len) {
+                        kept[byte - start] = true;
+                    }
+                }
+                journaled.push((write, old, kept));
             }
         }
-        let unmoved = self.unmoved();
         let mut waiting: Vec<&Write> = (self.writes.iter())
             .filter(|write| executed.iter().all(|(token, _)| *token != write.token))
-            .filter(|write| !unmoved.contains(&write.token))
             .collect();
         waiting.sort_by_key(|write| Reverse(write.ordinal));
         let mut settled = HashSet::new();
@@ -468,7 +495,7 @@ impl<'a> Run<'a> {
                 image[at..at + SECTOR].copy_from_slice(bytes);
             }
         }
-        for (write, old) in journaled.iter().rev() {
+        for (write, old, kept) in journaled.iter().rev() {
             let draw = Draw::of(seed, write.ordinal);
             for (index, old) in old.chunks(SECTOR).enumerate() {
                 let at = write.range.start() as usize + index * SECTOR;
@@ -476,13 +503,21 @@ impl<'a> Run<'a> {
                     continue;
                 }
                 let (class, garbage) = draw.sector(index, qualifies(write));
-                if class == OLD {
-                    image[at..at + SECTOR].copy_from_slice(old);
+                if class == NEW {
+                    settled.insert(at);
                     continue;
                 }
-                settled.insert(at);
-                if class != NEW {
-                    image[at..at + SECTOR].copy_from_slice(&garbage);
+                let bytes = if class == OLD { old } else { &garbage[..] };
+                let kept = &kept[index * SECTOR..(index + 1) * SECTOR];
+                for ((byte, &landed), &kept) in
+                    (image[at..at + SECTOR].iter_mut()).zip(bytes).zip(kept)
+                {
+                    if !kept {
+                        *byte = landed;
+                    }
+                }
+                if class != OLD {
+                    settled.insert(at);
                 }
             }
         }
@@ -490,6 +525,10 @@ impl<'a> Run<'a> {
     }
 
     fn cut(&mut self, seed: u64) -> Outcome {
+        assert!(
+            self.writes.iter().all(|write| write.modeled),
+            "the run's image models each scripted fault"
+        );
         let durable = self.durable();
         let landed = self.landed(seed);
         let damaged = self.control.damaged();
@@ -541,10 +580,8 @@ impl<'a> Run<'a> {
         let executed: Vec<CommandToken> = (self.executed().into_iter())
             .map(|(token, _)| token)
             .collect();
-        let unmoved = self.unmoved();
         let (mut waiting, mut journaled) = ([0; 3], [0; 3]);
-        for write in (exposed.iter().filter(alone)).filter(|write| !unmoved.contains(&write.token))
-        {
+        for write in exposed.iter().filter(alone) {
             let (counts, landed) = match executed.contains(&write.token) {
                 true => (&mut journaled, write.moved_bytes()),
                 false => (&mut waiting, write.bytes.clone()),
@@ -790,8 +827,7 @@ fn a_failed_or_torn_write_on_a_reporting_device_is_delivered_as_today() {
     let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
     run.write(1, block(1));
     run.write(2, block(2));
-    run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
+    run.script(1, Fault::Status(DeviceStatus::Nvme(0x0004)));
     run.script(2, Fault::TornWrite { sectors: 4 });
     run.control.post(token(1));
     run.control.post(token(2));
@@ -998,8 +1034,7 @@ fn a_reset_stop_writes_back_the_journal_and_a_cut_loses_only_the_sectors_a_landi
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         let landed = run.control.device(0, CAPACITY as usize);
         let cut = run.control.cut(seed);
@@ -1032,7 +1067,7 @@ fn a_short_write_on_a_reporting_device_is_delivered_as_today() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
     run.write(1, block(1));
-    run.control.fault(token(1), Fault::Short { units: 1 });
+    run.script(1, Fault::Short { units: 1 });
     run.control.post(token(1));
     let (done, _) = pick(&mut run.disk, 4);
     assert_eq!(done.len(), 1);
@@ -1105,8 +1140,7 @@ fn a_cut_keeps_attributed_damage_and_gates_a_misdirected_success() {
     run.write(1, block(0));
     run.write(2, block(1));
     run.control.post(token(1));
-    run.control
-        .fault(token(2), Fault::MisdirectedWrite { target: 0 });
+    run.script(2, Fault::MisdirectedWrite { target: 0 });
     run.control.post(token(2));
     run.pick();
     assert!(
@@ -1259,10 +1293,10 @@ fn a_cut_keeps_bytes_written_to_the_media_after_a_journaled_write() {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(1, block(0));
         run.control.post(token(1));
-        run.control.write_device(0, &raw);
-        let cut = run.control.cut(seed);
-        assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
-        assert!(run.control.device(0, LEN as usize) == raw, "seed {seed}");
+        run.raw(0, &raw);
+        let outcome = run.cut(seed);
+        assert!(outcome.cut.sectors.is_empty(), "seed {seed}");
+        assert!(outcome.media[..LEN as usize] == raw, "seed {seed}");
     }
 }
 
@@ -1308,8 +1342,7 @@ fn a_cut_undoes_the_bytes_of_a_sector_that_an_unaligned_misdirection_leaves() {
         run.write(1, block(0));
         run.write(2, block(2));
         run.control.post(token(1));
-        run.control
-            .fault(token(2), Fault::MisdirectedWrite { target: 256 });
+        run.script(2, Fault::MisdirectedWrite { target: 256 });
         run.control.post(token(2));
         let damaged = run.control.device(256, LEN as usize);
         assert!(damaged == pattern(2));
@@ -1318,23 +1351,18 @@ fn a_cut_undoes_the_bytes_of_a_sector_that_an_unaligned_misdirection_leaves() {
         let (class, garbage) = Draw::of(seed, run.writes[0].ordinal).sector(0, qualified);
         let new = pattern(1);
         run.control.cut(seed);
-        let media = run.control.device(0, 3 * LEN as usize);
+        let media = run.control.device(0, CAPACITY as usize);
         let beside = match class {
             OLD => &seeded[..256],
             NEW => &new[..256],
             _ => &garbage[..256],
         };
+        let mut image = seeded.clone();
+        image[..256].copy_from_slice(beside);
+        image[256..256 + LEN as usize].copy_from_slice(&damaged);
         assert!(
-            media[..256] == *beside,
-            "seed {seed}: the half sector beside the target takes the journaled write's draw"
-        );
-        assert!(
-            media[256..256 + LEN as usize] == damaged,
-            "seed {seed}: the cut keeps the misdirected bytes"
-        );
-        assert!(
-            media[2 * LEN as usize..] == seeded[2 * LEN as usize..3 * LEN as usize],
-            "seed {seed}: the intended block keeps its old bytes"
+            media == image,
+            "seed {seed}: the half sector beside the target takes the journaled write's draw, the target keeps the misdirected bytes and every other byte its seeded value"
         );
         assert_eq!(
             run.control.damaged(),
@@ -1488,7 +1516,7 @@ fn a_write_whose_completion_is_dropped_or_omitted_stays_in_the_journal() {
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
             run.write(1, block(0));
-            run.control.fault(token(1), fault);
+            run.script(1, fault);
             run.control.post(token(1));
             sum(&mut journaled, run.cut(seed).journaled);
         }
@@ -1649,8 +1677,7 @@ fn a_scripted_success_status_waits_for_its_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
     run.write(1, block(0));
-    run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0001)));
+    run.script(1, Fault::Status(DeviceStatus::Nvme(0x0001)));
     run.control.post(token(1));
     run.pick();
     assert!(
@@ -1684,8 +1711,7 @@ fn a_write_that_moves_no_bytes_leaves_the_journal_empty() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
     run.write(1, block(0));
-    run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0001)));
+    run.script(1, Fault::Status(DeviceStatus::Nvme(0x0001)));
     run.control.post(token(1));
     run.pick();
     assert_eq!(run.delivered, tokens(&[1]));
@@ -1716,7 +1742,9 @@ fn a_cut_keeps_the_bytes_of_an_attempt_landed_after_a_journaled_write() {
         run.control.land_attempt(&replay).unwrap();
         let cut = run.control.cut(seed);
         assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
-        assert!(run.control.device(0, LEN as usize) == replay.bytes);
+        let mut image = seeded();
+        image[..LEN as usize].copy_from_slice(&replay.bytes);
+        assert!(run.control.device(0, CAPACITY as usize) == image);
     }
 }
 
@@ -1865,7 +1893,7 @@ fn a_cache_setting_waits_for_a_step_that_is_owed_and_has_not_begun() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Early, 10, LEN as usize / 2);
     run.write(1, block(0));
-    run.control.fault(token(1), Fault::DropCompletion);
+    run.script(1, Fault::DropCompletion);
     run.control.set_halted(true);
     run.control.execute(token(1));
     assert_eq!(
@@ -1967,8 +1995,7 @@ fn a_failed_status_takes_no_execution_number_and_begins_no_step() {
         REPORTED.journal_bytes,
     );
     run.write(1, block(0));
-    run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
+    run.script(1, Fault::Status(DeviceStatus::Nvme(0x0004)));
     run.control.post(token(1));
     run.control.tick(0);
     assert!(
@@ -2055,8 +2082,7 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         let events = run.control.events();
         assert!(
@@ -2070,8 +2096,10 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
         let cut = run.control.cut(seed);
         let draw = Draw::of(seed, run.writes[0].ordinal);
         let (after, lost) = cut_image(&draw, false, &seeded[block_one.clone()], &landed, &changed);
+        let mut image = seeded.clone();
+        image[block_one.clone()].copy_from_slice(&after);
         assert!(
-            run.control.device(LEN as usize, LEN as usize) == after,
+            run.control.device(0, CAPACITY as usize) == image,
             "seed {seed}: each changed sector takes the cut's draw"
         );
         let lost: Vec<u64> = (lost.iter())
@@ -2153,8 +2181,7 @@ fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         assert!(
             run.control.device(0, CAPACITY as usize) == image,
@@ -2189,7 +2216,7 @@ fn a_rebase_waits_for_a_running_flush_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
     run.write(1, block(0));
-    run.control.fault(token(1), Fault::DropCompletion);
+    run.script(1, Fault::DropCompletion);
     run.control.post(token(1));
     assert_eq!(run.control.outstanding(), 0);
     assert_eq!(steps_begun(&run.control), 1);
@@ -2207,8 +2234,7 @@ fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, LEN as usize);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         assert!(
             !(run.control.events()).contains(&Event::WrittenBack(token(2))),
@@ -2236,13 +2262,12 @@ fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
             &[true; 8192 / SECTOR],
         );
         let cut = run.control.cut(seed);
+        let mut image = seeded.clone();
+        image[LEN as usize..2 * LEN as usize].copy_from_slice(&landed);
+        image[later.clone()].copy_from_slice(&expected);
         assert!(
-            run.control.device(LEN as usize, LEN as usize) == landed,
-            "seed {seed}: the cut keeps every run of the written-back landing: {cut:?}"
-        );
-        assert!(
-            run.control.device(later.start, later.len()) == expected,
-            "seed {seed}: the later write takes the cut over its own preimage\n{described}"
+            run.control.device(0, CAPACITY as usize) == image,
+            "seed {seed}: the cut keeps every run of the written-back landing and the later write takes the cut over its own preimage: {cut:?}\n{described}"
         );
         assert_eq!(
             written_back, 1,
@@ -2399,8 +2424,7 @@ fn a_scripted_kernel_count_that_moves_no_bytes_waits_for_its_step() {
     let arena = arena();
     let mut run = kernel(&arena, Kind::Reporting);
     run.write(1, DeviceRange::new(0, 4096).unwrap());
-    run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Kernel(4096)));
+    run.script(1, Fault::Status(DeviceStatus::Kernel(4096)));
     run.control.post(token(1));
     assert!(
         run.control.device(0, CAPACITY as usize) == seeded(),
@@ -2457,8 +2481,7 @@ fn a_cut_changes_no_sector_of_a_misdirected_write_or_its_target() {
             run.write(1, block(0));
             run.write(2, block(1));
             run.control.post(token(1));
-            run.control
-                .fault(token(2), Fault::MisdirectedWrite { target: 0 });
+            run.script(2, Fault::MisdirectedWrite { target: 0 });
             run.control.post(token(2));
             let ledger = run.control.damaged();
             assert_eq!(ledger.len(), 1, "the target's damage is attributed");
@@ -2560,7 +2583,7 @@ fn a_cut_changes_no_sector_of_a_write_that_moved_no_bytes() {
             for seed in 0..SEEDS {
                 let mut run = Run::new(&arena, kind, 1000, REPORTED.journal_bytes);
                 run.write(1, block(0));
-                run.control.fault(token(1), fault);
+                run.script(1, fault);
                 run.control.post(token(1));
                 let dropped = fault == Fault::DropCommand;
                 assert_eq!(run.control.outstanding(), usize::from(!dropped));
@@ -2627,10 +2650,11 @@ fn a_media_change_marks_the_bytes_of_the_journaled_write_it_lands_on() {
         run.write(2, block(2));
         run.control.post(token(1));
         run.control.post(token(2));
-        run.control.write_device(2 * LEN as usize, &raw);
-        let cut = run.control.cut(seed);
+        run.raw(2 * LEN as usize, &raw);
+        let outcome = run.cut(seed);
+        let cut = outcome.cut;
         assert!(
-            run.control.device(2 * LEN as usize, LEN as usize) == raw,
+            outcome.media[2 * LEN as usize..3 * LEN as usize] == raw,
             "seed {seed}: the cut keeps the bytes written over the second write"
         );
         assert!(
@@ -2653,7 +2677,7 @@ fn a_write_that_leaves_the_journal_takes_its_marks_with_it() {
             run.write(1, block(1));
             run.write(2, block(2));
             run.control.post(token(1));
-            run.control.write_device(LEN as usize, &raw);
+            run.raw(LEN as usize, &raw);
             run.control.post(token(2));
             let left = if kind == Kind::Hiding {
                 run.write(3, block(3));
@@ -2668,9 +2692,10 @@ fn a_write_that_leaves_the_journal_takes_its_marks_with_it() {
                 "{kind:?}: the first write left the journal\n{}",
                 run.control.describe()
             );
-            let cut = run.control.cut(seed);
+            let outcome = run.cut(seed);
+            let cut = outcome.cut;
             assert!(
-                run.control.device(LEN as usize, LEN as usize) == raw,
+                outcome.media[LEN as usize..2 * LEN as usize] == raw,
                 "{kind:?}, seed {seed}: the write that left keeps the bytes written over it"
             );
             lost += (cut.sectors.iter())
@@ -2716,8 +2741,7 @@ fn a_cut_draws_each_sector_of_a_landing_by_its_place_in_the_write() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         assert!(
             run.control.device(0, CAPACITY as usize) == expected,
@@ -2820,8 +2844,7 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
             "the older write holds its bytes before the landing"
         );
         run.write(2, block(0));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         assert!(
             run.control.events().contains(&Event::WrittenBack(token(2))),
@@ -2841,10 +2864,11 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
         let draw = Draw::of(seed, run.writes[0].ordinal);
         let (expected, lost) = cut_image(&draw, qualified, &seeded[..4096], &landed[..4096], &left);
         let cut = run.control.cut(seed);
-        let after = run.control.device(0, LEN as usize);
+        let after = run.control.device(0, CAPACITY as usize);
         assert!(
-            after[4096..] == landed[4096..],
-            "seed {seed}: the landing is written back"
+            after[4096..LEN as usize] == landed[4096..]
+                && after[LEN as usize..] == seeded[LEN as usize..],
+            "seed {seed}: the landing is written back and the media beyond it keeps its seeded bytes"
         );
         assert!(
             after[..4096] == expected,
@@ -2875,8 +2899,7 @@ fn the_changed_sectors_of_a_landing_decide_its_fit_in_the_journal() {
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, Kind::Hiding, 0, journal);
             run.write(2, block(1));
-            run.control
-                .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+            run.script(2, Fault::UnqualifiedLanding { seed: 9 });
             run.control.execute(token(2));
             assert!(run.control.device(LEN as usize, LEN as usize) == landed);
             assert_eq!(
@@ -2917,8 +2940,7 @@ fn a_cut_after_a_flush_step_retired_a_landing_of_several_runs_changes_no_sector(
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
         run.control.execute(token(2));
         assert!(run.control.device(0, CAPACITY as usize) == image);
         assert!(!(run.control.events()).contains(&Event::WrittenBack(token(2))));
@@ -2951,8 +2973,7 @@ fn a_cut_holds_a_journaled_landing_of_each_fault_seed_to_its_draws() {
         last |= changed[changed.len() - 1];
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.write(2, block(1));
-        run.control
-            .fault(token(2), Fault::UnqualifiedLanding { seed: fault });
+        run.script(2, Fault::UnqualifiedLanding { seed: fault });
         run.control.execute(token(2));
         assert!(
             run.control.device(LEN as usize, LEN as usize) == landed,
@@ -2992,8 +3013,7 @@ fn a_write_posted_by_a_tick_that_unwinds_owes_a_step_that_next_due_reports() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
     run.write(2, block(2));
-    run.control
-        .fault(token(2), Fault::MisdirectedWrite { target: 0 });
+    run.script(2, Fault::MisdirectedWrite { target: 0 });
     run.write(1, block(1));
     run.control.unwind_next_misdirection();
     let unwound = catch_unwind(AssertUnwindSafe(|| run.control.tick(2)));
@@ -3138,12 +3158,13 @@ fn a_media_change_over_two_journaled_writes_marks_both() {
         run.write(2, block(1));
         run.control.post(token(1));
         run.control.post(token(2));
-        run.control.write_device(at, &raw);
+        run.raw(at, &raw);
         let (first, _) = Draw::of(seed, run.writes[1].ordinal).sector(0, false);
         exposed += usize::from(first != NEW);
-        let cut = run.control.cut(seed);
+        let outcome = run.cut(seed);
+        let cut = outcome.cut;
         assert!(
-            run.control.device(at, 2 * SECTOR) == raw,
+            outcome.media[at..at + 2 * SECTOR] == raw,
             "seed {seed}: the change keeps its bytes in both writes: {cut:?}"
         );
         let kept = [at as u64, (at + SECTOR) as u64];
@@ -3227,8 +3248,7 @@ fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_s
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, 4096);
     run.write(2, block(0));
-    run.control
-        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+    run.script(2, Fault::UnqualifiedLanding { seed: 9 });
     run.control.execute(token(2));
     let events = run.control.events();
     let at = |event: Event| events.iter().position(|logged| *logged == event);
