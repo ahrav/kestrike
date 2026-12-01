@@ -1076,3 +1076,60 @@ fn a_restart_over_a_fencer_whose_driver_states_another_pair_refuses_its_statemen
         assert_eq!(medium(&control), 0, "{context}");
     }
 }
+
+#[test]
+fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mints_nothing() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::restart_for;
+    use crate::failover::single_reach::{Device, Statement};
+    let own = restart::tests::own();
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let session = crate::storage::session_at(3, 1);
+    let both = |stated: bool| {
+        let registry = super::fencer_tests::shared_table(Vec::new());
+        let (disk, control) = super::fencer_tests::host(&registry, own, 1);
+        if stated {
+            control.state_single_reach(own, Reach::Instance);
+        }
+        let fencer = Fencer::single_reach(
+            &gate,
+            &mapped(DeviceKind::Nvme),
+            (move || Ok((disk, own)), admitted()),
+            &arena,
+        )
+        .expect("nvme is recorded as single-reach");
+        (fencer, control, registry)
+    };
+    let (mut fencer, control, registry) = both(true);
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::Both, Some(Reach::Instance)))
+    );
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "a driver that also states reservation limits mints nothing"
+    );
+    assert!(super::fencer_tests::commands(&registry).is_empty());
+    assert_eq!(medium(&control), 0);
+
+    let (mut fencer, _, _) = both(false);
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::Limits, None))
+    );
+
+    let record = single(restart::tests::shard_record(3), Reach::Instance);
+    let store = restart_store(record);
+    let (mut fencer, control, registry) = both(true);
+    let refused = restart_for(restart::tests::restart().holder, Reach::Instance)
+        .run(&mut client(&store), &restart::tests::sample(), &mut fencer)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, SingleReachCheck::Statement(Statement::Both));
+    assert_eq!(shard_now(&store), record, "no bump");
+    assert!(super::fencer_tests::commands(&registry).is_empty());
+    assert_eq!(medium(&control), 0);
+}
