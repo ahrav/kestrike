@@ -2730,6 +2730,20 @@ fn a_split_of_three_sizes_whose_table_passes_4194304_entries_is_refused_by_both_
 }
 
 #[test]
+fn a_split_of_one_size_takes_its_requests_times_that_size_alone() {
+    let one = super::spread(&split(&made()));
+    assert_eq!((one.least, one.largest, one.step), (1 << 20, 1 << 20, 0));
+    assert!(one.terms.is_empty());
+    assert_eq!((one.reach(), one.entries()), (0, 1));
+    assert_eq!(one.fewest(0), Ok(Some(0)));
+    assert_eq!(one.fewest(1), Ok(None));
+    assert_eq!(one.gives(3, 3 << 20), Ok(true));
+    for bytes in [0, (3 << 20) - 4096, (3 << 20) + 4096, 4 << 20] {
+        assert_eq!(one.gives(3, bytes), Ok(false), "{bytes}");
+    }
+}
+
+#[test]
 fn a_table_of_fewest_terms_that_is_not_reserved_is_named_with_its_entries() {
     let entries = u128::from(u64::MAX) + 1;
     assert_eq!(super::table(&[1], entries - 1), Err(entries));
