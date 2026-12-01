@@ -3521,6 +3521,7 @@ fn a_retirement_that_failed_in_prepare_is_not_tried_again_by_its_start() {
 fn a_prepared_fill_whose_body_cannot_be_reserved_reads_error() {
     use super::ops::try_content;
     assert_eq!(try_content(SEED, 0, 1, usize::MAX), None);
+    assert_eq!(try_content(SEED, 0, 1, isize::MAX as usize), None);
     assert_eq!(try_content(SEED, 0, 1, 24), Some(content(SEED, 0, 1, 24)));
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -3530,7 +3531,7 @@ fn a_prepared_fill_whose_body_cannot_be_reserved_reads_error() {
     let classes = shape().classes;
     let vast = [Class {
         metadata: 64,
-        body: usize::MAX - 64,
+        body: isize::MAX as usize - 64,
     }];
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     ops.classes = &vast;
