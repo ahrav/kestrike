@@ -83,8 +83,8 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 /// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`. The
 /// root of `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to
 /// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
-/// command for a path that ends in `.py`. Cargo and the lister run under the limit of `sources`, and
-/// Git lists the tracked files independently of that limit. While the call runs, the caller keeps the
+/// command for a path that ends in `.py`. Cargo, the lister and the Python command run under the
+/// limit of `sources`, and Git's listing of the tracked files waits independently of that limit. While the call runs, the caller keeps the
 /// conditions of
 /// [`anchored`] and [`constant`]: the call is each child's only waiter until the call reaps the
 /// child, SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
