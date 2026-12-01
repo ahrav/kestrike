@@ -627,6 +627,18 @@ struct Core {
     attached: bool,
     /// The profile derived from the scripted facts at construction; `None` for a factless device and for facts the derivation refuses.
     profile: Option<PersistenceProfile>,
+    reach: Reach,
+    statement_reads: usize,
+    /// `admissions` counts every [`Disk::admit_medium`] call over the device's lifetime.
+    admissions: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Unstated,
+    Withheld(crate::failover::evidence::Pair),
+    Admitted(crate::failover::evidence::Pair),
+    Lapsed,
 }
 
 /// The disk half, owned by the code under test, with the attach facts it reports.
@@ -755,6 +767,9 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         attempts: None,
         attached: false,
         profile: None,
+        reach: Reach::Unstated,
+        statement_reads: 0,
+        admissions: 0,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1077,6 +1092,8 @@ impl Core {
         let model = |reason| (SubmitRefusal { reason, code: None }, Origin::Model);
         let refused = if self.gone {
             Some(model(RefusalReason::DeviceGone))
+        } else if matches!(self.reach, Reach::Withheld(_) | Reach::Lapsed) {
+            Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
             self.gone = scripted.reason == RefusalReason::DeviceGone;
             Some((scripted, Origin::Script))
@@ -1405,7 +1422,7 @@ impl Core {
     }
 }
 
-// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted unwind happens before a submit queues its command or a pick takes a completion, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
+// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted unwind happens before a submit queues its command or a pick takes a completion, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce`, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
 unsafe impl Disk for SimDisk {
     fn geometry(&self) -> DeviceGeometry {
         let core = self.0.borrow();
@@ -1475,8 +1492,26 @@ unsafe impl Disk for SimDisk {
         self.0.borrow_mut().calls += 1;
     }
 
-    fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {
-        self.0.borrow_mut().calls += 1;
+    fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+        let mut core = self.0.borrow_mut();
+        core.calls += 1;
+        core.admissions += 1;
+        if let Reach::Withheld(own) = core.reach
+            && gate.own() == own
+        {
+            core.reach = Reach::Admitted(own);
+        }
+    }
+
+    fn single_reach(&self) -> Option<super::SingleReach<'_>> {
+        let mut core = self.0.borrow_mut();
+        core.statement_reads += 1;
+        match core.reach {
+            Reach::Withheld(own) | Reach::Admitted(own) if !core.gone => {
+                Some(super::SingleReach::stated(own))
+            }
+            _ => None,
+        }
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
@@ -1486,6 +1521,10 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.reach = match core.reach {
+            Reach::Withheld(_) | Reach::Lapsed => Reach::Lapsed,
+            Reach::Unstated | Reach::Admitted(_) => Reach::Unstated,
+        };
         match core.quiesce {
             QuiesceMode::AllReturned => QuiesceStatus::Pending,
             QuiesceMode::Unproven => {
@@ -2069,6 +2108,21 @@ impl SimControl {
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
         self.0.borrow_mut().gone = true;
+    }
+
+    /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes
+    /// a scripted refusal.
+    pub(crate) fn state_single_reach(&self, own: crate::failover::evidence::Pair) {
+        self.0.borrow_mut().reach = Reach::Withheld(own);
+    }
+
+    pub(crate) fn statement_reads(&self) -> usize {
+        self.0.borrow().statement_reads
+    }
+
+    /// `admissions` returns the number of [`Disk::admit_medium`] calls the disk half has received.
+    pub(crate) fn admissions(&self) -> usize {
+        self.0.borrow().admissions
     }
 
     /// # Panics
