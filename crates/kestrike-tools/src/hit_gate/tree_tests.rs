@@ -49,6 +49,10 @@ fn string(row: &Object, key: &str) -> Option<String> {
 /// The sentence of the row `name` for `what`, or `None` where the script accepted the tree.
 fn expected(name: &str, what: &Text) -> Option<String> {
     let row = row(name);
+    assert!(
+        row.get("sentence").is_some(),
+        "the row {name} records a sentence"
+    );
     let sentence = string(row, "sentence")?.replace("<tree>", &what.to_string());
     Some(match string(row, "reason") {
         Some(reason) => sentence.replace("<error>", &reason),
@@ -137,11 +141,40 @@ fn counted<'l>(seen: &'l Cell<usize>) -> impl Fn(&Path) -> io::Result<Names<'l>>
     }
 }
 
+/// `Removing` yields `names` and deletes the file at `gone` on drop.
+struct Removing {
+    names: std::vec::IntoIter<io::Result<OsString>>,
+    gone: PathBuf,
+}
+
+impl Iterator for Removing {
+    type Item = io::Result<OsString>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.names.next()
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        fs::remove_file(&self.gone).expect("the entry is removed");
+    }
+}
+
 fn removing(name: &str) -> impl Fn(&Path) -> io::Result<Names<'static>> + '_ {
     move |path| {
-        let names: Vec<_> = system(path)?.collect();
-        fs::remove_file(path.join(name)).expect("the entry is removed");
-        Ok(Box::new(names.into_iter()))
+        Ok(Box::new(Removing {
+            names: system(path)?.collect::<Vec<_>>().into_iter(),
+            gone: path.join(name),
+        }))
+    }
+}
+
+fn repeated(count: usize) -> impl Fn(&Path) -> io::Result<Names<'static>> {
+    move |_| {
+        Ok(Box::new(
+            std::iter::repeat_with(|| Ok(OsString::from("receipt.json"))).take(count),
+        ))
     }
 }
 
@@ -186,9 +219,9 @@ fn unrecorded(file: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-fn owned_by_root(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).expect("the path has a status").uid() == 0
+fn effective_root() -> bool {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    unsafe { libc::geteuid() == 0 }
 }
 
 fn closed(path: &Path, mode: u32) {
@@ -224,7 +257,7 @@ fn the_recorded_file_names_its_commit_interpreter_and_command_and_a_bare_one_is_
 fn an_absent_root_cannot_be_read_and_passes_once_it_stands() {
     let top = scratch();
     agrees("absent", &top.0.join("lane"));
-    agrees("linked_control", &lane(&top.0, true));
+    agrees("lane", &lane(&top.0, true));
 }
 
 #[test]
@@ -234,7 +267,7 @@ fn a_root_that_links_to_a_directory_is_refused_beside_the_directory_itself() {
     let linked = top.0.join("linked");
     symlink(&lane, &linked).expect("the link is made");
     agrees("linked", &linked);
-    agrees("linked_control", &lane);
+    agrees("lane", &lane);
 }
 
 #[test]
@@ -244,7 +277,7 @@ fn a_root_that_is_a_regular_file_is_refused_beside_a_directory() {
     written(&root, "");
     agrees("root_file", &root);
     fs::remove_file(&root).expect("the file is removed");
-    agrees("linked_control", &lane(&top.0, true));
+    agrees("lane", &lane(&top.0, true));
 }
 
 #[test]
@@ -329,17 +362,8 @@ fn the_whole_entry_budget_passes_and_one_entry_more_is_refused() {
     let top = scratch();
     let lane = lane(&top.0, true);
     let what = what(&lane);
-    let endless = |_: &Path| -> io::Result<Names<'static>> {
-        Ok(Box::new(std::iter::repeat_with(|| {
-            Ok(OsString::from("receipt.json"))
-        })))
-    };
-    let budget = usize::try_from(TREE_ENTRIES).expect("the budget fits");
-    let exact = |_: &Path| -> io::Result<Names<'static>> {
-        Ok(Box::new(
-            std::iter::repeat_with(|| Ok(OsString::from("receipt.json"))).take(budget),
-        ))
-    };
+    let endless = repeated(usize::MAX);
+    let exact = repeated(usize::try_from(TREE_ENTRIES).expect("the budget fits"));
     judged(
         "repeated",
         &what,
@@ -378,34 +402,39 @@ fn an_entry_removed_behind_the_listing_has_no_readable_type() {
 #[test]
 fn links_to_a_device_a_file_and_nothing_and_a_socket_are_special_beside_regular_files() {
     let top = scratch();
-    let lane = lane(&top.0, true);
-    let run = lane.join("run.txt");
-    directory(&lane.join("artifacts"));
+    let root = lane(&top.0, true);
+    let run = root.join("run.txt");
+    directory(&root.join("artifacts"));
     symlink("/dev/zero", &run).expect("the link is made");
-    agrees("zero_link", &lane);
+    agrees("zero_link", &root);
     fs::remove_file(&run).expect("the link is removed");
     written(&run, "");
-    agrees("run_control", &lane);
+    agrees("run_control", &root);
     fs::remove_file(&run).expect("the file is removed");
-    let input = lane.join("artifacts/input");
-    symlink(lane.join("receipt.json"), &input).expect("the link is made");
-    agrees("input_link", &lane);
+    let input = root.join("artifacts/input");
+    symlink(root.join("receipt.json"), &input).expect("the link is made");
+    agrees("input_link", &root);
     fs::remove_file(&input).expect("the link is removed");
     written(&input, "a regular file");
-    agrees("input_control", &lane);
+    agrees("input_control", &root);
 
     let top = scratch();
-    let lane = self::lane(&top.0, true);
-    let run = lane.join("run.txt");
+    let root = lane(&top.0, true);
+    let run = root.join("run.txt");
     symlink(top.0.join("nothing"), &run).expect("the link is made");
-    agrees("dangling", &lane);
+    agrees("dangling", &root);
     fs::remove_file(&run).expect("the link is removed");
-    let socket = UnixListener::bind(&run).expect("the socket is bound");
+    let socket = UnixListener::bind(&run).unwrap_or_else(|error| {
+        panic!(
+            "the socket {} is bound, its path within 107 bytes: {error}",
+            run.display()
+        )
+    });
     drop(socket);
-    agrees("socket", &lane);
+    agrees("socket", &root);
     fs::remove_file(&run).expect("the socket is removed");
     written(&run, "");
-    agrees("run_plain", &lane);
+    agrees("run_plain", &root);
 }
 
 #[test]
@@ -427,19 +456,15 @@ fn a_fifo_is_a_special_file() {
 #[test]
 fn a_root_of_mode_0100_cannot_be_listed_except_by_root() {
     let top = scratch();
-    let by_root = owned_by_root(&top.0);
+    let by_root = effective_root();
     let lane = lane(&top.0, true);
     let what = what(&lane);
     closed(&lane, 0o100);
     let outcome = plain_tree(&lane, &what);
     closed(&lane, 0o700);
-    let name = if by_root {
-        "linked_control"
-    } else {
-        "closed_receipt"
-    };
+    let name = if by_root { "lane" } else { "closed_receipt" };
     judged(name, &what, outcome);
-    agrees("linked_control", &lane);
+    agrees("lane", &lane);
 
     directory(&lane.join("artifacts"));
     symlink("/dev/zero", lane.join("run.txt")).expect("the link is made");
@@ -637,4 +662,95 @@ fn a_root_with_a_nul_byte_is_a_fault_before_any_listing() {
         Ok(())
     );
     assert_eq!(seen.get(), 1);
+}
+
+#[test]
+fn a_later_listing_takes_at_most_one_entry_past_the_budget_left() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    directory(&lane.join("sub"));
+    for index in 0..50 {
+        written(&lane.join(format!("sub/f{index}")), "");
+    }
+    let what = what(&lane);
+    for (name, budget) in [("budget_left", 3), ("budget_left_control", 51)] {
+        let seen = Cell::new(0_usize);
+        let outcome = walk(&lane, &what, budget, TREE_DEPTH, &counted(&seen));
+        judged(name, &what, outcome);
+        assert_eq!(
+            Value::Integer(Integer::from(seen.get())),
+            recorded_member(name, "listed"),
+            "the row {name}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_that_fails_after_an_entry_cannot_be_listed() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    symlink("/dev/zero", lane.join("x")).expect("the link is made");
+    let what = what(&lane);
+    for (name, fails) in [("broken_listing", true), ("broken_listing_control", false)] {
+        let listing = |_: &Path| -> io::Result<Names<'static>> {
+            let failure = fails.then(|| Err(io::Error::from_raw_os_error(libc::EIO)));
+            Ok(Box::new(
+                std::iter::once(Ok(OsString::from("x"))).chain(failure),
+            ))
+        };
+        let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &listing);
+        judged(name, &what, outcome);
+    }
+}
+
+#[test]
+fn a_link_to_a_directory_below_the_root_is_refused_beside_a_directory() {
+    for (name, linked) in [("dir_link", true), ("dir_link_control", false)] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        directory(&lane.join("artifacts"));
+        if linked {
+            symlink(lane.join("artifacts"), lane.join("run.txt")).expect("the link is made");
+        } else {
+            directory(&lane.join("run.txt"));
+        }
+        agrees(name, &lane);
+    }
+}
+
+#[test]
+fn a_device_node_is_a_special_file_beside_a_regular_file() {
+    let dev = Path::new("/dev");
+    let what = what(dev);
+    let null = |path: &Path| -> io::Result<Names<'static>> {
+        let names: Vec<_> = system(path)?
+            .filter(|name| !matches!(name, Ok(name) if name != "null"))
+            .collect();
+        Ok(Box::new(names.into_iter()))
+    };
+    let outcome = walk(dev, &what, TREE_ENTRIES, TREE_DEPTH, &null);
+    judged("device", &what, outcome);
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    written(&lane.join("null"), "");
+    agrees("device_control", &lane);
+}
+
+#[test]
+fn a_reversed_listing_walks_the_other_directory_first() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    for name in ["a", "b"] {
+        directory(&lane.join(name));
+        symlink("/dev/zero", lane.join(name).join("x")).expect("the link is made");
+    }
+    let reversed = |path: &Path| -> io::Result<Names<'static>> {
+        let mut names = system(path)?.collect::<io::Result<Vec<_>>>()?;
+        names.sort();
+        names.reverse();
+        Ok(Box::new(names.into_iter().map(Ok)))
+    };
+    let what = what(&lane);
+    let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &reversed);
+    judged("two_faults_reversed", &what, outcome);
 }

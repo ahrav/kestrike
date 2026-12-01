@@ -112,13 +112,12 @@ fn walk<'l>(
                 )));
             }
             let path = directory.join(&name);
-            let shown = below.join(&name);
-            let named = Text::from_os(shown.as_os_str()).repr();
+            let named = || Text::from_os(below.join(&name).as_os_str()).repr();
             let status = fs::symlink_metadata(&path).map_err(|error| {
                 Refusal::refused(text!(
                     what,
                     " holds ",
-                    named,
+                    named(),
                     ", whose type cannot be read: ",
                     strerror(&error)
                 ))
@@ -129,25 +128,25 @@ fn walk<'l>(
                     return Err(Refusal::refused(text!(
                         what,
                         " holds ",
-                        named,
+                        named(),
                         ", deeper than ",
                         deepest.to_string(),
                         " levels"
                     )));
                 }
-                pending.push((path, shown, level));
+                pending.push((path, below.join(&name), level));
             } else if !status.is_file() {
                 return Err(Refusal::refused(text!(
                     what,
                     " holds ",
-                    named,
+                    named(),
                     ", a symbolic link or special file"
                 )));
             } else if status.len() > READ_LIMIT {
                 return Err(Refusal::refused(text!(
                     what,
                     " holds ",
-                    named,
+                    named(),
                     ", which exceeds ",
                     READ_LIMIT.to_string(),
                     " bytes"
