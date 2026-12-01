@@ -3358,13 +3358,13 @@
             {"verdicts": ["one owner per tenure", "retained set", "host share"], "situations": 5, "scenarios": ["serving-outage", "serving-latency"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "situations": 4, "scenarios": ["unknown-confirm-committed", "unknown-confirm-lost", "unknown-reserve-committed", "unknown-reserve-lost", "unknown-page-committed", "unknown-page-lost"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 4, "scenarios": ["takeover-outage"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 2, "scenarios": ["restart-latency", "takeover-latency", "takeover-cas-unknown-committed", "isolated-old-owner", "old-host-returns"]},
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 2, "scenarios": ["restart-latency", "takeover-latency", "takeover-cas-unknown-committed", "isolated-old-owner"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 5, "scenarios": ["restart-outage", "restart-unknown-committed"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 1, "scenarios": ["restart-record-read-fails", "successor-stopped-before-preempt", "successor-stopped-after-preempt", "deposed-stale-view"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "census cap"], "situations": 1, "scenarios": ["third-host-recovery"]},
             {"verdicts": ["one owner per tenure", "retained set", "host share"], "situations": 6, "scenarios": ["serving-unknown"]},
             {"verdicts": ["one owner per tenure", "retained set", "settle or blocker", "host share"], "situations": 4, "scenarios": ["handoff-ended"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost"]}
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost", "old-host-returns"]}
           ],
           "hostile": {
             "foreign": {"profile": "hostile:foreign-registrant", "verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"], "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
