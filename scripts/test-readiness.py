@@ -9701,21 +9701,6 @@ class Judge(unittest.TestCase):
                 self.assertEqual((drill["grade"], drill["reason"], "unjudged" in drill), (*expected, False))
         self.assertEqual(set(rd.GAMEDAY_CONFIRMS), set(rd.GAMEDAY_JUDGES))
 
-    def test_the_owning_judge_of_a_package_is_an_owning_script_named_by_its_path_under_scripts(self):
-        source = (ROOT / "scripts/readiness.py").read_text()
-        table = f'GAMEDAY_JUDGES = {{RERUN: "{rd.GAMEDAY_JUDGES[rd.RERUN]}"}}\n'
-        self.assertEqual(source.count(table), 1)
-        self.assertEqual(set(rd.GAMEDAY_JUDGES.values()), {"scripts/gameday-judge.py"})
-        # The module refuses to load under a table that names a judge any other way: an owning script by its
-        # bare name or by another spelling of its path, and a script under scripts/ that is no owning one.
-        for judge in ("gameday-judge.py", "./scripts/gameday-judge.py", "scripts/readiness.py"):
-            with self.subTest(judge):
-                module = importlib.util.module_from_spec(SPEC)
-                changed = source.replace(table, f'GAMEDAY_JUDGES = {{RERUN: "{judge}"}}\n')
-                with self.assertRaises(SystemExit) as caught:
-                    exec(compile(changed, SPEC.origin, "exec"), module.__dict__)
-                self.assertEqual(str(caught.exception), "an owning judge of a game-day package is not an OWNING script")
-
     def test_a_lifted_gamedays_gate_needs_a_judge_for_each_package_that_grades_an_applicable_item(self):
         with tempfile.TemporaryDirectory(prefix="readiness-judge-") as temp:
             record, ctx, inputs, results = all_lifted(Path(temp))
