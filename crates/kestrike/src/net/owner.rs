@@ -1992,6 +1992,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             for peer in 0..self.peers {
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
             }
+            // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
+            // volume, so a status or an ownership reply built before the next view names that volume alone.
+            if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
+                && self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            {
+                let active = self.volume.tenure().active();
+                self.ownership_view.rebind(active);
+            }
             self.authority_seen = seen;
             if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
                 exit.withdrawn();

@@ -1557,16 +1557,25 @@ type DutyTurn = (
     VolumeId,
 );
 
-fn first_duty_turn(holder: fn(VolumeId) -> VolumeId) -> DutyTurn {
+/// With `latched`, an observation before the crossing binds the owner's view to that volume and the turn runs with
+/// no view adopted since. Without it, the owner's view observes the naming record of the bump's volume before the
+/// turn.
+fn first_duty_turn(holder: fn(VolumeId) -> VolumeId, latched: Option<VolumeId>) -> DutyTurn {
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
+        if let Some(other) = latched {
+            assert_eq!(owner.window_basis(), None, "premise: before the crossing");
+            owner.observe_shard_view(other, None, None, None, world.now());
+        }
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let active = owner.tenure().active();
-        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        if latched.is_none() {
+            let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+            owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        }
         let volume = holder(active);
         rewrite(&world.store, |record| record.active = volume);
         let records = crate::host::duties::Records {
@@ -1609,7 +1618,8 @@ fn first_duty_turn(holder: fn(VolumeId) -> VolumeId) -> DutyTurn {
 fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_with_no_job() {
     use crate::failover::report::Phase;
     let other = || VolumeId::new("vol-0f").unwrap();
-    let (exit, reads, withdrawn, status, _) = first_duty_turn(|_| VolumeId::new("vol-0f").unwrap());
+    let (exit, reads, withdrawn, status, _) =
+        first_duty_turn(|_| VolumeId::new("vol-0f").unwrap(), None);
     assert_eq!(
         exit,
         Some(Exit::Fault(
@@ -1632,7 +1642,7 @@ fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_
         ),
         "the idle form under the holder's header"
     );
-    let (exit, reads, withdrawn, status, active) = first_duty_turn(|active| active);
+    let (exit, reads, withdrawn, status, active) = first_duty_turn(|active| active, None);
     assert_eq!((exit, withdrawn), (None, None), "the twin keeps serving");
     assert_eq!(
         reads.len(),
@@ -1646,6 +1656,92 @@ fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_
         Some(active),
         "premise: the owner's entry names the bump's volume"
     );
+}
+
+/// A view that an observation before the crossing bound to volume B is anchored to the bump's volume A when the
+/// owner observes the record-basis crossing. The first duties turn under a holder of A, with no view adopted since
+/// the crossing, publishes its owner entry for A under the header of A.
+#[test]
+fn the_first_status_of_a_correct_holder_names_the_bump_s_volume_over_a_volume_latched_before_the_crossing()
+ {
+    let other = VolumeId::new("vol-0f").unwrap();
+    let (exit, _, withdrawn, status, active) = first_duty_turn(|active| active, Some(other));
+    assert_ne!(active, other, "premise: the bump committed another volume");
+    assert_eq!((exit, withdrawn), (None, None), "the tenure keeps serving");
+    let status = status.expect("the first status");
+    assert_eq!(
+        status.volume, active,
+        "the header names the holder's volume"
+    );
+    assert_eq!(
+        status.entry.map(|entry| entry.volume),
+        Some(active),
+        "the entry names the volume of its header"
+    );
+}
+
+/// Before the crossing the owner's view judges volume B current from a shard record and a volume record that both
+/// name B. The bump committed volume A, and the bring-up's naming reads open the record window. An ownership claim
+/// built before the first Live view asserts neither `SERVING` nor `LIVE`. A view that no observation bound stays
+/// unbound through the crossing and publishes no owner entry.
+#[test]
+fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_before_the_crossing()
+ {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::report::Observed;
+    use crate::net::ownership::Validity;
+    let other = VolumeId::new("vol-0f").unwrap();
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        let (_, bumped) = shard_now(&world.store);
+        assert_ne!(bumped.active, other, "premise: the bump committed A");
+        let mut seed = crate::storage::store_tests::client(&world.store);
+        let latched = VolumeRecord {
+            volume: other,
+            ..fresh_tests::volume_record()
+        };
+        let volume = (seed.create(Key::Volume(other), latched)).expect("the record of B");
+        rewrite(&world.store, |record| record.active = other);
+        let shard = (seed.read::<ShardRecord>(key())).expect("the record naming B");
+        assert_eq!(owner.window_basis(), None, "premise: before the crossing");
+        owner.observe_shard_view(other, Some(&shard), Some(&volume), None, world.now());
+        assert_eq!(owner.authority_withdrawal(), None, "premise: no withdrawal");
+        rewrite(&world.store, |record| record.active = bumped.active);
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        assert_eq!(
+            owner.authority_state(),
+            State::Serving,
+            "premise: a Serving turn"
+        );
+        let claim = owner.ownership_claim().expect("a serving token");
+        assert_eq!(
+            claim.0 & (Validity::SERVING | Validity::LIVE),
+            0,
+            "the judgment of the latched volume grants the tenure's claim no bit"
+        );
+        let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+        assert_eq!(
+            entry.map(|entry| entry.volume),
+            Some(bumped.active),
+            "the view is anchored to the bump's volume"
+        );
+    });
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+        assert_eq!(entry.map(|entry| entry.volume), None);
+    });
 }
 
 #[test]

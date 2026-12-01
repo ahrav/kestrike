@@ -164,6 +164,12 @@ impl OwnerView {
         self.attaches = None;
     }
 
+    pub(super) fn rebind(&mut self, own: VolumeId) {
+        if self.own.is_some() {
+            self.anchor(own);
+        }
+    }
+
     /// What the records give the own volume, or `None` before an observation names it. The role follows the last
     /// accepted shard record; `Standby` also needs that record to name the own volume active and the last
     /// own-volume read to list a local pair, and without an own-volume read a role other than `Owner` or

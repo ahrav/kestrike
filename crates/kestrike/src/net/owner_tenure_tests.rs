@@ -1437,6 +1437,8 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
     .unwrap();
     let mut client = crate::net::owner_tests::client(0, &client_pool, &releases, client_end);
     client.session(0);
+    let bound = crate::failover::records::VolumeId::new("vol-0f").unwrap();
+    owner.observe_shard_view(bound, None, None, None, 0);
     for turn in 0..80 {
         client.poll(turn * 100);
         net.borrow_mut().advance(turn);
@@ -1449,6 +1451,13 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
         .expect("the crossing issues the token");
     assert_eq!(token.exhid, own);
     assert_eq!(owner.waiting, 1, "the HELLO's reply is queued");
+    assert_eq!(owner.window_basis(), Some(crate::storage::Basis::Report));
+    assert_ne!(owner.volume.tenure().active(), bound, "premise");
+    assert_eq!(
+        owner.ownership_view.recorded().map(|view| view.volume),
+        Some(bound),
+        "a Report-basis crossing keeps the volume the view's caller bound"
+    );
 }
 
 /// What keeps the owner from answering a question of [`each_question_of_an_adjacent_pair_counts_once_under_its_own_reason`].
