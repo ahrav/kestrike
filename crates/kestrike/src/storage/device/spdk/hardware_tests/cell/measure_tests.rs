@@ -377,6 +377,10 @@ fn a_file_of_several_blocks_hashes_as_its_bytes() {
         sha256_of(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+    assert_eq!(
+        sha256_of(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
 }
 
 pub(crate) fn provenance() -> Provenance {
