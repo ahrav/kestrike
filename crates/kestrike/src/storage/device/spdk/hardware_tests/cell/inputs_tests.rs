@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::inputs::{Inputs, Workload};
@@ -27,12 +28,43 @@ fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
     }
+    changed
+}
+
+fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+    let changed = given(whole, changes);
     checked(&|name| changed.get(name).cloned()).err()
+}
+
+/// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
+fn probed(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+    fifo: &Path,
+) -> Option<String> {
+    let changed = given(whole, changes);
+    let (sent, received) = std::sync::mpsc::channel();
+    let probe = std::thread::spawn(move || {
+        let _ = sent.send(checked(&|name| changed.get(name).cloned()).err());
+    });
+    match received.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(refused) => {
+            probe.join().unwrap();
+            refused
+        }
+        Err(_) => {
+            let writer = (std::fs::OpenOptions::new().write(true))
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            drop(writer);
+            panic!("`checked` returned no result within ten seconds of {changes:?}");
+        }
+    }
 }
 
 /// Before state directory creation, `checked` reports which variable points to a FIFO or a file larger than 1 MiB.
@@ -66,8 +98,15 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
                 .collect();
             refusal(&whole, &pairs)
         };
+        let waited = |pairs: &[(&'static str, String)]| {
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            probed(&whole, &pairs, Path::new(&at("fifo")))
+        };
         let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(changes(&special), named);
+        assert_eq!(waited(&special), named);
         assert_eq!(changes(&long), named);
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
