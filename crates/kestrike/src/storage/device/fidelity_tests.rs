@@ -35,8 +35,8 @@
 //! `net::world_tests::cluster::causes::CAUSES` must contain a
 //! `Device::Table(kind)` row or [`DOCUMENTED`] must contain a `(kind, id)`
 //! entry. For each excluded kind, `CAUSES` must contain a
-//! `Device::Excluded(kind)` row whose account is `Account::NotDrawn`. Every
-//! kind those rows name must stand in that documentation. The guard reads
+//! `Device::Excluded(kind)` row whose account is `Account::NotDrawn`.
+//! The guard reads
 //! each fault table row's Tag cell too: a row of `CAUSES` marked drawn
 //! names a kind whose tag begins `Honest`, a row that gives the lying
 //! reason is a `Device::Table(kind)` row whose kind's tag mentions lying,
@@ -535,7 +535,7 @@ fn link(
         row.map(|&(_, tag)| tag)
     };
     let in_table = |kind: &str| tag_of(kind).is_some();
-    let in_sentence = |kind: &str| excluded.contains(&kind);
+    let is_excluded = |kind: &str| excluded.contains(&kind);
     let lying = |tag: &str| tag.to_ascii_lowercase().contains("lying");
     let gives_lying =
         |row: &Cause| matches!(row.account, Account::NotDrawn { reason, .. } if reason == LYING);
@@ -548,7 +548,9 @@ fn link(
         };
         let (kind, tag) = match row.device {
             Device::Table(kind) => (kind, tag_of(kind).ok_or_else(|| unknown(kind))?),
-            Device::Excluded(kind) if !in_sentence(kind) => return Err(unknown(kind)),
+            Device::Excluded(kind) if !is_excluded(kind) => {
+                return Err(format!("{}: {kind} is no excluded kind", row.kind));
+            }
             Device::Link | Device::Excluded(_) if gives_lying(row) => {
                 return Err(format!(
                     "{} gives the lying reason and names no fault table kind",
@@ -571,9 +573,9 @@ fn link(
         }
     }
     for &(kind, id) in documented {
-        if !in_table(kind) && !in_sentence(kind) {
+        if !in_table(kind) && !is_excluded(kind) {
             return Err(format!(
-                "{id}: {kind} is no kind the device module documentation names"
+                "{id}: {kind} is no kind of the device module documentation or the excluded kinds"
             ));
         }
         if !DIFFERENCES.iter().any(|row| row.id == id) {
@@ -634,6 +636,13 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
             .any(|&(kind, tag)| kind == "Power cut" && tag.starts_with("Honest")),
         "{table:?}"
     );
+    assert!(
+        CAUSES
+            .iter()
+            .any(|row| row.device == Device::Table("Power cut")
+                && matches!(row.account, Account::NotDrawn { reason, .. } if reason != LYING)),
+        "the honest power cut keeps a row of its own"
+    );
     let guard = |causes: &[Cause], source: &str| link(causes, &DOCUMENTED, source, &EXCLUDED);
     assert_eq!(
         guard(&naming_other_than(Device::Table("Gray delay")), SIM),
@@ -678,7 +687,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
     });
     assert_eq!(
         guard(&stray, SIM),
-        Err("power loss: power loss is no kind the device module documentation names".to_owned())
+        Err("power loss: power loss is no excluded kind".to_owned())
     );
     // A row names a fault table kind as `Table` and an excluded kind as
     // `Excluded`.
@@ -693,7 +702,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
     };
     assert_eq!(
         crossed("slow command", Device::Excluded("Gray delay")),
-        Err("slow command: Gray delay is no kind the device module documentation names".to_owned())
+        Err("slow command: Gray delay is no excluded kind".to_owned())
     );
     assert_eq!(
         crossed("timeout", Device::Table("timeout callbacks")),
@@ -721,7 +730,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
             &EXCLUDED
         ),
         Err(
-            "short-transfer: Write protect is no kind the device module documentation names"
+            "short-transfer: Write protect is no kind of the device module documentation or the excluded kinds"
                 .to_owned()
         )
     );
@@ -736,10 +745,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
     );
     assert_eq!(
         link(&CAUSES, &DOCUMENTED, SIM, &["queue-pair failures"]),
-        Err(
-            "timeout callbacks: timeout callbacks is no kind the device module documentation names"
-                .to_owned()
-        )
+        Err("timeout callbacks: timeout callbacks is no excluded kind".to_owned())
     );
     assert_eq!(
         link(

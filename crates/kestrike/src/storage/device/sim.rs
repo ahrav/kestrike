@@ -58,7 +58,7 @@
 //! The `fidelity_tests` table lists behavioral differences between this device and the production driver.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::slice;
@@ -502,7 +502,7 @@ struct Command {
     ordinal: u64,
     /// A gray delay the command still serves; its execution ends it.
     delay: Option<Delay>,
-    written: Option<u64>,
+    awaits_cover: Option<u64>,
 }
 
 /// A pending command's progress.
@@ -567,7 +567,7 @@ struct Posted {
     provenance: Provenance,
     /// The delivery gate is open, so a pick may deliver it.
     eligible: bool,
-    written: Option<u64>,
+    awaits_cover: Option<u64>,
 }
 
 /// One command the device holds: a pending command, or a device completion posted and not yet delivered.
@@ -712,6 +712,32 @@ enum Lands<'a> {
     Uncovered(&'a [u8]),
 }
 
+#[derive(Clone, Copy)]
+struct Caught<'a> {
+    start: usize,
+    len: usize,
+    ordinal: u64,
+    qualified: bool,
+    lands: Lands<'a>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    Old,
+    New,
+    Garbage,
+}
+
+impl Landing {
+    fn drawn(draw: u64) -> Self {
+        match draw {
+            0 => Self::Old,
+            1 => Self::New,
+            _ => Self::Garbage,
+        }
+    }
+}
+
 fn written_len(fault: Option<Fault>, len: u32) -> usize {
     let full = len as usize;
     match fault {
@@ -720,14 +746,18 @@ fn written_len(fault: Option<Fault>, len: u32) -> usize {
             Fault::CorruptSuccess
             | Fault::DropCompletion
             | Fault::Omit(_)
-            | Fault::MisdirectedWrite { .. }
             | Fault::UnqualifiedLanding { .. },
         ) => full,
         Some(Fault::Short { units }) => (units as usize * UNIT).min(full),
         Some(Fault::TornWrite { sectors } | Fault::PartialReadFailure { sectors }) => {
             (sectors as usize * SECTOR).min(full)
         }
-        Some(Fault::Status(_) | Fault::DropCommand | Fault::MisdirectedRead { .. }) => 0,
+        Some(
+            Fault::Status(_)
+            | Fault::DropCommand
+            | Fault::MisdirectedRead { .. }
+            | Fault::MisdirectedWrite { .. },
+        ) => 0,
     }
 }
 
@@ -1177,7 +1207,7 @@ impl Core {
             fault: None,
             ordinal: self.ordinals,
             delay: None,
-            written: None,
+            awaits_cover: None,
         });
         self.capture(Captured::Submitted {
             token,
@@ -1287,6 +1317,10 @@ impl Core {
 
     fn source_sector(&self, memory: DmaRange, index: usize) -> &[u8] {
         let offset = index * SECTOR;
+        assert!(
+            offset + SECTOR <= memory.byte_len() as usize,
+            "a sector inside the write's memory"
+        );
         match self.config.mode {
             Mode::Modeled { .. } => &self.host[memory.offset() + offset..][..SECTOR],
             // SAFETY: The `submit` caller keeps `memory` mapped exclusively for the pending command. `submit` requires equal device and memory lengths, so `index < byte_len / SECTOR` places the entire sector within `memory`. The write reads from `memory` through a shared slice.
@@ -1305,9 +1339,13 @@ impl Core {
         }
         let command = &self.pending[at];
         let start = usize::try_from(command.device.start()).unwrap();
-        let qualified =
-            (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(command.device));
-        let write = Uncovered::new(command.token, command.ordinal, start, len, qualified);
+        let write = Uncovered {
+            token: command.token,
+            ordinal: command.ordinal,
+            start,
+            len,
+            qualified: self.qualified(command.device),
+        };
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
         let number = cache.take(write, &media[start..start + len]);
@@ -1319,9 +1357,20 @@ impl Core {
         Some(number)
     }
 
+    fn qualified(&self, device: DeviceRange) -> bool {
+        (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device))
+    }
+
+    fn drop_all(&mut self) {
+        self.pending.clear();
+        self.posted.clear();
+        self.injected = 0;
+        self.gone = true;
+    }
+
     fn open(&self, posted: &Posted) -> bool {
         let durable = |number| (self.cache.as_ref()).is_none_or(|cache| cache.is_durable(number));
-        posted.eligible && posted.written.is_none_or(durable)
+        posted.eligible && posted.awaits_cover.is_none_or(durable)
     }
 
     fn turn<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
@@ -1345,58 +1394,52 @@ impl Core {
             Some(setting) if setting.delivery != Delivery::Covered => Report::Lying,
             _ => Report::Honest,
         };
-        let mut waiting: Vec<usize> = (0..self.pending.len())
-            .filter(|&at| {
-                let command = &self.pending[at];
+        let mut waiting: Vec<&Command> = (self.pending.iter())
+            .filter(|command| {
                 command.op == Operation::Write && command.progress == Progress::Waiting
             })
             .collect();
-        waiting.sort_by_key(|&at| std::cmp::Reverse(self.pending[at].ordinal));
-        let lost = self.cache.as_mut().map(Cache::lose).unwrap_or_default();
-        let ranges: Vec<(usize, usize)> = (waiting.iter())
-            .map(|&at| {
-                let device = self.pending[at].device;
-                let start = usize::try_from(device.start()).unwrap();
-                (start, device.byte_len() as usize)
+        waiting.sort_by_key(|command| std::cmp::Reverse(command.ordinal));
+        let waiting: Vec<(usize, usize, u64, DeviceRange, DmaRange)> = (waiting.into_iter())
+            .map(|command| {
+                let start = usize::try_from(command.device.start()).unwrap();
+                let len = command.device.byte_len() as usize;
+                (start, len, command.ordinal, command.device, command.memory)
             })
-            .chain(lost.iter().map(|(write, _)| (write.start, write.len)))
+            .collect();
+        let lost = self.cache.as_mut().map(Cache::lose).unwrap_or_default();
+        let caught: Vec<Caught<'_>> = (waiting.iter())
+            .map(|&(start, len, ordinal, device, memory)| Caught {
+                start,
+                len,
+                ordinal,
+                qualified: self.qualified(device),
+                lands: Lands::Waiting(memory),
+            })
+            .chain(lost.iter().map(|(write, preimage)| Caught {
+                start: write.start,
+                len: write.len,
+                ordinal: write.ordinal,
+                qualified: write.qualified,
+                lands: Lands::Uncovered(preimage),
+            }))
             .collect();
         let before: Vec<Vec<u8>> = {
             let media = self.store.borrow();
-            (ranges.iter())
-                .map(|&(start, len)| media[start..start + len].to_vec())
+            (caught.iter())
+                .map(|write| media[write.start..write.start + write.len].to_vec())
                 .collect()
         };
-        for &at in &waiting {
-            let command = &self.pending[at];
-            let qualified =
-                (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(command.device));
-            let (start, len) = (
-                usize::try_from(command.device.start()).unwrap(),
-                command.device.byte_len() as usize,
-            );
-            self.cut_write(
-                start,
-                len,
-                write_seed(seed, command.ordinal),
-                qualified,
-                Lands::Waiting(command.memory),
-            );
-        }
-        for (write, preimage) in &lost {
-            self.cut_write(
-                write.start,
-                write.len,
-                write_seed(seed, write.ordinal),
-                write.qualified,
-                Lands::Uncovered(preimage),
-            );
+        let mut settled = BTreeSet::new();
+        for write in &caught {
+            self.cut_write(write, write_seed(seed, write.ordinal), &mut settled);
         }
         let guard = self.store.borrow();
         let media: &[u8] = &guard;
-        let mut sectors: Vec<u64> = (ranges.iter().zip(&before))
-            .flat_map(|(&(start, len), old)| {
-                (0..len / SECTOR)
+        let mut sectors: Vec<u64> = (caught.iter().zip(&before))
+            .flat_map(|(write, old)| {
+                let start = write.start;
+                (0..write.len / SECTOR)
                     .filter(move |index| {
                         media[start + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
                     })
@@ -1406,39 +1449,37 @@ impl Core {
         drop(guard);
         sectors.sort_unstable();
         sectors.dedup();
-        self.pending.clear();
-        self.posted.clear();
-        self.injected = 0;
-        self.gone = true;
+        self.drop_all();
         self.log(Event::Cut { seed });
         Cut { sectors, report }
     }
 
-    fn cut_write(
-        &mut self,
-        start: usize,
-        len: usize,
-        seed: u64,
-        qualified: bool,
-        lands: Lands<'_>,
-    ) {
-        let whole = SplitMix64::new(seed).below(2);
+    fn cut_write(&mut self, write: &Caught<'_>, seed: u64, settled: &mut BTreeSet<usize>) {
+        let whole = Landing::drawn(SplitMix64::new(seed).below(2));
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
-        for index in 0..len / SECTOR {
-            let mut choice = sector_draw(seed, index);
-            let pick = if qualified { whole } else { choice.below(3) };
-            let sector = &mut media[start + index * SECTOR..][..SECTOR];
-            match (pick, lands) {
-                (0, Lands::Waiting(_)) | (1, Lands::Uncovered(_)) => {}
-                (0, Lands::Uncovered(preimage)) => {
-                    sector.copy_from_slice(&preimage[index * SECTOR..][..SECTOR]);
-                }
-                (1, Lands::Waiting(memory)) => {
-                    sector.copy_from_slice(self.source_sector(memory, index))
-                }
-                _ => garble(sector, &mut choice),
+        for index in 0..write.len / SECTOR {
+            let at = write.start + index * SECTOR;
+            if settled.contains(&at) {
+                continue;
             }
+            let mut choice = sector_draw(seed, index);
+            let drawn = Landing::drawn(choice.below(3));
+            let landing = if write.qualified { whole } else { drawn };
+            let sector = &mut media[at..at + SECTOR];
+            match (landing, write.lands) {
+                (Landing::Old, Lands::Waiting(_)) => continue,
+                (Landing::Old, Lands::Uncovered(preimage)) => {
+                    sector.copy_from_slice(&preimage[index * SECTOR..][..SECTOR]);
+                    continue;
+                }
+                (Landing::New, Lands::Waiting(memory)) => {
+                    sector.copy_from_slice(self.source_sector(memory, index));
+                }
+                (Landing::New, Lands::Uncovered(_)) => {}
+                (Landing::Garbage, _) => garble(sector, &mut choice),
+            }
+            settled.insert(at);
         }
     }
 
@@ -1521,7 +1562,7 @@ impl Core {
             .as_ref()
             .is_some_and(|cache| cache.setting().delivery == Delivery::Covered)
             && status.classify(len) == Classification::Success;
-        self.pending[at].written = number.filter(|_| gated);
+        self.pending[at].awaits_cover = number.filter(|_| gated);
         Some(status)
     }
 
@@ -1588,7 +1629,7 @@ impl Core {
                 len: command.memory.byte_len(),
             },
             eligible,
-            written: command.written,
+            awaits_cover: command.awaits_cover,
         });
         self.mark();
         self.log(Event::Posted(command.token));
@@ -1736,10 +1777,7 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
-                core.pending.clear();
-                core.posted.clear();
-                core.injected = 0;
-                core.gone = true;
+                core.drop_all();
                 core.log(Event::Stopped);
                 QuiesceStatus::Stopped
             }
@@ -1997,7 +2035,9 @@ impl SimControl {
     ///
     /// `Selection` when `index` names no ready entry.
     pub(crate) fn select(&self, stage: Stage, index: usize) -> Result<Selected, ScriptRefusal> {
-        self.0.borrow_mut().turn(|core| core.apply(stage, index))
+        let mut core = self.0.borrow_mut();
+        core.selected(stage, index)?;
+        core.turn(|core| core.apply(stage, index))
     }
 
     /// Moves `token`'s bytes now without posting its completion.
@@ -2111,6 +2151,7 @@ impl SimControl {
         core.pending
             .iter()
             .filter_map(|command| command.delay.map(|delay| delay.until))
+            .chain(core.cache.as_ref().and_then(Cache::step_due))
             .filter(|until| *until > core.now)
             .min()
     }
@@ -2217,7 +2258,7 @@ impl SimControl {
             completion,
             provenance: Provenance::Injected(class),
             eligible: true,
-            written: None,
+            awaits_cover: None,
         });
         core.injected += 1;
         core.mark();

@@ -44,7 +44,6 @@ pub(super) struct Uncovered {
     pub start: usize,
     pub len: usize,
     pub qualified: bool,
-    number: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +55,7 @@ struct Step {
 #[derive(Debug)]
 pub(super) struct Cache {
     setting: CacheSetting,
-    journal: VecDeque<Uncovered>,
+    journal: VecDeque<(u64, Uncovered)>,
     preimages: VecDeque<u8>,
     taken: u64,
     durable: u64,
@@ -91,13 +90,13 @@ impl Cache {
         if self.preimages.len() + len <= self.setting.journal_bytes {
             return None;
         }
-        let oldest = self.journal.pop_front()?;
+        let (number, oldest) = self.journal.pop_front()?;
         self.preimages.drain(..oldest.len);
-        self.durable = self.durable.max(oldest.number + 1);
+        self.durable = self.durable.max(number + 1);
         Some(oldest.token)
     }
 
-    pub(super) fn take(&mut self, mut write: Uncovered, preimage: &[u8]) -> u64 {
+    pub(super) fn take(&mut self, write: Uncovered, preimage: &[u8]) -> u64 {
         let number = self.taken;
         self.taken += 1;
         if preimage.len() > self.setting.journal_bytes {
@@ -106,8 +105,7 @@ impl Cache {
             return number;
         }
         debug_assert!(self.preimages.len() + preimage.len() <= self.setting.journal_bytes);
-        write.number = number;
-        self.journal.push_back(write);
+        self.journal.push_back((number, write));
         self.preimages.extend(preimage);
         number
     }
@@ -121,14 +119,19 @@ impl Cache {
         }
         self.step = None;
         self.durable = self.durable.max(step.covers);
-        while let Some(oldest) = self.journal.front().copied() {
-            if oldest.number >= self.durable {
+        while let Some(&(number, oldest)) = self.journal.front() {
+            if number >= self.durable {
                 break;
             }
             self.journal.pop_front();
             self.preimages.drain(..oldest.len);
         }
         true
+    }
+
+    pub(super) fn step_due(&self) -> Option<u64> {
+        let step = self.step?;
+        Some(step.began.saturating_add(self.setting.cost))
     }
 
     pub(super) fn begin_step(&mut self, now: u64) -> bool {
@@ -145,29 +148,10 @@ impl Cache {
     pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>)> {
         self.step = None;
         let mut lost = Vec::with_capacity(self.journal.len());
-        while let Some(newest) = self.journal.pop_back() {
+        while let Some((_, newest)) = self.journal.pop_back() {
             let at = self.preimages.len() - newest.len;
             lost.push((newest, self.preimages.drain(at..).collect()));
         }
         lost
-    }
-}
-
-impl Uncovered {
-    pub(super) fn new(
-        token: CommandToken,
-        ordinal: u64,
-        start: usize,
-        len: usize,
-        qualified: bool,
-    ) -> Self {
-        Self {
-            token,
-            ordinal,
-            start,
-            len,
-            qualified,
-            number: 0,
-        }
     }
 }
