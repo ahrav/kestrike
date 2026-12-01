@@ -82,8 +82,8 @@ impl Cache {
         self.setting
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.journal.is_empty()
+    pub(super) fn is_idle(&self) -> bool {
+        self.journal.is_empty() && self.step.is_none()
     }
 
     pub(super) fn is_durable(&self, number: u64) -> bool {
@@ -108,6 +108,9 @@ impl Cache {
     pub(super) fn take(&mut self, write: Uncovered, preimage: &[u8]) -> u64 {
         let number = self.taken;
         self.taken += 1;
+        if preimage.is_empty() {
+            return number;
+        }
         if preimage.len() > self.setting.journal_bytes {
             debug_assert!(self.journal.is_empty());
             self.durable = number + 1;
@@ -134,15 +137,13 @@ impl Cache {
     }
 
     pub(super) fn end_step(&mut self, now: u64) -> bool {
-        let Some(due) = self.step_due() else {
+        let (Some(step), Some(due)) = (self.step, self.step_due()) else {
             return false;
         };
         if now < due {
             return false;
         }
-        let Some(step) = self.step.take() else {
-            return false;
-        };
+        self.step = None;
         self.covered = self.covered.max(step.covers);
         self.durable = self.durable.max(step.covers);
         while let Some(&(number, oldest)) = self.journal.front() {
