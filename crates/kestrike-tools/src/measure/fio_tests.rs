@@ -1403,3 +1403,63 @@ fn the_random_generators_notices_ahead_of_the_json_are_refused_as_unreadable() {
     let noted = format!("{notices}{OUTPUT}");
     assert!(matches!(refused(&noted), Refusal::Unreadable(_)));
 }
+
+#[test]
+fn a_random_section_of_more_than_u32_max_least_blocks_names_the_64_bit_generator() {
+    let generator = |workload: &Workload, name: &str| option_of(workload, name, "random_generator");
+    let sections = [
+        "prefill",
+        "read",
+        "read-large",
+        "write",
+        "read-rate",
+        "write-rate",
+    ];
+    let at = sized(4_294_967_295, "4096, 1073741824", "0, 1");
+    assert_eq!(fit(&at), Ok(()), "2^32 - 1 blocks of 1 GiB");
+    for name in sections {
+        assert_eq!(generator(&at, name), None, "{name} at 2^32 - 1 blocks");
+    }
+    let past = sized(4_294_967_296, "4096, 1073741824", "0, 1");
+    assert_eq!(fit(&past), Ok(()), "2^32 blocks of 1 GiB");
+    for name in sections {
+        let random = ["read", "read-large", "read-rate"].contains(&name);
+        let expected = random.then(|| "tausworthe64".to_owned());
+        assert_eq!(generator(&past, name), expected, "{name} at 2^32 blocks");
+    }
+    let text = job_file(&past).expect("the workload fits");
+    assert_eq!(
+        text.matches("\nnorandommap=1\nrandom_generator=tausworthe64\n")
+            .count(),
+        3
+    );
+    let mixed = sized(16_384, "4096, 1048576", "1, 1");
+    assert_eq!(fit(&mixed), Ok(()), "2^32 blocks of 4096 bytes");
+    assert_eq!(generator(&mixed, "read").as_deref(), Some("tausworthe64"));
+    assert_eq!(
+        generator(&mixed, "read-rate").as_deref(),
+        Some("tausworthe64")
+    );
+    assert_eq!(
+        generator(&mixed, "read-large"),
+        None,
+        "2^24 blocks of 1 MiB"
+    );
+    let under = sized(16_383, "4096, 1048576", "1, 1");
+    for name in sections {
+        assert_eq!(generator(&under, name), None, "{name} under 2^32 blocks");
+    }
+    let output = output_of(&mixed);
+    let member = "        \"random_generator\" : \"tausworthe64\",\n";
+    assert_eq!(output.matches(member).count(), 2);
+    let dropped = nth(&output, member, 1, "");
+    assert_eq!(
+        judge(&mixed, dropped.as_bytes()),
+        Err(Refusal::Options("read-rate"))
+    );
+    assert!(
+        !job_file(&made())
+            .expect("fits")
+            .contains("random_generator")
+    );
+}

@@ -243,10 +243,18 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         }
         Job { name, options }
     };
+    let span = u128::from(workload.volume_gib()) << 30;
+    let random = |least: u128| {
+        let mut options = vec![("norandommap", "1".to_owned())];
+        if span / least > u128::from(u32::MAX) {
+            options.push(("random_generator", "tausworthe64".to_owned()));
+        }
+        options
+    };
     let sized = |rw: &str, rate: Option<u128>| {
         let mut options = vec![("rw", rw.to_owned())];
         if rw == "randread" {
-            options.push(("norandommap", "1".to_owned()));
+            options.extend(random(smallest));
         }
         options.push(("bssplit", bssplit.clone()));
         if !aligned {
@@ -256,13 +264,13 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         options.push(("iodepth", depth.clone()));
         options
     };
-    let large_options = vec![
-        ("rw", "randread".to_owned()),
-        ("norandommap", "1".to_owned()),
+    let mut large_options = vec![("rw", "randread".to_owned())];
+    large_options.extend(random(rounded(large)));
+    large_options.extend([
         ("bs", rounded(large).to_string()),
         ("rate_iops", large_rate.to_string()),
         ("iodepth", depth.clone()),
-    ];
+    ]);
     let prefill = vec![("rw", "write".to_owned()), ("bs", "1048576".to_owned())];
     let (steady, saturation) = (Some(workload.steady_s()), Some(workload.saturation_s()));
     vec![
