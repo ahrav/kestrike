@@ -3,11 +3,15 @@
 mod classes;
 mod constants;
 mod decode;
+#[cfg(test)]
+pub(crate) mod documents_support;
 mod items;
+mod marks;
 mod reads;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
+mod scan;
 
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
@@ -15,6 +19,9 @@ pub use classes::{
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use items::{check_item, check_items, check_launch, item_source};
+pub use marks::{
+    CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
+};
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
@@ -28,3 +35,4 @@ pub use record::{
     check_pins, dated, distinct_texts, filled, is_name, is_requirement, is_slug, need, need_index,
     pin_digests, runbook_slug, same_person,
 };
+pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
