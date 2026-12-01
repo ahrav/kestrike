@@ -119,7 +119,17 @@ A plant's result, in this order:
   that `confirm` turned into a finding of that class, whose seed passes
   (`sim run` exits 0 with the class `counts`) on the unpatched head's
   archive, and whose profile, run and seed have no `replay differs` line in
-  the root's `suspects.jsonl`. A catch outranks every cause of no verdict
+  the root's `suspects.jsonl`. A `panic` in a test source is no catch. The
+  run reads a test source from the names alone of the path in the panic's
+  key, `panic: ` and `file:line:column`: the text behind `panic: ` up to its
+  first `:`, split at `/`, is a test source where a directory is `tests` or
+  ends `_tests`, or where the file is `tests.rs` or ends `_tests.rs`, and the
+  whole path counts, a directory above the checkout included. So a panic
+  inside an inline test module of a production file stands at a production
+  path and catches, and a check of a history, an oracle or the harness that
+  fires as a panic in a test-named source catches nothing: its plant reads
+  `no verdict`. A `violation` catches whatever its key holds. A catch
+  outranks every cause of no verdict
   below, the root's other suspects included, and its record lists each
   confirmed suspect whose seed does not pass on the head. A suspect whose
   replay differs gives no catch, since its seed does not determine its run;
@@ -137,7 +147,9 @@ A plant's result, in this order:
   `confirm` leaves jobs queued; the suspect's seed ran on the unpatched head
   and did not pass (`sim run` exits 1 or 4 with a worker result), or its seed
   check did not run: its manifest differs from the confirmed job's, or `sim
-  run` exits another code or prints no result; the root holds `alarm`,
+  run` exits another code or prints no result; a confirmed suspect whose seed
+  passes on the unpatched head is a panic in a test source (the reason names
+  the first such suspect); the root holds `alarm`,
   `no_pass`, `unreached` or `no_window` (the record names
   the key); `confirm` makes no finding of a suspect; the root holds any other
   suspect, in any profile, or `suspects.jsonl` lists one; a profile stays
