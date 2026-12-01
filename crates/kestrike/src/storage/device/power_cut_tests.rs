@@ -109,6 +109,22 @@ fn seeded() -> Vec<u8> {
     (0..CAPACITY as usize).map(|at| (at % 251) as u8).collect()
 }
 
+/// A control byte in the model text makes the Identify decode refuse the page.
+/// The model patch preserves the `CD02` cache bit at controller byte 525.
+fn malformed_cd02() -> AttachFacts {
+    let mut facts = facts_sized(CD02, CAPACITY / 512);
+    let raw = facts.identify.raw();
+    let (mut controller, namespace) = (Box::new(*raw.controller()), Box::new(*raw.namespace()));
+    let mut model = b"Amazon EC2 NVMe\x07".to_vec();
+    model.resize(40, b' ');
+    controller[24..64].copy_from_slice(&model);
+    facts.identify = IdentifySnapshot::new(
+        IdentifyRaw::from_parts(raw.record().nsid, controller, namespace),
+        CD02.limits,
+    );
+    facts
+}
+
 fn pattern(raw: u64) -> Vec<u8> {
     (0..LEN as usize)
         .map(|at| (at as u64 * 7 + raw * 31 + (at / SECTOR) as u64 * 101) as u8 ^ 0xA5)
