@@ -1660,3 +1660,37 @@ fn a_record_one_atomic_block_holds_is_refused_body_by_a_sealed_log_whose_queue_h
     assert_eq!(behind.append(0, &record), Ok(position(2, 0)));
 }
 
+#[test]
+fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one_block_queue_refuses_only_the_sealed_log()
+ {
+    let records: Vec<_> = (0..41).map(|slot| insert(slot, 2 * slot as u64)).collect();
+    assert_eq!(records[0].body().unwrap().1.len(), 80);
+    let roomy = SuffixLimits {
+        queue_blocks: 2,
+        ..LIMITS
+    };
+    let mut atomic = opened((roomy, 8), (0, 4), 0);
+    let mut sealed = sealed_under(roomy, 4);
+    for record in &records {
+        atomic.append(0, record).unwrap();
+        sealed.append(0, record).unwrap();
+    }
+    assert_eq!(atomic.seal_cut(), 1, "41 records fill one atomic block");
+    assert_eq!(
+        sealed.seal_cut(),
+        2,
+        "the 41st record opens a second sealed block"
+    );
+    let tight = SuffixLimits {
+        queue_blocks: 1,
+        ..LIMITS
+    };
+    let mut atomic = opened((tight, 8), (0, 4), 0);
+    let mut sealed = sealed_under(tight, 4);
+    for record in &records[..40] {
+        atomic.append(0, record).unwrap();
+        sealed.append(0, record).unwrap();
+    }
+    assert_eq!(atomic.append(0, &records[40]), Ok(position(0, 0)));
+    refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
+}
