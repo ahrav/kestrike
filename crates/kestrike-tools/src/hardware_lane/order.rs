@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use super::record::ordinal;
 use super::shape::{self, Fault, Item, kind};
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, equal, iterated, less, same, str_of, truthy};
@@ -46,10 +47,6 @@ fn is_str(value: &Value, text: &str) -> bool {
 
 fn is_text(value: &Value, text: &Text) -> bool {
     matches!(value, Value::String(held) if held == text)
-}
-
-fn ordinal(value: &Value) -> bool {
-    matches!(value, Value::Integer(_))
 }
 
 /// The ordinal an event's `ordinal` member names: an integer, or a boolean as 0 or 1.

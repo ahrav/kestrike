@@ -1,6 +1,7 @@
 //! The rules a hardware run's controller applies to its inputs: the check of a hardware manifest and its
 //! platform rows, an episode name, a seconds value, and the constants of the hardware lane, which is the
-//! program `scripts/hardware-lane.py` that the controller starts.
+//! program `scripts/hardware-lane.py` that the controller starts. [`judge_profile`] judges whether a
+//! profile's receipts earn credit.
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
 //! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
@@ -28,6 +29,7 @@ mod defects;
 mod error;
 mod manifest;
 mod order;
+mod profile;
 mod record;
 mod shape;
 
@@ -43,6 +45,7 @@ pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
 pub use order::{judge_order, unmatched_acknowledgements};
+pub use profile::{ENVELOPE, judge_profile};
 pub use record::{
     MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,

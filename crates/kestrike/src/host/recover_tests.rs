@@ -1809,3 +1809,66 @@ fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
     assert!(!matches!(started, Recovery::Waits));
     assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
 }
+
+#[test]
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_reach_check() {
+    use crate::failover::records::Reach;
+    use crate::failover::takeover::tests::rewrite;
+    let elsewhere = VolumeId::new("vol-0c").unwrap();
+    let cases = [
+        (volume_id(), VolumeState::Retired, Role::Retired),
+        (volume_id(), VolumeState::Deleted, Role::Retired),
+        (elsewhere, VolumeState::Active, Role::Retired),
+        (elsewhere, VolumeState::Retired, Role::Retired),
+        (elsewhere, VolumeState::Fresh, Role::Unnamed),
+        (elsewhere, VolumeState::Provisioning, Role::Unnamed),
+        (volume_id(), VolumeState::Active, Role::SingleReach),
+        (volume_id(), VolumeState::Fresh, Role::SingleReach),
+        (volume_id(), VolumeState::Provisioning, Role::SingleReach),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for attempts in [0, 4] {
+            for (active, state, expected) in cases {
+                let held = VolumeRecord { state, ..with_c() };
+                let named = ShardRecord {
+                    active,
+                    ..shard_record(attempts)
+                };
+                let store = store(named, held);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    standby: None,
+                    reach,
+                    ..record
+                });
+                let (read, calls) = traced_role(&store, &holder_of(owner_host()));
+                let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
+                assert_eq!(read, Ok(expected), "{context}");
+                assert_eq!(calls, two_reads(), "{context}");
+                let unnamed = match expected {
+                    Role::SingleReach => Role::Unnamed,
+                    other => other,
+                };
+                for other in [b_host(), c_host()] {
+                    let (read, calls) = traced_role(&store, &holder_of(other));
+                    assert_eq!(read, Ok(unnamed), "{context} {other:?}");
+                    assert_eq!(calls, two_reads(), "{context} {other:?}");
+                }
+            }
+            let store = store(shard_record(attempts), with_c());
+            rewrite(&store, |record| ShardRecord {
+                spare: None,
+                standby: Some(c_host()),
+                reach,
+                ..record
+            });
+            let (read, calls) = traced_role(&store, &holder_of(c_host()));
+            assert_eq!(
+                read,
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} E {attempts}: a single-reach record that names a standby"
+            );
+            assert_eq!(calls, two_reads(), "{reach:?} E {attempts}");
+        }
+    }
+}
