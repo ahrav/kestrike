@@ -591,6 +591,11 @@ fn a_failed_or_torn_write_on_a_reporting_device_is_delivered_as_today() {
     run.control.post(token(2));
     run.pick();
     assert_eq!(run.delivered, tokens(&[1, 2]), "{}", run.control.describe());
+    assert_eq!(
+        run.statuses,
+        [Classification::Failed, Classification::Failed],
+        "the scripted failure and the torn write's failure"
+    );
     assert!(!run.control.events().contains(&Event::Flushed));
     run.assert_gate();
     let torn = block(2).start()..block(2).start() + 4 * SECTOR as u64;
@@ -793,6 +798,15 @@ fn a_reset_stop_writes_back_the_journal_and_a_cut_loses_only_the_sectors_a_landi
         let landed = run.control.device(0, CAPACITY as usize);
         let cut = run.control.cut(seed);
         let media = run.control.device(0, CAPACITY as usize);
+        let differing: Vec<u64> = (0..CAPACITY as usize / SECTOR)
+            .map(|index| index * SECTOR)
+            .filter(|&at| landed[at..at + SECTOR] != media[at..at + SECTOR])
+            .map(|at| at as u64)
+            .collect();
+        assert_eq!(
+            cut.sectors, differing,
+            "seed {seed}: the cut returns the sectors it changed"
+        );
         for &at in &cut.sectors {
             let at = at as usize;
             assert!(
@@ -833,6 +847,28 @@ fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
     run.control.post(token(2));
     let offset = read.range(LEN).unwrap().offset();
     assert!(run.control.host(offset, LEN as usize) == pattern(1));
+    let (done, _) = pick(&mut run.disk, 4);
+    assert_eq!(done.len(), 1, "the read is delivered while the write waits");
+    assert_eq!(done[0].token, token(2));
+    assert_eq!(done[0].status.classify(LEN), Classification::Success);
+    let waiting = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = waiting.range(LEN).unwrap();
+    run.control
+        .write_host(memory.offset(), &[0xE7; LEN as usize]);
+    submit(&mut run.disk, Operation::Read, 3, block(7), &waiting).unwrap();
+    for seed in 0..SEEDS {
+        let mut again = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+        again.write(1, block(0));
+        again.control.post(token(1));
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let memory = buffer.range(LEN).unwrap();
+        again
+            .control
+            .write_host(memory.offset(), &[0xE7; LEN as usize]);
+        submit(&mut again.disk, Operation::Read, 3, block(7), &buffer).unwrap();
+        again.cut(seed);
+        drop(buffer);
+    }
     run.cut(1);
 }
 
@@ -1330,6 +1366,7 @@ fn a_scripted_success_status_waits_for_its_step() {
     run.control.advance_to(1000);
     run.pick();
     assert_eq!(run.delivered, tokens(&[1]));
+    assert_eq!(run.statuses, [Classification::Success]);
     assert!(run.control.events().contains(&Event::Flushed));
 }
 
@@ -1436,7 +1473,7 @@ fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
 }
 
 #[test]
-fn a_step_that_ends_on_a_clock_advance_begins_the_next_one() {
+fn a_step_that_ends_on_a_clock_advance_signals_the_next_turn() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
     run.write(1, block(0));
@@ -1447,11 +1484,20 @@ fn a_step_that_ends_on_a_clock_advance_begins_the_next_one() {
     run.control.advance_to(10);
     assert_eq!(
         run.control.next_due(),
-        Some(20),
-        "{}",
+        Some(10),
+        "a write the ended step left uncovered owes a turn: {}",
         run.control.describe()
     );
-    run.control.advance_to(20);
+    run.control.advance_to(30);
+    run.pick();
+    assert_eq!(
+        run.delivered,
+        tokens(&[1]),
+        "a clock advance alone begins no step"
+    );
+    run.control.tick(0);
+    assert_eq!(run.control.next_due(), Some(40));
+    run.control.advance_to(40);
     run.pick();
     assert_eq!(run.delivered, tokens(&[1, 2]));
     run.assert_gate();
@@ -1461,12 +1507,158 @@ fn a_step_that_ends_on_a_clock_advance_begins_the_next_one() {
 #[should_panic(expected = "a cache setting with commands or uncovered writes on the device")]
 fn a_cache_setting_waits_for_a_running_step() {
     let arena = arena();
-    let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+    let mut run = Run::new(&arena, Kind::Early, 10, LEN as usize / 2);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    assert!(run.control.events().contains(&Event::WrittenBack(token(1))));
+    run.control.set_cache(CacheSetting {
+        delivery: Delivery::Early,
+        ..REPORTED
+    });
+}
+
+#[test]
+fn a_pick_after_coverage_waits_for_the_scripted_admission() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.select(Stage::Post, 0).unwrap();
+    run.control.tick(0);
+    assert!(run.control.events().contains(&Event::Flushed));
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "the scripted gate holds the write"
+    );
+    let admitted = run.control.select(Stage::Admit, 0).unwrap();
+    assert_eq!(admitted.effect, Effect::Admitted);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_cut_loses_a_write_executed_during_a_running_step_before_its_own_step_ends() {
+    let arena = arena();
+    for clock in [2, 10] {
+        let mut journaled = [0; 3];
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+            run.write(1, block(0));
+            run.write(2, block(5));
+            run.control.post(token(1));
+            run.control.advance_to(2);
+            run.control.post(token(2));
+            run.control.advance_to(clock);
+            assert!(!run.durable().contains(&token(2)), "clock {clock}");
+            sum(&mut journaled, run.cut(seed).journaled);
+        }
+        assert!(
+            journaled.iter().all(|&count| count > 0),
+            "clock {clock}: {journaled:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_changes_only_the_moved_prefix_of_a_short_write() {
+    let arena = arena();
+    let prefix = block(1).start()..block(1).start() + 4096;
+    let mut changed = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+        run.write(1, block(1));
+        run.control.fault(token(1), Fault::Short { units: 1 });
+        run.control.post(token(1));
+        let cut = run.cut(seed).cut;
+        assert!(
+            cut.sectors.iter().all(|at| prefix.contains(at)),
+            "seed {seed}: {cut:?}"
+        );
+        changed += cut.sectors.len();
+    }
+    assert!(changed > 0, "the cut reaches the moved prefix");
+}
+
+#[test]
+fn a_failed_status_takes_no_execution_number_and_begins_no_step() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
     run.write(1, block(0));
     run.control
         .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
     run.control.post(token(1));
-    run.pick();
-    assert_eq!(run.delivered, tokens(&[1]));
-    run.control.set_cache(REPORTED);
+    run.control.tick(0);
+    assert!(
+        !run.control.events().contains(&Event::FlushBegan),
+        "{}",
+        run.control.describe()
+    );
+    assert_eq!(run.control.next_due(), None);
+}
+
+#[test]
+fn a_device_with_a_malformed_page_and_its_cache_bit_set_gates_a_success() {
+    let arena = arena();
+    let config = SimConfig {
+        seed: 3,
+        capacity: CAPACITY,
+        queue_depth: 16,
+        max_transfer: 262_144,
+        form: StatusForm::Nvme,
+        mode: Mode::Modeled {
+            backing_len: TWO_MIB,
+        },
+        script: SCRIPT,
+    };
+    let fields = Fields {
+        model: "Amazon EC2 NVMe\u{7}",
+        ..CD02
+    };
+    let (mut disk, control) =
+        sim_attached(config, media(CAPACITY), facts_sized(fields, CAPACITY / 512));
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(LEN).unwrap();
+    control.write_host(memory.offset(), &pattern(1));
+    submit(&mut disk, Operation::Write, 1, block(0), &buffer).unwrap();
+    control.post(token(1));
+    assert!(
+        pick(&mut disk, 4).0.is_empty(),
+        "the step still holds the write"
+    );
+    control.tick(0);
+    assert!(control.events().contains(&Event::Flushed));
+    assert_eq!(pick(&mut disk, 4).0.len(), 1);
+}
+
+#[test]
+fn the_runs_of_one_landing_fit_the_journal_together() {
+    let arena = arena();
+    let mut journaled = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(2, block(1));
+        run.control
+            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.control.execute(token(2));
+        let events = run.control.events();
+        assert!(
+            !events.contains(&Event::WrittenBack(token(2))),
+            "the landing's runs fit the journal together"
+        );
+        journaled += run.control.cut(seed).sectors.len();
+    }
+    assert!(journaled > 0);
 }
