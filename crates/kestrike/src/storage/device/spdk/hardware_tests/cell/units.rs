@@ -241,17 +241,106 @@ pub(crate) fn waited(observed: std::io::Result<Option<ExitStatus>>, timely: bool
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ran {
+    Unstarted(String),
+    Unknown(String),
+}
+
+impl From<Ran> for String {
+    fn from(ran: Ran) -> Self {
+        match ran {
+            Ran::Unstarted(why) | Ran::Unknown(why) => why,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unlaunched {
+    Unstarted(String),
+    Refused(ExitStatus),
+    Unknown(String),
+}
+
+impl std::fmt::Display for Unlaunched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unstarted(why) | Self::Unknown(why) => f.write_str(why),
+            Self::Refused(status) => write!(f, "systemd-run: {status}"),
+        }
+    }
+}
+
+pub(crate) fn launched(ran: Result<(ExitStatus, String), Ran>) -> Result<(), Unlaunched> {
+    match ran {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, _)) => Err(Unlaunched::Refused(status)),
+        Err(Ran::Unstarted(why)) => Err(Unlaunched::Unstarted(why)),
+        Err(Ran::Unknown(why)) => Err(Unlaunched::Unknown(why)),
+    }
+}
+
+pub(crate) trait Watched {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+
+    fn kill(&mut self) -> std::io::Result<()>;
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus>;
+}
+
+impl Watched for std::process::Child {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        std::process::Child::try_wait(self)
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        std::process::Child::kill(self)
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        std::process::Child::wait(self)
+    }
+}
+
+pub(crate) fn reaped(
+    child: &mut dyn Watched,
+    name: &str,
+    (clock, limit_us): Clock<'_>,
+) -> Result<ExitStatus, Ran> {
+    loop {
+        let observed = child.try_wait();
+        match waited(observed, inside(clock(), limit_us)) {
+            Waited::Running => std::thread::sleep(CHILD_POLL),
+            Waited::Exited(status) => return Ok(status),
+            Waited::Late => {
+                return Err(Ran::Unknown(format!("{name}: ended at or past the limit")));
+            }
+            Waited::Unfinished => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Ran::Unknown(format!("{name}: unfinished at the limit")));
+            }
+            Waited::Failed(kind) => {
+                return Err(Ran::Unknown(format!("{name}: its wait: {kind:?}")));
+            }
+        }
+    }
+}
+
 /// `ran` kills and reaps the child on `Waited::Unfinished`.
 pub(crate) fn ran(
     name: &str,
     mut command: Command,
     listing: bool,
     (clock, limit_us): Clock<'_>,
-) -> Result<(ExitStatus, String), String> {
+) -> Result<(ExitStatus, String), Ran> {
     if !inside(clock(), limit_us) {
-        return Err(format!("{name}: the limit passed ahead of its start"));
+        return Err(Ran::Unstarted(format!(
+            "{name}: the limit passed ahead of its start"
+        )));
     }
     let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let unknown = Ran::Unknown;
     let out = if listing {
         Stdio::piped()
     } else {
@@ -260,42 +349,35 @@ pub(crate) fn ran(
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
     drop(quiet);
-    let mut child = spawned.map_err(failed)?;
+    let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
     let read = (child.stdout.take()).map(|out| {
         let (sent, read) = mpsc::channel();
         std::thread::spawn(move || sent.send(drained(out)));
         read
     });
-    let status = loop {
-        let observed = child.try_wait();
-        match waited(observed, inside(clock(), limit_us)) {
-            Waited::Running => std::thread::sleep(CHILD_POLL),
-            Waited::Exited(status) => break status,
-            Waited::Late => return Err(format!("{name}: ended at or past the limit")),
-            Waited::Unfinished => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{name}: unfinished at the limit"));
-            }
-            Waited::Failed(kind) => return Err(format!("{name}: its wait: {kind:?}")),
-        }
-    };
+    let status = reaped(&mut child, name, (clock, limit_us))?;
     let Some(read) = read else {
         return Ok((status, String::new()));
     };
     let left = clock().map_or(0, |now| limit_us.saturating_sub(now));
     let text = match read.recv_timeout(Duration::from_micros(left)) {
         Ok(Ok(Some(text))) => text,
-        Ok(Ok(None)) => return Err(format!("{name}: past {LISTING_BYTES} bytes of output")),
-        Ok(Err(error)) => return Err(failed(error)),
+        Ok(Ok(None)) => {
+            return Err(unknown(format!(
+                "{name}: past {LISTING_BYTES} bytes of output"
+            )));
+        }
+        Ok(Err(error)) => return Err(unknown(failed(error))),
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            return Err(format!("{name}: its output stayed open at the limit"));
+            return Err(unknown(format!(
+                "{name}: its output stayed open at the limit"
+            )));
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err(format!("{name}: the output's reader panicked"));
+            return Err(unknown(format!("{name}: the output's reader panicked")));
         }
     };
-    let text = String::from_utf8(text).map_err(|_| format!("{name}: output not UTF-8"))?;
+    let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))
 }
 
@@ -333,14 +415,19 @@ impl Systemd {
         let limit_us = self.deadline()?;
         let mut command = system_tool(program)?;
         command.args(words);
-        ran(program, command, listing, (&mut clock_us, limit_us))
+        ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
     }
 
-    pub(crate) fn run(&mut self, words: &[String]) -> Result<(), String> {
-        match self.ran("systemd-run", words, false)? {
-            (status, _) if status.success() => Ok(()),
-            (status, _) => Err(format!("systemd-run: {status}")),
-        }
+    pub(crate) fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        let limit_us = self.deadline().map_err(Unlaunched::Unstarted)?;
+        let mut command = system_tool("systemd-run").map_err(Unlaunched::Unstarted)?;
+        command.args(words);
+        launched(ran(
+            "systemd-run",
+            command,
+            false,
+            (&mut clock_us, limit_us),
+        ))
     }
 }
 

@@ -407,6 +407,7 @@ fn start_command(var: Var<'_>) -> i32 {
     let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
     let opened = units
         .run(&words)
+        .map_err(|unlaunched| unlaunched.to_string())
         .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {

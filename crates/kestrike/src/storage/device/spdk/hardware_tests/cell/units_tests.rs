@@ -13,9 +13,10 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    LISTING_BYTES, Live, OWNER_CASE, Stopped, Systemd, TOOL_PATH, Units, Waited, awaited, census,
-    drain_s, ended, jobs_words, list_words, live_units, named, none_above, queued_units, ran,
-    run_words, stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    LISTING_BYTES, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched, Waited,
+    Watched, awaited, census, drain_s, ended, jobs_words, launched, list_words, live_units, named,
+    none_above, queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms,
+    stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -605,7 +606,7 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
         true,
         (&mut clock_us, within(300)),
     );
-    assert!(ran.unwrap_err().contains("stayed open"));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
     assert!(
         begun.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -638,7 +639,7 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     assert_eq!((status.code(), text.as_str()), (Some(0), ""));
     let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
     let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
-    assert!(over.unwrap_err().contains("bytes of output"));
+    assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     let exact = format!("head -c {LISTING_BYTES} /dev/zero");
     let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
     assert_eq!(text.len(), LISTING_BYTES);
@@ -648,7 +649,7 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
         true,
         (&mut clock_us, limit()),
     );
-    assert!(invalid.unwrap_err().contains("UTF-8"));
+    assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
     let begun = Instant::now();
     let unfinished = ran(
@@ -657,7 +658,9 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
         false,
         (&mut clock_us, within(200)),
     );
-    assert!(unfinished.unwrap_err().contains("unfinished at the limit"));
+    assert!(
+        matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
+    );
     assert!(begun.elapsed() < Duration::from_secs(3));
 
     let scratch = Scratch::new();
@@ -665,7 +668,7 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     let script = format!("touch '{}'", touched.display());
     let passed = clock_us().unwrap();
     let late = ran("sh", shell(&script), false, (&mut clock_us, passed));
-    assert!(late.unwrap_err().contains("ahead of its start"));
+    assert!(matches!(late, Err(Ran::Unstarted(why)) if why.contains("ahead of its start")));
     assert!(!touched.exists(), "no child starts past the limit");
 }
 
@@ -679,4 +682,117 @@ fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
         let refused = stop_status(unit, raw).unwrap_err();
         assert!(refused.contains(unit), "{refused}");
     }
+}
+
+#[test]
+fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
+    let missing = std::process::Command::new("/nonexistent/systemd-run");
+    let unstarted = ran(
+        "systemd-run",
+        missing,
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
+    assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
+    let refused = ran(
+        "sh",
+        shell("exit 1"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    let status = ExitStatus::from_raw(256);
+    assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
+    assert_eq!(
+        Unlaunched::Refused(status).to_string(),
+        "systemd-run: exit status: 1"
+    );
+    let killed = ran(
+        "sh",
+        shell("exec sleep 4"),
+        false,
+        (&mut clock_us, within(200)),
+    );
+    assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
+    let started = ran(
+        "sh",
+        shell("exit 0"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert_eq!(launched(started), Ok(()));
+}
+
+#[derive(Default)]
+struct Watch {
+    ran: Vec<&'static str>,
+    exits_after: Option<u32>,
+}
+
+impl Watched for Watch {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.ran.push("try_wait");
+        match &mut self.exits_after {
+            None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Some(0) => Ok(Some(ExitStatus::from_raw(0))),
+            Some(left) => {
+                *left -= 1;
+                Ok(None)
+            }
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.ran.push("kill");
+        Ok(())
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.ran.push("wait");
+        Ok(ExitStatus::from_raw(9))
+    }
+}
+
+#[test]
+fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_killed() {
+    for limit in [u64::MAX, 0] {
+        let mut child = Watch::default();
+        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit));
+        assert_eq!(
+            failed,
+            Err(Ran::Unknown("systemctl: its wait: NotFound".to_owned()))
+        );
+        assert_eq!(child.ran, ["try_wait"], "limit {limit}");
+    }
+    let mut child = Watch {
+        exits_after: Some(2),
+        ..Watch::default()
+    };
+    let exited = reaped(&mut child, "systemctl", (&mut clock(), u64::MAX));
+    assert_eq!(exited, Ok(ExitStatus::from_raw(0)));
+    assert_eq!(child.ran, ["try_wait"; 3]);
+    let mut child = Watch {
+        exits_after: Some(5),
+        ..Watch::default()
+    };
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3));
+    assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
+}
+
+#[test]
+fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_ends_at_the_limit() {
+    let begun = Instant::now();
+    let ran = ran(
+        "sh",
+        shell("sleep 4 & sleep 4"),
+        true,
+        (&mut clock_us, within(300)),
+    );
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begun.elapsed()
+    );
 }
