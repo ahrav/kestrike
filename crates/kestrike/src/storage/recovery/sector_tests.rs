@@ -796,3 +796,21 @@ fn a_slice_that_is_no_whole_unit_never_reads_as_stamped() {
     longer.extend_from_slice(&unit[SECTOR..2 * SECTOR]);
     assert!(!stamped(&longer, id));
 }
+
+#[test]
+fn a_whole_root_of_the_sealed_version_under_a_longer_unit_reads_foreign_through_both_openers() {
+    use super::block::{Role, open, open_sectored};
+    let crc = Crc32c::detect();
+    let wide = Layout {
+        unit: 8192,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    let mut block = vec![0; 8192];
+    encode(crc, wide, FORMAT, &reset(9), Slot::A, &mut block);
+    assert_eq!(open(crc, wide, &block, Role::Root, 0), Ok((FORMAT, 9, 0)));
+    block[8..10].copy_from_slice(&0x8005u16.to_le_bytes());
+    super::sealed_tests::reseal(&mut block);
+    let foreign = Err(Undecodable::Foreign { version: 0x8005 });
+    assert_eq!(open(crc, wide, &block, Role::Root, 0), foreign);
+    assert_eq!(open_sectored(crc, wide, &block, Role::Root, 0), foreign);
+}

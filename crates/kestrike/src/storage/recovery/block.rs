@@ -115,7 +115,8 @@ fn identity(block: &[u8]) -> WriteId {
 }
 
 fn sectored(layout: Layout, block: &[u8]) -> bool {
-    block.len() == layout.unit as usize
+    block.len() == super::checkpoint::UNIT_LEN
+        && block.len() == layout.unit as usize
         && block[..VERSION_AT] == MAGIC
         && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
 }
