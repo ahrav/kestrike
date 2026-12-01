@@ -847,7 +847,7 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
     match &refused.check {
         Check::Deposed => Exit::Deposed,
-        Check::Records(_) | Check::Fresh | Check::Local(Local::Unreadable) => {
+        Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }
         check @ Check::Unheld => parked(check),
@@ -897,7 +897,7 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
     match check {
         F::Retention { original, .. } => fresh_class(original, outer),
         F::Deposed | F::Superseded => Exit::Deposed,
-        F::Records(_) | F::Restart => Exit::Rerun(Rerun::Records),
+        F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),

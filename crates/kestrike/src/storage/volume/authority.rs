@@ -466,6 +466,11 @@ impl ServingAuthority {
         self.warm.take()
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_pending_fence(&mut self) -> Option<super::fence::Fenced> {
+        self.pending_fence.take()
+    }
+
     fn crossed(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,

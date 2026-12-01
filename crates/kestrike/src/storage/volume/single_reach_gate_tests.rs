@@ -181,3 +181,57 @@ fn the_simulated_disk_stating_single_reach_refuses_the_medium_until_its_admissio
     );
     drop(disk);
 }
+
+#[test]
+fn a_later_attach_passes_its_gate_on_its_own_sequence_s_fence_with_an_earlier_fence_held_beside_it()
+{
+    use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::tests::{
+        Script, instance, restart_for, restart_store, single,
+    };
+    use crate::storage::gate_fixture::{ZeroClock, bounds_of, limits};
+    let _gated = gated();
+    let store = restart_store(single(restart_fixture::shard_record(3), instance()));
+    let own = restart_fixture::own();
+    let restarted = |store: &crate::storage::store::sim::Shared| {
+        let (restarted, _) = restart_for(restart_fixture::restart().holder, instance())
+            .run(
+                &mut crate::storage::store_tests::client(store),
+                &restart_fixture::sample(),
+                &mut Script::new(own),
+            )
+            .expect("the restart reaches FB");
+        let (authority, _) =
+            ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), restarted);
+        authority
+    };
+    let mut first = restarted(&store);
+    let kept = first
+        .take_pending_fence()
+        .expect("the first attach's fence");
+    let earlier = first.session().get();
+    drop(first);
+    let later = restarted(&store);
+    assert!(
+        later.session().get() > earlier,
+        "the later attach's own bump"
+    );
+    assert!(later.pending_fence.is_some(), "its own sequence's fence");
+    let session = later.session().get();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    control.state_single_reach(own, instance());
+    let mut volume = attach_with(&storage, &arena, disk, later);
+    ticks(&mut volume, &control, 32);
+    assert!(volume.metadata.fenced.is_some(), "the gate passed");
+    assert!(
+        volume.authority.pending_fence.is_none(),
+        "the gate took the later attach's own fence"
+    );
+    assert_eq!(
+        volume.authority.session().get(),
+        session,
+        "it serves the later session"
+    );
+    assert_eq!(kept.own(), own, "the held fence names the same pair");
+}

@@ -1266,15 +1266,33 @@ fn a_live_attach_bound_to_another_instance_refuses_before_the_local_record() {
         volume
     };
     let other = crate::failover::attachments::InstanceId::new("i-0fffffffffffffff0").unwrap();
-    let store = fresh_fixture::store(record, bind(Some(other)));
-    let before = shard_version(&store);
-    let (mut local, mut script) = (Locals::default(), fresh_script());
-    let refused = fresh_refuses(&store, &mut local, &mut script);
-    assert_eq!(refused.check, SingleReachCheck::Local(Local::Binding));
-    assert_eq!(local.persists, 0);
-    assert!(script.calls().is_empty());
-    assert_eq!(shard_version(&store), before);
-    assert_eq!(shard_now(&store), record);
+    for reach in [instance(), reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061))] {
+        let record = single(fresh_fixture::shard_record(0), reach);
+        let store = fresh_fixture::store(record, bind(Some(other)));
+        let volume = Key::Volume(fresh_fixture::volume_record().volume);
+        let before = (
+            shard_version(&store),
+            store.0.borrow().commit_count(&volume),
+        );
+        let (mut local, mut script) = (Locals::default(), fresh_script().mapping(reach));
+        let refused = fresh_for(reach)
+            .run(&mut client(&store), &mut local, &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            refused.check,
+            SingleReachCheck::Local(Local::Binding),
+            "{reach:?}"
+        );
+        assert_eq!(local.persists, 0, "{reach:?}");
+        assert!(script.calls().is_empty(), "{reach:?}");
+        let after = (
+            shard_version(&store),
+            store.0.borrow().commit_count(&volume),
+        );
+        assert_eq!(after, before, "{reach:?}: neither record is written");
+        assert_eq!(shard_now(&store), record, "{reach:?}");
+    }
     for instance in [Some(fresh_fixture::holder().instance), None] {
         let store = fresh_fixture::store(record, bind(instance));
         let mut local = Locals::default();

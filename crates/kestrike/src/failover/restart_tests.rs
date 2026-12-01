@@ -1143,6 +1143,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::RecordedHolder,
         Check::Unheld,
         Check::Fresh,
+        Check::Reach(crate::failover::records::Reach::Instance),
         Check::SuffixOnly,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
         Check::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
@@ -1232,6 +1233,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::Records(_)
             | Check::Deposed
             | Check::Fresh
+            | Check::Reach(_)
             | Check::SuffixOnly
             | Check::Local(_) => Class::Neither,
         };

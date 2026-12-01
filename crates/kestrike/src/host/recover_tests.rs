@@ -293,13 +293,18 @@ pub(crate) fn restarted_as<'a>(
     ),
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    restarted_over(identity, store.clone(), device, serving)
+    restarted_over(
+        identity,
+        (store.clone(), reached_over(store)),
+        device,
+        serving,
+    )
 }
 
 /// [`restarted_as`] whose store client reaches the store through `store`.
 pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     identity: Identity,
-    store: S,
+    (store, reached): (S, Reached),
     (disk, arena, clock): (
         Reserving,
         &'a BufferArena<TestPlatform>,
@@ -312,10 +317,7 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        (
-            Role::Restart,
-            Reached::of(&crate::storage::store_tests::record(), execution_bytes()),
-        ),
+        (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -360,7 +362,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        (role, Reached::of(&stored_shard(store), execution_bytes())),
+        (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -430,20 +432,19 @@ fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
 }
 
-/// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
-/// fresh fixture's when the active volume record records that pair for the owner, as a fresh tenure's enrollment
-/// leaves it (KEY-PER-ATTACH), and the restart fixture's otherwise. The read leaves the store's scheduled arms.
-pub(crate) fn stored_shard(store: &Shared) -> ShardRecord {
-    let bytes = store
+pub(crate) fn reached_over(store: &Shared) -> Reached {
+    let stored = store
         .0
         .borrow()
         .current(&Key::Shard(shard()))
-        .unwrap()
-        .value
-        .clone();
-    ShardRecord::decode(&bytes).unwrap()
+        .and_then(|current| ShardRecord::decode(&current.value).ok());
+    let record = stored.unwrap_or_else(crate::storage::store_tests::record);
+    Reached::of(&record, execution_bytes())
 }
 
+/// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
+/// fresh fixture's when the active volume record records that pair for the owner, as a fresh tenure's enrollment
+/// leaves it (KEY-PER-ATTACH), and the restart fixture's otherwise. The read leaves the store's scheduled arms.
 pub(crate) fn role_pair(role: Role, store: &Shared) -> crate::failover::evidence::Pair {
     let stored = |key: Key| Some(store.0.borrow().current(&key)?.value.clone());
     let fresh_owner = (stored(Key::Shard(shard())))
@@ -871,7 +872,7 @@ where
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        (role, Reached::of(&stored_shard(store), execution_bytes())),
+        (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
             client: &mut client,

@@ -153,7 +153,7 @@ use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::record::{LocalRecord, RecordError};
-use crate::failover::records::{ATTEMPTS_MAX, ShardRecord, VolumeRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -308,6 +308,9 @@ pub enum Check {
     Unheld,
     /// Step 1: the shard record holds `E = 0`, so the volume awaits its fresh first acquisition.
     Fresh,
+    /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
+    /// bump or flip request.
+    Reach(Reach),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
     /// modification ([`Trigger::Modification`]), or a layout below the floor ([`Trigger::Layout`]).
@@ -764,6 +767,9 @@ impl Restart<'_> {
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(Check::Records)?;
         let record = shard.value();
+        if record.reach != Reach::Shared {
+            return Err(Check::Reach(record.reach));
+        }
         if record.active != self.holder.volume || record.owner != self.holder.host {
             return Err(Check::Deposed);
         }
@@ -1113,9 +1119,12 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::Bump(_)
         | Check::Preempt(_)
         | Check::SecondReport(_) => Disposition::Hold,
-        Check::Records(_) | Check::Deposed | Check::Fresh | Check::SuffixOnly | Check::Local(_) => {
-            Disposition::Neither
-        }
+        Check::Records(_)
+        | Check::Deposed
+        | Check::Fresh
+        | Check::Reach(_)
+        | Check::SuffixOnly
+        | Check::Local(_) => Disposition::Neither,
     }
 }
 

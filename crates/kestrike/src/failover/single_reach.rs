@@ -19,6 +19,11 @@
 //!   and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is
 //!   acknowledged (NoEpochReuse)
 //!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`).
+//! - NamedAtStepOne: the fresh sequence refuses `SingleReachCheck::Named` before any write when its step-1 record names
+//!   a checkpoint, so `E` stays 0 and every start refuses again
+//!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
+//!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
+//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`).
 
 use sha2::{Digest, Sha256};
 

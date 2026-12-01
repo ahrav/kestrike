@@ -4261,7 +4261,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
         let clock = crate::storage::gate_fixture::Ticking::default();
         let recovery = restarted_over(
             owner,
-            releasing,
+            (releasing, crate::host::recover_tests::reached_over(&store)),
             (disk, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
         );

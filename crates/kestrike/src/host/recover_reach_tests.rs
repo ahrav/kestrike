@@ -491,3 +491,168 @@ fn a_non_shared_record_reaches_no_plain_bump_through_the_dispatch_with_or_withou
         }
     }
 }
+
+#[test]
+fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_boundary_after_record_attach()
+ {
+    use crate::failover::records::{VolumeRecord, VolumeState};
+    use crate::storage::store::Key;
+    let arena = arena_with(16, 9);
+    let device = media(MEDIA);
+    let record = single(fresh_tests::shard_record(0), instance());
+    let attached = fresh_tests::volume_record();
+    let pending = VolumeRecord {
+        state: VolumeState::Provisioning,
+        events: Vec::new(),
+        next: 0,
+        pairs: Vec::new(),
+        ..attached.clone()
+    };
+    let store = fresh_tests::store(record, pending);
+    let holder: Holder = *inputs().holder();
+    let (role, ..) = survey(&mut client(&store), shard(), &holder).unwrap();
+    assert_eq!(role, Role::Fresh);
+    let (waiting, control) = recovered(&store, (&device, true), &arena);
+    let Recovery::Ended(ended) = waiting else {
+        panic!("a volume with no attach event takes no tenure");
+    };
+    assert_eq!(ended.exit, Exit::Rerun(Rerun::Unactivated));
+    assert_eq!(shard_now(&store), record, "no bump");
+    assert_eq!(medium(&control), 0);
+    let mut steps = crate::failover::reconcile::Reconciler::new(
+        crate::storage::store::Client::open(
+            crate::storage::store::sim::AsReconciler(store.clone()),
+            crate::storage::store::sim::MemLog::default(),
+        )
+        .unwrap(),
+    );
+    let era = attached.events[0].era;
+    steps
+        .record_attach(attached.volume, holder.host, era)
+        .unwrap();
+    let stored = client(&store)
+        .read::<VolumeRecord>(Key::Volume(attached.volume))
+        .unwrap();
+    assert_eq!(stored.value().events.len(), 1, "the attach event landed");
+    let (role, ..) = survey(&mut client(&store), shard(), &holder).unwrap();
+    assert_eq!(role, Role::Fresh, "the owner stays fresh");
+    let (recovery, control) = recovered(&store, (&device, true), &arena);
+    let first = tenure(recovery);
+    assert_eq!(first.authority.session().target().attempts, 1);
+    assert!(fenced_under(&store, first.authority.session()));
+    assert_eq!(medium(&control), 0);
+}
+
+/// Runs `role`'s reservation sequence through `recover` with a selector built from `selector`, over `store`, whose
+/// shard record is `stored`, and returns how it ended with the fencer's release and the device's medium count.
+fn shared_dispatch_over(
+    role: Role,
+    store: &Shared,
+    (stored, selector): (ShardRecord, ShardRecord),
+) -> (
+    Exit,
+    Option<crate::failover::report::RecoveryRefusal>,
+    bool,
+    usize,
+) {
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let own = role_pair(role, store);
+    let (disk, control) = disk_over(&device, None, own);
+    let log = fresh_tests::Log::default();
+    let mut local = match role {
+        Role::Fresh => fresh_tests::records(&log),
+        _ => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
+    };
+    let gate = HostGate::qualified();
+    let clock = ZeroClock;
+    let fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
+    let version = store
+        .0
+        .borrow()
+        .commit_count(&crate::storage::store::Key::Shard(shard()));
+    let recovery = recover(
+        &gate,
+        (role, Reached::of(&selector, execution_bytes())),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(store),
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+    );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("{role:?}: the reservation sequence refuses");
+    };
+    assert_eq!(shard_now(store), stored, "{role:?}: the record stays");
+    assert_eq!(
+        store
+            .0
+            .borrow()
+            .commit_count(&crate::storage::store::Key::Shard(shard())),
+        version,
+        "{role:?}: the record's version stays"
+    );
+    assert!(log.borrow().is_empty(), "{role:?}: no local-record effect");
+    let unconnected = matches!(ended.device, Release::Unconnected);
+    (ended.exit, ended.refusal, unconnected, medium(&control))
+}
+
+#[test]
+fn a_restart_dispatched_as_shared_over_a_record_of_single_reach_refuses_its_reach_before_any_bump()
+{
+    use crate::failover::records::Reach;
+    let selector = crate::failover::restart::tests::shard_record(3);
+    for reach in [Reach::Instance, Reach::Attached] {
+        let stored = single(crate::failover::restart::tests::shard_record(3), reach);
+        let store = restart_store(stored);
+        let (exit, refusal, unconnected, medium) =
+            shared_dispatch_over(Role::Restart, &store, (stored, selector));
+        assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
+        let class = crate::failover::report::RecoveryRefusal::from(&restart::Refused {
+            check: Check::Reach(reach),
+            flip: None,
+            recovery: None,
+        });
+        assert_eq!(
+            refusal,
+            Some(class),
+            "{reach:?}: the typed refusal, no flip"
+        );
+        assert!(unconnected, "{reach:?}: no device call");
+        assert_eq!(medium, 0, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_its_reach_before_any_write()
+ {
+    use crate::failover::records::{Reach, VolumeRecord};
+    let selector = fresh_tests::shard_record(0);
+    for reach in [Reach::Instance, Reach::Attached] {
+        let stored = single(fresh_tests::shard_record(0), reach);
+        let store = fresh_store(stored);
+        let volume = crate::storage::store::Key::Volume(fresh_tests::volume_record().volume);
+        let before = client(&store).read::<VolumeRecord>(volume).unwrap();
+        let (exit, refusal, unconnected, medium) =
+            shared_dispatch_over(Role::Fresh, &store, (stored, selector));
+        assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
+        let class =
+            crate::failover::report::RecoveryRefusal::from(&crate::failover::fresh::Refused {
+                check: crate::failover::fresh::Check::Reach(reach),
+                flip: None,
+            });
+        assert_eq!(
+            refusal,
+            Some(class),
+            "{reach:?}: the typed refusal, no flip"
+        );
+        let after = client(&store).read::<VolumeRecord>(volume).unwrap();
+        assert_eq!(after, before, "{reach:?}: no enrollment");
+        assert!(unconnected, "{reach:?}: no device call");
+        assert_eq!(medium, 0, "{reach:?}");
+    }
+}
