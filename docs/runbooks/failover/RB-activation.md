@@ -3,23 +3,23 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 5 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate ships, or the gate stays closed. |
-| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate. Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
-| Entry conditions | A change that opens one of the gates is proposed. |
-| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
+| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
+| Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
+| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 8, the decision to open the gate) |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 11, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
 | Verification | A record of each step's evidence, signed by both persons. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A proposed gate-opening change. No alarm links this procedure. |
-| Evidence | The record of steps 1 to 8, in `{evidence_store}`. |
+| Entry points | A proposed gate-opening change, or a proposed caller of an ungated pairing write outside the zone loop's actuation, an operator's retire command among them. No alarm links this procedure. |
+| Evidence | The record of steps 1 to 11, in `{evidence_store}`. |
 
 Each step is a blocking check: the code does not enforce its condition, so the gate opens only once a person has
-confirmed it. Steps 1 to 7 are READ-ONLY: they read configuration and code and change nothing.
+confirmed it. Steps 1 to 10 are READ-ONLY: they read configuration and code and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
 `host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
@@ -112,20 +112,25 @@ and approvals.
 - **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
   deadline, and the deployment's reconciler count per zone.
 
-### Step 3: A publishing host runs on storage with no sequence arena
+### Step 3: Every host runs on storage with no sequence arena
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change enables checkpoint capture on a host.
-- **Target proof:** each such host's storage layout.
-- **Action:** confirm that every host that publishes checkpoints runs on a storage with no sequence arena, and
-  that its operators accept that such a host caches no object above `EXTENT_PAYLOAD` (253,952 bytes,
-  `storage/geometry.rs`): `Duties::capturing` refuses a storage with a sequence arena
-  (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`), and without an arena a FILL of a larger object
+- **Precondition:** the change ships an owner process. Every owner process publishes checkpoints
+  ([step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)), so the condition
+  binds every host, and not only a host on which a change enables capture.
+- **Target proof:** each host's storage layout.
+- **Action:** confirm that every host runs on a storage with no sequence arena, and that its operators accept the
+  limit this sets: a deployed host caches no object above `EXTENT_PAYLOAD` (253,952 bytes,
+  `storage/geometry.rs`) until a warm installer for multi-extent entries exists. `Duties::capturing` refuses a
+  storage with a sequence arena (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`) and returns the duties
+  with no capture policy, which step 9 admits to no deployed host; and without an arena a FILL of a larger object
   refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`). Pull request blotter pull request 1976 (#270) states
   the limit; a warm installer for multi-extent entries is the required follow-up.
-- **Expected invariant:** no capturing tenure on a storage with a sequence arena.
+- **Expected invariant:** no host on a storage with a sequence arena, so no tenure whose capture policy was
+  refused for one.
 - **Timeout:** none.
-- **Deviation:** a workload needs larger objects on a publishing host: the gate stays closed.
+- **Deviation:** a host runs on a storage with a sequence arena, or a workload needs larger objects on any host:
+  the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the layouts and the acceptance.
@@ -222,10 +227,132 @@ and approvals.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the transport's stated bound, or the request's expiry field and the check that reads it.
 
-### Step 8: Decide
+### Step 8: A retirement proves that its volume is its shard's
+
+- **Effect:** READ-ONLY
+- **Precondition:** the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or
+  `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
+  each pairs a volume with a shard on its caller's word, so two changes do: the one that opens the standby gate,
+  under which the zone loop's actuation calls the first three, and one that gives any of the four a caller
+  outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller, and so
+  is a path of the service or a command that creates a shard. On this tree, outside the tests, the actuation is
+  the one caller of the first three, and `create_shard` has none.
+- **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
+  `Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`), and each caller of
+  `create_shard` that the change adds.
+- **Action:** confirm that the proof of the pairing that #2588 asks for has landed: `retire` and `retire_spare`
+  refuse, before their first write, a volume that the store's records do not show to be the given shard's. On
+  this tree neither does: `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
+  acts on as separate inputs, and the caller supplies a volume the shard owns, since the volume record names no
+  shard (the doc of `Reconciler`). `retire` reads the volume record and the record of the shard it is given, and
+  no other shard's. For a volume short of retired it refuses `Named` where that record names the volume active
+  or spare, and writes the volume's retired state where that record names it in no role. `retire_spare` writes
+  the same state in that case (its third case). So a call that carries a shard whose record does not name the
+  volume retires it, also where another shard's record names it active: the test
+  `retire_judges_only_the_shard_it_is_given` holds `retire` to that outcome. A retired record stays retired
+  (RETIRED-IS-FINAL). `Reconciler::add_spare` takes its volume on the same word of its caller, and the flip
+  activates the spare that `add_spare` named, so the proof covers those two as well: they name and activate no
+  volume that the records show under another shard. `Reconciler::create_shard` takes the active volume of the
+  shard record it creates on its caller's word as well, and reads no volume record: its caller runs it under the
+  shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it, and it
+  relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME). Where the change gives it a
+  caller, confirm in the change that the caller names active only a volume that its own flow provisioned.
+  `provision` and `record_attach`, the other two writes that take no gate, write a volume's own record and name
+  no shard. No runbook act drives `add_spare` or `create_shard`. Three runbook acts drive `retire` for an
+  operator, and each reads `TBD - BLOCKS EXECUTION`:
+  [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names the same
+  issue, [RB-retirement step 6](RB-retirement.md#step-6-exit-b-declare-the-loss) and
+  [RB-orphan-cleanup step 4](RB-orphan-cleanup.md#step-4-retire-a-volume-left-provisioning).
+- **Expected invariant:** in the change's tree `retire` and `retire_spare` each refuse a volume under a shard
+  that the records do not pair it with, and write nothing; `add_spare` and the flip refuse a volume that the
+  records show under another shard; a test that fails without its refusal holds each of those four refusals; no
+  test holds a retirement under another shard as its expected outcome; and a caller of `create_shard` that the
+  change adds names active only a volume that its own flow provisioned.
+- **Timeout:** none.
+- **Deviation:** `retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard,
+  or a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, and no
+  caller of an ungated pairing write outside the zone loop's actuation ships.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the commit of the proof, the names of the tests that hold the refusals, what became of
+  `retire_judges_only_the_shard_it_is_given`, and for a caller of `create_shard` the lines that provision the
+  volume it names.
+
+### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
+
+- **Effect:** READ-ONLY
+- **Precondition:** the change ships an owner process.
+- **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
+  `host/duties.rs`), with the builder calls behind it.
+- **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
+  `Duties::requesting`, and ends the tenure before it serves when `Duties::capturing` refuses the policy
+  (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes checkpoints, and a tenure bound
+  starts one cooperative same-host restart where the record names a standby (R1 and D22 of #255). No code
+  enforces the builders that make this hold: `Duties::new` builds serving duties with none of the three, each
+  builder is optional, and duties without one serve. What duties built without one of them do
+  (`host/duties_roll.rs`):
+  - No capture policy: the tenure publishes no checkpoint and completes no planned exit. It starts no bound roll
+    (ROLL-START), and a requested restart or transfer resumes `cut` before any drain stage (REQUEST-START). At a
+    suffix bound it sets `entries.roll_due` (`stepped` in `host/duties.rs`), refuses mutations before their
+    acknowledgment and serves hits. No turn of the tenure lowers the flag. A restart of the owner lowers the flag
+    and leaves the bound: the next tenure reports the flag unavailable until a suffix step samples its log, and
+    it records no mutation past the bound, since only a Publish raises the floor its capacity counts from. A
+    Publish by a tenure with a capture policy moves the bound. While the flag reads true the deploy gate refuses the
+    restart of the standby's host with `roll` (`Reason::Roll`, `failover/rollout/gate.rs`).
+  - No roll cap: the tenure starts no bound roll, whatever its capture policy (`roll_starts`). At a due handoff,
+    a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due`,
+    refuses mutations at the bound and serves hits, and the gate refuses the restart of its standby's host with
+    `roll` for as long as the flag reads true.
+  - No request intake: a planned request changes nothing on the tenure (`admit_request`), so it starts neither
+    the deploy gate's restart nor a transfer.
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders.
+- **Timeout:** none.
+- **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
+  `Duties::capturing` refused its policy: the gate stays closed.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
+  `Uncaptured`.
+
+### Step 10: A change of the report schema has a stated rollout
+
+- **Effect:** READ-ONLY
+- **Precondition:** the change ships a production build that seals a host report.
+- **Target proof:** `SCHEMA` in `failover/report.rs` as the change builds it, and the rollout rule the change
+  states for a later schema.
+- **Action:** confirm that the change states how a build that writes another report schema than a zone's readers
+  accept rolls out: which side moves first, the hosts that write the reports or the loop that reads them, and
+  what a reader does with the other schema while builds of both run. On this tree no rule states it:
+  `TBD - BLOCKS EXECUTION` (issue #2673). The one rule this tree holds refuses the wave and states no rollout: a
+  build reads and writes one report schema (`Family::Report` of `FormatSet::current` in
+  `failover/rollout/formats.rs`), `compatible` there asks each of two builds to read every version the other
+  writes, and `Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails that
+  against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
+  where the release lists each build's own set, the deploy gate admits no wave between host builds of two report
+  schemas. The question opens with this change: the first report a production build seals freezes schema 3, and
+  from then on a change to its layout, its label tables, its unavailable encodings, its decoder's field rules or
+  its units, an appended label included, uses a new schema (the module documentation of `failover/report.rs`). A
+  reader accepts its own schema alone. `authenticated` refuses other bytes at the schema field, before it reads
+  the writer or verifies the tag, so the zone's loop counts the refusal under `zones.events.refused.schema` and
+  accepts no report of a host that writes another schema (the `report-schema` row of
+  [RB-route-deploy](RB-route-deploy.md)). Once that host's last accepted report is older than the loop's fresh
+  window, the deploy gate reads the host without a fresh report (`Observation::report` in
+  `failover/rollout/gate.rs`): it refuses `stale` an admission that needs the report and grades the host's own
+  restart `Inconclusive` (`failover/rollout/grade.rs`), and an action unverified past the progress bound halts
+  the wave `progress-unverified` (`Gate::action_halt`). The same holds in the other direction, for a loop of the
+  new build over hosts of the old one.
+- **Expected invariant:** a stated order of the two sides and a stated reader rule, under which no host of a wave
+  reads without a fresh report to its zone's loop only for the schema it writes.
+- **Timeout:** none.
+- **Deviation:** the change states no rule: the gate stays closed.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the rule, the schema the change's build writes and the schemas its reader accepts.
+
+### Step 11: Decide
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** steps 1 to 7 hold with evidence.
+- **Precondition:** steps 1 to 10 hold with evidence.
 - **Target proof:** the change's commit.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` signs the record.
 - **Expected invariant:** the record names both persons and the commit.

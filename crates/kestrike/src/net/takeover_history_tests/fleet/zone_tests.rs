@@ -634,6 +634,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
+    // Each returning owner's record names its checkpoint, so its tenure owes a nonempty retained set: a sweep that
+    // counted no object and a tenure that swept nothing each fail.
+    let emptied = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((0, 0));
+    };
+    assert_eq!(rule(emptied), Some(cold));
+    let unswept = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = None;
+    };
+    assert_eq!(rule(unswept), Some(cold));
     // H3's record named H0 before its restart, and the restart returned a session.
     let served = |r: &mut Report| {
         let restarted = super::zones::RESTARTED.to_owned();
