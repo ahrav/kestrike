@@ -5,7 +5,7 @@ use crate::measurement_frame::tracked_tree::starts;
 use crate::measurement_frame::{COLUMNS, RecordKind};
 use crate::python::round;
 use crate::sizing_worksheet::evaluate_support::{
-    DOCUMENT, Run, about, fill, fills, number, provenance, recorded, records, worksheet,
+    DOCUMENT, Run, about, default_records, fill, fills, number, provenance, recorded, worksheet,
 };
 use crate::sizing_worksheet::{COUNTS, ESTIMATE, STORE, check_support, names};
 use crate::text::Text;
@@ -51,16 +51,6 @@ fn almost(first: f64, second: f64, places: usize, what: &str) {
     );
 }
 
-#[test]
-fn almost_rounds_the_difference_as_python_does() {
-    almost(4.9e-6, 0.0, 5, "below the half");
-    almost(f64::INFINITY, f64::INFINITY, 5, "equal infinities");
-    for (first, second) in [(5e-6, 0.0), (0.0, 5e-6), (f64::NAN, 0.0)] {
-        let held = std::panic::catch_unwind(|| almost(first, second, 5, "the half"));
-        assert!(held.is_err(), "{first} and {second} differ at 5 places");
-    }
-}
-
 fn object_mut<'v>(value: &'v mut Value, path: &[&str]) -> &'v mut Object {
     let mut value = value;
     for step in path {
@@ -98,7 +88,7 @@ fn full(run: &mut Run, edit: impl FnOnce(&mut Value)) -> Value {
 }
 
 fn attempt(run: &mut Run, edit: impl FnOnce(&mut Value)) -> Result<Value, Refusal> {
-    let held = records(&DOCUMENT, Some(0.05), "statistics");
+    let held = default_records();
     let mut sheet = worksheet(&held);
     edit(&mut sheet);
     run.evaluate(&sheet, &held, &COUNTS)
@@ -122,9 +112,7 @@ fn floor(name: &str) -> f64 {
 
 fn e_max() -> f64 {
     number(at(
-        records(&DOCUMENT, Some(0.05), "statistics")
-            .get(RecordKind::Frame)
-            .document(),
+        default_records().get(RecordKind::Frame).document(),
         &["envelope", "e_max"],
     ))
 }
@@ -147,6 +135,14 @@ fn store() -> Vec<Value> {
         .iter()
         .map(|name| committed_assumption(name))
         .collect()
+}
+
+fn store_label() -> &'static str {
+    COLUMNS
+        .iter()
+        .find(|(column, _)| *column == "store")
+        .map(|(_, label)| *label)
+        .expect("the frame names a store column")
 }
 
 fn among(value: &Value, wanted: &[Value]) -> Vec<Value> {
@@ -692,7 +688,7 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
     }
     let committed = check_support::worksheet();
     let mut differences = Vec::new();
-    let held = records(&DOCUMENT, Some(0.05), "statistics");
+    let held = default_records();
     for scenario in keys(at(&base, &["scenarios"])) {
         let rows = at(&base, &["scenarios", &scenario, "rows"]);
         for row in keys(rows) {
@@ -786,13 +782,17 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
     run.done();
 }
 
+fn push_row(sheet: &mut Value, scenario: &str, step: &str, row: &str) {
+    match object_mut(sheet, &["scenarios", scenario, "steps", step]).get_mut("rows") {
+        Some(Value::Array(rows)) => rows.push(text(row)),
+        other => panic!("a step's rows, not {other:?}"),
+    }
+}
+
 fn tie_detection(sheet: &mut Value) {
     let detection = at(sheet, &["rows", "detection"]).clone();
     object_mut(sheet, &["rows"]).insert("detection_again", detection);
-    match object_mut(sheet, &["scenarios", TAKEOVER, "steps", "0"]).get_mut("rows") {
-        Some(Value::Array(rows)) => rows.push(text("detection_again")),
-        other => panic!("a step's rows, not {other:?}"),
-    }
+    push_row(sheet, TAKEOVER, "0", "detection_again");
 }
 
 #[test]
@@ -866,7 +866,7 @@ fn every_scenario_is_labeled_conditional_and_rows_carry_their_conditions() {
             "{name}"
         );
     }
-    assert_eq!(store()[0], text(COLUMNS[1].1));
+    assert_eq!(store()[0], text(store_label()));
     let assumptions = keys(at(takeover, &["assumptions"]));
     for name in STORE {
         assert!(assumptions.contains(&name.to_owned()), "{name}");
@@ -905,7 +905,7 @@ fn the_receipts_reasons_reach_every_measured_and_calibrated_row() {
         &DOCUMENT,
         "the_receipts_reasons_reach_every_measured_and_calibrated_row",
     );
-    let held = records(&DOCUMENT, Some(0.05), "statistics");
+    let held = default_records();
     let reason = "control aa is unrun";
     let out = run
         .evaluate(&worksheet(&held), &held, &COUNTS)
@@ -1000,13 +1000,6 @@ mod new {
         }
     }
 
-    fn push_row(sheet: &mut Value, scenario: &str, step: &str, row: &str) {
-        match object_mut(sheet, &["scenarios", scenario, "steps", step]).get_mut("rows") {
-            Some(Value::Array(rows)) => rows.push(text(row)),
-            other => panic!("a step's rows, not {other:?}"),
-        }
-    }
-
     fn with_huge(sheet: &mut Value, expression: &str) {
         let huge = parsed(r#"{"kind": "owner", "unit": "s", "owner": "test", "value": 1e300}"#);
         object_mut(sheet, &["inputs"]).insert("huge", huge);
@@ -1023,10 +1016,13 @@ mod new {
         }
     }
 
-    fn judge(member: &str) -> Text {
-        match about(member) {
-            Value::String(digest) => digest.clone(),
-            other => panic!("a digest, not {other:?}"),
+    #[test]
+    fn almost_rounds_the_difference_as_python_does() {
+        almost(4.9e-6, 0.0, 5, "below the half");
+        almost(f64::INFINITY, f64::INFINITY, 5, "equal infinities");
+        for (first, second) in [(5e-6, 0.0), (0.0, 5e-6), (f64::NAN, 0.0)] {
+            let held = std::panic::catch_unwind(|| almost(first, second, 5, "the half"));
+            assert!(held.is_err(), "{first} and {second} differ at 5 places");
         }
     }
 
@@ -1069,7 +1065,7 @@ mod new {
             &DOCUMENT,
             "the_inputs_file_of_other_keys_is_refused_beside_one_that_passes",
         );
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let sheet = worksheet(&held);
         run.evaluate(&sheet, &held, &COUNTS)
             .expect("the inputs file of its two members passes");
@@ -1108,7 +1104,7 @@ mod new {
     #[test]
     fn a_row_named_twice_in_a_scenario_holds_one_entry() {
         let mut run = Run::of(&DOCUMENT, "a_row_named_twice_in_a_scenario_holds_one_entry");
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let mut sheet = worksheet(&held);
         push_row(&mut sheet, TAKEOVER, "0", "detection");
         let (out, opened) = run.watched(&sheet, &held, &COUNTS);
@@ -1134,8 +1130,8 @@ mod new {
         let receipt = receipt_problem(
             at(&placed.document, &["receipt"]),
             &held,
-            &judge("measurement_frame_sha256"),
-            &judge("manifest_sha256"),
+            &run.digest("measurement_frame_sha256"),
+            &run.digest("manifest_sha256"),
         )
         .expect("the receipt reads")
         .expect("the receipt passes");
@@ -1308,7 +1304,7 @@ mod new {
     #[test]
     fn an_integer_ratio_is_written_as_an_integer() {
         let mut run = Run::of(&DOCUMENT, "an_integer_ratio_is_written_as_an_integer");
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let out = run
             .evaluate(&worksheet(&held), &held, &COUNTS)
             .expect("an integer ratio evaluates");
@@ -1345,7 +1341,7 @@ mod new {
             refusal.sentence().to_string(),
             "the ceiling of a NaN has no integer value"
         );
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let refusal = run
             .evaluate(&worksheet(&held), &held, &COUNTS)
             .expect_err("a ratio past the double range is a fault");
@@ -1426,7 +1422,7 @@ mod new {
     fn the_judges_digests_are_the_callers_texts() {
         let case = "the_judges_digests_are_the_callers_texts";
         let mut run = Run::of(&DOCUMENT, case);
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let sheet = worksheet(&held);
         run.evaluate(&sheet, &held, &COUNTS)
             .expect("the evaluation passes");
@@ -1438,7 +1434,7 @@ mod new {
             &held,
             0,
             Judges {
-                frame: &judge("measurement_frame_sha256"),
+                frame: &run.digest("measurement_frame_sha256"),
                 worksheet: &this,
             },
         );
@@ -1448,7 +1444,7 @@ mod new {
         if let Value::Object(members) = &mut out {
             members.insert(
                 "judge_sha256",
-                Value::String(judge("sizing_worksheet_sha256")),
+                Value::String(run.digest("sizing_worksheet_sha256")),
             );
         }
         let written = placed.tokened(&crate::hit_gate::render(&out));
@@ -1464,7 +1460,7 @@ mod new {
             0,
             Judges {
                 frame: &other,
-                worksheet: &judge("sizing_worksheet_sha256"),
+                worksheet: &run.digest("sizing_worksheet_sha256"),
             },
         );
         let out = out.expect("the evaluation passes");
@@ -1494,7 +1490,7 @@ mod new {
     #[test]
     fn the_checks_of_evaluate_run_in_the_scripts_order() {
         let mut run = Run::of(&DOCUMENT, "the_checks_of_evaluate_run_in_the_scripts_order");
-        let held = records(&DOCUMENT, Some(0.05), "statistics");
+        let held = default_records();
         let sheet = worksheet(&held);
         let mut refused = worksheet(&held);
         if let Value::Object(members) = &mut refused {

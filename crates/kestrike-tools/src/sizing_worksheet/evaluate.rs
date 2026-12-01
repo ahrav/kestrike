@@ -58,11 +58,14 @@ pub struct Judges<'a> {
 /// the receipt must state both, and a receipt that states another digest gives a receipt problem.
 ///
 /// A scenario whose steps all score holds `time`, `binding` and, for a finite time, `sensitivity`,
-/// which is null for a time of zero or where a step's largest rows tie; a scenario with a withheld
-/// step holds a null `binding` and `withheld` in their place. `capacity` and `unfit` hold the fit of
-/// the capacity rows whatever the time, and a capacity with an unscored row holds `withheld` in
-/// place of `tightest`. A scored row's elasticity and a scenario's sensitivity can hold a NaN or an
-/// infinity, and a row's value and a step's `L_h`, `L_S` and `time` a negative zero, which
+/// which is null for a time of zero or where a step's largest rows tie; a time that is not finite is
+/// written `unbounded`, as is a step's `time`, `L_h` or `L_S` that is not finite. A scenario with a
+/// withheld step holds a null `binding`, and `withheld` in place of `time` and `sensitivity`.
+/// `capacity` and `unfit` hold the fit of the capacity rows whatever the time: `unfit` lists each
+/// scored or unbounded capacity row whose value is above 1, `tightest` is null for an empty capacity
+/// list, and a capacity with an unscored row holds `withheld` in place of `tightest`. A scored row's
+/// elasticity and a scenario's sensitivity can hold a NaN or an infinity, and a row's value and
+/// elasticity and a step's `L_h`, `L_S` and `time` a negative zero, which
 /// [`crate::hit_gate::render`] writes in the output's text.
 ///
 /// `sources`, `constants` and `counts` go to [`check`], with its conditions: one `Sources` and one
@@ -72,10 +75,12 @@ pub struct Judges<'a> {
 /// command run under the limit of `sources`, and Git's listing of the tracked files waits under no
 /// limit.
 ///
-/// The caller passes `records` that `measurement_frame::check` has validated, and a `worksheet`
-/// and a frame record that nest at most [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, as
-/// [`check`] requires of both: a fault's sentence writes an offending array or object by
-/// [`repr`], which recurses once for each level of its nesting.
+/// `evaluate` and [`check`] read the documents of `records` as supplied; `measurement_frame::check`
+/// validates the records, and a caller runs it ahead of `evaluate`. The caller passes a
+/// `worksheet`, a frame record and a `document` that nest at most
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: formatting an offending array or object by
+/// [`repr`] in a fault's sentence, and writing the document's `receipt` into the output, each
+/// recurse once per level of nesting.
 ///
 /// # Errors
 ///
@@ -230,12 +235,14 @@ enum Status {
     },
 }
 
-struct Row {
+struct Row<'w> {
+    level: &'w Value,
+    resource: &'w Value,
     out: Object,
     status: Status,
 }
 
-impl Row {
+impl Row<'_> {
     fn size(&self) -> f64 {
         match self.status {
             Status::Conditional { value, .. } => value,
@@ -248,12 +255,12 @@ impl Row {
 /// input is `unscored` with every reason. Otherwise `evaluate_row` adds the texts of the row's
 /// assumptions to the conditions and derives the expression over the admitted values; `Overflow`
 /// gives an infinite value with no partial.
-fn evaluate_row(
+fn evaluate_row<'w>(
     name: &Text,
-    sheet: &Sheet<'_>,
+    sheet: &Sheet<'w>,
     scenario: &Value,
     context: &mut Context<'_>,
-) -> Result<Row, Refusal> {
+) -> Result<Row<'w>, Refusal> {
     let row = object(Sheet::entry(sheet.rows, "row", name)?, "a row")?;
     let expression = Expression::read(text_of(member(row, "value", "a row")?, "a row's value")?)?;
     let (mut missing, mut conditions, mut env) = (Vec::new(), Vec::new(), BTreeMap::new());
@@ -271,10 +278,14 @@ fn evaluate_row(
     for key in ["level", "resource", "unit", "meaning"] {
         out.insert(key, member(row, key, "a row")?.clone());
     }
+    let level = member(row, "level", "a row")?;
+    let resource = member(row, "resource", "a row")?;
     if !missing.is_empty() {
         out.insert("status", string("unscored"));
         out.insert("missing", Value::Array(missing));
         return Ok(Row {
+            level,
+            resource,
             out,
             status: Status::Unscored,
         });
@@ -289,6 +300,8 @@ fn evaluate_row(
             out.insert("status", string("unbounded"));
             out.insert("conditions", Value::Array(conditions));
             return Ok(Row {
+                level,
+                resource,
                 out,
                 status: Status::Unbounded,
             });
@@ -313,6 +326,8 @@ fn evaluate_row(
     out.insert("elasticity", Value::Object(written));
     out.insert("conditions", Value::Array(conditions));
     Ok(Row {
+        level,
+        resource,
         out,
         status: Status::Conditional { value, elasticity },
     })
@@ -415,7 +430,7 @@ struct Scored<'s> {
 
 /// `find` returns the evaluated row of `name`; `evaluate_scenario` evaluates every row its steps and
 /// its capacity name before it looks one up.
-fn find<'r>(rows: &'r [(Text, Row)], name: &Text) -> &'r Row {
+fn find<'r, 'w>(rows: &'r [(Text, Row<'w>)], name: &Text) -> &'r Row<'w> {
     rows.iter()
         .find(|(held, _)| held == name)
         .map(|(_, row)| row)
@@ -454,7 +469,7 @@ fn first_places<'v>(names: impl IntoIterator<Item = &'v Text>) -> Vec<&'v Text> 
     unique
 }
 
-fn unscored(rows: &[(Text, Row)], names: &[&Text]) -> Vec<Value> {
+fn unscored(rows: &[(Text, Row<'_>)], names: &[&Text]) -> Vec<Value> {
     names
         .iter()
         .filter(|name| find(rows, name).status == Status::Unscored)
@@ -463,13 +478,13 @@ fn unscored(rows: &[(Text, Row)], names: &[&Text]) -> Vec<Value> {
 }
 
 fn tied(names: &[&Text], sizes: &[f64], at: usize) -> Option<Value> {
-    let tied: Vec<Value> = names
+    let ties: Vec<Value> = names
         .iter()
         .zip(sizes)
         .filter(|(_, size)| **size == sizes[at])
         .map(|(name, _)| Value::String((*name).clone()))
         .collect();
-    (tied.len() > 1).then_some(Value::Array(tied))
+    (ties.len() > 1).then_some(Value::Array(ties))
 }
 
 /// `evaluate_scenario` evaluates the rows of the scenario's steps in order, then those of its
@@ -482,16 +497,23 @@ fn evaluate_scenario(
     let fields = object(scenario, "a scenario")?;
     let steps = list(fields, "steps", "a scenario")?;
     let capacity = list(fields, "capacity", "a scenario")?;
-    let mut order = Vec::new();
+    let mut views = Vec::new();
     for step in steps {
-        order.extend(texts_of(
-            list(object(step, "a step")?, "rows", "a step")?,
-            "a row",
-        )?);
+        let step = object(step, "a step")?;
+        let listed = list(step, "rows", "a step")?;
+        views.push(Step {
+            fields: step,
+            listed,
+            names: texts_of(listed, "a row")?,
+        });
     }
+    let mut order: Vec<&Text> = views
+        .iter()
+        .flat_map(|step| step.names.iter().copied())
+        .collect();
     let capacity_names = texts_of(capacity, "a capacity row")?;
     order.extend(capacity_names.iter().copied());
-    let mut rows: Vec<(Text, Row)> = Vec::new();
+    let mut rows: Vec<(Text, Row<'_>)> = Vec::new();
     for name in first_places(order) {
         let row = evaluate_row(name, sheet, scenario, context)?;
         rows.push((name.clone(), row));
@@ -513,7 +535,7 @@ fn evaluate_scenario(
         entries,
         withheld,
         scored,
-    } = evaluate_steps(steps, sheet, scenario, context, &rows)?;
+    } = evaluate_steps(&views, sheet, scenario, context, &rows)?;
     out.insert("steps", Value::Array(entries));
     if withheld.is_empty() {
         bind(&scored, &rows, &mut out)?;
@@ -536,7 +558,7 @@ fn evaluate_scenario(
 /// `fit` writes `fits` into each conditional or unbounded capacity row, true for a conditional row
 /// whose value is at most 1, and returns the `unfit` list and the scenario's `capacity` member.
 /// `unique` holds each name of `listed` once, at its first place.
-fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, Value) {
+fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row<'_>)]) -> (Value, Value) {
     let mut unfit = Vec::new();
     for name in unique {
         let (_, row) = rows
@@ -573,7 +595,11 @@ fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, 
 
 /// `assumptions` maps the scenario's own assumptions, then each row's in the rows' order, to their
 /// texts, each name at its first place.
-fn assumptions(fields: &Object, sheet: &Sheet<'_>, rows: &[(Text, Row)]) -> Result<Value, Refusal> {
+fn assumptions(
+    fields: &Object,
+    sheet: &Sheet<'_>,
+    rows: &[(Text, Row<'_>)],
+) -> Result<Value, Refusal> {
     let mut named = texts_of(list(fields, "assumptions", "a scenario")?, "an assumption")?;
     for (name, _) in rows {
         let row = object(Sheet::entry(sheet.rows, "row", name)?, "a row")?;
@@ -584,14 +610,20 @@ fn assumptions(fields: &Object, sheet: &Sheet<'_>, rows: &[(Text, Row)]) -> Resu
             )?);
         }
     }
-    let mut assumptions = Object::new();
+    let mut written = Object::new();
     for name in named {
-        if assumptions.get_text(name).is_none() {
+        if written.get_text(name).is_none() {
             let text = Sheet::entry(sheet.assumptions, "assumption", name)?;
-            assumptions.insert(name.clone(), text.clone());
+            written.insert(name.clone(), text.clone());
         }
     }
-    Ok(Value::Object(assumptions))
+    Ok(Value::Object(written))
+}
+
+struct Step<'s> {
+    fields: &'s Object,
+    listed: &'s [Value],
+    names: Vec<&'s Text>,
 }
 
 struct Steps<'s> {
@@ -606,17 +638,15 @@ struct Steps<'s> {
 /// `L_S` are the largest size of its `host` and `shared` rows, or null for a level with no row, and
 /// its time is the ratio as a double times its binding row's size.
 fn evaluate_steps<'s>(
-    steps: &'s [Value],
+    steps: &[Step<'s>],
     sheet: &Sheet<'_>,
     scenario: &Value,
     context: &mut Context<'_>,
-    rows: &'s [(Text, Row)],
+    rows: &[(Text, Row<'_>)],
 ) -> Result<Steps<'s>, Refusal> {
     let (mut entries, mut withheld, mut scored) = (Vec::new(), Vec::new(), Vec::new());
     for step in steps {
-        let fields = object(step, "a step")?;
-        let listed = list(fields, "rows", "a step")?;
-        let (ratio_name, (admitted, notes)) = match fields.get("ratio") {
+        let (ratio_name, (admitted, notes)) = match step.fields.get("ratio") {
             None => (None, (Some(Value::Float(1.0)), Vec::new())),
             Some(named) => {
                 let named = text_of(named, "a step's ratio")?;
@@ -624,10 +654,10 @@ fn evaluate_steps<'s>(
                 (Some(named), admit(named, entry, scenario, context)?)
             }
         };
-        let step_rows = texts_of(listed, "a row")?;
-        let unscored_rows = unscored(rows, &step_rows);
+        let step_rows = &step.names;
+        let unscored_rows = unscored(rows, step_rows);
         let mut entry = Object::new();
-        entry.insert("rows", Value::Array(listed.to_vec()));
+        entry.insert("rows", Value::Array(step.listed.to_vec()));
         let ratio = match admitted {
             Some(ratio) if unscored_rows.is_empty() => ratio,
             admitted => {
@@ -645,11 +675,11 @@ fn evaluate_steps<'s>(
             .map(|name| find(rows, name).size())
             .collect();
         for (key, level) in [("L_h", "host"), ("L_S", "shared")] {
-            entry.insert(key, largest_at(rows, &step_rows, &sizes, level)?);
+            entry.insert(key, largest_at(rows, step_rows, &sizes, level));
         }
         let at = first_largest(sizes.iter().copied())
             .ok_or_else(|| Refusal::fault(Text::from("a step holds no row")))?;
-        let ties = tied(&step_rows, &sizes, at);
+        let ties = tied(step_rows, &sizes, at);
         let time = double(&ratio)? * sizes[at];
         entry.insert("ratio", ratio);
         entry.insert("time", finite(Some(time)));
@@ -678,26 +708,18 @@ fn evaluate_steps<'s>(
     })
 }
 
-fn largest_at(
-    rows: &[(Text, Row)],
-    step_rows: &[&Text],
-    sizes: &[f64],
-    level: &str,
-) -> Result<Value, Refusal> {
+fn largest_at(rows: &[(Text, Row<'_>)], step_rows: &[&Text], sizes: &[f64], level: &str) -> Value {
     let mut at_level = Vec::new();
     for (name, size) in step_rows.iter().zip(sizes) {
-        if equal(
-            member(&find(rows, name).out, "level", "a row")?,
-            &string(level),
-        ) {
+        if equal(find(rows, name).level, &string(level)) {
             at_level.push(*size);
         }
     }
     let largest = first_largest(at_level.iter().copied()).map(|at| at_level[at]);
-    Ok(finite(largest))
+    finite(largest)
 }
 
-fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result<(), Refusal> {
+fn bind(scored: &[Scored<'_>], rows: &[(Text, Row<'_>)], out: &mut Object) -> Result<(), Refusal> {
     let times: Vec<f64> = scored.iter().map(|step| step.time).collect();
     let longest = first_largest(times.iter().copied())
         .ok_or_else(|| Refusal::fault(Text::from("a scenario holds no step")))?;
@@ -708,9 +730,8 @@ fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result
     let row = find(rows, scored[longest].binding);
     let mut binding = Object::new();
     binding.insert("row", Value::String(scored[longest].binding.clone()));
-    for key in ["resource", "level"] {
-        binding.insert(key, member(&row.out, key, "a row")?.clone());
-    }
+    binding.insert("resource", row.resource.clone());
+    binding.insert("level", row.level.clone());
     let path: Vec<&Text> = scored.iter().map(|step| step.binding).collect();
     binding.insert(
         "path",
@@ -734,7 +755,7 @@ fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result
         out.insert("sensitivity", Value::Null);
         return Ok(());
     }
-    let mut sensitivity: BTreeMap<Text, f64> = BTreeMap::new();
+    let mut sensitivity: BTreeMap<&Text, f64> = BTreeMap::new();
     for step in scored {
         let Status::Conditional { elasticity, .. } = &find(rows, step.binding).status else {
             return Err(Refusal::fault(text!(
@@ -743,16 +764,16 @@ fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result
                 " binds a step and holds no elasticity"
             )));
         };
-        let ratio = step.ratio.map(|ratio| (ratio, 1.0));
+        let ratio = step.ratio.map(|name| (name, 1.0));
         let terms = elasticity.iter().map(|(name, e)| (name, *e)).chain(ratio);
         for (name, e) in terms {
-            let held = sensitivity.entry(name.clone()).or_insert(0.0);
-            *held += e * step.time / total;
+            let sum = sensitivity.entry(name).or_insert(0.0);
+            *sum += e * step.time / total;
         }
     }
     let mut written = Object::new();
     for (name, value) in sensitivity {
-        written.insert(name, Value::Float(value));
+        written.insert(name.clone(), Value::Float(value));
     }
     out.insert("sensitivity", Value::Object(written));
     Ok(())
