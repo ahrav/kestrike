@@ -3,16 +3,18 @@ use std::sync::LazyLock;
 use super::measure;
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::measure_support::{
     Comparison, HORIZON, evidence, noise, regressing, scored,
 };
-use crate::measurement_frame::numbers_support::{Comparison as Arm, comparison, meets};
+use crate::measurement_frame::numbers_support::{Comparison as Arm, comparison, meets, word};
+use crate::measurement_frame::power_support::count;
 use crate::measurement_frame::records::RecordKind;
 use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::measurement_frame::{Derived, block_contrast};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("recorded_measure.json"))
@@ -43,24 +45,6 @@ fn row(name: &str) -> &'static Object {
         .map(members)
         .find(|row| row.get("name") == Some(&Value::String(Text::from(name))))
         .unwrap_or_else(|| panic!("the recorded document holds the row {name}"))
-}
-
-fn string(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
-fn word(value: &Value) -> &str {
-    string(value).to_str().expect("a text of UTF-8")
-}
-
-fn count(value: &Value) -> u64 {
-    match value {
-        Value::Integer(count) => count.to_string().parse().expect("a count of a u64"),
-        other => panic!("a count, not {other:?}"),
-    }
 }
 
 fn shown(place: &Scratch) -> Text {
@@ -181,7 +165,9 @@ fn edit(value: &mut Value, op: &str, path: &[Value], argument: Option<&Value>) {
         },
         "drop" => match (parent, key) {
             (Value::Object(object), Value::String(name)) => {
-                object.remove(name.to_str().expect("a key of UTF-8"));
+                object
+                    .remove(name.to_str().expect("a key of UTF-8"))
+                    .unwrap_or_else(|| panic!("the object holds {name} to drop"));
             }
             (Value::Array(items), key) => {
                 items.remove(usize::try_from(count(key)).expect("an index"));
@@ -298,11 +284,22 @@ type Change<'a> = &'a dyn Fn(&mut Value, &mut Value);
 fn run_with(row: &Object, change: Change<'_>) -> (Text, Measured) {
     let (records, _) = scored(None, &["warm-takeover/idle"]);
     let frame = records.get(RecordKind::Frame).document();
-    let policy = records.get(RecordKind::Policy).document();
+    let mut policy = records.get(RecordKind::Policy).document().clone();
     let mut statistics = records.get(RecordKind::Statistics).document().clone();
     match &mut statistics {
         Value::Object(record) => record.insert("comparison_strata", member(row, "strata").clone()),
         other => panic!("the statistics record is an object, not {other:?}"),
+    }
+    for changed in items(member(row, "changes")) {
+        let [record, path, value] = items(changed) else {
+            panic!("a record, a path and a value, not {changed:?}");
+        };
+        let target = match word(record) {
+            "statistics" => &mut statistics,
+            "policy" => &mut policy,
+            other => panic!("a change of the statistics or the policy, not {other}"),
+        };
+        edit(target, "set", items(path), Some(value));
     }
     let place = Scratch::new("measure");
     let shown = shown(&place);
@@ -319,7 +316,7 @@ fn run_with(row: &Object, change: Change<'_>) -> (Text, Measured) {
     change(&mut part, &mut statistics);
     (
         shown,
-        measure(&part, seed, &hosts, frame, &statistics, policy),
+        measure(&part, seed, &hosts, frame, &statistics, &policy),
     )
 }
 
@@ -354,7 +351,7 @@ fn same(expected: &Value, got: &Value, key: Option<&Text>, arm: Arm, at: &str) {
             assert_eq!(unread(got), unread(expected), "{at}");
             if unread(expected) != expected.to_string() {
                 assert!(
-                    unread(got).len() < got.len(),
+                    unread(got).len() < got.to_string().len(),
                     "{at}: {got} names the error of its open"
                 );
             }
@@ -429,6 +426,33 @@ fn entries(section: &Object) -> Vec<(String, &Object)> {
     found
 }
 
+/// `raised` returns the library's fault sentence for recorded row `name` under `seed`.
+fn raised(name: &str, seed: &Text) -> Text {
+    let cell = |class: Text| text!("held-out/", class, "/idle");
+    let surrogate = |cell: Text| {
+        text!(
+            "the seed ",
+            seed.repr(),
+            " or the cell ",
+            cell,
+            " holds a lone surrogate"
+        )
+    };
+    match name {
+        "a campaign without a revision" => Text::from("the campaign holds no revision"),
+        "a position without a run" => Text::from("the position holds no run"),
+        "an arm that is a number" => Text::from("the position's arm 1 is no text"),
+        "a seed with a lone surrogate" => surrogate(cell(Text::from("warm-takeover"))),
+        "a class with a lone surrogate" => {
+            let points = "warm-takeover".chars().map(u32::from).chain([0xDC80]);
+            let class =
+                Text::from_code_points(points).expect("a lone surrogate is a code point of a text");
+            surrogate(cell(class))
+        }
+        other => panic!("a raising row of the recorder, not {other}"),
+    }
+}
+
 #[test]
 fn every_recorded_campaign_gives_the_recorded_section_and_controls() {
     let arm = arm();
@@ -439,6 +463,8 @@ fn every_recorded_campaign_gives_the_recorded_section_and_controls() {
         if row.get("raises").is_some() {
             let refusal = measured.expect_err(name);
             assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
+            let seed = string(member(row, "seed"));
+            assert_eq!(*refusal.sentence(), raised(name, seed), "{name}");
             outcomes[1] += 1;
             continue;
         }
@@ -449,13 +475,7 @@ fn every_recorded_campaign_gives_the_recorded_section_and_controls() {
         controls(&expected, &derived, name);
         outcomes[0] += 1;
     }
-    let raising = rows()
-        .iter()
-        .filter(|row| members(row).get("raises").is_some())
-        .count();
-    assert_eq!((rows().len(), raising), (57, 5));
-    assert_eq!(outcomes, [rows().len() - raising, raising]);
-    assert!(outcomes[0] > 40 && outcomes[1] > 2, "{outcomes:?}");
+    assert_eq!(outcomes, [73 - 5, 5]);
 }
 
 #[test]
@@ -483,7 +503,9 @@ fn the_support_scores_the_records_the_recorder_scored() {
     }
 }
 
-fn extra(name: &str, beside: &str) -> Vec<String> {
+/// `extra` returns the reasons `name` adds to `beside`, and the reasons of `beside`; `name` holds each
+/// reason of `beside`.
+fn extra(name: &str, beside: &str) -> (Vec<String>, Vec<String>) {
     let (with, without) = (section(name), section(beside));
     let (with, without) = (
         reasons(member(&with, "reasons")),
@@ -493,9 +515,11 @@ fn extra(name: &str, beside: &str) -> Vec<String> {
         without.iter().all(|reason| with.contains(reason)),
         "{name}: {with:?} holds {without:?}"
     );
-    with.into_iter()
+    let added = with
+        .into_iter()
         .filter(|reason| !without.contains(reason))
-        .collect()
+        .collect();
+    (added, without)
 }
 
 #[test]
@@ -597,7 +621,7 @@ fn each_fault_of_a_block_and_each_reason_of_the_section_fires_alone_beside_a_tak
         ),
         (
             "an undeclared level",
-            "an undeclared level, clean",
+            "regressing",
             &[("block positions name ['retained_hit_recovery/75'], ", 1)],
         ),
         (
@@ -620,9 +644,81 @@ fn each_fault_of_a_block_and_each_reason_of_the_section_fires_alone_beside_a_tak
             "regressing",
             &[(", not its seeded order ", 27), (" is incomplete: ", 27)],
         ),
+        (
+            "a run repeated across two postures",
+            "two postures",
+            &[
+                ("null block 0 of warm-takeover/idle carries run run-1, ", 1),
+                (
+                    "held-out block 0 of warm-takeover/scan carries run run-1, ",
+                    1,
+                ),
+            ],
+        ),
+        (
+            "one evidence content under two paths across two postures",
+            "two postures",
+            &[
+                (
+                    "null block 0 of warm-takeover/idle run run-1 names evidence another ",
+                    1,
+                ),
+                (
+                    "held-out block 0 of warm-takeover/scan run run-169 names evidence another ",
+                    1,
+                ),
+            ],
+        ),
+        (
+            "blocks on two hosts, the second not admitted",
+            "blocks on two trusted hosts",
+            &[(" ran on h2, which is no admitted host", 27)],
+        ),
+        (
+            "the cold control in the pilot set",
+            "the cold control in the null set",
+            &[(
+                "pilot block 0 of volume-loss-control/idle runs the cold control as arm B",
+                1,
+            )],
+        ),
+        (
+            "a block of several faults",
+            "taken",
+            &[
+                (&format!("held-out block 0 {stratum} runs ABBA, "), 1),
+                (&format!("held-out block 0 {stratum} is incomplete: "), 1),
+                (&format!("held-out block 0 {stratum} ran on h9, "), 1),
+                (
+                    &format!("held-out block 0 {stratum} carries run run-65, "),
+                    1,
+                ),
+                (
+                    &format!("held-out block 0 {stratum} run run-65 names evidence "),
+                    1,
+                ),
+                (
+                    &format!("held-out block 0 {stratum} run run-65 evidence "),
+                    1,
+                ),
+                (
+                    &format!("held-out block 0 {stratum} run run-62 evidence "),
+                    1,
+                ),
+                (
+                    &format!("held-out block 1 {stratum} carries run run-65, "),
+                    1,
+                ),
+                (
+                    &format!("held-out block 1 {stratum} run run-65 names evidence "),
+                    1,
+                ),
+                ("block positions name ['hit_latency'], ", 1),
+            ],
+        ),
     ];
     for &(name, beside, expected) in cases {
-        let found = extra(name, beside);
+        let (found, taken) = extra(name, beside);
         let mut left = found.clone();
         for &(words, times) in expected {
             let matched = left.iter().filter(|reason| reason.contains(words)).count();
@@ -630,7 +726,6 @@ fn each_fault_of_a_block_and_each_reason_of_the_section_fires_alone_beside_a_tak
             left.retain(|reason| !reason.contains(words));
         }
         assert!(left.is_empty(), "{name}: no further reason, not {left:?}");
-        let taken = reasons(member(&section(beside), "reasons"));
         for &(words, _) in expected {
             assert!(
                 !taken.iter().any(|reason| reason.contains(words)),
@@ -1068,4 +1163,295 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
     expected.extend(["calibration-end".to_owned(), "calibration-start".to_owned()]);
     expected.sort();
     assert_eq!(opened, expected);
+}
+
+fn records() -> (Value, Value, Value) {
+    let (records, _) = scored(None, &["warm-takeover/idle"]);
+    let document = |kind| records.get(kind).document().clone();
+    (
+        document(RecordKind::Frame),
+        document(RecordKind::Statistics),
+        document(RecordKind::Policy),
+    )
+}
+
+fn taken_comparison<'a>(place: &'a Scratch, frame: &'a Value, contrast: &str) -> Comparison<'a> {
+    let recipe = members(member(row("taken"), "recipe"));
+    Comparison::new(
+        &place.0,
+        frame,
+        string(member(recipe, "seed")),
+        contrast,
+        member(recipe, "revision").clone(),
+        Some(member(recipe, "baseline").clone()),
+    )
+}
+
+#[test]
+fn a_campaign_without_a_contrast_faults_ahead_of_any_evidence_read() {
+    let taken = row("taken");
+    let (frame, statistics, policy) = records();
+    let hosts = hosts(member(taken, "hosts"));
+    let seed = string(member(taken, "seed"));
+    for dropped in [true, false] {
+        let place = Scratch::new("measure-contrast");
+        let mut part = campaign(members(member(taken, "recipe")), &frame, &place);
+        if dropped {
+            edit(&mut part, "drop", &[step("contrast")], None);
+        }
+        let mut opens = Opens::of(&place.0);
+        let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy);
+        let opened = opens.opened();
+        if dropped {
+            let refusal = measured.expect_err("a campaign without a contrast faults");
+            assert_eq!(
+                refusal.sentence().to_string(),
+                "the campaign holds no contrast"
+            );
+            assert_eq!(opened, Vec::<String>::new());
+        } else {
+            assert!(measured.is_ok());
+            assert!(!opened.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_usable_block_of_a_set_outside_the_sets_faults_where_a_faulted_one_gives_its_reasons() {
+    let taken = row("taken");
+    let (frame, statistics, policy) = records();
+    let hosts = hosts(member(taken, "hosts"));
+    let seed = string(member(taken, "seed"));
+    let noise = valued("noise");
+    let measured = |spare: bool, faulted: bool| {
+        let place = Scratch::new("measure-set");
+        let mut built = taken_comparison(&place, &frame, "revision");
+        built.blocks("held-out", 1, &noise, "warm-takeover", "idle");
+        if spare {
+            built.blocks("spare", 1, &noise, "warm-takeover", "idle");
+        }
+        let mut part = built.value();
+        if faulted {
+            let path = ["blocks", "1", "order"].map(step);
+            edit(
+                &mut part,
+                "set",
+                &path,
+                Some(&Value::String(Text::from("x"))),
+            );
+        }
+        measure(&part, seed, &hosts, &frame, &statistics, &policy)
+    };
+    assert!(measured(false, false).is_ok());
+    let refusal = measured(true, false).expect_err("a usable block of the set spare faults");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "the set spare is none of the campaign's sets"
+    );
+    let (section, _) = measured(true, true).expect("a faulted block of the set spare is measured");
+    let found = reasons(member(&section, "reasons"));
+    assert!(
+        found
+            .iter()
+            .any(|reason| reason.starts_with("spare block 0 of warm-takeover/idle runs x, ")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_block_added_behind_an_edit_of_the_contrast_takes_the_outcomes_of_the_edited_contrast() {
+    let (frame, _, _) = records();
+    let noise = valued("noise");
+    for (built, edited) in [
+        ("revision", "class"),
+        ("class", "revision"),
+        ("revision", "revision"),
+        ("class", "class"),
+    ] {
+        let place = Scratch::new("measure-contrast-edit");
+        let mut comparison = taken_comparison(&place, &frame, built);
+        let contrast = Value::String(Text::from(edited));
+        comparison.campaign_mut().insert("contrast", contrast);
+        comparison.blocks("held-out", 1, &noise, "warm-takeover", "idle");
+        let part = comparison.value();
+        let block = &items(member(members(&part), "blocks"))[0];
+        let first = &items(member(members(block), "positions"))[0];
+        let outcomes = members(member(members(first), "outcomes"));
+        for name in ["held_capacity", "retained_hit_recovery"] {
+            assert_eq!(
+                outcomes.get(name).is_some(),
+                edited == "revision",
+                "{built} edited to {edited}: {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_block_whose_second_host_fails_admission_gives_no_member_a_contrast() {
+    let full = [u64::from(HORIZON), 3, u64::from(HORIZON)];
+    let refused = section("blocks on two hosts, the second not admitted");
+    let trusted = section("blocks on two trusted hosts");
+    for key in ["warm-takeover/idle/rto", "warm-takeover/idle/origin_demand"] {
+        assert_eq!(blocks(entry(&trusted, key)), full, "{key}");
+        assert_eq!(blocks(entry(&refused, key)), [0; 3], "{key}");
+    }
+    let found = reasons(member(&refused, "reasons"));
+    let on = |host: &str| {
+        let words = format!(" ran on {host}, which is no admitted host");
+        found
+            .iter()
+            .filter(|reason| reason.ends_with(&words))
+            .count()
+    };
+    assert_eq!((on("h1"), on("h2")), (0, 27));
+}
+
+#[test]
+fn a_run_or_an_evidence_content_repeated_across_strata_makes_both_blocks_missing() {
+    let h = u64::from(HORIZON);
+    let counts = |name: &str| {
+        let found = section(name);
+        ["idle", "scan"]
+            .map(|posture| blocks(entry(&found, &format!("warm-takeover/{posture}/rto"))))
+    };
+    assert_eq!(counts("two postures"), [[h, 3, h], [h, 3, h]]);
+    for name in [
+        "a run repeated across two postures",
+        "one evidence content under two paths across two postures",
+    ] {
+        assert_eq!(counts(name), [[h - 1, 3, h], [h, 3, h - 1]], "{name}");
+    }
+}
+
+#[test]
+fn declared_strata_in_another_order_give_the_section_of_their_sorted_order() {
+    assert_eq!(
+        section("declared strata in reverse order"),
+        section("two postures")
+    );
+}
+
+#[test]
+fn calibrate_takes_every_position_s_digest_and_the_band_and_the_reservation_apart() {
+    let calibration = |name: &str| {
+        let (section, derived) = run(row(name))
+            .1
+            .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let found = reasons(member(members(member(&section, "calibration")), "reasons"));
+        let [_, (_, (observed, drift))] = derived;
+        let drift: Vec<String> = drift.iter().map(Text::to_string).collect();
+        (found, observed, drift)
+    };
+    let none = Vec::<String>::new();
+    assert_eq!(
+        calibration("taken"),
+        (none.clone(), Some("stable"), none.clone())
+    );
+    let scored = "the calibration's start evidence is a scored position's, so it is not measured apart \
+                  from scored elapsed time";
+    for name in [
+        "a calibration on a scored position's evidence",
+        "a calibration on the evidence of a block that is not usable",
+    ] {
+        let shared = vec![scored.to_owned()];
+        assert_eq!(calibration(name), (shared.clone(), None, shared), "{name}");
+    }
+    let (found, observed, drift) = calibration("a drift band inside the terms' range");
+    assert_eq!((found, observed), (none.clone(), None));
+    assert!(drift[0].ends_with(" spans the drift band"), "{drift:?}");
+    let reservation = "the policy declares no foreground reservation, so the worker slots are measured under none";
+    assert_eq!(
+        calibration("no foreground reservation"),
+        (vec![reservation.to_owned()], Some("stable"), none)
+    );
+}
+
+#[test]
+fn each_open_policy_input_reaches_its_own_member_s_entries_alone() {
+    let percentile =
+        "the policy declares no F percentile, so fill_latency's measured value is undefined";
+    for (name, key, reason) in [
+        ("no percentile of F", "fill_latency", percentile),
+        (
+            "no readiness band",
+            "sustained_fill_readiness",
+            "the policy declares no readiness fill_band, so sustained fill readiness is undefined",
+        ),
+        (
+            "no readiness window",
+            "sustained_fill_readiness",
+            "the policy declares no readiness fill_window_s, so sustained fill readiness is undefined",
+        ),
+    ] {
+        for (row, holding) in [(name, key), ("taken", "no member")] {
+            let found = section(row);
+            for (at, entry) in entries(&found) {
+                let holds = reasons(member(entry, "reasons"))
+                    .iter()
+                    .any(|r| r == reason);
+                assert_eq!(holds, at.ends_with(&format!("/{holding}")), "{row}: {at}");
+            }
+        }
+    }
+    let shared = section("an entry of family, pooled and input reasons");
+    let found = reasons(member(
+        entry(&shared, "warm-takeover/idle/fill_latency"),
+        "reasons",
+    ));
+    let expected = [
+        "the statistics version declares no comparison strata, so the per-tail level has no fixed family",
+        "warm-takeover/idle's blocks run on 2 host sets, so its bounds would pool host strata",
+        percentile,
+    ];
+    assert_eq!(found[..3], expected, "{found:?}");
+}
+
+#[test]
+fn an_entry_reads_its_own_member_its_own_level_and_its_own_policy_row() {
+    let h = u64::from(HORIZON);
+    let at = |key: &str| format!("warm-takeover/idle/{key}");
+    let level = section("one level apart on a held-out block");
+    let recovery = |level_key: &str| at(&format!("retained_hit_recovery/{level_key}"));
+    assert_eq!(blocks(entry(&level, &recovery("90"))), [h, 3, h - 1]);
+    for level_key in ["50", "99"] {
+        assert_eq!(blocks(entry(&level, &recovery(level_key))), [h, 3, h]);
+    }
+    let taken = section("taken");
+    let of = |found: &Object, key: &str, name: &str| member(entry(found, &at(key)), name).clone();
+    let apart = section("one member apart on a held-out block");
+    assert_ne!(of(&apart, "rto", "bound"), of(&taken, "rto", "bound"));
+    assert_eq!(
+        of(&apart, "first_safe_hit", "bound"),
+        of(&taken, "first_safe_hit", "bound")
+    );
+    let effect = section("one member's smallest effect apart");
+    assert_ne!(
+        of(&effect, "rto", "tolerance"),
+        of(&taken, "rto", "tolerance")
+    );
+    assert_eq!(
+        of(&effect, "first_safe_hit", "tolerance"),
+        of(&taken, "first_safe_hit", "tolerance")
+    );
+}
+
+#[test]
+fn a_file_two_positions_name_is_read_once_for_each_of_them() {
+    let (frame, statistics, policy) = records();
+    for (name, times) in [("a repeated evidence file", 2), ("taken", 1)] {
+        let recorded = row(name);
+        let place = Scratch::new("measure-twice");
+        let part = campaign(members(member(recorded, "recipe")), &frame, &place);
+        let mut opens = Opens::of(&place.0);
+        let seed = string(member(recorded, "seed"));
+        let hosts = hosts(member(recorded, "hosts"));
+        measure(&part, seed, &hosts, &frame, &statistics, &policy)
+            .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let opened = opens.opened();
+        let count = |file: &str| opened.iter().filter(|opened| *opened == file).count();
+        assert_eq!(count("run-49"), times, "{name}");
+        assert_eq!(count("run-89"), 2 - times, "{name}");
+    }
 }

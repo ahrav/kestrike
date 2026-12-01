@@ -36,11 +36,19 @@ pub type Derived = [(&'static str, Control); 2];
 /// `measure` returns the comparison section of `campaign` and its derived controls, `aa` and
 /// `calibration-drift`, in the order of [`DERIVED`].
 ///
-/// A block is usable when its class is one of [`CLASSES`], a class contrast runs [`COLD`] only in its
-/// null set, its `order` is the seeded order, its positions' arms spell that order, `hosts` admits
-/// every host of the block, and each position names a run and an evidence digest that no other
-/// position names and evidence that [`evidence_problem`] accepts. The section lists each failed check
-/// as a reason. A usable block on a host whose `clock` is `untrusted` is degraded.
+/// The caller passes a `campaign` that the campaign's shape check admits and that holds `revision` and
+/// `contrast`; as `seed` the campaign id; as `hosts` the admitted hosts object, whose `admitted` and
+/// `clock` each host's entry gives; and `frame`, `statistics` and `policy` as records that passed their
+/// whole check.
+///
+/// Block `i` of the `n` blocks of one set, class and posture takes as its seeded order the arms of slots
+/// `4i` to `4i + 3` of [`schedule`] under `seed` and the cell (set, class, posture), with no null block,
+/// `n` blocks and one repeat. A block is usable when its class is one of [`CLASSES`], a class contrast
+/// runs [`COLD`] only in its null set, its `order` is the seeded order, its positions' arms spell its own
+/// `order`, `hosts` admits every host of the block, and each position names a run and an evidence
+/// digest that no other position names and evidence that [`evidence_problem`] accepts. The section
+/// lists each failed check as a reason. A usable block on a host whose `clock` is `untrusted` is
+/// degraded.
 ///
 /// The strata are the pairs of class and posture of [`CLASSES`] among the groups, in sorted order.
 /// Each takes one [`member_bound`] for every key of [`member_keys`]. Its tail is the per-tail level of
@@ -50,7 +58,9 @@ pub type Derived = [(&'static str, Control); 2];
 ///
 /// # Errors
 ///
-/// `measure` passes on each fault of [`evidence_problem`], [`calibrate`], [`level`], [`member_keys`],
+/// `measure` returns a fault where `campaign` holds no `revision` or no `contrast`, where `seed` or the
+/// set, class or posture of a group holds a lone surrogate, and where a usable block's set is none of
+/// [`SETS`]. It passes on each fault of [`evidence_problem`], [`calibrate`], [`level`], [`member_keys`],
 /// [`outcome_keys`], [`inputs`], [`member_bound`] and [`aa_control`].
 pub fn measure(
     campaign: &Value,
@@ -63,14 +73,7 @@ pub fn measure(
     let members = object(campaign, "campaign")?;
     let blocks: &[Value] = match members.get("blocks") {
         None => &[],
-        Some(Value::Array(blocks)) => blocks,
-        Some(other) => {
-            return Err(fault(text!(
-                "the campaign's blocks ",
-                repr(other),
-                " are no list"
-            )));
-        }
+        Some(blocks) => list(blocks, "campaign's blocks")?,
     };
     let revision = index(campaign, "campaign", "revision")?;
     let contrast = index(campaign, "campaign", "contrast")?;
@@ -161,38 +164,31 @@ pub fn measure(
         .map(|(class, posture)| text!(class, "/", posture))
         .collect();
     let declared = index(statistics, "statistics", "comparison_strata")?;
-    let (family, count) = match declared {
-        Value::Null => (vec![Text::from(UNFIXED)], strata.len()),
-        Value::Array(items) => {
-            let mut sorted = items
-                .iter()
-                .map(|item| word(item, "declared stratum").cloned())
-                .collect::<Result<Vec<_>, _>>()?;
-            sorted.sort();
-            let family = if sorted == listed {
-                Vec::new()
-            } else {
-                vec![text!(
-                    "the campaign's strata ",
-                    repr(&texts(&listed)),
-                    " are not the declared comparison strata ",
-                    repr(&texts(&sorted))
-                )]
-            };
-            let count = if items.is_empty() {
-                strata.len()
-            } else {
-                items.len()
-            };
-            (family, count)
-        }
-        other => {
-            return Err(fault(text!(
-                "the comparison strata ",
-                repr(other),
-                " are no list"
-            )));
-        }
+    let (family, count) = if matches!(declared, Value::Null) {
+        (vec![Text::from(UNFIXED)], strata.len())
+    } else {
+        let items = list(declared, "comparison strata")?;
+        let mut sorted = items
+            .iter()
+            .map(|item| word(item, "declared stratum").cloned())
+            .collect::<Result<Vec<_>, _>>()?;
+        sorted.sort();
+        let family = if sorted == listed {
+            Vec::new()
+        } else {
+            vec![text!(
+                "the campaign's strata ",
+                repr(&texts(&listed)),
+                " are not the declared comparison strata ",
+                repr(&texts(&sorted))
+            )]
+        };
+        let count = if items.is_empty() {
+            strata.len()
+        } else {
+            items.len()
+        };
+        (family, count)
     };
     let tail = level(statistics, policy)?.1 / count.max(1) as f64;
     let empty = Sets::default();
@@ -218,7 +214,7 @@ pub fn measure(
         let supplied = groups.get(&(class, posture, &held_out)).map_or(0, Vec::len);
         let mut rows = Object::new();
         for key in member_keys(frame, &Value::String(class.clone()), contrast)? {
-            let (member, at) = partition(&key)?;
+            let (member, at) = partition(&key);
             let field = object(index(frame, "frame", "fields")?, "frame's fields")?
                 .get_text(&member)
                 .ok_or_else(|| fault(text!("the frame's fields hold no ", member)))?;
@@ -304,6 +300,8 @@ fn judge_blocks<'a>(
     reasons: &mut Vec<Text>,
 ) -> Result<BTreeMap<(&'a Text, &'a Text), Sets<'a>>, Refusal> {
     let class_contrast = equal(contrast, &Value::String(Text::from("class")));
+    let admissions: BTreeMap<&Text, &Value> =
+        hosts.iter().map(|(name, entry)| (name, entry)).collect();
     let mut usable: BTreeMap<(&'a Text, &'a Text), Sets<'a>> = BTreeMap::new();
     for (&(class, posture, set), group) in groups {
         let cell = text!(set, "/", class, "/", posture);
@@ -373,7 +371,7 @@ fn judge_blocks<'a>(
                 ));
             }
             for host in hosts_of(block)? {
-                if !admitted(hosts, host)? {
+                if !admitted(&admissions, host)? {
                     faults.push(text!(name, " ran on ", host, ", which is no admitted host"));
                 }
             }
@@ -412,7 +410,7 @@ fn judge_blocks<'a>(
                     .ok_or_else(|| {
                         fault(text!("the set ", set, " is none of the campaign's sets"))
                     })?;
-                let degraded = degraded(hosts, block)?;
+                let degraded = degraded(&admissions, block)?;
                 usable.entry((class, posture)).or_default()[slot].push((block, degraded));
             }
             reasons.extend(faults);
@@ -425,8 +423,8 @@ fn known(class: &Text) -> bool {
     CLASSES.iter().any(|&(known, _)| *class == known)
 }
 
-fn admitted(hosts: &Object, host: &Text) -> Result<bool, Refusal> {
-    match hosts.get_text(host) {
+fn admitted(hosts: &BTreeMap<&Text, &Value>, host: &Text) -> Result<bool, Refusal> {
+    match hosts.get(host) {
         None => Ok(false),
         Some(entry) => Ok(object(entry, "host's admission")?
             .get("admitted")
@@ -436,11 +434,11 @@ fn admitted(hosts: &Object, host: &Text) -> Result<bool, Refusal> {
 
 /// `degraded` returns true at the first host of `block`, in list order, whose `clock` in `hosts` is
 /// `untrusted`, and false where no host's is.
-fn degraded(hosts: &Object, block: &Value) -> Result<bool, Refusal> {
+fn degraded(hosts: &BTreeMap<&Text, &Value>, block: &Value) -> Result<bool, Refusal> {
     let untrusted = Value::String(Text::from("untrusted"));
     for host in hosts_of(block)? {
         let entry = hosts
-            .get_text(host)
+            .get(host)
             .ok_or_else(|| fault(text!("the hosts hold no ", host)))?;
         if equal(index(entry, "host's admission", "clock")?, &untrusted) {
             return Ok(true);
@@ -449,29 +447,22 @@ fn degraded(hosts: &Object, block: &Value) -> Result<bool, Refusal> {
     Ok(false)
 }
 
-fn positions(block: &Value) -> Result<&[Value], Refusal> {
-    match index(block, "block", "positions")? {
-        Value::Array(positions) => Ok(positions),
-        other => Err(fault(text!(
-            "the block's positions ",
-            repr(other),
-            " are no list"
-        ))),
+fn list<'a>(value: &'a Value, of: &str) -> Result<&'a [Value], Refusal> {
+    match value {
+        Value::Array(items) => Ok(items),
+        other => Err(fault(text!("the ", of, " ", repr(other), " are no list"))),
     }
 }
 
+fn positions(block: &Value) -> Result<&[Value], Refusal> {
+    list(index(block, "block", "positions")?, "block's positions")
+}
+
 fn hosts_of(block: &Value) -> Result<Vec<&Text>, Refusal> {
-    match index(block, "block", "hosts")? {
-        Value::Array(hosts) => hosts
-            .iter()
-            .map(|host| word(host, "block's host"))
-            .collect(),
-        other => Err(fault(text!(
-            "the block's hosts ",
-            repr(other),
-            " are no list"
-        ))),
-    }
+    list(index(block, "block", "hosts")?, "block's hosts")?
+        .iter()
+        .map(|host| word(host, "block's host"))
+        .collect()
 }
 
 fn run_of(position: &Value) -> Result<&Text, Refusal> {
@@ -495,18 +486,20 @@ fn word<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
 
 /// `partition` splits `key` at its first `/` and returns the text ahead of it and the text behind it;
 /// the second is empty where `key` holds no `/`.
-fn partition(key: &Text) -> Result<(Text, Text), Refusal> {
+fn partition(key: &Text) -> (Text, Text) {
     let codes: Vec<u32> = key.code_points().collect();
-    let at = codes.iter().position(|&code| code == u32::from('/'));
-    let (ahead, behind) = match at {
-        Some(at) => (&codes[..at], &codes[at + 1..]),
-        None => (&codes[..], &codes[codes.len()..]),
-    };
+    let at = codes
+        .iter()
+        .position(|&code| code == u32::from('/'))
+        .unwrap_or(codes.len());
     let rebuilt = |codes: &[u32]| {
         Text::from_code_points(codes.iter().copied())
-            .ok_or_else(|| fault(text!("the key ", key.repr(), " holds no code points")))
+            .expect("each code point is one that `key.code_points` yields")
     };
-    Ok((rebuilt(ahead)?, rebuilt(behind)?))
+    (
+        rebuilt(&codes[..at]),
+        rebuilt(codes.get(at + 1..).unwrap_or(&[])),
+    )
 }
 
 #[cfg(test)]

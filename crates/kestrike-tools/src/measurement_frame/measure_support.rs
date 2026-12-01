@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -8,6 +9,7 @@ use super::test_support::members;
 use super::vocabulary::{COLD, FAMILY, READERS, WARM_ONLY, string as word};
 use crate::hit_gate::{Counts, schedule};
 use crate::json::{Integer, Object, Value};
+use crate::paths::single;
 use crate::python::{hexdigest, str_of};
 use crate::text::Text;
 
@@ -125,6 +127,11 @@ pub(crate) fn outcomes(frame: &Value, x: &Value, cold: bool) -> Value {
 }
 
 pub(crate) fn evidence(directory: &Path, name: &str, data: &[u8]) -> Value {
+    assert!(
+        single(OsStr::new(name)),
+        "{name:?} is one file name inside {}",
+        directory.display()
+    );
     let path = directory.join(name);
     File::create_new(&path)
         .and_then(|mut file| file.write_all(data))
