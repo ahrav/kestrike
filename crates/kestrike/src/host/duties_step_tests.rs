@@ -77,11 +77,13 @@ pub(super) fn fill<'w>(
 }
 
 /// `Churn` appends a FILL and an INVALIDATE to the suffix for each key before advancing to the next key. A FILL
-/// whose publish the storage refuses moves to the next key too; `refused` counts those refusals and `refusing` the
-/// run of them since the last FILL that published. A refused begin or reservation moves to the next key uncounted.
+/// whose publish the storage refuses moves to the next key too; `published` counts the FILLs that published,
+/// `refused` holds the refusals of the others and `refusing` counts the run of them since the last FILL that
+/// published. A refused begin or reservation moves to the next key uncounted.
 pub(super) struct Churn<'w> {
     key: u8,
     filling: Filling<'w>,
+    pub(super) published: u32,
     pub(super) refused: Vec<FillPublishError>,
     pub(super) refusing: u32,
     /// The key of the last FILL whose publish the storage refused.
@@ -93,6 +95,7 @@ impl<'w> Churn<'w> {
         Self {
             key: 11,
             filling: None,
+            published: 0,
             refused: Vec::new(),
             refusing: 0,
             refused_key: None,
@@ -129,6 +132,7 @@ impl<'w> Churn<'w> {
                 let mut budget = WorkBudget::new(1 << 20);
                 let removed = owner.invalidate(&object_key(self.key), 4, &mut budget);
                 assert!(removed.is_ok(), "{removed:?}");
+                self.published += 1;
                 self.refusing = 0;
                 self.next();
             }

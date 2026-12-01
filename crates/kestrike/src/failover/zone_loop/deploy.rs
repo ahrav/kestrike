@@ -320,7 +320,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> View<'a> {
         let fresh_us = self.bounds.fresh_us();
         let hosts: Vec<HostFact<'a>> = (view.hosts.iter())
-            .filter(|host| host.entry.state != DirectoryState::Retired)
+            .filter(|host| {
+                // The planted reading: the view keeps a retired host.
+                #[cfg(test)]
+                if super::tests::deploy::planted(super::tests::deploy::Plant::RetiredKept) {
+                    return true;
+                }
+                host.entry.state != DirectoryState::Retired
+            })
             .map(|host| {
                 let silence = self.reports.silence(host.entry.host, now_us);
                 HostFact {
@@ -369,6 +376,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let suspecting = (hosts.iter()).any(|fact| fact.fresh && fact.report.is_some_and(suspect));
         let unreported = (hosts.iter()).any(|fact| fact.report.is_none());
+        // The planted reading: a host with no accepted report sets no warm-up input.
+        #[cfg(test)]
+        let unreported = unreported
+            && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
         View {
             now_us,
             zone: self.bounds.config().zone,
