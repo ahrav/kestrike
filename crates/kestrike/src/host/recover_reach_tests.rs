@@ -1588,3 +1588,64 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
         assert_eq!(medium(&control), 0, "{reach:?}");
     }
 }
+
+#[test]
+fn an_admission_that_returns_another_entry_than_the_fencer_was_built_from_refuses_before_the_bump()
+{
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for};
+    use crate::storage::SpdkAttachError;
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let built = mapped(DeviceKind::Nvme);
+    let rewritten = crate::bind::NvmeBinding {
+        kind: DeviceKind::Hdd,
+        pci: (0x1d0f, 0xcd02),
+        ..built.clone()
+    };
+    assert_eq!(
+        crate::storage::device::reach_of(rewritten.kind, rewritten.pci),
+        Reach::Instance,
+        "premise: the rewritten entry is another kind of the same reach"
+    );
+    let run = |returned: crate::bind::NvmeBinding| {
+        let store = fresh_store(single(fresh_tests::shard_record(0), Reach::Instance));
+        let (disk, control) = disk_over(&device, Some(Reach::Instance), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let called = Rc::clone(&connected);
+        let mut fencer = single_fencer(
+            &gate,
+            &built,
+            (
+                super::fencer::Admitted(move |_| {
+                    called.set(true);
+                    Ok((disk, own))
+                }),
+                Box::new(move |_| Ok(returned.clone())),
+            ),
+            &arena,
+        )
+        .expect("nvme is recorded as single-reach");
+        let refused = fresh_for(Reach::Instance)
+            .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+            .map(drop)
+            .err()
+            .map(|refused| refused.check);
+        assert_eq!(medium(&control), 0);
+        (refused, shard_now(&store).attempts, connected.get())
+    };
+    assert_eq!(
+        run(built.clone()),
+        (None, 1, true),
+        "premise: the entry the fencer was built from passes"
+    );
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    assert_eq!(
+        run(rewritten),
+        (Some(SingleReachCheck::Attach(binding)), 0, false),
+        "another kind of the same reach refuses with no bump and no connect"
+    );
+}

@@ -95,6 +95,7 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// The single-reach fencer's admission of the attach, which reads the mappings and the assignment and issues no
     /// device command.
     admit: Option<Admit<'a>>,
+    built: Option<NvmeBinding>,
     admitted: Option<NvmeBinding>,
 }
 
@@ -219,6 +220,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
             admit: None,
+            built: None,
             admitted: None,
         }
     }
@@ -262,6 +264,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
             admit: Some(admit),
+            built: Some(mapped.clone()),
             admitted: None,
         })
     }
@@ -673,7 +676,13 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         if let Some(admit) = &mut self.admit {
-            self.admitted = Some(admit(reach).map_err(Start::Attach)?);
+            let entry = admit(reach).map_err(Start::Attach)?;
+            if self.built.as_ref() != Some(&entry) {
+                return Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding,
+                )));
+            }
+            self.admitted = Some(entry);
         }
         Ok(())
     }
