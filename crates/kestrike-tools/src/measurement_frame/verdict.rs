@@ -19,9 +19,9 @@ use crate::json::{Integer, Object, Value};
 use crate::python::{equal, iterated, repr, str_of, truthy};
 use crate::text::{Text, text};
 
-/// The reason a ticket section's `uncredited` holds for a comparison whose block outcomes and
-/// calibration values the campaign driver declared; as an `uncredited` reason it withholds [`PASS`]
-/// and keeps a [`REGRESSION`].
+/// The reason a revision contrast's caller passes among the `uncredited` reasons of
+/// [`bound_verdict`] for a comparison whose block outcomes and calibration values the campaign
+/// driver declared; there it withholds [`PASS`] and keeps a [`REGRESSION`].
 pub const DECLARED: &str = "the block outcomes and calibration values are the campaign driver's \
                             declarations, which no judge on this revision derives from their evidence";
 
@@ -89,6 +89,10 @@ fn listed<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
 /// and then `host_hours` add a gap where the manifest's value, null where `safety` is no object or
 /// lacks the key, fails [`positive`] or stands above the authority's.
 ///
+/// The volumes are the campaign's own declarations, checked against the manifest alone. A caller
+/// that judges a revision contrast places these gaps among the `validity` reasons of
+/// [`bound_verdict`], where each withholds every verdict, a regression included.
+///
 /// # Errors
 ///
 /// `authority_gaps` returns a fault when `campaign`, `policy`, `hosts`, a host, a block, a
@@ -152,13 +156,14 @@ pub fn authority_gaps(
     Ok(gaps)
 }
 
-/// `cited` resolves the campaign artifact and cell named by `target`. `Ok(Ok(citation))` holds the
+/// `cited` resolves the cell that `target` cites in the receipt it names. `Ok(Ok(citation))` holds the
 /// citation, an object of `campaign_sha256`, `receipt_sha256`, `cell`, `class`, `field` and `stratum`
 /// in that order. `Ok(Err(problem))` reports the first citation problem.
 ///
 /// A citation shows that the receipt's bytes match the `sha256` in `target.receipt` and that the
 /// receipt and the cell pass the checks below. `cited` takes `campaign_sha256` from the receipt and
-/// checks its format with [`digest`].
+/// checks its format with [`digest`]; the receipt is the one file `cited` reads, so that digest is
+/// the receipt's own claim about its campaign.
 ///
 /// The problems, in order: a null target; the problem [`evidence_problem`] gives for the target's
 /// `receipt`; bytes [`parse()`] refuses; a receipt that is no object, whose `envelope` differs from
@@ -269,8 +274,8 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
 /// [`PASS`] and `fail` gives [`H`] [`REGRESSION`]. Every other successful call gives [`H`]
 /// [`UNDECIDED`], and an [`UNDECIDED`] [`H`] with no reason adds the reason that names `verdict`.
 /// [`TAIL`] is [`UNDECIDED`], and the reason that the hit gate bounds hit latency alone comes last.
-/// `h` is the hit gate's result ahead of any demotion for the campaign's faults, the value
-/// [`bound_verdict`] passes.
+/// `h` is the first value [`super::hit_gate`] returns, including its binding's demotions; a
+/// demotion applied after that call affects only the report.
 ///
 /// # Errors
 ///
@@ -343,9 +348,13 @@ pub fn reader_verdicts(
 ///
 /// # Errors
 ///
-/// `improvement` returns a fault when `bounds`, `target`, the class's postures or a posture is not an
-/// object where the function reads its members, when `target` lacks `class`, `stratum` or `field`, when the class is a list or an object,
-/// and when a row's `bound` lacks a second side or its non-null second side cannot be compared with 0.
+/// `improvement` returns a fault when `bounds`, `target`, the class's postures, a posture or a
+/// matched row is not an object where the function reads its members; when `target` lacks `class`,
+/// `stratum` or `field`, or a matched row lacks `bound`; when the class is a list or an object; when
+/// the stratum is one of [`PHASES`] and the postures are a number, a boolean or null; and when a
+/// matched row's `bound` lacks a second side or its non-null second side cannot be compared with 0.
+/// `improvement` reads `bound` through the first matched row whose upper bound is null or at least
+/// zero.
 pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Vec::new());
@@ -364,7 +373,6 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let empty = Value::Object(Object::new());
     let postures = postures.unwrap_or(&empty);
     let stratum = index(target, "target", "stratum")?;
-    let field = || index(target, "target", "field");
     let held: Vec<&Value> = match stratum {
         Value::String(phase) if PHASES.iter().any(|name| *phase == *name) => {
             if holds(postures, phase)? {
@@ -381,17 +389,27 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
             .map(|(_, posture)| posture)
             .collect(),
     };
+    // `improvement` reads `field` at the first key comparison or before reporting no rows, so a
+    // posture that is no object and stands ahead of every key faults before a missing `field`.
+    let mut field = None;
     let mut rows = Vec::new();
     for posture in held {
         for (key, entry) in object(posture, "posture's entries")?.iter() {
-            let named = matches!(field()?, Value::String(field)
-                if key.code_points().take_while(|&code| code != 0x2f).eq(field.code_points()));
+            let wanted = match field {
+                Some(wanted) => wanted,
+                None => *field.insert(index(target, "target", "field")?),
+            };
+            let named = matches!(wanted, Value::String(name)
+                if key.code_points().take_while(|&code| code != 0x2f).eq(name.code_points()));
             if named {
                 rows.push(entry);
             }
         }
     }
-    let field = field()?;
+    let field = match field {
+        Some(field) => field,
+        None => index(target, "target", "field")?,
+    };
     if rows.is_empty() {
         return Ok(vec![text!(
             "no bound covers the target's ",
@@ -448,8 +466,9 @@ fn holds(container: &Value, phase: &Text) -> Result<bool, Refusal> {
 /// `bound_verdict` returns a revision contrast's ticket section.
 ///
 /// `section` is the comparison section, of `baseline`, `revision`, `bounds` and `contrast`; `h` the
-/// hit gate's result ahead of any demotion for the campaign's faults, since `validity` holds each
-/// fault that withholds a regression; `uncredited` the reasons that withhold [`PASS`] and keep a
+/// first value [`super::hit_gate`] returns, including its binding's demotions, before the caller
+/// applies the report's demotions, since `validity` holds each fault that withholds a regression;
+/// `uncredited` the reasons that withhold [`PASS`] and keep a
 /// [`REGRESSION`]. `target` holds the citation [`cited`] gave, or null where it gave a problem, which
 /// the caller then places in `validity`. For `validity` and `uncredited`, `bound_verdict` follows
 /// Python's iteration: a list by its items, an object by its keys, a text by its code points.

@@ -24,7 +24,7 @@ const PLACE: &str = "<dir>";
 
 const NESTED: &str = "<nested>";
 
-const CUTS: [&str; 2] = ["is not JSON: ", "is unreadable: "];
+const NOT_JSON: &str = "the target receipt is not JSON: ";
 
 fn rows(section: &str) -> &'static [Value] {
     items(
@@ -89,27 +89,36 @@ fn holds(found: Result<Value, Refusal>, expected: &Value) -> Result<(), String> 
     }
 }
 
-/// `found` runs the library function for `section` on `row`. When a `cited` row supplies a file
-/// object, `found` writes its `data` to its `name` under `place` before calling [`cited`].
+/// `target_in` writes the `data` of a `cited` row's file object to its `name` under `place`, where the
+/// row holds one, and returns the row's target placed under `place`.
+fn target_in(row: &Object, place: &str) -> Value {
+    if let Value::Object(file) = placed(member(row, "file"), place) {
+        let (Some(Value::String(name)), Some(Value::String(data))) =
+            (file.get("name"), file.get("data"))
+        else {
+            panic!("{} names its file and data", case(row));
+        };
+        fs::write(format!("{place}/{name}"), data.to_string()).expect("the file is written");
+    }
+    placed(member(row, "target"), place)
+}
+
+/// `citation` returns the recorder's pair, `[citation, null]` or `[null, problem]`, and passes a
+/// [`Refusal`] on.
+fn citation(found: Result<Result<Object, Text>, Refusal>) -> Result<Value, Refusal> {
+    found.map(|citation| match citation {
+        Ok(citation) => Value::Array(vec![Value::Object(citation), Value::Null]),
+        Err(problem) => Value::Array(vec![Value::Null, Value::String(problem)]),
+    })
+}
+
+/// `found` calls the library function for `section` on `row`; for a `cited` row it calls
+/// [`target_in`] first.
 fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
     let arg = |at: usize| &items(member(row, "args"))[at];
     match section {
         "authority_gaps" => authority_gaps(arg(0), arg(1), arg(2)).map(|gaps| texts(&gaps)),
-        "cited" => {
-            if let Value::Object(file) = placed(member(row, "file"), place) {
-                let (Some(Value::String(name)), Some(Value::String(data))) =
-                    (file.get("name"), file.get("data"))
-                else {
-                    panic!("{} names its file and data", case(row));
-                };
-                fs::write(format!("{place}/{name}"), data.to_string())
-                    .expect("the file is written");
-            }
-            cited(&placed(member(row, "target"), place)).map(|citation| match citation {
-                Ok(citation) => Value::Array(vec![Value::Object(citation), Value::Null]),
-                Err(problem) => Value::Array(vec![Value::Null, Value::String(problem)]),
-            })
-        }
+        "cited" => citation(cited(&target_in(row, place))),
         "reader_verdicts" => reader_verdicts(arg(0), arg(1), arg(2))
             .map(|(readers, reasons)| Value::Array(vec![Value::Object(readers), texts(&reasons)])),
         "improvement" => improvement(arg(0), arg(1)).map(|reasons| texts(&reasons)),
@@ -149,32 +158,60 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
     }
 }
 
-/// `cut` pairs the library's `cited` result `found` with the `recorded` one placed under `place`.
-/// Where the recorded result is `[null, problem]` and `problem` contains a marker from [`CUTS`], `cut`
-/// forms a prefix through that marker and substitutes `place` for `<dir>`. If `found` is
-/// `Ok([null, message])` and `message` starts with the full prefix, `cut` uses `[null, prefix]` for
-/// both results; the script and the library word the parser's reason and an open's reason behind
-/// the marker differently. Otherwise, `cut` returns `found` and the placed recording unchanged.
+/// `receipt_path` is the `path` text of `target`'s `receipt`, where `target` holds one.
+fn receipt_path(target: &Value) -> Option<&Text> {
+    let Value::Object(target) = target else {
+        return None;
+    };
+    let Some(Value::Object(receipt)) = target.get("receipt") else {
+        return None;
+    };
+    match receipt.get("path") {
+        Some(Value::String(path)) => Some(path),
+        _ => None,
+    }
+}
+
+/// `expected` is the recorded `cited` result of `row` placed under `place`. In a placed problem, the
+/// placed receipt path between apostrophes becomes [`Text::repr`] of that path.
+fn expected(row: &Object, place: &str) -> Value {
+    let expected = placed(member(row, "result"), place);
+    let target = placed(member(row, "target"), place);
+    if let (Value::Array(pair), Some(path)) = (&expected, receipt_path(&target))
+        && let [Value::Null, Value::String(problem)] = pair.as_slice()
+    {
+        let moved = problem
+            .to_string()
+            .replace(&format!("'{path}'"), &path.repr());
+        return Value::Array(vec![Value::Null, string(&moved)]);
+    }
+    expected
+}
+
+/// `cut` normalizes a matching problem prefix when `expected` is `[null, problem]` and `problem`
+/// starts with [`NOT_JSON`] or, for `Some(path)`, with
+/// `format!("target receipt {} is unreadable: ", path.repr())`. If `found` is `Ok([null, problem])`
+/// with the same prefix, `cut` returns `(Ok([null, prefix]), [null, prefix])`, because the parser
+/// or the read supplies the suffix. Otherwise, `cut` returns `(found, expected)` unchanged.
 fn cut(
     found: Result<Value, Refusal>,
-    recorded: &Value,
-    place: &str,
+    expected: Value,
+    path: Option<&Text>,
 ) -> (Result<Value, Refusal>, Value) {
-    let expected = placed(recorded, place);
-    let Value::Array(pair) = recorded else {
+    let Value::Array(pair) = &expected else {
         return (found, expected);
     };
     let [Value::Null, Value::String(problem)] = pair.as_slice() else {
         return (found, expected);
     };
     let problem = problem.to_string();
-    let Some(end) = CUTS
-        .iter()
-        .find_map(|words| Some(problem.find(words)? + words.len()))
-    else {
+    let mut leads = vec![NOT_JSON.to_owned()];
+    if let Some(path) = path {
+        leads.push(format!("target receipt {} is unreadable: ", path.repr()));
+    }
+    let Some(prefix) = leads.into_iter().find(|lead| problem.starts_with(lead)) else {
         return (found, expected);
     };
-    let prefix = problem[..end].replace(PLACE, place);
     let kept = Value::Array(vec![Value::Null, string(&prefix)]);
     match found {
         Ok(Value::Array(pair))
@@ -195,12 +232,12 @@ fn replay(section: &str, row: &Object, parent: &std::path::Path) -> Result<(), S
     }
     let scratch = Scratch::under(parent, "verdict");
     let place = scratch.0.to_str().expect("the scratch path is UTF-8");
-    assert_eq!(
-        Text::from(place).repr(),
-        format!("'{place}'"),
-        "the scratch path {place} is quoted as written; run under a TMPDIR without apostrophes or escapes"
+    let path = receipt_path(&placed(member(row, "target"), place)).cloned();
+    let (result, expected) = cut(
+        found(section, row, place),
+        expected(row, place),
+        path.as_ref(),
     );
-    let (result, expected) = cut(found(section, row, place), member(row, "result"), place);
     holds(result, &expected)
 }
 
@@ -223,9 +260,10 @@ fn temporary() -> std::path::PathBuf {
 fn the_library_gives_every_recorded_row_its_recorded_result() {
     let mut wrong = Vec::new();
     let mut count = 0;
+    let parent = temporary();
     for section in SECTIONS {
         for row in rows(section).iter().map(members) {
-            if let Err(why) = replay(section, row, &temporary()) {
+            if let Err(why) = replay(section, row, &parent) {
                 wrong.push(format!("{section}: {}: {why}", case(row)));
             }
             count += 1;
@@ -237,7 +275,7 @@ fn the_library_gives_every_recorded_row_its_recorded_result() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(count, 292, "the recorded document holds every row");
+    assert_eq!(count, 322, "the recorded document holds every row");
 }
 
 fn revision(commit: &str, patch: &str) -> Value {
@@ -359,32 +397,37 @@ fn differences(taken: &Value, edited: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
-/// For a `cited` row, `input` parses `file.data` as JSON for `receipt` and copies `target.cell` and
-/// `target.receipt.path`; for any other row it copies every member but `case` and `result`.
-fn input(section: &str, row: &Object) -> Value {
-    let mut input = Object::new();
-    if section == "cited" {
-        let file = members(member(row, "file"));
-        let Some(Value::String(data)) = file.get("data") else {
-            panic!("{} holds its file's data", case(row));
-        };
-        let target = members(member(row, "target"));
-        input.insert(
-            "receipt",
-            json::parse(&data.to_string()).expect("the receipt is JSON"),
-        );
-        input.insert("cell", member(target, "cell").clone());
-        input.insert(
-            "path",
-            member(members(member(target, "receipt")), "path").clone(),
-        );
-    } else {
-        for (key, value) in row.iter() {
-            if !matches!(key.to_string().as_str(), "case" | "result") {
-                input.insert(key.clone(), value.clone());
-            }
+fn raw(row: &Object) -> Value {
+    let mut raw = Object::new();
+    for (key, value) in row.iter() {
+        if !matches!(key.to_string().as_str(), "case" | "result") {
+            raw.insert(key.clone(), value.clone());
         }
     }
+    Value::Object(raw)
+}
+
+/// For a `cited` row, `input` parses `file.data` as JSON for `receipt` and copies `target.cell` and
+/// `target.receipt.path`; for any other row it is [`raw`].
+fn input(section: &str, row: &Object) -> Value {
+    if section != "cited" {
+        return raw(row);
+    }
+    let mut input = Object::new();
+    let file = members(member(row, "file"));
+    let Some(Value::String(data)) = file.get("data") else {
+        panic!("{} holds its file's data", case(row));
+    };
+    let target = members(member(row, "target"));
+    input.insert(
+        "receipt",
+        json::parse(&data.to_string()).expect("the receipt is JSON"),
+    );
+    input.insert("cell", member(target, "cell").clone());
+    input.insert(
+        "path",
+        member(members(member(target, "receipt")), "path").clone(),
+    );
     Value::Object(input)
 }
 
@@ -412,12 +455,7 @@ fn alone(section: &str, taken: &str, edited: &str, path: &str) {
         "the property at {path} changes the result"
     );
     for row in [taken, edited] {
-        let scratch = Scratch::new("verdict-alone");
-        let place = scratch.0.to_str().expect("the scratch path is UTF-8");
-        let found = found(section, row, place);
-        if let Err(why) = holds(found, &placed(member(row, "result"), place)) {
-            panic!("{}: {why}", case(row));
-        }
+        replay(section, row, &temporary()).unwrap_or_else(|why| panic!("{}: {why}", case(row)));
     }
 }
 
@@ -501,12 +539,6 @@ fn the_declared_sentence_is_the_scripts() {
     assert_eq!(*member(recorded, "declared"), string(DECLARED));
 }
 
-fn faults(found: &Result<Vec<Text>, Refusal>) -> bool {
-    found
-        .as_ref()
-        .is_err_and(|refusal| refusal.kind() == Kind::Fault)
-}
-
 #[test]
 fn a_gate_verdict_of_handoff_leaves_h_undecided() {
     let taken = rows("reader_verdicts")
@@ -571,24 +603,30 @@ fn an_instance_or_a_volume_that_is_no_text_is_a_fault() {
         edited.insert("calibration", Value::Object(calibration));
         (Value::Object(edited), hosts.clone())
     };
-    let places: [(&str, Edit); 3] = [
-        ("i-ref", &instance),
-        ("vol-h1", &block),
-        ("vol-cal", &phase),
+    let places: [(&str, &str, Edit); 3] = [
+        ("i-ref", "instance", &instance),
+        ("vol-h1", "volume", &block),
+        ("vol-cal", "volume", &phase),
     ];
-    for (name, place) in places {
-        for (value, fault) in [
-            (string(name), false),
-            (Value::Integer(Integer::from(1_u64)), true),
-            (Value::Bool(true), true),
-            (Value::Null, true),
+    for (name, word, place) in places {
+        let (campaign, hosts) = place(string(name));
+        assert_eq!(
+            authority_gaps(&campaign, policy, &hosts),
+            Ok(Vec::<Text>::new()),
+            "{name} as a text"
+        );
+        for (value, spelled) in [
+            (Value::Integer(Integer::from(1_u64)), "1"),
+            (Value::Bool(true), "True"),
+            (Value::Null, "None"),
         ] {
-            let (campaign, hosts) = place(value.clone());
-            let found = authority_gaps(&campaign, policy, &hosts);
-            assert_eq!(faults(&found), fault, "{name} as {value:?}: {found:?}");
-            if !fault {
-                assert_eq!(found.expect("the gaps are judged"), Vec::<Text>::new());
-            }
+            let (campaign, hosts) = place(value);
+            let refusal = authority_gaps(&campaign, policy, &hosts).expect_err(spelled);
+            assert_eq!(
+                (refusal.kind(), refusal.sentence().to_string()),
+                (Kind::Fault, format!("the {word} {spelled} is no text")),
+                "{name} as {spelled}"
+            );
         }
     }
 }
@@ -625,12 +663,11 @@ fn a_receipt_in_utf_16_is_a_problem_and_its_utf_8_bytes_a_citation() {
             Ok(_) => assert!(resolves, "the UTF-16 receipt resolves"),
             Err(problem) => {
                 assert!(!resolves, "the UTF-8 receipt gives {problem}");
-                assert!(
-                    problem
-                        .to_string()
-                        .starts_with("the target receipt is not JSON: "),
-                    "{problem}"
-                );
+                let refused = parse(&bytes, &Text::from("the target receipt"))
+                    .expect_err("the parser refuses UTF-16 bytes");
+                assert_eq!(refused.kind(), Kind::Refused);
+                assert!(problem.to_string().starts_with(NOT_JSON), "{problem}");
+                assert_eq!(problem, *refused.sentence());
             }
         }
     }
@@ -666,7 +703,7 @@ fn a_cell_key_with_a_lone_surrogate_is_no_cell_identity_where_the_script_cites_i
     );
 }
 
-const FAULTS: [(&str, &str, &str); 73] = [
+const FAULTS: [(&str, &str, &str); 77] = [
     (
         "authority_gaps",
         "a campaign that is a list",
@@ -888,6 +925,26 @@ const FAULTS: [(&str, &str, &str); 73] = [
         "the postures 1 hold no members",
     ),
     (
+        "improvement",
+        "a posture that is a list ahead of every key and a target without its field",
+        "the posture's entries is no object",
+    ),
+    (
+        "improvement",
+        "a posture that is a list behind a keyed posture and a target without its field",
+        "the target holds no field",
+    ),
+    (
+        "improvement",
+        "postures that are true",
+        "the postures True hold no members",
+    ),
+    (
+        "improvement",
+        "postures that are null",
+        "the postures None hold no members",
+    ),
+    (
         "bound_verdict",
         "bounds that are a text",
         "the bounds is no object",
@@ -1047,8 +1104,10 @@ fn each_row_the_script_raises_on_gives_its_fault_sentence() {
         "the table names every row the script raises on"
     );
     for (section, name, sentence) in FAULTS {
-        let scratch = Scratch::new("verdict-fault");
-        let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+        let scratch = (section == "cited").then(|| Scratch::new("verdict-fault"));
+        let place = scratch.as_ref().map_or("", |scratch| {
+            scratch.0.to_str().expect("the scratch path is UTF-8")
+        });
         let refusal = found(section, named(section, name), place).expect_err(name);
         assert_eq!(
             (refusal.kind(), refusal.sentence().to_string()),
@@ -1056,18 +1115,6 @@ fn each_row_the_script_raises_on_gives_its_fault_sentence() {
             "{section}: {name}"
         );
     }
-}
-
-fn target_in(row: &Object, place: &str) -> Value {
-    if let Value::Object(file) = placed(member(row, "file"), place) {
-        let (Some(Value::String(name)), Some(Value::String(data))) =
-            (file.get("name"), file.get("data"))
-        else {
-            panic!("{} names its file and data", case(row));
-        };
-        fs::write(format!("{place}/{name}"), data.to_string()).expect("the file is written");
-    }
-    placed(member(row, "target"), place)
 }
 
 #[test]
@@ -1081,11 +1128,39 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
         "the cited row resolves"
     );
     assert_eq!(opens.opened(), ["cited.json"]);
+    for (name, opened) in [
+        ("a receipt reference without a SHA-256", Vec::new()),
+        (
+            "a receipt reference whose SHA-256 names other bytes",
+            vec!["cited.json"],
+        ),
+    ] {
+        let row = named("cited", name);
+        let found = citation(cited(&placed(member(row, "target"), place)));
+        assert_eq!(found, Ok(expected(row, place)), "{name}");
+        assert_eq!(opens.opened(), opened, "{name}");
+    }
     assert!(
         matches!(cited(&Value::Null), Ok(Err(_))),
         "a null target is a problem"
     );
     assert_eq!(opens.opened(), Vec::<String>::new());
+    let unparsed = Scratch::new("verdict-opens");
+    let place = unparsed.0.to_str().expect("the scratch path is UTF-8");
+    let row = named("cited", "a receipt whose bytes are no JSON");
+    let target = target_in(row, place);
+    let mut opens = Opens::of(&unparsed.0);
+    let found = cited(&target).expect("the citation is judged");
+    assert_eq!(opens.opened(), ["cited.json"]);
+    let (result, kept) = cut(
+        citation(Ok(found.clone())),
+        expected(row, place),
+        receipt_path(&target),
+    );
+    holds(result, &kept).unwrap_or_else(|why| panic!("{why}"));
+    let refused = parse(b"not json", &Text::from("the target receipt"))
+        .expect_err("the parser refuses the bytes");
+    assert_eq!(found, Err(refused.sentence().clone()));
 }
 
 #[test]
@@ -1115,20 +1190,10 @@ fn cited_passes_on_the_fault_of_its_receipts_read() {
     let scratch = Scratch::new("verdict-absent");
     let absent = scratch.0.join("absent.json");
     let absent = absent.to_str().expect("the scratch path is UTF-8");
-    assert!(
-        matches!(cited(&target(absent)), Ok(Err(_))),
-        "an absent receipt is a problem"
-    );
-}
-
-fn raw(row: &Object) -> Value {
-    let mut raw = Object::new();
-    for (key, value) in row.iter() {
-        if !matches!(key.to_string().as_str(), "case" | "result") {
-            raw.insert(key.clone(), value.clone());
-        }
-    }
-    Value::Object(raw)
+    let problem = evidence_problem(&reference(absent), &Text::from("target receipt"))
+        .expect("the read is judged")
+        .expect_err("an absent receipt is a problem");
+    assert_eq!(cited(&target(absent)), Ok(Err(problem)));
 }
 
 #[test]
@@ -1170,17 +1235,30 @@ fn a_provisional_alpha_beside_accepted_power_withholds_the_pass() {
 
 #[test]
 fn a_later_block_or_the_end_phase_binds_its_volume() {
-    alone(
-        "authority_gaps",
-        WITHIN,
-        "a second block's volume outside the manifest",
-        "/args/0/blocks",
-    );
+    let two = "two blocks within the manifest";
+    for (edited, path) in [
+        (
+            "a second block's volume outside the manifest",
+            "/args/0/blocks/1/volumes/0",
+        ),
+        (
+            "a first block's volume outside the manifest",
+            "/args/0/blocks/0/volumes/0",
+        ),
+    ] {
+        alone("authority_gaps", two, edited, path);
+    }
     alone(
         "authority_gaps",
         WITHIN,
         "an end phase's volume outside the manifest",
         "/args/0/calibration/end/volumes/0",
+    );
+    alone(
+        "authority_gaps",
+        WITHIN,
+        "a start phase's volume outside the manifest",
+        "/args/0/calibration/start/volumes/0",
     );
 }
 
@@ -1204,7 +1282,14 @@ fn the_target_stratum_picks_the_posture_of_two_that_the_rows_come_from() {
 #[test]
 fn a_scratch_path_with_a_quote_or_a_marker_replays_the_cited_rows() {
     let scratch = Scratch::new("verdict-quote");
-    for label in ["quote\"d", "is unreadable: ", "is not JSON: "] {
+    for label in [
+        "quote\"d",
+        "apo'strophe",
+        "back\\slash",
+        "<nested>",
+        "is unreadable: ",
+        "is not JSON: ",
+    ] {
         let parent = Scratch::under(&scratch.0, label);
         for name in [
             CITED,
@@ -1217,20 +1302,31 @@ fn a_scratch_path_with_a_quote_or_a_marker_replays_the_cited_rows() {
     }
     let parent = Scratch::under(&scratch.0, "is unreadable: ");
     let place = parent.0.to_str().expect("the scratch path is UTF-8");
-    let recorded = member(
-        named(
-            "cited",
-            "a receipt reference whose SHA-256 names other bytes",
-        ),
-        "result",
+    let row = named(
+        "cited",
+        "a receipt reference whose SHA-256 names other bytes",
     );
-    let expanded = placed(recorded, place);
+    let expanded = expected(row, place);
     let Value::String(problem) = &items(&expanded)[1] else {
         panic!("the recorded problem is a text");
     };
     let changed = Value::Array(vec![Value::Null, string(&format!("{problem}!"))]);
-    let (result, expected) = cut(Ok(changed), recorded, place);
-    assert!(holds(result, &expected).is_err(), "a changed tail differs");
+    let path = receipt_path(&placed(member(row, "target"), place)).cloned();
+    let (result, kept) = cut(Ok(changed), expanded.clone(), path.as_ref());
+    assert!(holds(result, &kept).is_err(), "a changed tail differs");
+    let marked = |tail: &str| {
+        Value::Array(vec![
+            Value::Null,
+            string(&format!(
+                "the target receipt holds no cell {NOT_JSON}{tail}"
+            )),
+        ])
+    };
+    let (result, kept) = cut(Ok(marked("b")), marked("a"), None);
+    assert!(
+        holds(result, &kept).is_err(),
+        "a marker inside a cell's problem leaves the problem compared whole"
+    );
 }
 
 #[test]
@@ -1256,4 +1352,63 @@ fn a_deadline_with_a_lower_case_t_and_z_is_a_gap_where_the_script_dates_it() {
         let found = authority_gaps(&args[0], &args[1], &args[2]).expect("the gaps are judged");
         assert_eq!(texts(&found), Value::Array(gaps), "{}", case(row));
     }
+}
+
+#[test]
+fn a_guarded_create_whose_id_also_stands_is_a_gap() {
+    alone(
+        "authority_gaps",
+        "a guarded create torn down",
+        "a guarded create torn down whose id also stands",
+        "/args/0/safety/standing",
+    );
+}
+
+#[test]
+fn a_cold_class_behind_a_complete_warm_class_is_held_to_its_own_keys() {
+    for section in ["inner", "bound_verdict"] {
+        alone(
+            section,
+            "a complete warm class beside a complete cold class",
+            "a complete warm class beside a cold class missing a key",
+            "/section/bounds/volume-loss-control/idle/goodput",
+        );
+    }
+}
+
+#[test]
+fn a_receipt_whose_campaign_sha256_is_no_digest_is_no_measurement_frame_receipt() {
+    for edited in [
+        "a receipt whose campaign SHA-256 is no digest",
+        "a receipt without its campaign SHA-256",
+    ] {
+        alone("cited", CITED, edited, "/receipt/campaign_sha256");
+    }
+}
+
+/// The bounds hold the keys the script gives for a level that is a list holding U+0378, which the
+/// script writes as its escape and [`member_keys`] as the code point itself, so the library finds
+/// the stratum incomplete and gives [`UNDECIDED`] where the script gives [`REGRESSION`].
+#[test]
+fn a_level_that_is_a_list_holding_an_unassigned_code_point_leaves_the_stratum_incomplete() {
+    let row = named(
+        "differences",
+        "a level that is a list holding an unassigned code point",
+    );
+    let recorded = members(member(row, "result"));
+    assert_eq!(*member(recorded, "verdict"), string(REGRESSION));
+    let found = found("bound_verdict", row, "").expect("the verdict is judged");
+    let found = members(&found);
+    assert_eq!(*member(found, "verdict"), string(UNDECIDED));
+    assert_eq!(*member(found, "merges"), Value::Bool(false));
+    let Value::String(first) = &items(member(found, "reasons"))[0] else {
+        panic!("a reason is a text");
+    };
+    let first = first.to_string();
+    assert!(
+        first.starts_with("warm-takeover/idle holds bounds on ")
+            && first.contains("u0378")
+            && first.contains('\u{378}'),
+        "{first}"
+    );
 }
