@@ -415,3 +415,94 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
         );
     }
 }
+
+#[test]
+fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
+    use crate::host::recover::Role;
+    use crate::host::recover_tests::{driver, own_holds, owned, recovered, tenure};
+    let arena = arena_with(16, 9);
+    let clock = crate::storage::gate_fixture::Ticking::default();
+    let (store, _) = owned(false);
+    let registry = own_holds();
+    let commits = |store: &crate::storage::store::sim::Shared| {
+        let held = store.0.borrow();
+        held.keys().map(|key| held.commit_count(key)).sum::<usize>()
+    };
+    let restarted = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert!(
+        restarted.enrolled.is_none(),
+        "a shared restart enrolls nothing"
+    );
+    assert_eq!(restarted.authority.label(), Labeled::Shared);
+    let before = commits(&store);
+    let mut client = crate::storage::store_tests::client(&store);
+    let mut renewal = Renewal::new(&mut client);
+    renewal.enroll(restarted.enrolled.clone());
+    assert!(renewal.enrolled().is_none());
+    assert_eq!(commits(&store), before, "no label write reaches the store");
+}
+
+fn warm_run(label: impl FnOnce(Option<FormatId>) -> Labeled, id: Option<FormatId>) -> (Run, usize) {
+    let (store, device) = crate::host::serve::tests::warm_volume();
+    let world = World {
+        media: Some(device),
+        ..World::over(store)
+    };
+    let arena = arena_with(16, 9);
+    let (mut tenure, control) = super::warm_tenure(&world, &arena);
+    tenure.authority = tenure.authority.labeled(label(id));
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+    (run, crate::storage::owner_fixture::residents(&storage))
+}
+
+#[test]
+fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another_id_is_refused() {
+    let (shared, _) = warm_run(|_| Labeled::Shared, None);
+    assert_eq!(
+        shared.rising,
+        Rising::Live,
+        "premise: the warm volume loads"
+    );
+    let own = shared.format.expect("the roots' format ID");
+    let (committed, resident) = warm_run(|id| Labeled::Committed(id.unwrap()), Some(own));
+    assert_eq!(committed.rising, Rising::Live, "{committed:?}");
+    assert_eq!(committed.writes, 0, "a warm open writes nothing");
+    assert!(resident > 0, "the open restored the saved entries");
+    let other = FormatId([0x5c; 16]);
+    let (refused, resident) = warm_run(|id| Labeled::Committed(id.unwrap()), Some(other));
+    assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
+    assert_eq!(refused.writes, 0);
+    assert_eq!(resident, 0, "a refused device loads nothing");
+    assert!(held_short(&refused));
+    for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
+        let (run, resident) = warm_run(|_| label, None);
+        assert_eq!(
+            run.outcome,
+            MetadataOutcome::OtherDevice,
+            "{label:?}: no warm source loads"
+        );
+        assert_eq!((run.writes, resident), (0, 0), "{label:?}");
+    }
+}
