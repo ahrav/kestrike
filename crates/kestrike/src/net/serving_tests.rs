@@ -246,19 +246,24 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
+        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
+        // The test drains each pipe after both starts return, so a panic report that exceeds the
+        // remaining pipe capacity can block a start. The hook installed here discards the report.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
         let ready = on_standard_error(ready_writer.as_fd(), || Serving::start(LIMIT));
         drop(ready_writer);
+        let held = sigterm_action();
+        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
+        drop(refused_writer);
+        std::panic::set_hook(hook);
         let ready = ready.unwrap_or_else(|panic| {
             panic!(
                 "a start onto a pipe panicked with `{}`",
                 panic_message(panic.as_ref())
             )
         });
-        let held = sigterm_action();
         assert_ne!(held.0, inherited.0, "the start onto a pipe holds SIGTERM");
-        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
-        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
-        drop(refused_writer);
         drop(ready);
         let message = refused.unwrap_or_else(|panic| {
             panic!(
