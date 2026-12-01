@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{Op, Outcome, PHASES, Phase, PhaseName, Problem, Row, Samples, unanswered_fill};
 use crate::heap::asked;
@@ -703,7 +703,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::UnansweredFill,
-            "line 7: is a fill with no get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us, or a fill past the count of those misses",
+            "line 7: is a fill with no unanswered get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us",
         ),
         (
             Problem::CommandBeforeBegin,
@@ -1285,6 +1285,21 @@ fn a_row_of_zero_bytes_is_refused_with_its_number_and_a_row_of_one_byte_reads() 
             (line, Problem::Row)
         );
     }
+    for line in [row_line(0, 0), row_line(1, 0), first_fill(1).0] {
+        for outcome in ["refused", "error"] {
+            let empty = Fields {
+                bytes: 0,
+                outcome: outcome.to_owned(),
+                ..fields(line)
+            };
+            assert_eq!(
+                refused(&replaced(line, &empty.line())),
+                (line, Problem::Row),
+                "{}",
+                empty.line()
+            );
+        }
+    }
     let line = row_line(0, 0);
     let one = Fields {
         bytes: 1,
@@ -1438,6 +1453,66 @@ fn a_fill_beyond_the_misses_of_its_key_and_intent_is_refused_at_its_line() {
             (line + 3, Problem::UnansweredFill),
             "phase {phase}"
         );
+        rows.insert(miss_line, miss.line());
+        let samples =
+            Samples::read(joined(&rows).as_bytes()).expect("three misses answer three fills");
+        assert_eq!(
+            samples.phases()[phase].rows().len(),
+            rows_of(phase).len() + 4
+        );
+    }
+}
+
+#[test]
+fn each_fill_takes_a_miss_of_its_own_that_ended_by_the_fill_s_start() {
+    for phase in [1, 3] {
+        let ((miss_line, miss), (line, fill)) = answered(phase);
+        assert!(miss_line < line);
+        let second = fill.timed(fill.intended, fill.end + 10, fill.end + 50);
+        let file = |miss_end: u64, reversed: bool| {
+            let mut rows = lines();
+            let (above, below) = match reversed {
+                true => (second.line(), fill.line()),
+                false => (fill.line(), second.line()),
+            };
+            rows[line - 1] = above;
+            rows.insert(line, below);
+            let later = miss.timed(miss.intended, miss.start, miss_end);
+            rows.insert(miss_line, later.line());
+            joined(&rows)
+        };
+        let reads = |miss_end: u64, reversed: bool| {
+            let samples = Samples::read(file(miss_end, reversed).as_bytes())
+                .unwrap_or_else(|refusal| panic!("phase {phase}, {miss_end}: {refusal}"));
+            assert_eq!(
+                samples.phases()[phase].rows().len(),
+                rows_of(phase).len() + 2
+            );
+        };
+        for reversed in [false, true] {
+            assert_eq!(
+                refused(&file(fill.end + 100, reversed)),
+                (line + 2, Problem::UnansweredFill),
+                "phase {phase}, a second miss that ends behind both starts, reversed {reversed}"
+            );
+            reads(miss.end, reversed);
+            reads(fill.end + 5, reversed);
+            reads(second.start, reversed);
+        }
+        assert_eq!(
+            refused(&file(second.start + 1, false)),
+            (line + 2, Problem::UnansweredFill),
+            "phase {phase}"
+        );
+        let late = miss.timed(miss.intended, miss.start, fill.start + 1);
+        let mut rows = lines();
+        rows[miss_line - 1] = late.line();
+        rows.insert(miss_line, late.line());
+        assert_eq!(
+            refused(&joined(&rows)),
+            (line + 1, Problem::UnansweredFill),
+            "phase {phase}, two misses that end behind the fill's start"
+        );
     }
 }
 
@@ -1445,9 +1520,9 @@ fn grown(phase: &Phase) -> usize {
     let misses = phase.rows.iter().filter(|row| row.outcome == Outcome::Miss);
     let pairs: Vec<(u64, u64)> = misses.map(|row| (row.key, row.intended_us)).collect();
     let (entries, bytes) = asked(|| {
-        let mut index: HashMap<(u64, u64), (u64, usize)> = HashMap::new();
+        let mut index: HashMap<(u64, u64), u64> = HashMap::new();
         for pair in &pairs {
-            index.insert(*pair, (0, 0));
+            index.insert(*pair, 0);
         }
         index.len()
     });
@@ -1478,7 +1553,17 @@ fn the_miss_index_asks_for_what_a_map_grown_by_distinct_pairs_asks_for() {
     let (third, wide) = asked(|| unanswered_fill(&distinct));
     assert_eq!((first, second, third), (None, None, None));
     assert!(once > 0, "the index holds the misses of the golden phase");
-    assert_eq!((once, many), (grown(steady), grown(steady)));
+    assert_eq!(once, grown(steady));
+    let (_, one_pair) = asked(|| {
+        let mut more: HashMap<(u64, u64), BTreeMap<u64, usize>> = HashMap::new();
+        more.insert(
+            (miss.key, miss.intended_us),
+            BTreeMap::from([(miss.end_us, 1)]),
+        );
+        more
+    });
+    assert!(one_pair > 0 && one_pair < 4096);
+    assert_eq!(many, once + one_pair);
     assert_eq!(wide, grown(&distinct));
     assert!(wide > 4096 * 32, "{wide} bytes for 4,096 more pairs");
     let mut fills = steady.clone();
@@ -1502,6 +1587,20 @@ fn each_new_pair_of_competing_refusals_reports_the_one_checked_first() {
         refused(&replaced(line, &early_and_late)),
         (line, Problem::EarlyIntent)
     );
+    for phase in [0, 4] {
+        let line = row_line(phase, 0);
+        let fill = fields(line);
+        let late_get = Fields {
+            op: "get".to_owned(),
+            outcome: "hit".to_owned(),
+            ..fill.timed(fill.intended, fill.intended + 1, fill.end)
+        };
+        assert_eq!(
+            refused(&replaced(line, &late_get.line())),
+            (line, Problem::LateStart),
+            "phase {phase}"
+        );
+    }
     let reversed_and_early = row.timed(begin(0) + 10, begin(0) + 5, begin(0) - 1).line();
     assert_eq!(
         refused(&replaced(line, &reversed_and_early)),

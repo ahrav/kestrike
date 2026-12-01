@@ -609,11 +609,15 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
 fn each_fault_planted_in_the_golden_samples_file_fails_its_own_check() {
     let golden = golden_text("samples.jsonl");
     let digest = hexdigest(&read(&super::golden("workload.json")));
-    let first = if digest.starts_with('0') { "1" } else { "0" };
-    let other = format!("{first}{}", &digest[1..]);
     assert_eq!(golden.matches(&digest).count(), 1);
-    let fault = "line 1: workload_sha256 is the digest of the workload file".to_owned();
-    assert_eq!(checked(&golden.replacen(&digest, &other, 1)), Err(fault));
+    let flipped = |digit: &str| if digit == "0" { "1" } else { "0" };
+    let first = format!("{}{}", flipped(&digest[..1]), &digest[1..]);
+    let last = format!("{}{}", &digest[..63], flipped(&digest[63..]));
+    for other in [first, last] {
+        assert_eq!(other.len(), 64);
+        let fault = "line 1: workload_sha256 is the digest of the workload file".to_owned();
+        assert_eq!(checked(&golden.replacen(&digest, &other, 1)), Err(fault));
+    }
     for (edits, expected) in FAULTS {
         let mut text = golden.clone();
         for (from, to) in *edits {
