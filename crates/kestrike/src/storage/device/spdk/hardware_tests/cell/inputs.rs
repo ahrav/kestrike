@@ -54,7 +54,9 @@ there is a killed owner: reboot the host before the next bind. A run whose RECOR
 driver's stop unproven and the device still bound: reboot the host before the next bind.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the bind or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
-the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 2: this text, with no effect.";
+the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
+standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
+Exit 2: this text, with no effect.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
