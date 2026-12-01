@@ -1017,10 +1017,18 @@ pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
     remove_store_with(dir, &mount_root)
 }
 
+pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
+    retire_store(dir, KEPT, &mount_root)
+}
+
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+    retire_store(dir, crate::soak::STORE_DIR, mounted)
+}
+
+fn retire_store(dir: &Path, name: &str, mounted: Mounted<'_>) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let store = dir.join(crate::soak::STORE_DIR);
+    let store = dir.join(name);
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
     let device = std::fs::metadata(dir).map_err(failed)?.dev();
     let admit = |root: &File| -> Result<(String, Vec<std::ffi::CString>), Cut> {
@@ -1066,3 +1074,45 @@ pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), 
 }
 
 pub(super) const RETIRING: &str = "soak-store.retiring";
+pub(crate) const KEPT: &str = "soak-store.kept";
+
+fn present(path: &Path) -> Result<bool, Cut> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Cut::new(format!("soak-store {:?}", error.kind()))),
+    }
+}
+
+pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
+    if !present(&store)? {
+        return Ok(());
+    }
+    if present(&kept)? {
+        remove_kept_store(dir)?;
+    }
+    aside(&store, &kept)
+        .and_then(|()| state::sync_directory(dir))
+        .map_err(failed)
+}
+
+pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
+    present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
+}
+
+pub(crate) fn settle_store(dir: &Path, zeroed: bool) -> Result<(), Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
+    if !present(&kept)? {
+        return Ok(());
+    }
+    if zeroed {
+        return remove_kept_store(dir);
+    }
+    remove_store(dir)?;
+    aside(&kept, &store)
+        .and_then(|()| state::sync_directory(dir))
+        .map_err(failed)
+}

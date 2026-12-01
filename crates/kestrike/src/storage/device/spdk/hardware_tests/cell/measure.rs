@@ -12,7 +12,7 @@ use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::{Refused, remove_store};
+use super::owner::{Refused, keep_store, settle_store, store_absent};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::state;
@@ -463,25 +463,25 @@ fn driven(
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
     let sessions = redrawn(
         || authorities(&mut lock, 2 * OPENS),
-        || remove_store(&inputs.state).map_err(|cut| cut.what),
+        || keep_store(&inputs.state).map_err(|cut| cut.what),
     );
+    let unzeroed = |what: String, env: Environment| {
+        let what = match settle_store(&inputs.state, false) {
+            Ok(()) => what,
+            Err(kept) => format!("{what}; {}", kept.what),
+        };
+        match unbound(env) {
+            Ok(()) => what,
+            Err(unfinished) => format!("{what}; {unfinished}"),
+        }
+    };
     let authorities = match sessions {
         Ok(authorities) => authorities,
-        Err(what) => {
-            return Err(match unbound(env) {
-                Ok(()) => what,
-                Err(unfinished) => format!("{what}; {unfinished}"),
-            });
-        }
+        Err(what) => return Err(unzeroed(what, env)),
     };
     let arena = match arena(&plan.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => {
-            return Err(match unbound(env) {
-                Ok(()) => refused.code,
-                Err(unfinished) => format!("{}; {unfinished}", refused.code),
-            });
-        }
+        Err(refused) => return Err(unzeroed(refused.code, env)),
     };
     let guard = AbortOnUnwind;
     let mut rig = Spdk {
@@ -510,18 +510,20 @@ fn driven(
             Stopped::Unproven("a driver's stop is unproven".to_owned()),
         ));
     }
+    let kept = store_absent(&inputs.state).and_then(|zeroed| settle_store(&inputs.state, zeroed));
     let last = ran.opens.iter().filter_map(|open| open.session).max();
     let behind = last.is_some_and(|last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
         let timely = || clock_us().filter(|now| *now < plan.limit_us);
         !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
     });
-    let stopped = match finish(env, arena) {
-        Ok(()) if behind => {
+    let stopped = match (finish(env, arena), kept) {
+        (Err(unfinished), _) => Stopped::Unfinished(unfinished),
+        (Ok(()), Err(kept)) => Stopped::Unfinished(kept.what),
+        (Ok(()), Ok(())) if behind => {
             Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
         }
-        Ok(()) => Stopped::Clean,
-        Err(unfinished) => Stopped::Unfinished(unfinished),
+        (Ok(()), Ok(())) => Stopped::Clean,
     };
     Ok((ran, stopped))
 }
