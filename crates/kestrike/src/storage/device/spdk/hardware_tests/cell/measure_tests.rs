@@ -1091,3 +1091,83 @@ fn a_whole_run_behind_an_unproven_stop_starts_no_judge() {
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert!(end.record["verdict"].is_null());
 }
+
+fn rows_of(ran: &Ran, phase: &str) -> Vec<serde_json::Value> {
+    let text = ran.samples.text();
+    let begun = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let from = text.find(&begun).expect("the phase's first line");
+    (text[from..].lines().skip(1))
+        .take_while(|line| line.starts_with('['))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_refused_fill_of_load_ends_with_exit_1_and_a_record_that_names_the_fill() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut refusing = plan();
+    refusing.shape.keys = 3;
+    let cut = ran(&refusing, &scratch).0;
+    let rows = rows_of(&cut, "load");
+    let last = rows.last().unwrap();
+    assert_eq!((&last[3], &last[6]), (&"fill".into(), &"refused".into()));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let named = format!("load: fill of key {} refused", last[4]);
+    assert_eq!(end.record["cut"], named);
+    assert!(named.len() <= 256);
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+}
+
+#[test]
+fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::refill_gone(&scratch).1.ran;
+    assert!(ran.cut.is_none() && ran.samples.whole());
+    let rows = rows_of(&ran, "refill");
+    let mut keys: Vec<u64> = rows.iter().map(|row| row[4].as_u64().unwrap()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..8).collect::<Vec<u64>>());
+    assert!(rows.iter().all(|row| row[3] == "fill"));
+    assert!(rows.iter().any(|row| row[6] == "error"));
+    let acked = rows.iter().filter(|row| row[6] == "acked").count();
+    assert!(
+        acked < 8,
+        "the acknowledged fills are short of the population"
+    );
+
+    let samples = scratch.path().join("samples");
+    std::fs::write(&samples, ran.samples.text()).unwrap();
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    stand_in(
+        &inputs,
+        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+    );
+    let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, lines.map(str::to_owned).as_slice())
+    );
+    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&0.into(), &2.into())
+    );
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}

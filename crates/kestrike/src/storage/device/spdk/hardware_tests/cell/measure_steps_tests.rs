@@ -617,7 +617,11 @@ fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1(
         provenance(),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
-    assert_eq!(end.record["cut"], "fill refused");
+    let named = end.record["cut"].as_str().unwrap();
+    assert!(
+        named.starts_with("load: fill of key ") && named.ends_with(" refused"),
+        "{named}"
+    );
     assert_eq!(end.record["measures"], 0);
 
     let mut bounded = super::phases_tests::plan();
