@@ -231,8 +231,12 @@ pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
+pub(super) fn attaches_row(row: [Option<Mechanism>; 4]) -> bool {
+    row.iter().all(Option::is_some)
+}
+
 pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
-    mechanisms(kind).iter().all(Option::is_some)
+    attaches_row(mechanisms(kind))
 }
 
 fn observe<T>(

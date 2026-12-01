@@ -198,11 +198,7 @@ thread_local! {
 
 impl Script {
     fn active_ids(&self) -> &[u32] {
-        match &self.active {
-            Some(ids) => ids,
-            None if self.namespace_count == 0 => &[],
-            None => &[1],
-        }
+        self.active.as_deref().unwrap_or(&[])
     }
 
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
