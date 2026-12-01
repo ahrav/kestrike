@@ -109,7 +109,7 @@ impl Device for Script {
         self.built
     }
 
-    fn admit(&mut self) -> Result<(), Start> {
+    fn admit(&mut self, _: Reach) -> Result<(), Start> {
         self.admission
             .clone()
             .map_or(Ok(()), |error| Err(Start::Attach(error)))
@@ -1211,8 +1211,8 @@ impl Device for Moved<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self) -> Result<(), Start> {
-        self.0.admit()
+    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.admit(reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -1287,6 +1287,75 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
     assert_eq!(shard_now(&store).attempts, 1);
 }
 
+/// A store over `0` that runs `2` before its `1`th write of the shard record, counting from 1.
+struct BeforeShardWrite(Shared, usize, Option<Box<dyn FnOnce()>>);
+
+impl Store for BeforeShardWrite {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        if *key == Key::Shard(shard()) {
+            self.1 -= 1;
+            if self.1 == 0 {
+                self.2.take().map(|then| then());
+            }
+        }
+        self.0.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+#[test]
+fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let writer = store.clone();
+    let mut script = fresh_script().on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+    });
+    let publisher = store.clone();
+    let publish: Box<dyn FnOnce()> = Box::new(move || {
+        let mut other = client(&publisher);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let named = ShardRecord {
+            checkpoint: Some(named_checkpoint()),
+            cut: 5,
+            ..*read.value()
+        };
+        other.replace(&read, named).unwrap();
+    });
+    let mut racing = Client::open(
+        BeforeShardWrite(store.clone(), 3, Some(publish)),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap();
+    let refused = fresh_for(instance())
+        .run(&mut racing, &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "a checkpoint published during the final confirming write ends Named"
+    );
+    assert_eq!(shard_now(&store).attempts, 1);
+    assert!(shard_now(&store).checkpoint.is_some());
+}
+
 #[test]
 fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
     use crate::failover::records::Record;
@@ -1341,21 +1410,35 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         };
         other.replace(&read, suffixed).unwrap();
     });
+    let fences = |store: &Shared| {
+        (0..shard_now(store).pages.get())
+            .map(|page| page_fence(store, page))
+            .collect::<Vec<_>>()
+    };
+    let before = fences(&store);
+    let raced = std::rc::Rc::new(Cell::new(0));
+    let seen = std::rc::Rc::clone(&raced);
+    let counted = store.clone();
+    let mut script = Script {
+        hook: RefCell::new(script.hook.take().map(|(at, hook)| {
+            let hook: Box<dyn FnOnce()> = Box::new(move || {
+                hook();
+                seen.set(shard_version(&counted));
+            });
+            (at, hook)
+        })),
+        ..script
+    };
     let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
-    let raced = shard_version(&store);
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(!shard_now(&store).ancestry.as_slice().is_empty());
     assert_eq!(
         shard_version(&store),
-        raced,
-        "no confirming write after the raced one"
+        raced.get(),
+        "the raced write is the shard's last commit"
     );
-    let session = crate::storage::session_at(shard_now(&store).generation.get(), 1);
-    assert!(
-        !fenced_under(&store, &session),
-        "no coverage page is fenced"
-    );
+    assert_eq!(fences(&store), before, "every coverage page keeps its fence");
     let control = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let writer = control.clone();
     let mut script = fresh_script().on("mint", move || {
