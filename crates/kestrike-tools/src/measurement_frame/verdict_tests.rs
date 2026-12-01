@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::json;
 use crate::measurement_frame::bound::texts;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::paths::tests::Scratch;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -54,13 +54,15 @@ fn named(section: &str, name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("{section} holds a row named {name}"))
 }
 
-/// `placed` replaces each `<dir>` in the JSON text of `value` with `place` and each `<nested>` with
-/// the key of 100,000 opening and 100,000 closing brackets the recorder held.
+/// `placed` replaces each `<nested>` in the JSON text of `value` with the key of 100,000 opening and
+/// 100,000 closing brackets the recorder held, then each `<dir>` with `place` written as JSON string
+/// content, so a quote or a backslash of `place` reaches the decoded value unchanged.
 fn placed(value: &Value, place: &str) -> Value {
     let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let quoted = json::text(&string(place));
     let written = json::text(value)
-        .replace(PLACE, place)
-        .replace(NESTED, &nested);
+        .replace(NESTED, &nested)
+        .replace(PLACE, &quoted[1..quoted.len() - 1]);
     json::parse(&written).expect("a placed value is JSON")
 }
 
@@ -132,7 +134,7 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
                     other => panic!("a gap is a text, not {other:?}"),
                 })
                 .collect();
-            ticket(
+            bound_verdict_by(
                 member(row, "section"),
                 &(readers.clone(), gaps),
                 member(row, "validity"),
@@ -147,51 +149,83 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
     }
 }
 
-/// For a `cited` result of the form `[null, problem]`, `cut` truncates the problem immediately after
-/// the first of [`CUTS`] it holds. The script and the library word the reason behind those words
-/// differently: the parser's reason, and the reason an open fails.
-fn cut(result: Value) -> Value {
-    if let Value::Array(pair) = &result
-        && let [Value::Null, Value::String(problem)] = pair.as_slice()
-        && let Some((at, words)) = CUTS
-            .iter()
-            .find_map(|words| Some((problem.to_string().find(words)?, words)))
-    {
-        let problem = problem.to_string();
-        return Value::Array(vec![Value::Null, string(&problem[..at + words.len()])]);
+/// `cut` pairs the library's `cited` result `found` with the `recorded` one placed under `place`.
+/// Where the recorded result is `[null, problem]` and `problem` contains a marker from [`CUTS`], `cut`
+/// forms a prefix through that marker and substitutes `place` for `<dir>`. If `found` is
+/// `Ok([null, message])` and `message` starts with the full prefix, `cut` uses `[null, prefix]` for
+/// both results; the script and the library word the parser's reason and an open's reason behind
+/// the marker differently. Otherwise, `cut` returns `found` and the placed recording unchanged.
+fn cut(
+    found: Result<Value, Refusal>,
+    recorded: &Value,
+    place: &str,
+) -> (Result<Value, Refusal>, Value) {
+    let expected = placed(recorded, place);
+    let Value::Array(pair) = recorded else {
+        return (found, expected);
+    };
+    let [Value::Null, Value::String(problem)] = pair.as_slice() else {
+        return (found, expected);
+    };
+    let problem = problem.to_string();
+    let Some(end) = CUTS
+        .iter()
+        .find_map(|words| Some(problem.find(words)? + words.len()))
+    else {
+        return (found, expected);
+    };
+    let prefix = problem[..end].replace(PLACE, place);
+    let kept = Value::Array(vec![Value::Null, string(&prefix)]);
+    match found {
+        Ok(Value::Array(pair))
+            if matches!(pair.as_slice(), [Value::Null, Value::String(problem)]
+                if problem.to_string().starts_with(&prefix)) =>
+        {
+            (Ok(kept.clone()), kept)
+        }
+        other => (other, expected),
     }
-    result
+}
+
+/// `replay` runs the library on one recorded row of `section` and compares its result with the
+/// recorded one, each `cited` row in a scratch directory of its own under `parent`.
+fn replay(section: &str, row: &Object, parent: &std::path::Path) -> Result<(), String> {
+    if section != "cited" {
+        return holds(found(section, row, ""), member(row, "result"));
+    }
+    let scratch = Scratch::under(parent, "verdict");
+    let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+    assert_eq!(
+        Text::from(place).repr(),
+        format!("'{place}'"),
+        "the scratch path {place} is quoted as written; run under a TMPDIR without apostrophes or escapes"
+    );
+    let (result, expected) = cut(found(section, row, place), member(row, "result"), place);
+    holds(result, &expected)
+}
+
+const SECTIONS: [&str; 6] = [
+    "authority_gaps",
+    "cited",
+    "reader_verdicts",
+    "improvement",
+    "bound_verdict",
+    "inner",
+];
+
+fn temporary() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory resolves")
 }
 
 #[test]
 fn the_library_gives_every_recorded_row_its_recorded_result() {
     let mut wrong = Vec::new();
     let mut count = 0;
-    for section in [
-        "authority_gaps",
-        "cited",
-        "reader_verdicts",
-        "improvement",
-        "bound_verdict",
-        "inner",
-    ] {
+    for section in SECTIONS {
         for row in rows(section).iter().map(members) {
-            let (result, expected) = if section == "cited" {
-                let scratch = Scratch::new("verdict");
-                let place = scratch.0.to_str().expect("the scratch path is UTF-8");
-                assert_eq!(
-                    Text::from(place).repr(),
-                    format!("'{place}'"),
-                    "the scratch path {place} is quoted as written; run under a TMPDIR without quotes or escapes"
-                );
-                (
-                    found(section, row, place).map(cut),
-                    cut(placed(member(row, "result"), place)),
-                )
-            } else {
-                (found(section, row, ""), member(row, "result").clone())
-            };
-            if let Err(why) = holds(result, &expected) {
+            if let Err(why) = replay(section, row, &temporary()) {
                 wrong.push(format!("{section}: {}: {why}", case(row)));
             }
             count += 1;
@@ -203,7 +237,7 @@ fn the_library_gives_every_recorded_row_its_recorded_result() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(count, 255, "the recorded document holds every row");
+    assert_eq!(count, 292, "the recorded document holds every row");
 }
 
 fn revision(commit: &str, patch: &str) -> Value {
@@ -237,7 +271,9 @@ fn readers(hit: &str) -> Object {
 #[test]
 fn h_takes_the_gate_verdict_only_for_an_unpatched_baseline_and_candidate_and_the_tail_takes_none() {
     let (baseline, candidate) = (revision(BASE, NO_PATCH), revision(COMMIT, NO_PATCH));
-    let tail = Text::from(UNBOUNDED_TAIL);
+    let tail = Text::from(
+        "no judge on this revision bounds the request tail between the baseline and the candidate, the hit gate bounding hit latency alone",
+    );
     let patched = "a".repeat(64);
     for (verdict, expected) in [("pass", PASS), ("fail", REGRESSION)] {
         let h = gated(verdict, Some(BASE));
@@ -272,7 +308,15 @@ fn h_takes_the_gate_verdict_only_for_an_unpatched_baseline_and_candidate_and_the
         .expect("the readers are judged");
     assert_eq!(
         moved,
-        (readers(UNDECIDED), vec![Text::from(MOVED), tail.clone()])
+        (
+            readers(UNDECIDED),
+            vec![
+                Text::from(
+                    "the hit gate judged another main revision than the baseline, so H takes no bound verdict"
+                ),
+                tail.clone()
+            ]
+        )
     );
     let unjudged = reader_verdicts(&gated("inconclusive", None), &baseline, &candidate)
         .expect("the readers are judged");
@@ -493,33 +537,59 @@ fn no_bounds_and_no_target_withhold_the_pass_with_the_one_sentence_of_no_bound()
     assert_eq!(*reasons, Value::Array(vec![string(NO_BOUND)]));
 }
 
-fn hosts_of(instance: Value) -> Value {
-    let mut host = Object::new();
-    host.insert("instance", instance);
-    let mut hosts = Object::new();
-    hosts.insert("ref", Value::Object(host));
-    Value::Object(hosts)
-}
+type Edit<'a> = &'a dyn Fn(Value) -> (Value, Value);
 
-/// An instance or a volume of another type than a text faults, since [`safety_gaps`] takes a set of
-/// texts; the same campaign with a text in that place gives its gaps.
+/// An instance, a block's volume or a calibration phase's volume that is an integer, a boolean or null
+/// faults, since [`safety_gaps`] takes a set of texts; the same campaign with a text in that place
+/// gives its gaps.
 #[test]
 fn an_instance_or_a_volume_that_is_no_text_is_a_fault() {
     let row = named("authority_gaps", WITHIN);
     let args = items(member(row, "args"));
-    let (campaign, policy) = (&args[0], &args[1]);
-    let one = Value::Integer(Integer::from(1_u64));
-    for (instance, fault) in [(string("i-ref"), false), (one.clone(), true)] {
-        let found = authority_gaps(campaign, policy, &hosts_of(instance));
-        assert_eq!(faults(&found), fault, "{found:?}");
-    }
-    for (volume, fault) in [(string("vol-h1"), false), (one, true)] {
+    let (campaign, policy, hosts) = (&args[0], &args[1], &args[2]);
+    let volumes = |volume: Value| {
+        let mut held = Object::new();
+        held.insert("volumes", Value::Array(vec![volume]));
+        Value::Object(held)
+    };
+    let instance = |instance: Value| {
+        let mut host = Object::new();
+        host.insert("instance", instance);
+        let mut edited = members(hosts).clone();
+        edited.insert("ref", Value::Object(host));
+        (campaign.clone(), Value::Object(edited))
+    };
+    let block = |volume: Value| {
         let mut edited = members(campaign).clone();
-        let mut block = Object::new();
-        block.insert("volumes", Value::Array(vec![volume]));
-        edited.insert("blocks", Value::Array(vec![Value::Object(block)]));
-        let found = authority_gaps(&Value::Object(edited), policy, &hosts_of(string("i-ref")));
-        assert_eq!(faults(&found), fault, "{found:?}");
+        edited.insert("blocks", Value::Array(vec![volumes(volume)]));
+        (Value::Object(edited), hosts.clone())
+    };
+    let phase = |volume: Value| {
+        let mut edited = members(campaign).clone();
+        let mut calibration = Object::new();
+        calibration.insert("start", volumes(volume));
+        edited.insert("calibration", Value::Object(calibration));
+        (Value::Object(edited), hosts.clone())
+    };
+    let places: [(&str, Edit); 3] = [
+        ("i-ref", &instance),
+        ("vol-h1", &block),
+        ("vol-cal", &phase),
+    ];
+    for (name, place) in places {
+        for (value, fault) in [
+            (string(name), false),
+            (Value::Integer(Integer::from(1_u64)), true),
+            (Value::Bool(true), true),
+            (Value::Null, true),
+        ] {
+            let (campaign, hosts) = place(value.clone());
+            let found = authority_gaps(&campaign, policy, &hosts);
+            assert_eq!(faults(&found), fault, "{name} as {value:?}: {found:?}");
+            if !fault {
+                assert_eq!(found.expect("the gaps are judged"), Vec::<Text>::new());
+            }
+        }
     }
 }
 
@@ -594,4 +664,596 @@ fn a_cell_key_with_a_lone_surrogate_is_no_cell_identity_where_the_script_cites_i
         found,
         Value::Array(vec![Value::Null, Value::String(problem)])
     );
+}
+
+const FAULTS: [(&str, &str, &str); 73] = [
+    (
+        "authority_gaps",
+        "a campaign that is a list",
+        "the campaign is no object",
+    ),
+    (
+        "authority_gaps",
+        "a policy without its authority",
+        "the policy holds no campaign_authority",
+    ),
+    (
+        "authority_gaps",
+        "a policy that is a list",
+        "the policy is no object",
+    ),
+    (
+        "authority_gaps",
+        "hosts that are a list",
+        "the admitted hosts is no object",
+    ),
+    (
+        "authority_gaps",
+        "a host without its instance",
+        "the admitted host holds no instance",
+    ),
+    (
+        "authority_gaps",
+        "a host instance that is a list",
+        "the instance [1] is no text",
+    ),
+    (
+        "authority_gaps",
+        "null blocks",
+        "the campaign's blocks is None, which holds no members",
+    ),
+    (
+        "authority_gaps",
+        "a block without its volumes",
+        "the block holds no volumes",
+    ),
+    (
+        "authority_gaps",
+        "blocks of a text",
+        "the block is no object",
+    ),
+    (
+        "authority_gaps",
+        "a volume that is a list",
+        "the volume [1] is no text",
+    ),
+    (
+        "authority_gaps",
+        "volumes of a number",
+        "the volumes is 1, which holds no members",
+    ),
+    (
+        "authority_gaps",
+        "a calibration that is a list",
+        "the calibration is no object",
+    ),
+    (
+        "authority_gaps",
+        "a phase without its volumes",
+        "the calibration phase holds no volumes",
+    ),
+    (
+        "authority_gaps",
+        "an authority that is a list",
+        "the campaign authority is no object",
+    ),
+    (
+        "authority_gaps",
+        "an authority without host hours",
+        "the campaign authority holds no host_hours",
+    ),
+    (
+        "authority_gaps",
+        "an authority budget that is a text",
+        "the values '100' and 50 have no order",
+    ),
+    (
+        "cited",
+        "a cell that is an object",
+        "the target's cell is a list or an object, which no receipt's cells hold as a key",
+    ),
+    (
+        "cited",
+        "a target that is a list",
+        "the target is no object",
+    ),
+    (
+        "cited",
+        "a target without a receipt",
+        "the target holds no receipt",
+    ),
+    (
+        "cited",
+        "a cell that is a list",
+        "the target's cell is a list or an object, which no receipt's cells hold as a key",
+    ),
+    (
+        "cited",
+        "a target without a cell",
+        "the target holds no cell",
+    ),
+    (
+        "reader_verdicts",
+        "an h that is a list",
+        "the hit gate's result is no object",
+    ),
+    (
+        "reader_verdicts",
+        "a gate that is null",
+        "the hit gate's gate is no object",
+    ),
+    (
+        "reader_verdicts",
+        "a baseline without its commit",
+        "the baseline holds no commit",
+    ),
+    (
+        "reader_verdicts",
+        "a candidate without its patch",
+        "the candidate holds no patch_sha256",
+    ),
+    (
+        "reader_verdicts",
+        "a decided h without its verdict",
+        "the hit gate's result holds no verdict",
+    ),
+    (
+        "reader_verdicts",
+        "an undecided h without its verdict",
+        "the hit gate's result holds no verdict",
+    ),
+    (
+        "reader_verdicts",
+        "a decided verdict that is a list",
+        "the hit gate's verdict is a list or an object, which names no bound verdict",
+    ),
+    (
+        "improvement",
+        "bounds that are a list",
+        "the bounds is no object",
+    ),
+    (
+        "improvement",
+        "a target without its class",
+        "the target holds no class",
+    ),
+    (
+        "improvement",
+        "a target without its stratum",
+        "the target holds no stratum",
+    ),
+    (
+        "improvement",
+        "a target without its field",
+        "the target holds no field",
+    ),
+    (
+        "improvement",
+        "a target without its field over no rows",
+        "the target holds no field",
+    ),
+    (
+        "improvement",
+        "a class that is a list",
+        "the target's class is a list or an object, which no bounds hold as a key",
+    ),
+    (
+        "improvement",
+        "a class that is an object",
+        "the target's class is a list or an object, which no bounds hold as a key",
+    ),
+    (
+        "improvement",
+        "postures of a text with the stratum",
+        "the class's postures is no object",
+    ),
+    (
+        "improvement",
+        "a list of postures with the stratum",
+        "the class's postures is no object",
+    ),
+    (
+        "improvement",
+        "postures that are a number",
+        "the postures 1 hold no members",
+    ),
+    (
+        "improvement",
+        "postures that are a list under no phase",
+        "the class's postures is no object",
+    ),
+    (
+        "improvement",
+        "a posture that is a list",
+        "the posture's entries is no object",
+    ),
+    (
+        "improvement",
+        "an entry without its bound",
+        "the bound entry holds no bound",
+    ),
+    (
+        "improvement",
+        "a bound of one value",
+        "the bound [1] holds no upper side",
+    ),
+    (
+        "improvement",
+        "an upper bound that is a text",
+        "the values 'a' and 0 have no order",
+    ),
+    (
+        "improvement",
+        "postures that are a number and a target without its field",
+        "the postures 1 hold no members",
+    ),
+    (
+        "bound_verdict",
+        "bounds that are a text",
+        "the bounds is no object",
+    ),
+    (
+        "bound_verdict",
+        "a section without its revision",
+        "the section holds no revision",
+    ),
+    (
+        "bound_verdict",
+        "a statistic without its status",
+        "the statistic holds no status",
+    ),
+    (
+        "bound_verdict",
+        "a comparison without its requalification",
+        "the frame's comparison holds no requalification",
+    ),
+    (
+        "bound_verdict",
+        "a comparison without its frozen record",
+        "the frame's comparison holds no frozen",
+    ),
+    (
+        "bound_verdict",
+        "validity of zero",
+        "the validity reasons is 0, which holds no members",
+    ),
+    (
+        "bound_verdict",
+        "uncredited of null",
+        "the uncredited reasons is None, which holds no members",
+    ),
+    (
+        "bound_verdict",
+        "a section without its bounds",
+        "the section holds no bounds",
+    ),
+    (
+        "bound_verdict",
+        "a section without its baseline",
+        "the section holds no baseline",
+    ),
+    (
+        "bound_verdict",
+        "a section without its contrast",
+        "the section holds no contrast",
+    ),
+    (
+        "bound_verdict",
+        "statistics without power",
+        "the statistics holds no power",
+    ),
+    (
+        "bound_verdict",
+        "a frame without its comparison",
+        "the frame holds no comparison",
+    ),
+    (
+        "bound_verdict",
+        "a frame without its fields",
+        "the frame holds no fields",
+    ),
+    (
+        "bound_verdict",
+        "an entry without its tolerance",
+        "the bound entry holds no tolerance",
+    ),
+    (
+        "bound_verdict",
+        "bounds of a list",
+        "the bounds is no object",
+    ),
+    ("inner", "bounds that are a text", "the bounds is no object"),
+    (
+        "inner",
+        "a statistic without its status",
+        "the statistic holds no status",
+    ),
+    (
+        "inner",
+        "a comparison without its requalification",
+        "the frame's comparison holds no requalification",
+    ),
+    (
+        "inner",
+        "a comparison without its frozen record",
+        "the frame's comparison holds no frozen",
+    ),
+    (
+        "inner",
+        "a reader verdict that is a list",
+        "a member's verdict is a list or an object, which a set of verdicts cannot hold",
+    ),
+    (
+        "inner",
+        "validity of zero",
+        "the validity reasons is 0, which holds no members",
+    ),
+    (
+        "inner",
+        "uncredited of null",
+        "the uncredited reasons is None, which holds no members",
+    ),
+    (
+        "inner",
+        "a section without its bounds",
+        "the section holds no bounds",
+    ),
+    (
+        "inner",
+        "a section without its contrast",
+        "the section holds no contrast",
+    ),
+    (
+        "inner",
+        "statistics without power",
+        "the statistics holds no power",
+    ),
+    (
+        "inner",
+        "a frame without its comparison",
+        "the frame holds no comparison",
+    ),
+    (
+        "inner",
+        "a frame without its fields",
+        "the frame holds no fields",
+    ),
+    (
+        "inner",
+        "an entry without its tolerance",
+        "the bound entry holds no tolerance",
+    ),
+    ("inner", "bounds of a list", "the bounds is no object"),
+];
+
+#[test]
+fn each_row_the_script_raises_on_gives_its_fault_sentence() {
+    let raised: Vec<(&str, String)> = SECTIONS
+        .iter()
+        .flat_map(|section| {
+            rows(section)
+                .iter()
+                .map(members)
+                .filter(|row| matches!(member(row, "result"), Value::Object(result) if result.get("raises").is_some()))
+                .map(|row| (*section, case(row)))
+        })
+        .collect();
+    let tabled: Vec<(&str, String)> = FAULTS
+        .iter()
+        .map(|(section, name, _)| (*section, (*name).to_owned()))
+        .collect();
+    assert_eq!(
+        raised, tabled,
+        "the table names every row the script raises on"
+    );
+    for (section, name, sentence) in FAULTS {
+        let scratch = Scratch::new("verdict-fault");
+        let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+        let refusal = found(section, named(section, name), place).expect_err(name);
+        assert_eq!(
+            (refusal.kind(), refusal.sentence().to_string()),
+            (Kind::Fault, sentence.to_owned()),
+            "{section}: {name}"
+        );
+    }
+}
+
+fn target_in(row: &Object, place: &str) -> Value {
+    if let Value::Object(file) = placed(member(row, "file"), place) {
+        let (Some(Value::String(name)), Some(Value::String(data))) =
+            (file.get("name"), file.get("data"))
+        else {
+            panic!("{} names its file and data", case(row));
+        };
+        fs::write(format!("{place}/{name}"), data.to_string()).expect("the file is written");
+    }
+    placed(member(row, "target"), place)
+}
+
+#[test]
+fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
+    let scratch = Scratch::new("verdict-opens");
+    let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let target = target_in(named("cited", CITED), place);
+    let mut opens = Opens::of(&scratch.0);
+    assert!(
+        matches!(cited(&target), Ok(Ok(_))),
+        "the cited row resolves"
+    );
+    assert_eq!(opens.opened(), ["cited.json"]);
+    assert!(
+        matches!(cited(&Value::Null), Ok(Err(_))),
+        "a null target is a problem"
+    );
+    assert_eq!(opens.opened(), Vec::<String>::new());
+}
+
+#[test]
+fn cited_passes_on_the_fault_of_its_receipts_read() {
+    let reference = |path: &str| {
+        let mut reference = Object::new();
+        reference.insert("path", string(path));
+        reference.insert("sha256", string(&"0".repeat(64)));
+        Value::Object(reference)
+    };
+    let target = |path: &str| {
+        let mut target = Object::new();
+        target.insert("receipt", reference(path));
+        target.insert(
+            "cell",
+            member(members(member(named("cited", CITED), "target")), "cell").clone(),
+        );
+        Value::Object(target)
+    };
+    let fault = cited(&target("/proc/self/mem")).expect_err("the read faults");
+    let called = evidence_problem(&reference("/proc/self/mem"), &Text::from("target receipt"))
+        .expect_err("the read faults");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, called.sentence())
+    );
+    let scratch = Scratch::new("verdict-absent");
+    let absent = scratch.0.join("absent.json");
+    let absent = absent.to_str().expect("the scratch path is UTF-8");
+    assert!(
+        matches!(cited(&target(absent)), Ok(Err(_))),
+        "an absent receipt is a problem"
+    );
+}
+
+fn raw(row: &Object) -> Value {
+    let mut raw = Object::new();
+    for (key, value) in row.iter() {
+        if !matches!(key.to_string().as_str(), "case" | "result") {
+            raw.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(raw)
+}
+
+#[test]
+fn a_receipt_reference_whose_sha256_names_other_bytes_is_unresolved() {
+    let (taken, edited) = (
+        named("cited", CITED),
+        named(
+            "cited",
+            "a receipt reference whose SHA-256 names other bytes",
+        ),
+    );
+    let mut differ = Vec::new();
+    differences(&raw(taken), &raw(edited), "", &mut differ);
+    assert_eq!(differ, ["/target/receipt/sha256"]);
+    assert_ne!(
+        json::text(member(taken, "result")),
+        json::text(member(edited, "result"))
+    );
+    for row in [taken, edited] {
+        replay("cited", row, &temporary()).unwrap_or_else(|why| panic!("{}: {why}", case(row)));
+    }
+}
+
+#[test]
+fn a_provisional_alpha_beside_accepted_power_withholds_the_pass() {
+    alone(
+        "inner",
+        "every member passing under accepted statistics and an improving target",
+        "a provisional alpha beside accepted power",
+        "/statistics/familywise_alpha/status",
+    );
+    alone(
+        "inner",
+        "statistics without power",
+        "a provisional alpha and no power",
+        "/statistics/familywise_alpha/status",
+    );
+}
+
+#[test]
+fn a_later_block_or_the_end_phase_binds_its_volume() {
+    alone(
+        "authority_gaps",
+        WITHIN,
+        "a second block's volume outside the manifest",
+        "/args/0/blocks",
+    );
+    alone(
+        "authority_gaps",
+        WITHIN,
+        "an end phase's volume outside the manifest",
+        "/args/0/calibration/end/volumes/0",
+    );
+}
+
+#[test]
+fn the_target_stratum_picks_the_posture_of_two_that_the_rows_come_from() {
+    let passing = "two postures under a stratum that names the passing one";
+    alone(
+        "improvement",
+        passing,
+        "two postures under a stratum that names the failing one",
+        "/args/1/stratum",
+    );
+    alone(
+        "improvement",
+        passing,
+        "two postures, the second failing, under a stratum of no phase",
+        "/args/1/stratum",
+    );
+}
+
+#[test]
+fn a_scratch_path_with_a_quote_or_a_marker_replays_the_cited_rows() {
+    let scratch = Scratch::new("verdict-quote");
+    for label in ["quote\"d", "is unreadable: ", "is not JSON: "] {
+        let parent = Scratch::under(&scratch.0, label);
+        for name in [
+            CITED,
+            "a receipt reference whose SHA-256 names other bytes",
+            "a receipt path that names no file",
+        ] {
+            replay("cited", named("cited", name), &parent.0)
+                .unwrap_or_else(|why| panic!("{label}: {name}: {why}"));
+        }
+    }
+    let parent = Scratch::under(&scratch.0, "is unreadable: ");
+    let place = parent.0.to_str().expect("the scratch path is UTF-8");
+    let recorded = member(
+        named(
+            "cited",
+            "a receipt reference whose SHA-256 names other bytes",
+        ),
+        "result",
+    );
+    let expanded = placed(recorded, place);
+    let Value::String(problem) = &items(&expanded)[1] else {
+        panic!("the recorded problem is a text");
+    };
+    let changed = Value::Array(vec![Value::Null, string(&format!("{problem}!"))]);
+    let (result, expected) = cut(Ok(changed), recorded, place);
+    assert!(holds(result, &expected).is_err(), "a changed tail differs");
+}
+
+#[test]
+fn a_deadline_with_a_lower_case_t_and_z_is_a_gap_where_the_script_dates_it() {
+    let (taken, edited) = (
+        named("authority_gaps", WITHIN),
+        named("differences", "a deadline with a lower-case t and z"),
+    );
+    let mut differ = Vec::new();
+    differences(
+        &input("authority_gaps", taken),
+        &input("authority_gaps", edited),
+        "",
+        &mut differ,
+    );
+    assert_eq!(differ, ["/args/0/safety/deadline"]);
+    assert_eq!(*member(edited, "result"), Value::Array(Vec::new()));
+    for (row, gaps) in [
+        (taken, Vec::new()),
+        (edited, vec![string("no budget or UTC deadline")]),
+    ] {
+        let args = items(member(row, "args"));
+        let found = authority_gaps(&args[0], &args[1], &args[2]).expect("the gaps are judged");
+        assert_eq!(texts(&found), Value::Array(gaps), "{}", case(row));
+    }
 }

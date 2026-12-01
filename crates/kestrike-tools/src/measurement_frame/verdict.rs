@@ -19,6 +19,9 @@ use crate::json::{Integer, Object, Value};
 use crate::python::{equal, iterated, repr, str_of, truthy};
 use crate::text::{Text, text};
 
+/// The reason a ticket section's `uncredited` holds for a comparison whose block outcomes and
+/// calibration values the campaign driver declared; as an `uncredited` reason it withholds [`PASS`]
+/// and keeps a [`REGRESSION`].
 pub const DECLARED: &str = "the block outcomes and calibration values are the campaign driver's \
                             declarations, which no judge on this revision derives from their evidence";
 
@@ -81,7 +84,8 @@ fn listed<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
 ///
 /// The bound resources are each `instance` of the admitted hosts object `hosts`, each volume of the
 /// campaign's `blocks` and each volume of its truthy `calibration`'s phases. A null
-/// `campaign_authority` of `policy` adds [`NO_AUTHORITY`] and ends the gaps. Otherwise `budget_usd`
+/// `campaign_authority` of `policy` adds the gap that names the missing campaign authority and ends
+/// the gaps. Otherwise `budget_usd`
 /// and then `host_hours` add a gap where the manifest's value, null where `safety` is no object or
 /// lacks the key, fails [`positive`] or stands above the authority's.
 ///
@@ -152,11 +156,15 @@ pub fn authority_gaps(
 /// citation, an object of `campaign_sha256`, `receipt_sha256`, `cell`, `class`, `field` and `stratum`
 /// in that order. `Ok(Err(problem))` reports the first citation problem.
 ///
+/// A citation shows that the receipt's bytes match the `sha256` in `target.receipt` and that the
+/// receipt and the cell pass the checks below. `cited` takes `campaign_sha256` from the receipt and
+/// checks its format with [`digest`].
+///
 /// The problems, in order: a null target; the problem [`evidence_problem`] gives for the target's
-/// `receipt`; bytes [`parse`] refuses; a receipt that is no object, whose `envelope` differs from
+/// `receipt`; bytes [`parse()`] refuses; a receipt that is no object, whose `envelope` differs from
 /// [`ENVELOPE`], whose `campaign_sha256` is no [`digest`] or whose `cells` is no object; a cell the
 /// cells lack; a cell key whose [`identity_values`] are empty or whose `class`, `field` or `stratum`
-/// is no [`text`], or whose class is none of [`CLASSES`]; an entry that is no object or whose `verdict`
+/// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object or whose `verdict`
 /// is none of [`VERDICT_NAMES`]; and a key's `campaign` unequal to the receipt's, null where the
 /// receipt holds none.
 ///
@@ -164,7 +172,7 @@ pub fn authority_gaps(
 ///
 /// `cited` returns a fault when a non-null `target` is not an object, a lookup of `receipt` or `cell`
 /// finds the key missing, or the `cell` lookup yields a list or an object. `cited` propagates faults
-/// from [`evidence_problem`] and [`parse`].
+/// from [`evidence_problem`] and [`parse()`].
 pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Err(Text::from(NO_TARGET)));
@@ -260,7 +268,9 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
 /// reason, a missing, list-valued or object-valued `verdict` returns a fault, `pass` gives [`H`]
 /// [`PASS`] and `fail` gives [`H`] [`REGRESSION`]. Every other successful call gives [`H`]
 /// [`UNDECIDED`], and an [`UNDECIDED`] [`H`] with no reason adds the reason that names `verdict`.
-/// [`TAIL`] is [`UNDECIDED`], and [`UNBOUNDED_TAIL`] is the last reason.
+/// [`TAIL`] is [`UNDECIDED`], and the reason that the hit gate bounds hit latency alone comes last.
+/// `h` is the hit gate's result ahead of any demotion for the campaign's faults, the value
+/// [`bound_verdict`] passes.
 ///
 /// # Errors
 ///
@@ -354,7 +364,7 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let empty = Value::Object(Object::new());
     let postures = postures.unwrap_or(&empty);
     let stratum = index(target, "target", "stratum")?;
-    let field = index(target, "target", "field")?;
+    let field = || index(target, "target", "field");
     let held: Vec<&Value> = match stratum {
         Value::String(phase) if PHASES.iter().any(|name| *phase == *name) => {
             if holds(postures, phase)? {
@@ -374,13 +384,14 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let mut rows = Vec::new();
     for posture in held {
         for (key, entry) in object(posture, "posture's entries")?.iter() {
-            let named = matches!(field, Value::String(field)
+            let named = matches!(field()?, Value::String(field)
                 if key.code_points().take_while(|&code| code != 0x2f).eq(field.code_points()));
             if named {
                 rows.push(entry);
             }
         }
     }
+    let field = field()?;
     if rows.is_empty() {
         return Ok(vec![text!(
             "no bound covers the target's ",
@@ -437,13 +448,25 @@ fn holds(container: &Value, phase: &Text) -> Result<bool, Refusal> {
 /// `bound_verdict` returns a revision contrast's ticket section.
 ///
 /// `section` is the comparison section, of `baseline`, `revision`, `bounds` and `contrast`; `h` the
-/// hit gate's result; `validity` the faults that withhold every verdict and `uncredited` the reasons
-/// that withhold [`PASS`]. `target` holds the citation [`cited`] gave, or null.
+/// hit gate's result ahead of any demotion for the campaign's faults, since `validity` holds each
+/// fault that withholds a regression; `uncredited` the reasons that withhold [`PASS`] and keep a
+/// [`REGRESSION`]. `target` holds the citation [`cited`] gave, or null where it gave a problem, which
+/// the caller then places in `validity`. For `validity` and `uncredited`, `bound_verdict` follows
+/// Python's iteration: a list by its items, an object by its keys, a text by its code points.
+///
+/// The verdict is [`UNDECIDED`] with a truthy `validity` or a class and posture whose keys differ
+/// from [`member_keys`], else [`REGRESSION`] where a member regresses, else [`PASS`] where nothing is
+/// withheld and every member passes, else [`UNDECIDED`]; `merges` is true for [`PASS`] alone. The
+/// tail reader is [`UNDECIDED`], so `bound_verdict` returns [`REGRESSION`] or [`UNDECIDED`].
 ///
 /// # Errors
 ///
-/// A fault when `section` lacks `baseline` or `revision`, each fault of [`reader_verdicts`], and each
-/// fault of [`ticket`].
+/// A fault when `section` lacks `baseline`, `revision` or `bounds`, or lacks `contrast` beside a
+/// nonempty `bounds`; each fault of [`reader_verdicts`], [`bound_entries`], [`decide`],
+/// [`member_keys`] and [`improvement`]; a fault when `validity` or `uncredited` is a number, a
+/// boolean or null; when `statistics` lacks a statistic or its `status` up to the first status other
+/// than `accepted`; and when `frame` lacks `comparison`, its `requalification` or its `frozen`, or,
+/// beside a nonempty `bounds`, `fields`.
 pub fn bound_verdict(
     section: &Value,
     h: &Value,
@@ -458,14 +481,14 @@ pub fn bound_verdict(
         index(section, "section", "baseline")?,
         index(section, "section", "revision")?,
     )?;
-    ticket(
+    bound_verdict_by(
         section, &readers, validity, uncredited, statistics, frame, target,
     )
 }
 
-/// `ticket` builds the section [`bound_verdict`] returns from `readers`, the verdicts of [`H`] and
-/// [`TAIL`] with their reasons. `ticket` accepts caller-supplied verdicts, including [`PASS`] for both
-/// [`H`] and [`TAIL`].
+/// `bound_verdict_by` builds the section [`bound_verdict`] returns from `readers`, the verdicts of
+/// [`H`] and [`TAIL`] with their reasons. `bound_verdict_by` accepts caller-supplied verdicts,
+/// including [`PASS`] for both [`H`] and [`TAIL`].
 ///
 /// `members` holds [`decide`] of each entry of [`bound_entries`] of the section's `bounds`, then the
 /// readers. `incomplete` holds a reason for each class and posture whose keys, sorted, differ from
@@ -476,7 +499,17 @@ pub fn bound_verdict(
 /// `withheld` is empty and every member is [`PASS`], else [`UNDECIDED`]. The section holds `target`,
 /// `verdict`, `merges`, `members`, the frame's `comparison.requalification` and `comparison.frozen`,
 /// and `reasons`: `validity`, `incomplete`, the readers' reasons and `withheld`, in that order.
-pub(super) fn ticket(
+///
+/// # Errors
+///
+/// A fault when `section` lacks `bounds`, or `contrast` beside a nonempty `bounds`; each fault of
+/// [`bound_entries`], [`decide`], [`member_keys`] and [`improvement`]; a fault when `validity` or
+/// `uncredited` is a number, a boolean or null, when the scan of [`PROVISIONAL`] meets a missing
+/// statistic or `status` before a status other than `accepted`, when `frame` lacks `comparison`,
+/// `comparison.requalification` or `comparison.frozen`, or when `bounds` is nonempty and `frame`
+/// lacks `fields`; and a fault when a member's verdict is a list or an object as every member's
+/// verdict is tested for [`PASS`].
+pub(super) fn bound_verdict_by(
     section: &Value,
     readers: &(Object, Vec<Text>),
     validity: &Value,
