@@ -3,7 +3,6 @@
 //! A write is covered once a flush step that began after the write executed has ended; until then it is uncovered, posted or not.
 //! The cache numbers writes in execution order. A step covers every write numbered below the write count at the step's start.
 //! Writes leave the journal oldest first. A completed step removes the writes it covers. If an incoming preimage exceeds the remaining space, the cache writes back every record of the oldest write, making that write durable.
-//! Every write numbered below the durable mark is covered or written back; every later one stands in the journal.
 //! The journal's records and preimage bytes are reserved when the cache is built and stay within the setting's capacity.
 
 use std::collections::VecDeque;
@@ -56,8 +55,6 @@ struct Step {
 #[derive(Debug, Clone, Copy)]
 struct Record {
     number: u64,
-    /// `Record::write` identifies a write by its first record's execution number.
-    write: u64,
     range: Uncovered,
 }
 
@@ -68,7 +65,6 @@ pub(super) struct Cache {
     preimages: VecDeque<u8>,
     kept: VecDeque<bool>,
     taken: u64,
-    durable: u64,
     covered: u64,
     step: Option<Step>,
 }
@@ -81,7 +77,6 @@ impl Cache {
             preimages: VecDeque::with_capacity(setting.journal_bytes),
             kept: VecDeque::with_capacity(setting.journal_bytes),
             taken: 0,
-            durable: 0,
             covered: 0,
             step: None,
         }
@@ -95,12 +90,15 @@ impl Cache {
         self.journal.is_empty() && self.step.is_none() && !self.owes_step()
     }
 
-    pub(super) fn is_durable(&self, number: u64) -> bool {
-        number < self.durable
-    }
-
     pub(super) fn is_covered(&self, number: u64) -> bool {
         number < self.covered
+    }
+
+    fn evict(&mut self) -> Option<Record> {
+        let record = self.journal.pop_front()?;
+        self.preimages.drain(..record.range.len);
+        self.kept.drain(..record.range.len);
+        Some(record)
     }
 
     /// Writes back every record of the oldest write when `len` more preimage bytes exceed the journal's space, and returns that write's token.
@@ -109,39 +107,38 @@ impl Cache {
             return None;
         }
         let oldest = *self.journal.front()?;
-        while let Some(&record) = self.journal.front() {
-            if record.write != oldest.write {
-                break;
-            }
-            self.journal.pop_front();
-            self.preimages.drain(..record.range.len);
-            self.kept.drain(..record.range.len);
-            self.durable = self.durable.max(record.number + 1);
+        while (self.journal.front()).is_some_and(|record| record.number == oldest.number) {
+            self.evict();
         }
         Some(oldest.range.token)
     }
 
-    /// `of` names the write's first record by its execution number; `None` starts a new write.
-    pub(super) fn take(&mut self, write: Uncovered, preimage: &[u8], of: Option<u64>) -> u64 {
+    pub(super) fn number(&mut self) -> u64 {
         let number = self.taken;
         self.taken += 1;
-        if preimage.is_empty() {
-            return number;
-        }
+        number
+    }
+
+    /// `take` uses `number` or assigns the next execution number. It returns `(number, true)` for immediate write-back when `preimage.len() > self.setting.journal_bytes`; otherwise it journals `write` with `preimage` and returns `(number, false)`.
+    pub(super) fn take(
+        &mut self,
+        write: Uncovered,
+        preimage: &[u8],
+        number: Option<u64>,
+    ) -> (u64, bool) {
+        let number = number.unwrap_or_else(|| self.number());
         if preimage.len() > self.setting.journal_bytes {
             debug_assert!(self.journal.is_empty());
-            self.durable = number + 1;
-            return number;
+            return (number, true);
         }
         debug_assert!(self.preimages.len() + preimage.len() <= self.setting.journal_bytes);
         self.journal.push_back(Record {
             number,
-            write: of.unwrap_or(number),
             range: write,
         });
         self.preimages.extend(preimage);
         self.kept.extend(std::iter::repeat_n(false, preimage.len()));
-        number
+        (number, false)
     }
 
     /// A later media change outside the journal takes precedence over each journaled write at overlapping offsets in `start..start + len`.
@@ -167,14 +164,8 @@ impl Cache {
         }
         self.step = None;
         self.covered = self.covered.max(step.covers);
-        self.durable = self.durable.max(step.covers);
-        while let Some(&oldest) = self.journal.front() {
-            if oldest.number >= self.durable {
-                break;
-            }
-            self.journal.pop_front();
-            self.preimages.drain(..oldest.range.len);
-            self.kept.drain(..oldest.range.len);
+        while (self.journal.front()).is_some_and(|oldest| oldest.number < self.covered) {
+            self.evict();
         }
         true
     }
@@ -191,10 +182,7 @@ impl Cache {
     }
 
     pub(super) fn begin_step(&mut self, now: u64) -> bool {
-        if self.setting.delivery == Delivery::Hidden
-            || self.step.is_some()
-            || self.covered >= self.taken
-        {
+        if !self.owes_step() {
             return false;
         }
         self.step = Some(Step {
@@ -206,21 +194,19 @@ impl Cache {
 
     pub(super) fn write_back_all(&mut self) -> Vec<CommandToken> {
         self.step = None;
-        self.durable = self.taken;
         self.covered = self.taken;
         self.preimages.clear();
         self.kept.clear();
         let mut last = None;
         self.journal
             .drain(..)
-            .filter(|record| last.replace(record.write) != Some(record.write))
+            .filter(|record| last.replace(record.number) != Some(record.number))
             .map(|record| record.range.token)
             .collect()
     }
 
     pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>, Vec<bool>)> {
         self.step = None;
-        self.durable = self.taken;
         self.covered = self.taken;
         let mut lost = Vec::with_capacity(self.journal.len());
         while let Some(record) = self.journal.pop_back() {

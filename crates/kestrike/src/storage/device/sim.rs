@@ -1332,15 +1332,8 @@ impl Core {
             (self.cache.as_ref()).is_some_and(|cache| total <= cache.setting().journal_bytes);
         let spilled = !room && self.cache.is_some() && total > 0;
         if room {
-            while let Some(oldest) = self
-                .cache
-                .as_mut()
-                .and_then(|cache| cache.write_back_for(total))
-            {
-                self.log(Event::WrittenBack(oldest));
-            }
             let mut run = None;
-            let mut lead = None;
+            let mut number = None;
             for index in 0..=sectors {
                 match (index < sectors && changed(index), run) {
                     (true, None) => run = Some(index),
@@ -1353,8 +1346,8 @@ impl Core {
                             first,
                             qualified: false,
                         };
-                        let taken = self.journal(record, lead);
-                        lead = lead.or(taken.map(|(number, _)| number));
+                        let taken = self.journal(record, number);
+                        number = number.or(taken.map(|(number, _)| number));
                         run = None;
                     }
                     _ => {}
@@ -1366,7 +1359,7 @@ impl Core {
                     cache.overwrite(start + index * SECTOR, SECTOR);
                 }
             }
-            let _ = self.take_write(at, 0);
+            let _ = self.cache.as_mut().map(Cache::number);
         }
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
@@ -1421,33 +1414,39 @@ impl Core {
         self.journal(write, None)
     }
 
-    fn journal(&mut self, write: Uncovered, of: Option<u64>) -> Option<(u64, bool)> {
+    fn journal(&mut self, write: Uncovered, number: Option<u64>) -> Option<(u64, bool)> {
         while let Some(token) = self.cache.as_mut()?.write_back_for(write.len) {
             self.log(Event::WrittenBack(token));
         }
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
-        let number = cache.take(write, &media[write.start..write.start + write.len], of);
-        Some((number, cache.is_durable(number)))
+        Some(cache.take(write, &media[write.start..write.start + write.len], number))
     }
 
-    fn unmoved(&mut self, at: usize, op: Operation) -> Option<u64> {
+    fn unmoved(&mut self, op: Operation) -> Option<u64> {
         match op {
-            Operation::Write => self.take_write(at, 0).map(|(number, _)| number),
+            Operation::Write => self.cache.as_mut().map(Cache::number),
             Operation::Read => None,
         }
     }
 
-    fn settle(&mut self, now: u64) {
-        if self.halted {
-            return;
-        }
-        if (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
+    fn end_step(&mut self) {
+        let now = self.now;
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
         }
-        if (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
+    }
+
+    fn begin_step(&mut self) {
+        let now = self.now;
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
             self.log(Event::FlushBegan);
         }
+    }
+
+    fn settle(&mut self) {
+        self.end_step();
+        self.begin_step();
     }
 
     fn qualified(&self, device: DeviceRange) -> bool {
@@ -1471,15 +1470,9 @@ impl Core {
     }
 
     fn turn<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
-        let now = self.now;
-        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
-            self.log(Event::Flushed);
-        }
+        self.end_step();
         let result = act(self);
-        let now = self.now;
-        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
-            self.log(Event::FlushBegan);
-        }
+        self.begin_step();
         result
     }
 
@@ -1614,7 +1607,7 @@ impl Core {
                 (self.success(len), number)
             }
             Some(Fault::Status(status)) if status.classify(len) == Classification::Success => {
-                (status, self.unmoved(at, op))
+                (status, self.unmoved(op))
             }
             Some(Fault::Status(status)) => (status, None),
             Some(Fault::Short { units }) => {
@@ -1694,7 +1687,7 @@ impl Core {
             self.move_bytes(at, len, false);
             None
         } else {
-            let number = self.unmoved(at, op);
+            let number = self.unmoved(op);
             self.move_bytes(at, len, false);
             if let Some(attempt) = self
                 .attempts
@@ -2286,7 +2279,7 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         assert!(now >= core.now, "the device clock moves only forward");
         core.now = now;
-        core.settle(now);
+        core.settle();
     }
 
     /// A delay whose time the clock reached leaves its command due, which the ready sets show.
@@ -2484,8 +2477,7 @@ impl SimControl {
         let resumed = core.halted && !halted;
         core.halted = halted;
         if resumed {
-            let now = core.now;
-            core.settle(now);
+            core.settle();
         }
     }
 
@@ -2548,16 +2540,12 @@ impl SimControl {
     ///
     /// When `fits` rejects the attempt's range, `land_attempt` returns a `ScriptKind::Damage` refusal and leaves the media unchanged.
     pub(crate) fn land_attempt(&self, attempt: &Attempt) -> Result<(), ScriptRefusal> {
-        let mut core = self.0.borrow_mut();
-        core.fits(attempt.start, attempt.bytes.len() as u64)
-            .map_err(|reason| ScriptRefusal {
-                kind: ScriptKind::Damage,
-                reason,
-            })?;
-        attempt.land(&core.store);
-        if let Some(cache) = core.cache.as_mut() {
-            cache.overwrite(usize::try_from(attempt.start).unwrap(), attempt.bytes.len());
-        }
+        let fits = (self.0.borrow()).fits(attempt.start, attempt.bytes.len() as u64);
+        fits.map_err(|reason| ScriptRefusal {
+            kind: ScriptKind::Damage,
+            reason,
+        })?;
+        self.write_device(usize::try_from(attempt.start).unwrap(), &attempt.bytes);
         Ok(())
     }
 
