@@ -11011,18 +11011,25 @@ fn a_submit_refused_inside_a_receive_gives_the_next_command_to_the_peer_below_it
 /// receives counted in it, and whether its copies ended inside a fragment.
 type Lent = (usize, usize, bool, usize, u64, bool);
 
-/// Two uploads under a budget of one write command a turn over four write
-/// slots, two a peer, and six receive-write buffers: peer 1's of six
+/// Two uploads under a budget of `commands` write commands a turn over four
+/// write slots, two a peer, and six receive-write buffers: peer 1's of six
 /// fragments, admitted first and holding one command, and peer 0's of
 /// `waiter` fragments. The first poll sends peer 1's last two fragments,
-/// poll `sent` sends peer 0's, and the device refuses one submit
-/// (`QueueFull`) in each poll of `refused`. The disk is never ticked, so no
-/// command ends. Returns what each of `polls` polls showed.
-fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) -> Vec<Lent> {
+/// poll `sent` sends peer 0's, and the device refuses one submit for each
+/// `(poll, reason)` of `refused`, in that order. The disk is never ticked,
+/// so no command ends. Returns what each of `polls` polls showed and the
+/// receives that ended a PUT over the run.
+fn refused_lending(
+    commands: usize,
+    waiter: u32,
+    sent: usize,
+    refused: &[(usize, RefusalReason)],
+    polls: usize,
+) -> (Vec<Lent>, u64) {
     let at = request(1, 1);
     let config = OwnerConfig {
         put: PutConfig {
-            commands: 1,
+            commands,
             ..OWNER.put
         },
         ..OWNER
@@ -11035,7 +11042,7 @@ fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) ->
         )
         .len()
     };
-    let mut trace = Vec::new();
+    let (mut trace, mut ended) = (Vec::new(), 0);
     // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
@@ -11067,11 +11074,10 @@ fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) ->
                     scene.inject_edited(peer, &header, &body, |_| {});
                 }
             }
-            if refused.contains(&poll) {
-                scene.control.refuse_next(SubmitRefusal {
-                    reason: RefusalReason::QueueFull,
-                    code: None,
-                });
+            for &(_, reason) in refused.iter().filter(|refusal| refusal.0 == poll) {
+                scene
+                    .control
+                    .refuse_next(SubmitRefusal { reason, code: None });
             }
             let (refusals, waits) = (
                 scene.control.refused(script),
@@ -11090,18 +11096,20 @@ fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) ->
                     .is_multiple_of(FRAGMENT_LEN as usize),
             ));
         }
+        ended = scene.owner.put_report().failed_receive;
     });
-    trace
+    (trace, ended)
 }
 
 /// The write-command rule of the PUT core's module documentation, for a
 /// submit the device refuses: a turn in which a PUT of a peer below its
 /// share has a write to submit and finds no command it may take, because
 /// the device refused the submit, is followed by a turn that lends nothing.
-/// [`refused_lending`] sets peer 1 at its share of two after the first poll
-/// and at three after the second, which lends, while peer 0's upload finds
-/// the turn's one command spent. In the third poll, which lends nothing, the
-/// device refuses peer 0's submit. With one fragment, the refusal lands
+/// [`refused_lending`], at one write command a turn, sets peer 1 at its
+/// share of two after the first poll and at three after the second, which
+/// lends, while peer 0's upload finds the turn's one command spent. In the
+/// third poll, which lends nothing, the device refuses peer 0's submit.
+/// With one fragment, the refusal lands
 /// inside the receive that takes it, and the same pass finds the budget
 /// spent; the device refuses again in the fourth poll, on the retry of the
 /// staged segment, a refused receive. With four fragments sent in the second
@@ -11111,10 +11119,11 @@ fn refused_lending(waiter: u32, sent: usize, refused: &[usize], polls: usize) ->
 /// and peer 0 writes before peer 1 takes a fourth command.
 #[test]
 fn a_submit_the_device_refuses_for_the_peer_below_its_share_ends_the_lending() {
-    // (fragments of peer 0's upload, the poll that sends them, the polls whose submit the device refuses)
-    for (waiter, sent, refused) in [(1, 1, &[2, 3][..]), (4, 1, &[2])] {
-        let trace = refused_lending(waiter, sent, refused, 6);
-        let last = refused[refused.len() - 1];
+    const FULL: RefusalReason = RefusalReason::QueueFull;
+    // (fragments of peer 0's upload, the poll that sends them, the submits the device refuses, each by its poll)
+    for (waiter, sent, refused) in [(1, 1, &[(2, FULL), (3, FULL)][..]), (4, 1, &[(2, FULL)])] {
+        let (trace, _) = refused_lending(1, waiter, sent, refused, 6);
+        let last = refused[refused.len() - 1].0;
         let premise: &[Lent] = if waiter == 1 {
             &[
                 (2, 0, true, 0, 0, false),
@@ -11138,8 +11147,51 @@ fn a_submit_the_device_refuses_for_the_peer_below_its_share_ends_the_lending() {
         let wrote = trace.iter().position(|lent| lent.1 > 0);
         assert!(
             !trace[last + 1].2
-                && fourth.is_none_or(|fourth| wrote.is_some_and(|wrote| wrote < fourth)),
+                && wrote.is_some_and(|wrote| fourth.is_none_or(|fourth| wrote < fourth)),
             "the turn after the refusal lends nothing and peer 0 writes before peer 1 takes a fourth command; {waiter} fragments; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll: {trace:?}"
+        );
+    }
+}
+
+/// The write-command rule of the PUT core's module documentation, for a
+/// wait that ends in the turn that noted it: under a budget of two write
+/// commands a turn, the device refuses a submit of the peer below its share
+/// and the same turn retries it. [`refused_lending`] leaves peer 1 at four
+/// commands, beyond its share of two, with every unit submitted after the
+/// second poll, and peer 0 at none. The third poll, which lends, takes peer
+/// 0's one fragment whole, the device refuses the submit of its segment
+/// `QueueFull`, and the upload's next pass retries the staged segment on
+/// the turn's second command. In one arm the device accepts the retry; in
+/// the other it refuses the retry `InvalidRange`, which ends the upload.
+/// Either way the fourth poll lends nothing and the fifth lends.
+#[test]
+fn a_refused_submit_retried_in_its_own_turn_ends_the_lending_for_one_turn() {
+    const FULL: RefusalReason = RefusalReason::QueueFull;
+    // (the third poll's refusals, what the third poll showed, the receives that ended a PUT)
+    for (refused, third, ended) in [
+        (&[(2, FULL)][..], (4, 1, true, 1, 0, false), 0),
+        (
+            &[(2, FULL), (2, RefusalReason::InvalidRange)],
+            (4, 0, true, 2, 0, false),
+            1,
+        ),
+    ] {
+        let (trace, failed) = refused_lending(2, 1, 2, refused, 5);
+        assert_eq!(
+            (&trace[..3], failed),
+            (
+                &[(3, 0, true, 0, 0, false), (4, 0, true, 0, 0, false), third][..],
+                ended,
+            ),
+            "premise: in a turn that lent, with peer 0 below its share, the device refused peer 0's submit and the same turn retried it with no refused receive, so that peer 0 took a command or a receive ended its upload; ((peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll, the receives that ended a PUT)"
+        );
+        assert!(
+            !trace[3].2,
+            "the turn after the refusal lends nothing, though the refusal's turn accepted the retry or ended the upload; refusals {refused:?}; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll: {trace:?}"
+        );
+        assert!(
+            trace[4].2,
+            "the second turn after the refusal lends: the upload keeps one turn from lending; refusals {refused:?}; (peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll: {trace:?}"
         );
     }
 }
@@ -11147,8 +11199,9 @@ fn a_submit_the_device_refuses_for_the_peer_below_its_share_ends_the_lending() {
 /// The write-command rule of the PUT core's module documentation, for an
 /// empty buffer pool: a turn in which a PUT of a peer below its share has a
 /// write to submit and finds no buffer for it is followed by a turn that
-/// lends nothing. [`refused_lending`] sends peer 0's four fragments with
-/// peer 1's last two. Peer 1 holds its share of two after the first poll.
+/// lends nothing. [`refused_lending`], at one write command a turn, sends
+/// peer 0's four fragments with peer 1's last two.
+/// Peer 1 holds its share of two after the first poll.
 /// In the second poll, which lends nothing, peer 0 writes its second
 /// segment and its receive stops inside its last fragment for want of a
 /// third buffer. Peer 1 takes a third command in the third poll, which
@@ -11160,7 +11213,7 @@ fn a_submit_the_device_refuses_for_the_peer_below_its_share_ends_the_lending() {
 /// takes no fourth command.
 #[test]
 fn a_receive_refused_for_an_empty_pool_for_the_peer_below_its_share_ends_the_lending() {
-    let trace = refused_lending(4, 0, &[], 6);
+    let (trace, _) = refused_lending(1, 4, 0, &[], 6);
     assert_eq!(
         trace[..4],
         [

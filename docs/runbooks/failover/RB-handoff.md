@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -145,7 +145,7 @@
   `progress-unverified` ([RB-wave](RB-wave.md) step 5). Only an approved `Abandon` releases it
   ([RB-wave](RB-wave.md) step 7); for a live host whose action will not verify, the target proof of that abandon
   reads `TBD - BLOCKS EXECUTION`. The `Abandon` releases the action and leaves the halt latched (`Command::Abandon`
-  in `failover/rollout/gate.rs`): once the gate reads `halted` with `progress-unverified` it refuses every handoff
+  in `failover/rollout/gate.rs`): once the gate reads `Halted` with `progress-unverified` it refuses every handoff
   under a new id `halted`, in the whole zone, until an approved `Resume` ([RB-wave](RB-wave.md) step 6) that
   follows the `Abandon`. A tick latches a halt once more after it took its commands (`Gate::tick`), so a `Resume`
   the gate takes on an earlier tick than the `Abandon` is undone in that tick: the same halt latches again while
@@ -159,7 +159,7 @@
   this label records that restart with its operation id; [RB-wave](RB-wave.md) step 3 watches a wave's restarts.
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
-  the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `held` with
+  the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
   `resumed`, or `moved` when the record changed. The retry is a request of its own under another operation id,
   which the gate derives from step 2's id (`retry_identity` in `failover/rollout/gate.rs`); the readback of that
   id, the gate's action list, reads `TBD - BLOCKS EXECUTION`. Watch the retry from this step's start under its own
@@ -169,7 +169,7 @@
   before its retry needs an approved `Abandon` of the action too. The target proof of either abandon is
   [RB-wave](RB-wave.md) step 7's. For a live host that step holds a proof for a resumed action under a `moved`
   hold and for a retry under a `resumed-twice` halt, each read first from the owner's report of the operation;
-  while the gate reads `held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
+  while the gate reads `Held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.

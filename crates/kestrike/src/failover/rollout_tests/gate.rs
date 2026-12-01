@@ -7,7 +7,7 @@ pub(crate) const SLOT: &str = "an action left flight with no verified evidence a
 pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
-pub(super) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     let observation = world.observation();
     gate.tick(&observation, commands)
 }
@@ -26,13 +26,13 @@ fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static st
     }
 }
 
-pub(super) fn solo() -> World {
+pub(crate) fn solo() -> World {
     let mut world = World::new();
     world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, B);
     world
 }
 
-pub(super) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
+pub(crate) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
     (outcome.admitted.iter())
         .map(|action| (action.host.get(), action.shard.0.get()))
         .collect()

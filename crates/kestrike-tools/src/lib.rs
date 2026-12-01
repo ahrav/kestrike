@@ -58,6 +58,8 @@ pub mod rust_text;
 pub mod rust_tokens;
 pub mod selector;
 pub mod shell;
+#[cfg(target_os = "linux")]
+pub mod sizing_worksheet;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;

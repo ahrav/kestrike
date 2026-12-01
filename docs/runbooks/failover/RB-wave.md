@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume and an abandon. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume, alone (step 6) or in a batch of step 2 |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume and an abandon. |
-| Verification | For the `Done` ending: `gate.state` reads `done`, and every restarted host reports the target digest and serves. A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `halted` or `held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. |
+| Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves. A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
 | Evidence | The `gate` field of each tick, the commands sent, the authorization, in `{evidence_store}`. |
@@ -30,8 +30,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `withdrawal`, `load-damage`, `takeover`); a missing or stale report grades `Inconclusive`, a wait that clears
   when the report arrives; an unreleased action that the gate has not read resumed in place and that stays
   unverified past the progress bound halts as `progress-unverified` (`Gate::action_halt`). A resumed first
-  attempt is exempt from the bound and waits for its one retry (`Gate::retry`): the gate then reads `held` with
-  `resumed`, `moved`, `authorization` or the refusal of the retry's admission checks, or `verifying` while that
+  attempt is exempt from the bound and waits for its one retry (`Gate::retry`): the gate then reads `Held` with
+  `resumed`, `moved`, `authorization` or the refusal of the retry's admission checks, or `Verifying` while that
   refusal is a cap, the spacing, the canary or a busy host. The bound runs again from the retry's admission.
 - The gate watches each unreleased action, and each restart of the installed release from its basic evidence to
   its full evidence while the shard's record names its host owner at the restart's generation (`Gate::watched`).
@@ -45,7 +45,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
   shard with full evidence is not proposed again. The flip alone charges the host no slot (`Gate::owes`). A
   color reads done when every host of the color holds full evidence for each shard it owns
-  (`Gate::color_done`). A host of the color that owns no shard takes no action and reads done at once, so `done`
+  (`Gate::color_done`). A host of the color that owns no shard takes no action and reads done at once, so `Done`
   says nothing of its build: its move to the target digest is the controller's own act outside the gate
   (`TBD - BLOCKS EXECUTION`: O-12 leaves the controller's contract to the owner).
 - `Held` rechecks its input each tick and clears by itself once the input clears (warm-up `rebuilding`, `store`,
@@ -125,7 +125,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Action:** `TBD - BLOCKS EXECUTION`. The start is `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs
   `StandbyGate`).
-- **Expected invariant:** `gate.state` moves to `admitting`, then `verifying`; the first admission is the canary.
+- **Expected invariant:** `gate.state` moves to `Admitting`, then `Verifying`; the first admission is the canary.
 - **Timeout:** two ticks.
 - **Deviation:** the command's decision reads `Refused` with `digest` or `incompatible`: the release is refused
   before any restart; stop. `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
@@ -150,14 +150,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Effect:** READ-ONLY
 - **Precondition:** step 2.
 - **Target proof:** the zone's `gate`.
-- **Action:** read `gate` in `status.json` (variant names, such as `Halted` and `ProgressUnverified`) or
-  `zones.gate.state` and `zones.gate.reason` in the sealed status (the labels this runbook uses) each tick, and each admitted host's report: `entries.exit.status`,
-  `entries.recovery`, the digest it reports.
+- **Action:** read `gate` in `status.json`, or `zones.gate.state` and `zones.gate.reason` in the sealed status,
+  each tick, and each admitted host's report: `entries.exit.status`, `entries.recovery`, the digest it reports.
+  `status.json` prints the gate's state and reason under their variant names, such as `Halted` and
+  `ProgressUnverified` (`fn document` in `crates/kestrike-reconciler/src/status.rs`); the sealed status reads
+  the same values as kebab-case labels, such as `halted` and `progress-unverified` (the `gate.state` and
+  `gate.reason` labels of `failover/report/status_contract.json`). This runbook writes a state as `gate.state`
+  prints it and a reason as its label: `gate.reason` prints `ControlPlane` where a step reads `control-plane`.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a
   resumed first attempt has no bound, and its retry's bound runs from the retry's admission.
-- **Deviation:** `held`: [step 4](#step-4-a-held-wave). `halted`: [step 5](#step-5-a-halted-wave).
+- **Deviation:** `Held`: [step 4](#step-4-a-held-wave). `Halted`: [step 5](#step-5-a-halted-wave).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents.
@@ -165,7 +169,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 4: A held wave
 
 - **Effect:** READ-ONLY
-- **Precondition:** `gate.state` `held`.
+- **Precondition:** `gate.state` `Held`.
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
@@ -194,7 +198,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 5: A halted wave
 
 - **Effect:** READ-ONLY
-- **Precondition:** `gate.state` `halted` (`wave-halted` pages).
+- **Precondition:** `gate.state` `Halted` (`wave-halted` pages).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason: `restart-refused` (open [RB-blocker](RB-blocker.md) for the host; it also names a
   retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, and
@@ -219,12 +223,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Precondition:** step 5's cause is repaired, so the halt does not latch again in the same tick: an unreleased
   action that halted the gate reads verified or was abandoned; a restart that halted it after its basic evidence
   shows its fault cleared or reads full evidence (an `Abandon` does not release it); `{approver}` agrees.
-- **Target proof:** `gate.state` `halted` with the reason step 5 diagnosed, read now.
+- **Target proof:** `gate.state` `Halted` with the reason step 5 diagnosed, read now.
 - **Action:** `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through `ZoneLoop::command`.
 - **Expected invariant:** the next admission checks every precondition again; clearing only the halt admits the same
   waiting restart.
 - **Timeout:** two ticks.
-- **Deviation:** the gate reads `halted` again with the same reason: the cause still stands; return to step 5. It
+- **Deviation:** the gate reads `Halted` again with the same reason: the cause still stands; return to step 5. It
   reads `resumed-twice`: the action's owner resumed in place again on its retry. The retry stays unreleased, so a
   `Resume` latches again (`Gate::tick`) and a `Rollback` of another release id is refused `busy` (`Gate::start`
   in `failover/rollout/gate.rs`): abandon the retry by step 7 under its `resumed-twice` proof, then roll back.
@@ -232,7 +236,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   release (`Action::release`): there no release is at fault and no rollback follows. Its case ends at the abandon
   of the retry by step 7 and an approved `Resume` after it.
 - **Retry or reconcile:** a lost reply: do not resend; a `Resume` clears any halt latched when it runs. If the
-  original `Resume` applied and `gate.state` reads `halted` again, even with the same reason, it is a new halt:
+  original `Resume` applied and `gate.state` reads `Halted` again, even with the same reason, it is a new halt:
   return to step 5 for a new diagnosis and approval.
 - **Rollback or roll-forward:** [RB-rollback](RB-rollback.md).
 - **Evidence:** the command and the next documents.
@@ -241,8 +245,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** an unreleased action whose host will not report again; or a resumed action that holds the
-  gate `held` with `moved`; or an unreleased canary whose shard record names another owner or another generation
-  than the canary's: the gate then refuses every candidate of its release `moved` and reads `held` with `moved`
+  gate `Held` with `moved`; or an unreleased canary whose shard record names another owner or another generation
+  than the canary's: the gate then refuses every candidate of its release `moved` and reads `Held` with `moved`
   unless a halt or an earlier hold stands (`Gate::check`); or a retry that halted the gate `resumed-twice`;
   `{approver}` checked the target proof. A restart that read basic evidence is no longer unreleased, and an
   `Abandon` does nothing for it.
@@ -256,7 +260,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      reading `false`, and read any other answer as a running host).
   2. For a resumed action under a `moved` hold, two reads. First the owner's report
      ([reading a host report](README.md#reading-a-host-report)) names the action's operation id in
-     `entries.exit.operation` with a status `resumed-*`. The gate's `held` with `moved` names no action: it is
+     `entries.exit.operation` with a status `resumed-*`. The gate's `Held` with `moved` names no action: it is
      the retry check of the first resumed action or the canary check of a wave candidate (`Gate::advance`,
      `Gate::retry` and `Gate::check` in `failover/rollout/gate.rs`), so this read alone shows that the action to
      abandon resumed. Under any other status, or a report that does not name the operation, the proof fails: do
