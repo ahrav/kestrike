@@ -1,0 +1,1068 @@
+//! The checks validate readiness items against their class rows and source grammar, verify that each
+//! floor has its required items, and check the structure of the wave plan and authority roles. Each
+//! check reads the decoded record and the [`Context`] its caller built, and refuses at the first rule
+//! broken. [`check_items`] walks the items in list order, the floors in the order of [`FLOORS`] and
+//! the class rows in document order.
+
+use std::collections::BTreeSet;
+
+use super::{
+    ACTIVATION, AUTHORIZATION, Context, DELEGATE, DOMAINS, FLOOR_ITEMS, FLOORS, GAMEDAY, GATES,
+    INVALIDATORS, ITEM_KEYS, JOB_KINDS, KINDS, ROLES, SUBJECT, applicable, distinct_texts, filled,
+    gameday_kind, is_requirement, need, same_person,
+};
+use crate::acceptance::COLUMNS;
+use crate::hit_gate::{self, Refusal};
+use crate::json::{Integer, Object, Value};
+use crate::measurement_frame::EVIDENCE;
+use crate::python;
+use crate::text::{Piece, Text, text};
+
+fn fault(what: impl Piece) -> Refusal {
+    Refusal::fault(text!(what))
+}
+
+fn string(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+fn listed<T: Piece>(items: impl IntoIterator<Item = T>) -> Text {
+    python::str_of(&Value::Array(
+        items
+            .into_iter()
+            .map(|item| Value::String(text!(item)))
+            .collect(),
+    ))
+}
+
+fn among(value: &Value, members: &[&str]) -> bool {
+    matches!(value, Value::String(text) if members.iter().any(|member| *text == *member))
+}
+
+/// Object keys are distinct, so equal counts and containment make the key set equal to `members`.
+fn keys_are(object: &Object, members: &[&str]) -> bool {
+    object.len() == members.len()
+        && object
+            .iter()
+            .all(|(key, _)| members.iter().any(|member| *key == *member))
+}
+
+fn member<'a>(object: &'a Object, key: &str, what: impl Piece) -> Result<&'a Value, Refusal> {
+    object
+        .get(key)
+        .ok_or_else(|| fault(text!(what, " holds no ", key)))
+}
+
+fn object(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object),
+        other => Err(fault(text!(
+            what,
+            " is no object but ",
+            python::type_name(other)
+        ))),
+    }
+}
+
+/// Python's `in` for a text `member`: a key of an object, an array member by [`python::same`], or a
+/// substring of a text. Any other container is a fault.
+fn holds(container: &Value, member: &Text, what: impl Piece) -> Result<bool, Refusal> {
+    match container {
+        Value::Object(object) => Ok(object.get_text(member).is_some()),
+        Value::Array(items) => {
+            let needle = Value::String(member.clone());
+            Ok(items.iter().any(|item| python::same(item, &needle)))
+        }
+        Value::String(text) => Ok(text.contains(member)),
+        other => Err(fault(text!(
+            what,
+            " is no object, array or text but ",
+            python::type_name(other)
+        ))),
+    }
+}
+
+fn needed<T>(value: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Refusal> {
+    match value {
+        Some(value) => Ok(value),
+        None => Err(need(false, message, SUBJECT).expect_err("need refuses false")),
+    }
+}
+
+/// A miss in `table` reads as null, so it matches a null `kind` alone.
+fn paired(table: &[(&str, &str)], value: &Value, kind: &Value) -> bool {
+    match table.iter().find(|(name, _)| among(value, &[name])) {
+        Some((_, paired)) => among(kind, &[paired]),
+        None => matches!(kind, Value::Null),
+    }
+}
+
+fn classes(record: &Object) -> Result<&Value, Refusal> {
+    member(record, "classes", "the readiness record")
+}
+
+/// `class_row` looks up a text class in the record's classes and returns `Ok(None)` on a miss or for
+/// another scalar. An array or object class is a fault, because it is unhashable.
+fn class_row<'a>(record: &'a Object, class: &Value) -> Result<Option<&'a Object>, Refusal> {
+    let rows = object(classes(record)?, "the readiness record's classes")?;
+    let row = match class {
+        Value::String(class) => rows.get_text(class),
+        Value::Array(_) | Value::Object(_) => {
+            return Err(fault(
+                "an item's class is an array or an object, which names no row",
+            ));
+        }
+        _ => None,
+    };
+    row.map(|row| object(row, "a class row")).transpose()
+}
+
+fn acceptance_class<'a>(ctx: &'a Context, class: &Text) -> Result<&'a Object, Refusal> {
+    let acceptance = object(&ctx.acceptance, "the acceptance record")?;
+    let classes = object(
+        member(acceptance, "classes", "the acceptance record")?,
+        "the acceptance record's classes",
+    )?;
+    let row = classes
+        .get_text(class)
+        .ok_or_else(|| fault(text!("the acceptance record holds no class ", class)))?;
+    object(row, text!("acceptance class ", class))
+}
+
+fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
+    let fis = object(&ctx.fis, "the fault-injection profiles")?;
+    let profiles = member(fis, "profiles", "the fault-injection profiles")?;
+    holds(profiles, profile, "the fault-injection profiles' profiles")
+}
+
+/// Refuses an item whose `source` is outside the grammar or names evidence of another kind than the
+/// item's `kind`. A null `source` passes for any `kind`; the source `review` requires the kind
+/// `review`. For other sources, the prefix before the first `:` selects the rule: `gate`,
+/// `acceptance`, which splits its suffix at the first `/` into class and column, `record`,
+/// `runbook`, `gameday`, and `fis` or the whole source `hit-gate`.
+pub fn item_source(
+    item: &Object,
+    record: &Object,
+    ctx: &Context,
+    runbook_ids: &BTreeSet<Text>,
+) -> Result<(), Refusal> {
+    let id = member(item, "id", "the item")?;
+    let name = python::str_of(id);
+    let kind = member(item, "kind", "the item")?;
+    let cited = member(item, "source", "the item")?;
+    need(
+        matches!(cited, Value::Null) || filled(cited),
+        || text!("item ", &name, " source is neither null nor a text"),
+        SUBJECT,
+    )?;
+    let source = match cited {
+        Value::String(source) => Some(source),
+        _ => None,
+    };
+    need(
+        !among(kind, &["review"])
+            || source.is_none_or(|source| {
+                *source == "review" || source.starts_with(&Text::from("gate:"))
+            }),
+        || {
+            text!(
+                "item ",
+                &name,
+                " is a review item whose source ",
+                python::repr(cited),
+                " is a machine receipt"
+            )
+        },
+        SUBJECT,
+    )?;
+    let Some(source) = source.filter(|source| **source != "review") else {
+        return need(
+            source.is_none() || among(kind, &["review"]),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites a reviewer but is of kind ",
+                    python::str_of(kind)
+                )
+            },
+            SUBJECT,
+        );
+    };
+    let (head, rest) = source.partition(b':');
+    let class = member(item, "class", "the item")?;
+    let floor = member(item, "floor", "the item")?;
+    let delegated = match class_row(record, class)? {
+        Some(row) => row
+            .get("delegated")
+            .is_some_and(|by| among(by, &[DELEGATE])),
+        None => false,
+    };
+    let own = text!(
+        DELEGATE,
+        ":",
+        python::str_of(class),
+        "/",
+        python::str_of(floor)
+    );
+    need(
+        !delegated
+            || !among(floor, &["safety", "retention"])
+            || !among(kind, &EVIDENCE)
+            || *source == own,
+        || {
+            text!(
+                "item ",
+                &name,
+                " is a ",
+                python::str_of(floor),
+                " floor item of acceptance class ",
+                python::str_of(class),
+                ", so it cites ",
+                &own,
+                " or is an open gap, and cites ",
+                source
+            )
+        },
+        SUBJECT,
+    )?;
+    if head == "gate" {
+        need(
+            GATES.iter().any(|gate| rest == *gate),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites gate ",
+                    rest.repr(),
+                    ", which is no gate"
+                )
+            },
+            SUBJECT,
+        )?;
+        need(
+            python::equal(id, &Value::String(rest.clone()))
+                && among(floor, &["activation"])
+                && paired(&ACTIVATION, &Value::String(rest.clone()), kind),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    ": a gate source belongs to the activation floor item named for that gate, of the ",
+                    "kind ACTIVATION gives it"
+                )
+            },
+            SUBJECT,
+        )
+    } else if head == DELEGATE {
+        let (cited_class, column) = rest.partition(b'/');
+        need(
+            python::equal(class, &Value::String(cited_class.clone()))
+                && delegated
+                && COLUMNS.iter().any(|name| column == *name)
+                && among(kind, &EVIDENCE),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    ": an acceptance item reads one acceptance kind cell of its own delegated class"
+                )
+            },
+            SUBJECT,
+        )?;
+        let accepted = acceptance_class(ctx, &cited_class)?;
+        let cold = column == "retention"
+            && python::truthy(member(
+                accepted,
+                "cold",
+                text!("acceptance class ", &cited_class),
+            )?);
+        need(
+            !cold,
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites the retention of ",
+                    &cited_class,
+                    ", which starts cold and claims no retention"
+                )
+            },
+            SUBJECT,
+        )?;
+        let evidence = object(
+            member(
+                accepted,
+                "evidence",
+                text!("acceptance class ", &cited_class),
+            )?,
+            text!("the evidence of acceptance class ", &cited_class),
+        )?;
+        let cell = match kind {
+            Value::String(kind) => evidence.get_text(kind),
+            _ => None,
+        };
+        let cites = match cell {
+            Some(cell) => holds(cell, &column, text!("an evidence cell of ", &cited_class))?,
+            None => false,
+        };
+        need(
+            cites,
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    " under ",
+                    python::str_of(kind),
+                    ", a cell the acceptance record cites nothing in"
+                )
+            },
+            SUBJECT,
+        )
+    } else if head == "record" {
+        let entry = ctx
+            .catalog
+            .get_text(&rest)
+            .filter(|entry| !matches!(entry, Value::Null));
+        let entry = needed(entry, || {
+            text!(
+                "item ",
+                &name,
+                " cites catalog record ",
+                rest.repr(),
+                ", which the catalog lacks"
+            )
+        })?;
+        let job = member(
+            object(entry, text!("catalog record ", &rest))?,
+            "job",
+            text!("catalog record ", &rest),
+        )?;
+        if matches!(job, Value::Array(_) | Value::Object(_)) {
+            return Err(fault(text!(
+                "the job of catalog record ",
+                &rest,
+                " is an array or an object, which names no kind"
+            )));
+        }
+        need(
+            paired(&JOB_KINDS, job, kind),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites record ",
+                    &rest,
+                    " of job ",
+                    python::str_of(job),
+                    ", which is no ",
+                    python::str_of(kind),
+                    " evidence"
+                )
+            },
+            SUBJECT,
+        )?;
+        need(
+            !ctx.acceptance_cited.ids.contains(&rest),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    &rest,
+                    ", whose receipt has two homes: the acceptance record cites it"
+                )
+            },
+            SUBJECT,
+        )
+    } else if head == "runbook" {
+        need(
+            among(kind, &["rehearsal"]) && runbook_ids.contains(&rest),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    ": a runbook item is a rehearsal of an index entry"
+                )
+            },
+            SUBJECT,
+        )
+    } else if head == GAMEDAY {
+        let found = gameday_kind(&rest, ctx)?;
+        let found = needed(found, || {
+            text!(
+                "item ",
+                &name,
+                " cites ",
+                source,
+                ", which names no package of the game-day catalog"
+            )
+        })?;
+        need(
+            python::equal(&found, kind),
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    ": a game-day item is of the evidence kind its package's mode produces, a ",
+                    "tabletop rehearsal and a staging run staging"
+                )
+            },
+            SUBJECT,
+        )
+    } else if *source == "hit-gate" || head == "fis" {
+        let profiled = among(kind, &["hardware"]) && (head != "fis" || profiled(ctx, &rest)?);
+        need(
+            profiled,
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    source,
+                    ": a hit-gate or fault-injection item is hardware evidence of a named profile"
+                )
+            },
+            SUBJECT,
+        )
+    } else {
+        need(
+            false,
+            || {
+                text!(
+                    "item ",
+                    &name,
+                    " cites ",
+                    python::repr(cited),
+                    ", which names no source this record grades"
+                )
+            },
+            SUBJECT,
+        )
+    }
+}
+
+/// Checks the criterion and domain, then the class, the requirement against the class row, the kind,
+/// the applicability, the exclusions, the invalidators, the age, the floor and the gap owner, then the
+/// source through [`item_source`]. A null class reads an empty class row.
+pub fn check_item(
+    item: &Object,
+    record: &Object,
+    ctx: &Context,
+    runbook_ids: &BTreeSet<Text>,
+) -> Result<(), Refusal> {
+    let name = python::str_of(member(item, "id", "the item")?);
+    let class = member(item, "class", "the item")?;
+    let kind = member(item, "kind", "the item")?;
+    need(
+        filled(member(item, "criterion", "the item")?),
+        || text!("item ", &name, " has no criterion"),
+        SUBJECT,
+    )?;
+    let domain = member(item, "domain", "the item")?;
+    need(
+        among(domain, &DOMAINS),
+        || {
+            text!(
+                "item ",
+                &name,
+                " domain ",
+                python::repr(domain),
+                " is none of ",
+                listed(DOMAINS)
+            )
+        },
+        SUBJECT,
+    )?;
+    let named = match class {
+        Value::Null => true,
+        Value::String(class) => holds(classes(record)?, class, "the readiness record's classes")?,
+        _ => false,
+    };
+    need(
+        named,
+        || text!("item ", &name, " names no class row"),
+        SUBJECT,
+    )?;
+    let requirement = member(item, "requirement", "the item")?;
+    need(
+        matches!(requirement, Value::String(requirement) if is_requirement(requirement)),
+        || text!("item ", &name, " names no requirement"),
+        SUBJECT,
+    )?;
+    let empty = Object::new();
+    let row = match class {
+        Value::Null => &empty,
+        Value::String(class) => {
+            let rows = object(classes(record)?, "the readiness record's classes")?;
+            let row = rows
+                .get_text(class)
+                .ok_or_else(|| fault(text!("the readiness record holds no class row ", class)))?;
+            object(row, text!("class row ", class))?
+        }
+        other => panic!("a class that names a row is null or a text, not {other:?}"),
+    };
+    let required = row.get("requirement").unwrap_or(&Value::Null);
+    need(
+        !python::truthy(required) || python::equal(requirement, required),
+        || {
+            text!(
+                "item ",
+                &name,
+                " names ",
+                python::str_of(requirement),
+                ", but its class ",
+                python::str_of(class),
+                " evidences ",
+                python::str_of(required)
+            )
+        },
+        SUBJECT,
+    )?;
+    need(
+        among(kind, &KINDS),
+        || {
+            text!(
+                "item ",
+                &name,
+                " kind ",
+                python::repr(kind),
+                " is none of ",
+                listed(KINDS)
+            )
+        },
+        SUBJECT,
+    )?;
+    let applicability = member(item, "applicability", "the item")?;
+    need(
+        applicable(applicability),
+        || {
+            text!(
+                "item ",
+                &name,
+                " applicability is neither applicable nor {not_applicable, approver}"
+            )
+        },
+        SUBJECT,
+    )?;
+    let waived = !among(applicability, &["applicable"]);
+    let floor = member(item, "floor", "the item")?;
+    need(
+        !waived || matches!(floor, Value::Null) || among(floor, &["retention"]),
+        || {
+            text!(
+                "item ",
+                &name,
+                " is a ",
+                python::str_of(floor),
+                " floor item, and only an item off the floors or on the retention floor may read not ",
+                "applicable"
+            )
+        },
+        SUBJECT,
+    )?;
+    let excluded = match (waived, kind) {
+        (false, Value::String(kind)) => match row.get("excluded") {
+            Some(excluded) => holds(
+                excluded,
+                kind,
+                text!("the exclusions of class row ", python::str_of(class)),
+            )?,
+            None => false,
+        },
+        _ => false,
+    };
+    need(
+        !excluded,
+        || {
+            text!(
+                "item ",
+                &name,
+                " is an applicable ",
+                python::str_of(kind),
+                " item of class ",
+                python::str_of(class),
+                ", which excludes ",
+                python::str_of(kind)
+            )
+        },
+        SUBJECT,
+    )?;
+    let invalidators = member(item, "invalidators", "the item")?;
+    let labelled = distinct_texts(invalidators)
+        && python::iterated(invalidators).is_some_and(|labels| {
+            labels
+                .iter()
+                .all(|label| INVALIDATORS.iter().any(|(name, _)| among(label, &[name])))
+        });
+    need(
+        labelled,
+        || {
+            text!(
+                "item ",
+                &name,
+                " invalidators are no distinct list of ",
+                listed(INVALIDATORS.iter().map(|(name, _)| *name))
+            )
+        },
+        SUBJECT,
+    )?;
+    let age = member(item, "max_age_days", "the item")?;
+    need(
+        matches!(age, Value::Null) || hit_gate::integer(age, Some(&Integer::from(1u64)), None),
+        || text!("item ", &name, " max_age_days"),
+        SUBJECT,
+    )?;
+    need(
+        matches!(floor, Value::Null) || among(floor, &FLOORS),
+        || {
+            text!(
+                "item ",
+                &name,
+                " floor ",
+                python::repr(floor),
+                " is none of ",
+                listed(FLOORS)
+            )
+        },
+        SUBJECT,
+    )?;
+    need(
+        filled(member(item, "gap_owner", "the item")?),
+        || text!("item ", &name, " names no gap owner"),
+        SUBJECT,
+    )?;
+    item_source(item, record, ctx, runbook_ids)
+}
+
+type ByFloor<'a> = [(&'static str, Vec<&'a Object>)];
+
+fn on<'a>(by_floor: &'a ByFloor<'_>, floor: &str) -> &'a [&'a Object] {
+    by_floor
+        .iter()
+        .find(|(name, _)| *name == floor)
+        .map(|(_, held)| held.as_slice())
+        .unwrap_or_else(|| panic!("the floors hold {floor}"))
+}
+
+fn field<'a>(item: &'a Object, key: &str) -> &'a Value {
+    item.get(key)
+        .unwrap_or_else(|| panic!("a checked item holds {key}"))
+}
+
+fn ids<'a, 'b: 'a>(items: impl IntoIterator<Item = &'a &'b Object>) -> Value {
+    Value::Array(
+        items
+            .into_iter()
+            .map(|item| field(item, "id").clone())
+            .collect(),
+    )
+}
+
+/// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]. A non-iterable `excluded` value or
+/// an array or object member produces a fault.
+fn excludes_every_kind(excluded: &Value, class: &Text) -> Result<bool, Refusal> {
+    let members = python::iterated(excluded).ok_or_else(|| {
+        fault(text!(
+            "the exclusions of class row ",
+            class,
+            " are ",
+            python::type_name(excluded),
+            ", which has no members"
+        ))
+    })?;
+    let mut kinds = BTreeSet::new();
+    let mut other = false;
+    for member in members.iter() {
+        match member {
+            Value::Array(_) | Value::Object(_) => {
+                return Err(fault(text!(
+                    "an exclusion of class row ",
+                    class,
+                    " is an array or an object, which no set holds"
+                )));
+            }
+            Value::String(kind) if KINDS.iter().any(|name| *kind == *name) => {
+                kinds.insert(kind.clone());
+            }
+            _ => other = true,
+        }
+    }
+    Ok(!other && kinds.len() == KINDS.len())
+}
+
+fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Result<(), Refusal> {
+    let empty: Vec<&str> = by_floor
+        .iter()
+        .filter(|(_, held)| held.is_empty())
+        .map(|(floor, _)| *floor)
+        .collect();
+    need(
+        empty.is_empty(),
+        || text!("floors ", listed(&empty), " hold no item"),
+        SUBJECT,
+    )?;
+    let mut activation = Object::new();
+    for item in on(by_floor, "activation") {
+        let Value::String(id) = field(item, "id") else {
+            panic!("a checked item id is a text");
+        };
+        activation.insert(id.clone(), field(item, "source").clone());
+    }
+    let mut gates = Object::new();
+    for (gate, _) in ACTIVATION {
+        gates.insert(gate, Value::String(text!("gate:", gate)));
+    }
+    need(
+        python::equal(&Value::Object(activation), &Value::Object(gates)),
+        || {
+            text!(
+                "the activation floor is not the items of gates ",
+                listed(ACTIVATION.iter().map(|(gate, _)| *gate))
+            )
+        },
+        SUBJECT,
+    )?;
+    for (floor, required) in FLOOR_ITEMS {
+        let held = on(by_floor, floor);
+        let missing: Vec<Text> = required
+            .iter()
+            .filter(|(name, kind)| {
+                let found = held
+                    .iter()
+                    .rev()
+                    .find(|item| among(field(item, "id"), &[name]));
+                !found.is_some_and(|item| among(field(item, "kind"), &[kind]))
+            })
+            .map(|(name, kind)| text!(*name, " (", *kind, ")"))
+            .collect();
+        need(
+            missing.is_empty(),
+            || {
+                text!(
+                    "the ",
+                    floor,
+                    " floor lacks ",
+                    listed(&missing),
+                    ": it holds each item FLOOR_ITEMS names at its kind"
+                )
+            },
+            SUBJECT,
+        )?;
+    }
+    let acceptance = object(&ctx.acceptance, "the acceptance record")?;
+    let acceptance = member(acceptance, "classes", "the acceptance record")?;
+    let rows = object(classes(record)?, "the readiness record's classes")?;
+    for (name, row) in rows.iter() {
+        let row = object(row, text!("class row ", name))?;
+        let delegated = member(row, "delegated", text!("class row ", name))?;
+        let warm_or_cold = among(delegated, &[DELEGATE]);
+        let cold = warm_or_cold && {
+            let classes = object(acceptance, "the acceptance record's classes")?;
+            let class = classes
+                .get_text(name)
+                .ok_or_else(|| fault(text!("the acceptance record holds no class ", name)))?;
+            let class = object(class, text!("acceptance class ", name))?;
+            python::truthy(member(class, "cold", text!("acceptance class ", name))?)
+        };
+        let of_class = |floor: &str| -> Vec<&Object> {
+            on(by_floor, floor)
+                .iter()
+                .copied()
+                .filter(|item| python::equal(field(item, "class"), &Value::String(name.clone())))
+                .collect()
+        };
+        let retention = of_class("retention");
+        need(
+            !cold || retention.is_empty(),
+            || {
+                text!(
+                    "class ",
+                    name,
+                    " starts cold and claims no retention, but holds retention floor items ",
+                    python::str_of(&ids(&retention))
+                )
+            },
+            SUBJECT,
+        )?;
+        let waived: Vec<&Object> = retention
+            .iter()
+            .copied()
+            .filter(|item| !among(field(item, "applicability"), &["applicable"]))
+            .collect();
+        need(
+            !warm_or_cold || waived.is_empty(),
+            || {
+                text!(
+                    "class ",
+                    name,
+                    " is a warm acceptance class, so its retention floor items ",
+                    python::str_of(&ids(&waived)),
+                    " cannot read not applicable"
+                )
+            },
+            SUBJECT,
+        )?;
+        let own = matches!(delegated, Value::Null) || warm_or_cold;
+        if !own {
+            continue;
+        }
+        let excluded = member(row, "excluded", text!("class row ", name))?;
+        if excludes_every_kind(excluded, name)? {
+            continue;
+        }
+        let floors: &[&str] = if cold {
+            &["safety"]
+        } else {
+            &["safety", "retention"]
+        };
+        for floor in floors {
+            let kinds: Vec<&Text> = of_class(floor)
+                .iter()
+                .map(|item| match field(item, "kind") {
+                    Value::String(kind) => kind,
+                    other => panic!("a checked item kind is a text, not {other:?}"),
+                })
+                .collect();
+            let distinct: BTreeSet<&Text> = kinds.iter().copied().collect();
+            need(
+                !kinds.is_empty() && distinct.len() == kinds.len(),
+                || {
+                    text!(
+                        "class ",
+                        name,
+                        " holds ",
+                        kinds.len(),
+                        " ",
+                        *floor,
+                        " floor items, not at least one and at most one per kind"
+                    )
+                },
+                SUBJECT,
+            )?;
+        }
+        let simulated = !matches!(delegated, Value::Null)
+            || holds(
+                excluded,
+                &Text::from("simulation"),
+                text!("the exclusions of class row ", name),
+            )?
+            || of_class("safety")
+                .iter()
+                .any(|item| among(field(item, "kind"), &["simulation"]));
+        need(
+            simulated,
+            || {
+                text!(
+                    "class ",
+                    name,
+                    " holds no simulation safety floor item: a staging safety item stands beside its ",
+                    "safety column"
+                )
+            },
+            SUBJECT,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn check_items(
+    record: &Object,
+    ctx: &Context,
+    runbook_ids: &BTreeSet<Text>,
+) -> Result<(Object, Object), Refusal> {
+    let items = member(record, "items", "the readiness record")?;
+    let floors = member(record, "floors", "the readiness record")?;
+    let items: Vec<&Object> = needed(
+        match items {
+            Value::Array(items) if !items.is_empty() => items
+                .iter()
+                .map(|item| match item {
+                    Value::Object(item) if keys_are(item, &ITEM_KEYS) => Some(item),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        },
+        || text!("items are no list of ", listed(ITEM_KEYS), " objects"),
+    )?;
+    let mut seen = BTreeSet::new();
+    let distinct = items.iter().all(|item| {
+        let id = field(item, "id");
+        filled(id) && matches!(id, Value::String(id) if seen.insert(id))
+    });
+    need(
+        distinct,
+        || text!("item ids are no distinct texts"),
+        SUBJECT,
+    )?;
+    for item in &items {
+        check_item(item, record, ctx, runbook_ids)?;
+    }
+    let mut by_domain = Object::new();
+    let mut empty = Vec::new();
+    for domain in DOMAINS {
+        let held = ids(items
+            .iter()
+            .filter(|item| among(field(item, "domain"), &[domain])));
+        if !python::truthy(&held) {
+            empty.push(domain);
+        }
+        by_domain.insert(domain, held);
+    }
+    need(
+        empty.is_empty(),
+        || text!("domains ", listed(&empty), " hold no item"),
+        SUBJECT,
+    )?;
+    let meant = matches!(floors, Value::Object(floors)
+        if floors.len() == FLOORS.len()
+            && floors.iter().zip(FLOORS).all(|((key, _), floor)| *key == floor)
+            && floors.iter().all(|(_, meaning)| filled(meaning)));
+    need(
+        meant,
+        || text!("floors are not ", listed(FLOORS), " with a meaning each"),
+        SUBJECT,
+    )?;
+    let by_floor: Vec<(&'static str, Vec<&Object>)> = FLOORS
+        .iter()
+        .map(|floor| {
+            let held = items
+                .iter()
+                .copied()
+                .filter(|item| among(field(item, "floor"), &[floor]))
+                .collect();
+            (*floor, held)
+        })
+        .collect();
+    check_floors(record, ctx, &by_floor)?;
+    let mut waived = Object::new();
+    for item in &items {
+        let applicability = field(item, "applicability");
+        if let (Value::String(id), Value::Object(_)) = (field(item, "id"), applicability) {
+            waived.insert(id.clone(), applicability.clone());
+        }
+    }
+    let mut floors = Object::new();
+    for (floor, held) in &by_floor {
+        floors.insert(*floor, ids(held));
+    }
+    let mut gaps = Object::new();
+    for item in &items {
+        let Value::String(id) = field(item, "id") else {
+            panic!("a checked item id is a text");
+        };
+        if matches!(field(item, "source"), Value::Null) && waived.get_text(id).is_none() {
+            gaps.insert(id.clone(), field(item, "gap_owner").clone());
+        }
+    }
+    let mut report = Object::new();
+    report.insert("domains", Value::Object(by_domain));
+    report.insert("floors", Value::Object(floors));
+    report.insert("not_applicable", Value::Object(waived.clone()));
+    report.insert("gaps", Value::Object(gaps));
+    let undefined = items
+        .iter()
+        .filter(|item| matches!(field(item, "max_age_days"), Value::Null))
+        .map(|item| {
+            Value::String(text!(
+                "POLICY UNDEFINED: item ",
+                python::str_of(field(item, "id")),
+                " has a null max_age_days"
+            ))
+        })
+        .collect();
+    let unapproved = waived
+        .iter()
+        .filter_map(|(id, waiver)| {
+            let Value::Object(waiver) = waiver else {
+                panic!("a checked waiver is an object");
+            };
+            matches!(field(waiver, "approver"), Value::Null).then(|| {
+                Value::String(text!(
+                    "item ",
+                    id,
+                    " reads not applicable with no approver: ",
+                    python::str_of(field(waiver, "not_applicable"))
+                ))
+            })
+        })
+        .collect();
+    let mut reasons = Object::new();
+    reasons.insert("evidence-age", Value::Array(undefined));
+    reasons.insert("authority", Value::Array(unapproved));
+    Ok((report, reasons))
+}
+
+pub fn check_launch(record: &Object) -> Result<Object, Refusal> {
+    let waves = member(record, "waves", "the readiness record")?;
+    let authority = member(record, "authority", "the readiness record")?;
+    let authorization = Value::Array(AUTHORIZATION.iter().map(|key| string(key)).collect());
+    let planned = matches!(waves, Value::Object(waves)
+        if keys_are(waves, &["authorization", "order", "unit"])
+            && among(field(waves, "unit"), &["az-color"])
+            && distinct_texts(field(waves, "order"))
+            && python::equal(field(waves, "authorization"), &authorization));
+    need(
+        planned,
+        || {
+            text!(
+                "waves are not one az-color unit at a time in an order, each authorized by ",
+                python::str_of(&authorization)
+            )
+        },
+        SUBJECT,
+    )?;
+    let roles = needed(
+        match authority {
+            Value::Object(roles)
+                if roles.len() == ROLES.len()
+                    && roles.iter().zip(ROLES).all(|((key, _), role)| *key == role)
+                    && roles
+                        .iter()
+                        .all(|(_, held)| matches!(held, Value::Null) || filled(held)) =>
+            {
+                Some(roles)
+            }
+            _ => None,
+        },
+        || {
+            text!(
+                "authority is not the roles ",
+                listed(ROLES),
+                ", each null or a role"
+            )
+        },
+    )?;
+    let mut reasons: Vec<Value> = roles
+        .iter()
+        .filter(|(_, held)| matches!(held, Value::Null))
+        .map(|(role, _)| Value::String(text!("authority role ", role, " is null")))
+        .collect();
+    if let (Value::String(launch), Value::String(risk)) =
+        (field(roles, "launch"), field(roles, "risk"))
+        && same_person(launch, risk)
+    {
+        reasons.push(string(
+            "authority roles launch and risk name one role, and the launch authority is never the only \
+             accepter of the residual risk",
+        ));
+    }
+    let mut launch = Object::new();
+    launch.insert("authority", Value::Array(reasons));
+    Ok(launch)
+}
+
+#[cfg(test)]
+#[path = "items_tests.rs"]
+mod tests;

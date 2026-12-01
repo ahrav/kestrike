@@ -3,6 +3,7 @@
 mod classes;
 mod constants;
 mod decode;
+mod items;
 mod reads;
 mod record;
 #[cfg(test)]
@@ -13,6 +14,7 @@ pub use classes::{
 };
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
+pub use items::{check_item, check_items, check_launch, item_source};
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
