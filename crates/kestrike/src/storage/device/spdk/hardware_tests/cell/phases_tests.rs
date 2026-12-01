@@ -1480,9 +1480,43 @@ fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_nam
 }
 
 #[test]
+fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_ahead_of_its_tape() {
+    let limit = super::ops::STAGED_LIMIT;
+    let edge = |body: usize| {
+        let mut plan = Plan {
+            population: 9,
+            ..plan()
+        };
+        plan.shape.concurrency = 4;
+        plan.shape.classes[1].body = body - plan.shape.classes[1].metadata;
+        let scratch = Scratch::new();
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = self::plan().shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, self::plan().shape.bytes);
+        rig.media.borrow_mut().fill(MARKER);
+        let mut readings = 0;
+        let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            readings += 1;
+            Some(FIRST_US)
+        });
+        assert_eq!(readings, 0);
+        assert!(ran.opens.is_empty() && rig.stops == 0 && !rig.attached());
+        assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner.as_deref(), Some("stands\n"));
+        ran.cut.map(|cut| cut.what)
+    };
+    assert_eq!(edge(limit / 4).as_deref(), Some("tape"));
+    let past = format!("staged: 4 fills of {} bytes pass {limit}", limit / 4 + 1);
+    assert_eq!(edge(limit / 4 + 1), Some(past));
+}
+
+#[test]
 fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     let ceiling = crate::storage::geometry::OBJECT_LIMIT as usize;
     let mut long = plan();
+    long.shape.concurrency = 1;
     long.shape.classes[1].body = ceiling + 1 - long.shape.classes[1].metadata;
     let mut wide = plan();
     wide.shape.bytes = 1 << 44;

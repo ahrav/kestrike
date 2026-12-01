@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use super::ops::Local;
+use super::ops::{Local, STAGED_LIMIT};
 use super::owner::{
     CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
@@ -230,6 +230,13 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
                 .ok_or_else(|| Cut::new("a span past the clock"))
         };
         let (tape, plan) = (self.tape, self.plan);
+        let largest = plan.shape.classes.iter().map(|class| class.staged()).max();
+        let (slots, largest) = (self.slots.get(), largest.unwrap_or(0));
+        if slots.saturating_mul(largest) > STAGED_LIMIT {
+            return Err(Cut::new(format!(
+                "staged: {slots} fills of {largest} bytes pass {STAGED_LIMIT}"
+            )));
+        }
         if !self.fits() {
             return Err(Cut::new("tape"));
         }
