@@ -6,14 +6,21 @@
 //! declaration is `production` only when neither it nor an enclosing item is
 //! [gated](crate::gating). A `value` line directly follows the `const` line
 //! it belongs to and carries the `const` line's build and text. A `mod name;`
-//! line among the file's own items is a `module` when every build without
-//! `test` takes the module from the file of its own name: it carries no
-//! `path` attribute, or only ones under a `cfg_attr` whose predicate is false
-//! there. Any other such line is an `item`. Its `path` lines follow it with
-//! its text: `production` for an attribute that holds in every build without
-//! `test`, when the line is in production and no other option chooses among
-//! its `path` attributes, and `gated` for one that holds in none. A `path`
-//! that another option decides places no file, and neither does its line.
+//! line among the file's own items is a `module` when it carries no `path`
+//! attribute, or when it is in production and carries only ones under a
+//! `cfg_attr` whose predicate is false without `test`: every build without
+//! `test` that holds the line then takes the module from the file of its own
+//! name. Any other such line is an `item`. A gated line with a `path` under
+//! such a `cfg_attr` is one, since a build that holds the line can take the
+//! attribute's file.
+//! Its `path` lines follow it with its text: `production` for an attribute
+//! that holds in every build without `test` on a line in production, and
+//! `gated` for one on a gated line or one that holds in no such build. A
+//! line has `path` lines only when `test` alone decides each of its `path`
+//! attributes and each one that holds without `test` names a file the lister
+//! reads. A `path` that another option decides, or one that holds there with
+//! an unread value, can put a file in a build without `test` that no line
+//! of the listing names, so the line places no file and has no `path` line.
 
 use std::fmt;
 
@@ -108,20 +115,21 @@ impl Listing {
                             let Some(line) = self.0.last_mut() else {
                                 continue;
                             };
-                            if paths.iter().all(|(holds, _)| *holds == Some(false)) {
+                            let own_file = paths.is_empty()
+                                || (inner && paths.iter().all(|(holds, _)| *holds == Some(false)));
+                            if own_file {
                                 line.kind = "module";
                             }
-                            let open = paths.iter().any(|(holds, _)| holds.is_none());
+                            let unplaced = paths.iter().any(|(holds, file)| {
+                                holds.is_none() || (*holds == Some(true) && file.is_none())
+                            });
+                            if unplaced {
+                                continue;
+                            }
                             let text = line.text.clone();
                             for (holds, file) in paths {
-                                let listed = match holds {
-                                    Some(true) => !open,
-                                    Some(false) => true,
-                                    None => false,
-                                };
-                                if let Some(file) = file.filter(|_| listed) {
-                                    let production = inner && holds == Some(true);
-                                    self.push(production, "path", format!("{text} = {file}"));
+                                if let (Some(holds), Some(file)) = (holds, file) {
+                                    self.push(inner && holds, "path", format!("{text} = {file}"));
                                 }
                             }
                         }
@@ -270,11 +278,12 @@ impl Listing {
 
 /// Each `path = "file"` attribute that `attributes` apply to a module,
 /// directly or under `cfg_attr`, with whether it holds in a build without
-/// `test` ([`applied`]) and the file it names. An attribute that another
-/// option decides (`None`) is listed by no `path` line. The file is read when the
-/// value is a string literal without a control character and without the
-/// separators U+2028 and U+2029: a tab in the name would end a field of the
-/// listing, and each of the others ends a line for its reader.
+/// `test` ([`applied`]) and the file it names: `None` for the first when
+/// another option decides it, and for the second when the value is unread.
+/// The file is read when the value is a string literal without a control
+/// character and without the separators U+2028 and U+2029: a tab in the name
+/// would end a field of the listing, and each of the others ends a line for
+/// its reader.
 fn paths(attributes: &[Attribute]) -> Vec<(Option<bool>, Option<String>)> {
     applied(attributes)
         .into_iter()
@@ -449,6 +458,19 @@ mod tests {
             #[cfg_attr(unix, path = "unix.rs")]
             #[cfg_attr(test, path = "double.rs")]
             mod mixed;
+            #[cfg_attr(unix, path = "a.rs")]
+            #[cfg_attr(test, path = "a.rs")]
+            mod m;
+            #[path = "a.rs"]
+            #[cfg_attr(unix, path = "b.rs")]
+            #[cfg_attr(test, path = "a.rs")]
+            mod m;
+            #[path = concat!("a", ".rs")]
+            #[cfg_attr(test, path = "a.rs")]
+            mod m;
+            #[cfg(test)]
+            #[cfg_attr(test, path = "m_double.rs")]
+            mod m;
             #[path = concat!("a", ".rs")]
             mod computed;
             #[path = "a\tb.rs"]
@@ -483,7 +505,11 @@ b.rs"]
                 "production\titem\tmod apart",
                 "production\titem\tmod dead",
                 "production\titem\tmod mixed",
-                "gated\tpath\tmod mixed = double.rs",
+                "production\titem\tmod m",
+                "production\titem\tmod m",
+                "production\titem\tmod m",
+                "gated\titem\tmod m",
+                "gated\tpath\tmod m = m_double.rs",
                 "production\titem\tmod computed",
                 "production\titem\tmod tabbed",
                 "production\titem\tmod broken",

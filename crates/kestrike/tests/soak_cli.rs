@@ -396,6 +396,175 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
     assert_eq!(fs::read(&record).unwrap(), b"soak store bytes");
 }
 
+const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
+
+fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    command
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", selector);
+    if let Some(mappings) = mappings {
+        command.env("KESTRIKE_MAPPINGS", mappings);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writes() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "2")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_path_with_its_usage_line()
+ {
+    let dir = scratch("acceptance-usage");
+    fs::write(dir.join("mappings"), b"the binding record").unwrap();
+    fs::write(dir.join("notes"), b"a sibling file").unwrap();
+    let before = entries(&dir);
+    let mappings = dir.join("mappings");
+    let notes = dir.join("notes");
+    let slashed = dir.join("mappings/");
+    let dotted = dir.join("mappings/.");
+    for (selector, path) in [
+        ("1", Some(slashed.as_path())),
+        ("1", Some(dotted.as_path())),
+        ("0", Some(mappings.as_path())),
+        ("", Some(mappings.as_path())),
+        ("yes", Some(mappings.as_path())),
+        ("1 ", Some(mappings.as_path())),
+        ("1", None),
+        ("1", Some(notes.as_path())),
+    ] {
+        let output = acceptance(selector, path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{selector:?} {path:?}: {stderr}"
+        );
+        assert_eq!(stderr, ACCEPTANCE_USAGE, "{selector:?} {path:?}");
+        assert!(output.stdout.is_empty(), "{selector:?} {path:?}");
+        assert_eq!(
+            entries(&dir),
+            before,
+            "{selector:?} {path:?}: the run created no file"
+        );
+    }
+}
+
+#[test]
+fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_that_is_no_mappings_record_with_the_soak_s_text()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["held-lock", "open-directory", "no-record"] {
+        let dir = scratch(&format!("acceptance-{case}"));
+        let mappings = dir.join("mappings");
+        fs::write(&mappings, b"not a mappings record").unwrap();
+        let held = (case == "held-lock").then(|| {
+            let lock = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join("bind.lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            lock
+        });
+        if case == "open-directory" {
+            fs::set_permissions(&*dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = acceptance("1", Some(&mappings));
+        let after = entries(&dir);
+        let soak = soak(&mappings, &dir.join("receipt"), "1");
+        fs::set_permissions(&*dir, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(held);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = match case {
+            "held-lock" => "kestrike-soak: owner lock: ",
+            "open-directory" => "kestrike-soak: state directory: ",
+            _ => "kestrike-soak: mappings: ",
+        };
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        assert!(stderr.starts_with(expected), "{case}: {stderr}");
+        assert_eq!(stderr, String::from_utf8_lossy(&soak.stderr), "{case}");
+        assert!(output.stdout.is_empty(), "{case}");
+        let kept: &[&str] = match case {
+            "open-directory" => &["mappings"],
+            _ => &["bind.lock", "mappings"],
+        };
+        assert_eq!(
+            after, kept,
+            "{case}: no receipt, no soak store, and a lock file only in a directory the rule accepts"
+        );
+    }
+}
+
+#[test]
+fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
+    for mode in ["soak", "acceptance"] {
+        let dir = scratch(&format!("bare-{mode}"));
+        fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+        let mut command = match mode {
+            "soak" => soak_command(Path::new("mappings"), &dir.join("receipt"), "1"),
+            _ => {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+                command
+                    .env_clear()
+                    .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+                    .env("KESTRIKE_MAPPINGS", "mappings");
+                command
+            }
+        };
+        let output = command.current_dir(&*dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{mode}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-soak: mappings: "),
+            "{mode}: the run took the lock and went on to the record: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{mode}");
+        assert!(
+            entries(&dir).contains(&"bind.lock".into()),
+            "{mode}: the lock file stands in the working directory"
+        );
+    }
+}
+
+#[test]
+fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
+    let dir = scratch("missing-state");
+    let mappings = dir.join("absent/mappings");
+    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)\n";
+    for output in [
+        soak(&mappings, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&mappings)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;

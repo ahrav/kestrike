@@ -2705,7 +2705,7 @@ fn report_grants_no_authority() {
                 abandoned: Some(0),
             },
             quarantine: Gauge::known(0, 3),
-            suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
+            publication_due: Some(false),
             roll_due: Some(false),
             roll_active: Some(false),
         };
