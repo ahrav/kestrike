@@ -346,6 +346,7 @@ labels! {
         /// LAPSE-UNVERIFIED: a lapsed deferral withdrew the tenure with no flip request, and the owner's poll
         /// judges the registrant against a later volume-record read.
         Unverified,
+        HolderVolume,
     ]
 }
 
@@ -978,6 +979,7 @@ impl From<Cause> for Withdrawal {
             Cause::NewerFence { .. } => Self::NewerFence,
             Cause::LaterTenure => Self::LaterTenure,
             Cause::Regression => Self::Regression,
+            Cause::HolderVolume => Self::HolderVolume,
         }
     }
 }

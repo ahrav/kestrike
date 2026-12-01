@@ -423,6 +423,7 @@ fn withdrawal_label(cause: Withdrawal) -> &'static str {
         Withdrawal::LaterTenure => "later-tenure",
         Withdrawal::Regression => "regression",
         Withdrawal::Unverified => "unverified",
+        Withdrawal::HolderVolume => "holder-volume",
     }
 }
 
@@ -1444,6 +1445,7 @@ fn fields_and_fixtures() {
         (Cause::NewerFence { page: 3, fence: 9 }, "newer-fence"),
         (Cause::LaterTenure, "later-tenure"),
         (Cause::Regression, "regression"),
+        (Cause::HolderVolume, "holder-volume"),
     ];
     let refusals = [
         (
@@ -3119,8 +3121,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        // The last label, `unverified`, stands with no flip request, so the flip takes the label before it.
-        withdrawal: WITHDRAWALS.iter().rev().nth(1).copied(),
+        withdrawal: last(WITHDRAWALS),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),

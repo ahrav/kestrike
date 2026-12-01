@@ -701,6 +701,7 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Some(Cause::Unverified) if open && !owner.lapse_verified() => None,
         Some(Cause::RecordedHolder) => Some(Exit::Rerun(Rerun::RecordedHolder)),
         Some(Cause::Planned) => Some(Exit::Rerun(Rerun::Planned)),
+        Some(Cause::HolderVolume) => Some(Exit::Fault(super::duties::MISBOUND.to_owned())),
         _ => Some(Exit::Rerun(Rerun::Withdrawn)),
     }
 }

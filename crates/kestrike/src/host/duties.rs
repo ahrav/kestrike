@@ -255,6 +255,8 @@ pub const LISTING_DEADLINE_US: u64 = 1_000_000;
 
 // The zone loop admits a detach settle time only above its floor, and `Periods::new` keeps the span a poll holds a
 // listing below `LISTING_HOLD_US`. A settle time covers every admitted span while the two constants are equal.
+pub(super) const MISBOUND: &str = "duties: the holder names another volume than the bump committed";
+
 const _: () =
     assert!(crate::failover::zone_loop::config::DETACH_SETTLE_FLOOR_US == LISTING_HOLD_US);
 
@@ -648,11 +650,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let active = owner.tenure().active();
         (owner.window_basis() == Some(crate::storage::Basis::Record)
             && self.records.holder.volume != active)
-            .then(|| {
-                Exit::Fault(
-                    "duties: the holder names another volume than the bump committed".to_owned(),
-                )
-            })
+            .then(|| Exit::Fault(MISBOUND.to_owned()))
     }
 
     /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.

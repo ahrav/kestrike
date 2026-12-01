@@ -1383,15 +1383,14 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::Attachment)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
             "a read that names the tenure shows no successor"
         );
         assert!(!owner.has_successor());
-        let target = owner.tenure().target();
         assert_eq!(
             owner.authority_flip(),
-            Some(target),
-            "the mismatch requests the flip of the tenure's own (g, owner, E)"
+            None,
+            "the mismatch requests no flip"
         );
         assert!(
             !owner.record_window_open(world.now()),
@@ -1399,14 +1398,12 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         );
         assert_eq!(
             super::ended(&owner),
-            Some(Exit::Retire(target)),
-            "the serving loop's exit rule parks the tenure at its flip request"
+            Some(Exit::Fault(crate::host::duties::MISBOUND.to_owned())),
+            "the serving loop's exit rule ends the tenure as a fault"
         );
     });
 }
 
-/// When both reads are unanswered and the holder names a volume different from the bump's, the owner withdraws the
-/// record-basis tenure with `Cause::Attachment`, a cause that names no successor.
 #[test]
 fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
 {
@@ -1421,10 +1418,92 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
         owner.observe_shard_view(other, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::Attachment)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
         );
         assert!(!owner.has_successor(), "no read showed a successor");
     });
+}
+
+#[test]
+fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        advance(&mut owner, &world, STEP);
+        let unheld = crate::failover::serving::Event::Withdraw(Cause::Unheld);
+        owner.authority_event(unheld, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_flip()),
+            (State::Withdrawn, None),
+            "premise: a withdrawal with no flip request"
+        );
+        let other = VolumeId::new("vol-0f").unwrap();
+        owner.observe_shard_view(other, None, None, None, world.now());
+        assert_eq!(
+            owner.authority_flip(),
+            None,
+            "the mismatch raises no flip request"
+        );
+        assert!(!owner.has_successor());
+        let attachment = crate::failover::serving::Event::Withdraw(Cause::Attachment);
+        owner.authority_event(attachment, world.now());
+        assert_eq!(
+            owner.authority_flip(),
+            Some(owner.tenure().target()),
+            "control: a retirement trigger on the same machine requests the flip"
+        );
+    });
+}
+
+fn stepped_ahead(
+    event: impl FnOnce(u64) -> crate::failover::serving::Event,
+) -> (bool, Option<u64>, u64) {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        let ahead = world.now() + (1 << 40);
+        owner.authority_event(event(ahead), world.now());
+        let open = owner.record_window_open(world.now());
+        (open, owner.withhold().refreshed_at(), ahead)
+    })
+}
+
+#[test]
+fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, _, _) = stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
+    assert!(!open, "the failed read closes the window now");
+}
+
+#[test]
+fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, _, _) = stepped_ahead(|now| Event::Expire { now });
+    assert!(!open, "the expiry closes the window now");
+}
+
+#[test]
+fn a_bare_refresh_sampled_past_the_authority_s_own_refreshes_the_withhold_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, refreshed, ahead) = stepped_ahead(|at| Event::Refresh { at });
+    assert!(
+        open,
+        "a bare refresh leaves the window as the naming read set it"
+    );
+    assert!(
+        refreshed.is_some_and(|at| at < ahead),
+        "the withhold refreshes no later than the authority's sample: {refreshed:?}"
+    );
 }
 
 /// A pre-crossing observation latches volume B. The first observation after the crossing, a holder of the bump's

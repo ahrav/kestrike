@@ -2039,7 +2039,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let observed = self
             .ownership_view
             .observe(session, own, shard, volume, owner, now_us);
-        let unnamed = misbound.then_some(crate::failover::serving::Cause::Attachment);
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::HolderVolume);
         if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }

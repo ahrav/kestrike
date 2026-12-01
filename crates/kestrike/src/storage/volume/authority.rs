@@ -1230,6 +1230,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         self.authority_deadlines();
+        let own = self.authority.now;
+        let event = match event {
+            _ if !self.authority.machine.renews_on_reads() => event,
+            Event::Refresh { at } => Event::Refresh { at: at.min(own) },
+            Event::Expire { now } => Event::Expire { now: now.min(own) },
+            Event::ReadFailed { sent_at } => Event::ReadFailed {
+                sent_at: sent_at.min(own),
+            },
+            event => event,
+        };
         match event {
             Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
                 self.authority.machine.refresh_withhold(at)
