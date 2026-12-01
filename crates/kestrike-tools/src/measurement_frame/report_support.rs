@@ -20,7 +20,7 @@ use super::vocabulary::{CONTROLS, NO_PATCH, RECORDS_PATH};
 use crate::hit_gate::run_support::{IDS, JUDGE, stand_in};
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, MANIFEST, Refusal, read_document};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -49,24 +49,14 @@ pub(crate) const UNBOUND: [&str; 2] = [
      campaign's statement",
 ];
 
-pub(crate) fn word(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
-pub(crate) fn integer(value: u64) -> Value {
-    Value::Integer(Integer::from(value))
-}
+pub(super) use super::frame_support::integer;
+pub(super) use super::vocabulary::string as word;
+pub(crate) use crate::hit_gate::run_support::at_mut;
 
 pub(crate) fn at<'v>(value: &'v Value, key: &str) -> &'v Value {
     members(value)
         .get(key)
         .unwrap_or_else(|| panic!("{key} stands in {value:?}"))
-}
-
-pub(crate) fn at_mut<'v>(value: &'v mut Value, key: &str) -> &'v mut Value {
-    object(value)
-        .get_mut(key)
-        .unwrap_or_else(|| panic!("the object holds {key}"))
 }
 
 /// `held` maps each record path to the bytes its pin names: the committed file's for a record
@@ -166,6 +156,7 @@ pub(crate) struct Seams<'s> {
 }
 
 impl<'s> Seams<'s> {
+    #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn held(
         mut self,
         held: impl FnMut(&super::Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal> + 's,
@@ -174,11 +165,13 @@ impl<'s> Seams<'s> {
         self
     }
 
+    #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn holding(mut self, records: &Records) -> Self {
         self.held = Some(holding(records));
         self
     }
 
+    #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn binding(
         mut self,
         binding: impl Fn(Option<&Value>, &Value, &Object) -> Result<(Value, Object), Refusal> + 's,
@@ -188,10 +181,12 @@ impl<'s> Seams<'s> {
     }
 
     /// `pair` binds every report to `pair`, whatever reference, commit and hosts it passes.
+    #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn pair(self, pair: (Value, Object)) -> Self {
         self.binding(move |_, _, _| Ok(pair.clone()))
     }
 
+    #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn reader(
         mut self,
         reader: impl Fn(
@@ -417,9 +412,35 @@ impl Campaign {
         )
     }
 
+    /// `reported` judges the campaign under the committed log and manifest and the held read of
+    /// the committed records, whatever records the campaign was built under, and panics on a
+    /// refusal.
     pub(crate) fn reported(&mut self) -> Value {
         self.report(&committed().1, manifest(), Seams::default())
             .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
+    }
+
+    /// `published` judges the campaign through the public [`super::report`] under its own records,
+    /// `log`, `document` and `lane`, with the digests of [`Campaign::report`]; its held read is
+    /// [`super::git_show`] over the campaign's tree.
+    pub(crate) fn published(
+        &mut self,
+        log: &Value,
+        document: &Value,
+        lane: &crate::hit_gate::Lane<'_>,
+    ) -> Result<Value, Refusal> {
+        super::report(
+            &mut self.sources,
+            &self.records,
+            log,
+            &self.value,
+            &Text::from(CAMPAIGN_SHA256),
+            document,
+            digest(),
+            &IDS,
+            lane,
+            &Text::from(JUDGE),
+        )
     }
 }
 

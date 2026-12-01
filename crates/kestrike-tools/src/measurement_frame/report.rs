@@ -223,8 +223,9 @@ fn report_with(
         }
     }
     if matches!(get("policy"), Value::Null) {
-        let reason = Text::from("the campaign names no policy version, so it counts for nothing");
-        return Ok(ended(receipt, "exploratory", &[reason]));
+        let unpolicied =
+            Text::from("the campaign names no policy version, so it counts for nothing");
+        return Ok(ended(receipt, "exploratory", &[unpolicied]));
     }
     if KINDS.iter().any(|kind| matches!(get(kind), Value::Null)) || fields.get("revision").is_none()
     {
@@ -233,7 +234,7 @@ fn report_with(
         ));
     }
     let contrast = get("contrast");
-    let revision_contrast = matches!(contrast, Value::String(named) if *named == "revision");
+    let revision_contrast = matches!(contrast, Value::String(word) if *word == "revision");
     if fields.get("baseline").is_some() != revision_contrast
         || fields.get("target").is_some() && !revision_contrast
     {
@@ -299,8 +300,8 @@ fn report_with(
             let Some(data) = held(sources, commit, &path)? else {
                 return Err(refused(UNHELD));
             };
-            let held = parse(&data, &Text::from("the campaign's policy record"))?;
-            let pinned = |key: &str| match &held {
+            let policy_record = parse(&data, &Text::from("the campaign's policy record"))?;
+            let pinned = |key: &str| match &policy_record {
                 Value::Object(members) => equal(members.get(key).unwrap_or(&Value::Null), get(key)),
                 _ => false,
             };
@@ -311,7 +312,7 @@ fn report_with(
         if !provenance.is_empty() {
             return Ok(ended(receipt, "inconclusive", &provenance));
         }
-        let reason = text!(
+        let retained = text!(
             "the campaign is registered under policy version ",
             str_of(index(get("policy"), "campaign's policy", "version")?),
             RETAINED,
@@ -320,7 +321,7 @@ fn report_with(
              was judged, and with what verdict, is for a receipt issued under its own version to \
              show"
         );
-        return Ok(ended(receipt, "retained", &[reason]));
+        return Ok(ended(receipt, "retained", &[retained]));
     }
     if !(equal(get("frame"), &pin(records, RecordKind::Frame)?)
         && equal(get("statistics"), &pin(records, RecordKind::Statistics)?))
@@ -409,14 +410,14 @@ fn report_with(
         h = demote(&h, &[Text::from(FAULTED)])?;
     }
     if !matches!(reference, None | Some(Value::Null)) && *patch != NO_PATCH {
-        let reason = text!(
+        let unpatched = text!(
             "the hit gate's lane admits only an unmodified tree of the commit, so no gate run is \
              a build of patch ",
             patch,
             "; an unpatched campaign declares ",
             NO_PATCH
         );
-        h = demote(&h, &[reason])?;
+        h = demote(&h, &[unpatched])?;
         bound = Object::new();
     }
     let platforms = index(document, "manifest", "platforms")?;
@@ -437,11 +438,13 @@ fn report_with(
         Some(cells) => list(cells, "campaign's cells")?,
     };
     let n_max = index(header, "campaign header", "n_max")?;
+    let n_max_kinds = index(&HEADER, "header", "n_max")?;
     let mut cells = Object::new();
     let mut seen = HashSet::new();
     for cell in listed_cells {
         let at = |key: &str| index(cell, "cell", key);
         let host = at("host")?;
+        let cell_fields = object(cell, "cell")?;
         let entry = match host {
             Value::String(host) => hosts.get_text(host),
             _ => None,
@@ -450,16 +453,15 @@ fn report_with(
             Some(entry) => object(entry, "host's admission")?.get("cpu_family"),
             None => None,
         };
-        let held_n_max = match at("evidence")? {
-            evidence if listed(index(&HEADER, "header", "n_max")?, evidence, "kinds")? => {
-                match object(cell, "cell")?.get("header") {
-                    Some(own) => object(own, "cell's header")?.get("n_max").unwrap_or(n_max),
-                    None => n_max,
-                }
+        let held_n_max = if listed(n_max_kinds, at("evidence")?, "kinds")? {
+            match cell_fields.get("header") {
+                Some(own) => object(own, "cell's header")?.get("n_max").unwrap_or(n_max),
+                None => n_max,
             }
-            _ => &Value::Null,
+        } else {
+            &Value::Null
         };
-        let samples_sha256 = match object(cell, "cell")?.get("samples") {
+        let samples_sha256 = match cell_fields.get("samples") {
             Some(reference) => object(reference, "cell's samples")?.get("sha256"),
             None => None,
         };
@@ -553,7 +555,7 @@ fn report_with(
                 };
                 let drift = derived
                     .iter()
-                    .find(|(name, _)| *name == DERIVED[1])
+                    .find(|(name, _)| *name == "calibration-drift")
                     .map_or(&[][..], |(_, (_, why))| why.as_slice());
                 let mut validity: Vec<Value> = provenance
                     .iter()
@@ -617,7 +619,7 @@ fn report_with(
     receipt.insert("reasons", texts(&reasons));
     receipt.insert("cells", Value::Object(cells));
     receipt.insert("outcomes", Value::Object(outcomes));
-    receipt.insert("hosts", hosts_value.clone());
+    receipt.insert("hosts", hosts_value);
     receipt.insert("hit_gate", h);
     receipt.insert("columns", Value::Object(columns));
     let mut ranking = Object::new();
