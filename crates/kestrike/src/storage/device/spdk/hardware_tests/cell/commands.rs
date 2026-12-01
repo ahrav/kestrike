@@ -338,6 +338,28 @@ fn custody_cleared(_lock: &OwnerLock, dir: &Path) -> bool {
     mark_cleared(dir, boot_id())
 }
 
+pub(crate) fn took_record(ordinal: u64, boot: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"ordinal": ordinal, "boot_id": boot})
+    )
+}
+
+/// On refusal, `refused_cleared` uses start's took record of `ordinal` and `boot` as proof of custody before
+/// attempting to clear the custody mark.
+pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
+    let name = record_name("took", ordinal);
+    let own = boot.as_deref().is_some_and(|boot| {
+        let read = state::read(dir, &name);
+        read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()))
+    });
+    if !own {
+        eprintln!("cell: the custody mark stays: no {name} of this boot stands");
+        return false;
+    }
+    mark_cleared(dir, boot)
+}
+
 pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
     let cleared = boot
         .ok_or_else(|| "the host's boot id".to_owned())
@@ -378,7 +400,9 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
     let handed = |lock: OwnerLock| {
-        custody_cleared(&lock, dir);
+        if no_iommu_allowed() {
+            refused_cleared(dir, ordinal, boot_id());
+        }
         drop(lock);
         let released = window(&mut clock_us, base.limit_s)
             .ok_or_else(|| "the clock".to_owned())
@@ -645,7 +669,12 @@ fn start_command(var: Var<'_>) -> i32 {
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind(&device, &manifest, &binder(base), lock, clock, base);
-    let custody = || custody_begun(dir, &boot, no_iommu_allowed());
+    let custody = || {
+        custody_begun(dir, &boot, no_iommu_allowed())?;
+        let took = took_record(ordinal, &boot);
+        state::publish(dir, &record_name("took", ordinal), took.as_bytes())
+            .map_err(|error| format!("the took record: {:?}", error.kind()))
+    };
     let handed = || {
         window(&mut clock_us, base.limit_s)
             .is_some_and(|limit| released(base, &device.serial, limit))

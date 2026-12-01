@@ -6,8 +6,9 @@ use super::binding::{OwnerLock, Record};
 use super::channel::SOCKET;
 use super::commands::{
     LIFECYCLE, Settle, admitted_start, answering, blank, ceased, custody_exit, custody_held,
-    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, released_by, ruled_by,
-    settle_of, settle_step, settled_by, stated, stopped, unit_env, within_state,
+    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, refused_cleared, released_by,
+    ruled_by, settle_of, settle_step, settled_by, stated, stopped, took_record, unit_env,
+    within_state,
 };
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
@@ -415,7 +416,8 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     let (device, lock, next) = admitted_start(&base, euid(), |_| Ok(bindable(&base))).unwrap();
     assert_eq!((&device, next), (&bindable(&base), 2));
     assert!(dir.join("cell-identity").is_file());
-    let host = super::measure_steps_tests::made_host(&dir.join("host"), "i-0123456789abcdef0", BOOT);
+    let host =
+        super::measure_steps_tests::made_host(&dir.join("host"), "i-0123456789abcdef0", BOOT);
     let binder = super::binding::Binder::new(host, dir.to_owned());
     let mut now = counting();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
@@ -643,4 +645,52 @@ fn a_workload_or_manifest_inside_the_state_directory_is_refused() {
         within_state(&state, &entry.join("cell-start.2")),
         "an absent name under it"
     );
+}
+
+fn marked_by_start(took: bool) -> Scratch {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(dir, 1);
+    super::measure::custody_begun(dir, BOOT, true).unwrap();
+    if took {
+        let name = super::exercise::record_name("took", 1);
+        state::publish(dir, &name, took_record(1, BOOT).as_bytes()).unwrap();
+    }
+    scratch
+}
+
+#[test]
+fn an_owner_run_by_hand_behind_a_start_that_never_launched_keeps_the_mark() {
+    let scratch = marked_by_start(false);
+    assert!(!refused_cleared(scratch.path(), 1, Some(BOOT.to_owned())));
+    assert!(custody_held(scratch.path(), BOOT));
+}
+
+#[test]
+fn a_measures_mark_behind_a_failed_start_stays() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    super::measure::mark(dir, BOOT).unwrap();
+    started(dir, 1);
+    assert!(super::measure::custody_begun(dir, BOOT, true).is_err());
+    assert!(!refused_cleared(dir, 1, Some(BOOT.to_owned())));
+    assert!(custody_held(dir, BOOT));
+}
+
+#[test]
+fn the_owner_of_the_last_start_clears_its_own_mark_on_a_refusal_ahead_of_its_attach() {
+    let scratch = marked_by_start(true);
+    let dir = scratch.path();
+    assert!(
+        !refused_cleared(dir, 2, Some(BOOT.to_owned())),
+        "another ordinal"
+    );
+    assert!(
+        !refused_cleared(dir, 1, Some(EARLIER.to_owned())),
+        "another boot"
+    );
+    assert!(!refused_cleared(dir, 1, None), "an unknown boot");
+    assert!(custody_held(dir, BOOT));
+    assert!(refused_cleared(dir, 1, Some(BOOT.to_owned())));
+    assert!(!custody_held(dir, BOOT));
 }
