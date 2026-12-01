@@ -7,8 +7,8 @@ use std::rc::Rc;
 use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
-use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn};
-use super::measure::{Device, Standing, advanced, as_admitted, held_to};
+use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn, unmarked};
+use super::measure::{Device, Standing, advanced, as_admitted, held_to, marked, retired};
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
     Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
@@ -139,6 +139,71 @@ fn the_check_ahead_of_the_tenures_holds_the_mappings_file_to_the_admitted_bindin
     let second = attachable(&host, &state, &held).map(|(_, nvme)| nvme);
     assert_eq!(second, Err(Refused::new("lock")));
     drop(lock);
+}
+
+#[test]
+fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_with_no_environment_started()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let marker = state.join("cell-unstopped");
+    let starts = Cell::new(0u32);
+    let start = |nvme: &Recorded| {
+        starts.set(starts.get() + 1);
+        Ok(nvme.clone())
+    };
+    let tenure = |boot: &str| {
+        freed(|| match unmarked(&host, (&state, boot), &held, start) {
+            Ok(tenure) => Ok(tenure),
+            Err(refused) if refused.code == "lock" => Err("the owner lock".to_owned()),
+            Err(refused) => Err(refused.code),
+        })
+    };
+    let locked = || freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+
+    assert_ne!(boot, BOOT);
+    let rows = [
+        (boot, boot, "unproven in this boot"),
+        ("a mark of no boot", boot, "holds no boot's id"),
+        (BOOT, "a host of no boot id", "boot id is malformed"),
+    ];
+    for (mark, boot, text) in rows {
+        assert_eq!(retired(&state, boot), Ok(()));
+        assert_eq!(marked(&state, boot), Ok(()));
+        assert!(!marker.exists());
+        std::fs::write(&marker, mark).unwrap();
+        let given = marked(&state, boot).unwrap_err();
+        assert!(given.contains(text), "{given}");
+
+        let refused = tenure(boot).map(drop);
+        assert_eq!(refused, Err(given), "the tenure of the mark {mark:?}");
+        assert_eq!(starts.get(), 0, "an environment started under {mark:?}");
+        assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
+
+        let other = locked().unwrap();
+        let second = unmarked(&host, (&state, boot), &held, start).map(drop);
+        assert_eq!(second, Err(Refused::new("lock")));
+        assert_eq!(starts.get(), 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
+        drop(other);
+        std::fs::remove_file(&marker).unwrap();
+    }
+
+    let (lock, nvme) = tenure(boot).unwrap();
+    assert_eq!((nvme, starts.get()), (held.clone(), 1));
+    assert!(OwnerLock::acquire(&state).is_err());
+    drop(lock);
+    std::fs::write(&marker, BOOT).unwrap();
+    drop(tenure(boot).unwrap());
+    assert_eq!(starts.get(), 2);
+    assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
 }
 
 #[test]

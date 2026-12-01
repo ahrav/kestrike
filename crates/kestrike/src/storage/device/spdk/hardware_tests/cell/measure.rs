@@ -696,7 +696,7 @@ pub(crate) fn tenures<T>(
     if !inside(clock_us(), of.limit_us) {
         return Err("the limit passed ahead of the first tenure".to_owned());
     }
-    let (lock, env) = bound(of.state, of.binding).map_err(|refused| refused.code)?;
+    let (lock, env) = bound(of.state, of.binding, of.boot).map_err(|refused| refused.code)?;
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(joined(why, unbound(env)));
