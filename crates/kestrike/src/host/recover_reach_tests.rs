@@ -1341,3 +1341,62 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
 fn reach_of_entry(entry: &crate::bind::NvmeBinding) -> crate::failover::records::Reach {
     crate::storage::device::reach_of(entry.kind, entry.pci)
 }
+
+fn widened(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let field = source
+        .split("pub struct Acquired<T>(")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next());
+    if field.map(str::trim) != Some("T") {
+        found.push(format!("Acquired: {field:?}"));
+    }
+    let body = source
+        .split("pub struct Tenure<")
+        .nth(1)
+        .and_then(|rest| rest.split_once('{'))
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body);
+    let fields: Vec<&str> = body
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    if fields.is_empty() {
+        found.push("Tenure: no field read".to_owned());
+    }
+    for line in fields {
+        if !line.starts_with("pub(super) ") {
+            found.push(format!("Tenure: {line}"));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_single_reach_result_s_field_is_private_and_the_tenure_s_parts_stay_inside_host() {
+    let source = include_str!("recover.rs");
+    assert_eq!(widened(source), Vec::<String>::new());
+    let plants = [
+        (
+            "pub struct Acquired<T>(T);",
+            "pub struct Acquired<T>(pub(crate) T);",
+        ),
+        (
+            "pub struct Acquired<T>(T);",
+            "pub struct Acquired<T>(pub T);",
+        ),
+        ("    pub(super) disk: D,", "    pub(crate) disk: D,"),
+        (
+            "    pub(super) authority: ServingAuthority,",
+            "    pub authority: ServingAuthority,",
+        ),
+        ("    pub(super) fencing: Fencing,", "    fencing: Fencing,"),
+    ];
+    for (declared, widened_to) in plants {
+        assert_eq!(source.matches(declared).count(), 1, "{declared}");
+        let planted = source.replace(declared, widened_to);
+        assert_eq!(widened(&planted).len(), 1, "{widened_to}");
+    }
+}
