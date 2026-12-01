@@ -413,6 +413,8 @@ fn the_usage_text_states_each_byte_limit() {
     for limit in [
         "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
         "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+        "an fio output up to 16 MiB",
+        "its lat_ns holds no wait for a free slot of the queue depth",
     ] {
         assert!(flat.contains(limit), "{limit}: {text}");
     }
