@@ -3642,6 +3642,22 @@ class Runbooks(unittest.TestCase):
         with self.subTest("step A1"):
             self.assertIn("`VolumeImpaired` on a row that left `Replacing`", watch)
 
+    def test_a_committed_hold_runbook_releases_a_hold_beside_a_shard_record_of_shared_reach_alone(self):
+        name = "RB-correlated-hold.md"
+        read, release = self.step(name, 2), self.step(name, 4)
+        invariant = read.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        deviation = read.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        proof = release.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        # Before the release, the operator rereads the shard record and confirms `Reach::Shared`.
+        for part, mark in ((invariant, "and the shard record states shared reach (`Reach::Shared`)"),
+                           (deviation, "The shard record states single reach (`Reach::Instance` or "
+                                       "`Reach::Attached`): stop, release nothing and escalate to "
+                                       "`{escalation_owner}`"),
+                           (proof, "the shard record is one generation below the request and states shared "
+                                   "reach, read again now")):
+            with self.subTest(mark):
+                self.assertIn(mark, part)
+
     def test_a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked(self):
         name = "RB-correlated-hold.md"
         kept = self.step(name, "X1").partition("**Evidence:**")[2]
@@ -5834,7 +5850,10 @@ class Runbooks(unittest.TestCase):
                      "(DIRECTORY-SCOPE, `Zone::release_outside` in `failover/zone_loop/plan.rs`)",
                      "behind the steps of the listed shards and the retirement of displaced volumes, on a write "
                      "they leave (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`)",
-                     "The release drops the entry exactly where `Census::released` does",
+                     "For a shard record of shared reach the release drops the entry exactly where "
+                     "`Census::released` does",
+                     "beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`), which "
+                     "`Reconciler::release` refuses with `SingleReach`",
                      "while its shard's record names a standby or holds the entry's `(g, owner, E)`",
                      "or while its host, another host than the owner, holds a live attach of the record's active "
                      "volume and does not read lost",
@@ -5860,13 +5879,14 @@ class Runbooks(unittest.TestCase):
                      "rule frees included",
                      "it bounds the kept ones from above and does not count them",
                      "that the census keeps",
-                     "An unlisted entry that the rule frees is no reason for a raise",
+                     "An unlisted entry beside a shard record of shared reach that the rule frees is no reason for a raise",
                      "Each tick that plans steps gives one unlisted entry a release step, and the turns run over "
                      "every unlisted entry in shard order, the kept ones included",
                      "over an unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn "
                      "(`Zone::release_outside` in `failover/zone_loop/plan.rs`)",
-                     "A turn on an entry the rule frees drops it, on a write the listed shards leave, and its "
-                     "place then admits a listed shard; a turn on a kept entry releases none",
+                     "A turn on an entry of a shared-reach shard that the rule frees drops it, on a write the listed "
+                     "shards leave, and its place then admits a listed shard; a turn on a kept entry releases none, "
+                     "and a turn on an entry beside a shard record of single reach is refused `SingleReach`",
                      "Read the census record and, for each unlisted entry, its shard record and that record's "
                      "active volume record, and count the entries the rule keeps",
                      "until the gate opens every unlisted entry stays, and the count is all of them",

@@ -5,12 +5,13 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::loss::{CreateError, Provider};
 use kestrike::failover::reconcile::{Detachable, Reconciler, Relisted};
 use kestrike::failover::records::{
-    AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace,
-    VolumeId, VolumeRecord, VolumeState,
+    AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace, Reach,
+    ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
 };
+use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     self, Item, Key, Outcome, Store, Tracked, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
@@ -134,9 +135,30 @@ fn host() -> Host {
     Host::new(7).unwrap()
 }
 
+fn owning() -> ShardRecord {
+    ShardRecord {
+        shard: Shard::new(7).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        active: volume(),
+        owner: Host::new(11).unwrap(),
+        attempts: 1,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: std::num::NonZeroU16::new(2).unwrap(),
+        page_cap: std::num::NonZeroU32::new(4096).unwrap(),
+        namespace: Namespace::new([1; 16]).unwrap(),
+        ancestry: Default::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(volume(), host())
+        .detachable(&owning(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -1193,7 +1215,7 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
-        .relisted(volume(), host())
+        .relisted(&owning(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
