@@ -206,7 +206,8 @@ fn fragments(text: &str) -> Vec<&str> {
 /// empty anchor, the function returns the whole README as one section. Otherwise, each cited anchor
 /// with a span contributes its span's lines with their endings, the spans sorted by first line and then
 /// end. The sections total the sizes of the cited spans: a label anchor's span holds its heading's
-/// span, so citing both gives the heading's lines twice.
+/// span, so citing both gives the heading's lines twice, and `k` nested cited anchors give their
+/// innermost span's lines `k` times.
 pub fn cited_sections(
     cited: &BTreeSet<String>,
     readme: Option<&str>,

@@ -222,6 +222,25 @@ fn carried_holds(case: &str, count: usize) {
         if text_of(row.get("case")) != Some(case) {
             continue;
         }
+        let keys: &[&str] = match text_of(row.get("kind")) {
+            Some("runbook") => &[
+                "runbook",
+                "readme",
+                "cited_anchors",
+                "sections",
+                "missing",
+                "sectioned",
+                "rested",
+                "unresolved",
+            ],
+            Some("sections") => &["cited", "readme", "sections", "missing"],
+            Some("readme") => &["readme", "sectioned", "spans"],
+            Some("digest") => &["data", "sections", "rested"],
+            _ => &[],
+        };
+        let held_keys: BTreeSet<&str> = row.iter().filter_map(|(key, _)| key.to_str()).collect();
+        let expected: BTreeSet<&str> = ["case", "kind"].iter().chain(keys).copied().collect();
+        assert_eq!(held_keys, expected, "the keys of {row:?}");
         match text_of(row.get("kind")) {
             Some("runbook") => runbook_holds(row),
             Some("sections") => {
