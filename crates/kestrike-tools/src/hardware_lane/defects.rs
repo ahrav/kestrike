@@ -3,7 +3,9 @@
 //! inputs its cases share, then each declared case in the manifest's order.
 //!
 //! The pass uses Python's value semantics. If a read raises in Python, the pass returns that read's
-//! [`Text`] fault and drops every defect it found before the read.
+//! [`Text`] fault and drops every defect it found before the read. The one exception is a summary text
+//! whose parse refuses a line ahead of the line where Python raises: the parse stops at the refusal, so
+//! the summary reads as no passing summary.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,14 +42,16 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   `attempts_allowed` other than the integer 1 or `retries` other than the integer 0.
 /// - The names whose recorded values differ across the recorded cases that are objects, sorted: each
 ///   input's `json.dumps` text, and the sorted-key text of each object `mappings` under the name
-///   `mappings`, in one map.
+///   `mappings`, in one map. One role runs its cases from one environment, so a name repeated across
+///   cases carries one value.
 /// - Each declared case's defects, each sentence opening with the case's `id` by `str()`, read against
 ///   the recorded case at its index, an empty object where the receipt holds fewer, in this order: a
-///   `command` other than the recorded executable's `path` followed by [`case_arguments`]; `inputs`
+///   `command` other than the recorded executable's `path` followed by [`case_arguments`], an absent
+///   `path` reading as null and so equal to a null head of `command`; `inputs`
 ///   other than an object of strings; declared inputs the recorded `inputs` lack; the
 ///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
-///   role's `env` declares, sorted; where the case declares a name of [`PATH_INPUTS`], no
-///   [`mappings_identity`] and then the [`function_gap`] of the row; where it declares `CHANNEL[0]`, no
+///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
+///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
@@ -56,9 +60,19 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   object, or a declared witness without a positive integer count in it; `missing_witnesses` other
 ///   than an empty array.
 ///
+/// The missing and undeclared inputs iterate the case's `inputs`, by key, item or code point. The
+/// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
+/// key of an object, an equal item of an array, or a substring of a string.
+///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
-/// `grace` in a role that holds `kill`, summed in that order as doubles; a recorded `seconds` that is a
-/// boolean, no number, or outside 0 to the limit, ends included, is the defect.
+/// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
+/// boolean, no number, NaN, or outside 0 to the limit, ends included, is the defect; an integer
+/// `seconds` meets the limit by its exact value.
+///
+/// The limit's terms past the deadline allow for the supervisor's poll and observer lock after a case
+/// exits, and `grace` allows for a killed case's process group to end. For a role that holds `kill`,
+/// the check reads the `killed` record and the exit in place of a summary, since a killed case prints
+/// none.
 ///
 /// # Errors
 ///
@@ -496,7 +510,8 @@ impl Context<'_> {
 /// `passing_summary` returns `Ok(true)` when `entry` holds a `summary` array containing exactly one
 /// string that [`selector::parse_summaries`] reads as one target of one summary line, 0 failed and
 /// `passed` equal to the declared case's `expected`. A parse that returns
-/// [`selector::Error::Refused`] yields `Ok(false)`.
+/// [`selector::Error::Refused`] yields `Ok(false)`. The members `summary` and `expected` may be absent
+/// or of any kind.
 ///
 /// # Errors
 ///
