@@ -497,11 +497,13 @@ fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Objec
             || text!(name, " direction is not lower or higher"),
         )?;
         let reader = READERS.iter().any(|reader| name == reader);
-        let read = field.get("samples").is_some() == reader
-            && (!reader
-                || (equal(at(field, "samples"), &string("hit-gate"))
-                    && equal(at(field, "unit"), &string("us"))
-                    && equal(at(field, "evidence"), &strings(&["hardware"]))));
+        let read = equal(
+            &Value::Bool(field.get("samples").is_some()),
+            &Value::Bool(reader),
+        ) && (!reader
+            || (equal(at(field, "samples"), &string("hit-gate"))
+                && equal(at(field, "unit"), &string("us"))
+                && equal(at(field, "evidence"), &strings(&["hardware"]))));
         need(read, || {
             text!(
                 name,
