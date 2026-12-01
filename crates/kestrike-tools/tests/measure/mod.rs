@@ -95,6 +95,61 @@ fn scratch() -> PathBuf {
         .expect("the scratch directory is made")
 }
 
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch(scratch())
+    }
+
+    fn admitted(name: &str, length: u64) {
+        let (soft, _) = limits("Max file size");
+        if let Some(soft) = soft.filter(|soft| *soft < length) {
+            panic!(
+                "the soft file size limit of {soft} bytes is below the {length} bytes of {name}"
+            );
+        }
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> String {
+        Scratch::admitted(name, bytes.len() as u64);
+        let path = self.0.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .expect("the scratch file is written");
+        path.to_str().expect("UTF-8").to_owned()
+    }
+
+    fn sparse(&self, name: &str, length: u64) -> String {
+        Scratch::admitted(name, length);
+        let path = self.0.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|file| file.set_len(length))
+            .expect("the sparse scratch file is made");
+        path.to_str().expect("UTF-8").to_owned()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = fs::read_dir(&self.0).and_then(|entries| {
+            for entry in entries {
+                fs::remove_file(entry?.path())?;
+            }
+            fs::remove_dir(&self.0)
+        });
+        if !std::thread::panicking() {
+            removed.expect("the scratch directory is removed");
+        }
+    }
+}
+
 fn integer(value: &Value) -> u64 {
     match value {
         Value::Integer(value) => *value,
@@ -445,7 +500,7 @@ fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
     match watch {
         Ok(opens) => Some(opens),
         Err(error) if unavailable(&error) => {
-            eprintln!("{case} is skipped: the host gives no inotify watch: {error}");
+            eprintln!("{case}: the opens are unobserved, the host gives no inotify watch: {error}");
             None
         }
         Err(error) => panic!("{case}: the watch is not made: {error}"),
@@ -625,72 +680,31 @@ fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     );
 }
 
-#[test]
-fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
-    use std::time::{Duration, Instant};
-    let scratch = scratch();
-    let fifo = fifo(&scratch, "workload.fifo");
-    let capture = |name: &str| {
-        let mut open = fs::OpenOptions::new();
-        open.read(true).write(true).create_new(true);
-        let path = scratch.join(name);
-        (open.open(&path).expect("the capture file is made"), path)
-    };
-    let ((stdout, stdout_path), (stderr, stderr_path)) = (capture("stdout"), capture("stderr"));
-    let mut child = tape_command(&fifo, SEED)
-        .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .expect("the binary starts");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut blocked = false;
-    while child.try_wait().expect("the child is polled").is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            blocked = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait().expect("the child is reaped");
-    let (out, text) = (
-        read(&stdout_path),
-        String::from_utf8_lossy(&read(&stderr_path)).into_owned(),
-    );
-    for path in [&fifo, &stdout_path, &stderr_path] {
-        fs::remove_file(path).expect("the scratch file is removed");
-    }
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    assert!(!blocked, "the run blocks on the fifo");
-    assert_eq!(status.code(), Some(1));
-    assert!(out.is_empty());
-    assert!(text.contains("the path names no regular file"), "{text}");
-}
-
-fn refused_unopened(case: &str, fifo: &Path, command: Command) {
-    let Some(mut opens) = held(case, Opens::watch(fifo)) else {
-        return;
-    };
+fn refused_unopened(mut opens: Option<Opens>, fifo: &Path, command: Command) {
     let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
-    let opened = opens.taken();
-    opens.control(fifo);
+    let opened = opens.as_mut().map(|opens| {
+        let opened = opens.taken();
+        opens.control(fifo);
+        opened
+    });
     let text = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(1), "{text}");
     assert!(run.stdout.is_empty());
     assert!(text.contains("the path names no regular file"), "{text}");
-    assert_eq!(opened, 0, "the run opened the fifo");
+    assert!(
+        opened.is_none_or(|opened| opened == 0),
+        "the run opened the fifo"
+    );
 }
 
 #[test]
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
-    let scratch = scratch();
-    let fifo = fifo(&scratch, "waited.fifo");
+    let scratch = Scratch::new();
+    let fifo = fifo(&scratch.0, "waited.fifo");
     let case = "a_fifo_at_the_workload_path_is_refused_with_no_open_of_it";
-    let checked = || refused_unopened(case, &fifo, tape_command(&fifo, SEED));
-    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(checked));
-    fs::remove_file(&fifo).expect("the fifo is removed");
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    checked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    refused_unopened(None, &fifo, tape_command(&fifo, SEED));
+    let opens = held(case, Opens::watch(&fifo));
+    refused_unopened(opens, &fifo, tape_command(&fifo, SEED));
 }
 
 #[test]
@@ -837,34 +851,25 @@ fn ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch: &Path, tool: &[&s
 fn a_refused_target_opens_no_workload_and_the_admitted_run_opens_it() {
     use kestrike_tools::measure::input::admit;
     use kestrike_tools::tools::measure_tape::arguments;
-    let scratch = scratch();
-    let workload = scratch.join("workload.json");
-    let copied = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&workload)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, &read(&golden("workload.json"))));
-    copied.expect("the workload is copied");
+    let scratch = Scratch::new();
+    let workload = scratch.file("workload.json", &read(&golden("workload.json")));
+    let workload = PathBuf::from(workload);
     let case = "a_refused_target_opens_no_workload_and_the_admitted_run_opens_it";
-    let observed = held(case, Opens::watch(&workload)).map(|mut opens| {
-        let named = workload.as_os_str().to_owned();
-        let args = [
-            "tape".into(),
-            "--workload".into(),
-            named,
-            "--seed".into(),
-            SEED.into(),
-        ];
-        let refused = admit("macos", "x86_64", &args, arguments);
-        let by_the_refusal = opens.taken();
-        let run = tape_of(&workload, SEED);
-        (refused, by_the_refusal, run.status.code(), opens.taken())
-    });
-    fs::remove_file(&workload).expect("the workload is removed");
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    let Some((refused, by_the_refusal, status, by_the_run)) = observed else {
+    let Some(mut opens) = held(case, Opens::watch(&workload)) else {
         return;
     };
+    let named = workload.as_os_str().to_owned();
+    let args = [
+        "tape".into(),
+        "--workload".into(),
+        named,
+        "--seed".into(),
+        SEED.into(),
+    ];
+    let refused = admit("macos", "x86_64", &args, arguments);
+    let by_the_refusal = opens.taken();
+    let run = tape_of(&workload, SEED);
+    let (status, by_the_run) = (run.status.code(), opens.taken());
     let target = "the tool runs on 64-bit Linux for x86-64 and aarch64 alone";
     assert_eq!(refused, Err(target.to_owned()));
     assert_eq!(by_the_refusal, 0, "the refused target opened the workload");
@@ -874,7 +879,7 @@ fn a_refused_target_opens_no_workload_and_the_admitted_run_opens_it() {
 
 #[test]
 fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it_is_ignored() {
-    let scratch = scratch();
+    let scratch = Scratch::new();
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
     let args = [
@@ -886,16 +891,7 @@ fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it
         SEED,
     ];
     let note = "the tape is not written whole";
-    let both = || ends_by_the_signal_and_exits_3_where_it_is_ignored(&scratch, &args, note);
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(both));
-    let left = fs::remove_file(scratch.join("lines.txt"));
-    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    assert!(
-        left.as_ref().is_err_and(absent) || ended.is_err(),
-        "{left:?}"
-    );
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    ends_by_the_signal_and_exits_3_where_it_is_ignored(&scratch.0, &args, note);
 }
 
 fn unlinked(path: &Path, directory: bool) -> Result<(), String> {

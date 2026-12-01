@@ -1,12 +1,10 @@
-use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use kestrike_tools::measure::workload::Workload;
 
-use super::{BINARY, golden, package, read};
+use super::{BINARY, Scratch, golden, package, read};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -54,56 +52,6 @@ fn samples(extra: &[&str]) -> Output {
 
 fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Scratch {
-        Scratch(super::scratch())
-    }
-
-    fn file(&self, name: &str, bytes: &[u8]) -> String {
-        let path = self.0.join(name);
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
-            .expect("the scratch file is written");
-        path.to_str().expect("UTF-8").to_owned()
-    }
-
-    fn sparse(&self, name: &str, length: u64) -> String {
-        let (soft, _) = super::limits("Max file size");
-        if let Some(soft) = soft.filter(|soft| *soft < length) {
-            panic!(
-                "the soft file size limit of {soft} bytes is below the {length} bytes of {name}"
-            );
-        }
-        let path = self.0.join(name);
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|file| file.set_len(length))
-            .expect("the sparse scratch file is made");
-        path.to_str().expect("UTF-8").to_owned()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let removed = fs::read_dir(&self.0).and_then(|entries| {
-            for entry in entries {
-                fs::remove_file(entry?.path())?;
-            }
-            fs::remove_dir(&self.0)
-        });
-        if !std::thread::panicking() {
-            removed.expect("the scratch directory is removed");
-        }
-    }
 }
 
 /// `restart_oracle` returns the time from `command_us` to the end of the first hit inside the
@@ -428,7 +376,8 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     let named = fifo.to_str().expect("UTF-8").to_owned();
     let workload = path("workload.json");
     let command = judge_command(&["samples", "--workload", &workload, "--samples", &named]);
-    super::refused_unopened(case, &fifo, command);
+    let opens = super::held(case, super::Opens::watch(&fifo));
+    super::refused_unopened(opens, &fifo, command);
 }
 
 #[test]
@@ -494,17 +443,29 @@ fn the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservati
 }
 
 #[test]
-fn a_file_size_limit_below_a_sparse_fixture_fails_its_case_by_name() {
-    let mut child = Command::new(std::env::current_exe().expect("the test executable"));
-    let case = "measure::judge::the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservation";
-    child.args(["--exact", case, "--nocapture", "--test-threads", "1"]);
-    super::file_size::started(&mut child, libc::SIG_DFL, Some(1 << 20));
-    let run = crate::restart::bounded(child, std::time::Duration::from_secs(60));
-    let shown = format!("{}{}", String::from_utf8_lossy(&run.stdout), stderr(&run));
-    assert_eq!(run.status.code(), Some(101), "{shown}");
-    let named =
-        "the soft file size limit of 1048576 bytes is below the 8589934593 bytes of past.jsonl";
-    assert!(shown.contains(named), "{shown}");
+fn a_file_size_limit_below_a_fixture_fails_its_case_by_name() {
+    let cases = [
+        (
+            "the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservation",
+            1 << 20,
+            "the soft file size limit of 1048576 bytes is below the 8589934593 bytes of past.jsonl",
+        ),
+        (
+            "the_workload_and_targets_limits_admit_one_mebibyte_and_refuse_one_byte_more",
+            1 << 19,
+            "the soft file size limit of 524288 bytes is below the 1048576 bytes of workload-edge.json",
+        ),
+    ];
+    for (case, soft, named) in cases {
+        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+        let case = format!("measure::judge::{case}");
+        child.args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
+        super::file_size::started(&mut child, libc::SIG_DFL, Some(soft));
+        let run = crate::restart::bounded(child, std::time::Duration::from_secs(60));
+        let shown = format!("{}{}", String::from_utf8_lossy(&run.stdout), stderr(&run));
+        assert_eq!(run.status.code(), Some(101), "{shown}");
+        assert!(shown.contains(named), "{shown}");
+    }
 }
 
 #[test]
