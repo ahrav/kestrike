@@ -2745,7 +2745,7 @@ pub(crate) struct Seed {
     pub(crate) keyed: bool,
     /// The volume holds an earlier build's format ([`earlier_format`]), and the record names the boot checkpoint when
     /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
-    /// format with root A's version field damaged in place of the earlier format.
+    /// format with both roots' version fields damaged in place of the earlier format.
     pub(crate) earlier: Option<(bool, bool)>,
 }
 

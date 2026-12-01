@@ -7360,7 +7360,7 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     assert_eq!(sent.phase, OwnerPhase::Standby);
     assert_eq!(sent.target, Some(target));
     assert_eq!(sent.entry, published.entry);
-    // The whole published status goes out under this process's id.
+    // The whole published status goes out under this process's run.
     let (pid, incarnation) = super::hosts::run(standby, at);
     let whole = crate::host::link::Status {
         pid,
