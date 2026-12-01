@@ -1,14 +1,16 @@
 //! Each row of `verdict_recorded.json` holds a function, its arguments and the outcome the recorded
 //! command read from the script: a `result`, or the class of the exception it `raised`, which the
-//! library gives as a fault. `alike` marks a row whose outcome equals that of the row its `control`
-//! names. `stated` marks a row where the library's outcome differs from the script's.
+//! library gives as a fault. A row's `name` starts with its `function` and a `/`; a row whose name
+//! and function disagree is malformed. `alike` marks a row whose outcome equals that of the row its
+//! `control` names. `kept` marks a row whose recorded outcome is a defect of the script that the
+//! library returns as well. `stated` marks a row where the library's outcome differs from the
+//! script's.
 
 use std::sync::LazyLock;
 
 use super::{LaneEntry, combine, comparison_read, decided, demoted, lane_verdict, package_verdict};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
-use crate::python::same;
 use crate::text::Text;
 
 static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
@@ -111,17 +113,26 @@ fn pair(verdict: Value, reasons: Vec<Value>) -> Value {
     Value::Array(vec![verdict, Value::Array(reasons)])
 }
 
-fn outcome(row: &Value) -> Result<Value, Kind> {
+fn function(row: &Value) -> Result<&str, String> {
+    let function = text(field(row, "function"))
+        .to_str()
+        .ok_or("a row's function is UTF-8")?;
+    match name(row).split_once('/') {
+        Some((prefix, _)) if prefix == function => Ok(function),
+        _ => Err(format!("the row {} is no row of {function}", name(row))),
+    }
+}
+
+fn read(row: &Value) -> Result<Value, Refusal> {
     let arguments = field(row, "arguments");
     let argument = |key: &str| field(arguments, key);
     let entry = || object(arguments).get("entry");
-    let refused = |refusal: Refusal| refusal.kind();
-    match name(row).split('/').next() {
-        Some("combine") => Ok(Value::String(Text::from(combine(list(argument(
+    match function(row).unwrap_or_else(|malformed| panic!("{malformed}")) {
+        "combine" => Ok(Value::String(Text::from(combine(list(argument(
             "verdicts",
         )))))),
-        Some("demoted") => Ok(demoted(argument("verdict"), list(argument("reasons")))),
-        Some("decided") => {
+        "demoted" => Ok(demoted(argument("verdict"), list(argument("reasons")))),
+        "decided" => {
             let (verdict, reasons) = decided(
                 argument("verdict"),
                 list(argument("binding")),
@@ -129,25 +140,23 @@ fn outcome(row: &Value) -> Result<Value, Kind> {
             );
             Ok(pair(verdict, reasons))
         }
-        Some("lane_verdict") => lane_verdict(
+        "lane_verdict" => lane_verdict(
             text(argument("record_id")),
             &lanes(argument("lanes")),
             object(argument("catalog")),
         )
         .map(|(verdict, reasons, identity)| {
             Value::Array(vec![verdict, Value::Array(reasons), identity])
-        })
-        .map_err(refused),
-        Some("package_verdict") => package_verdict(
+        }),
+        "package_verdict" => package_verdict(
             entry(),
             text(argument("item")),
             text(argument("revision")),
             text(argument("package")),
             text(argument("class")),
         )
-        .map(|(verdict, reasons)| pair(verdict, reasons))
-        .map_err(refused),
-        Some("comparison_read") => {
+        .map(|(verdict, reasons)| pair(verdict, reasons)),
+        "comparison_read" => {
             let extra: Vec<Text> = list(argument("extra")).iter().map(text).cloned().collect();
             comparison_read(
                 entry(),
@@ -158,10 +167,13 @@ fn outcome(row: &Value) -> Result<Value, Kind> {
                 &extra,
             )
             .map(|(verdict, reasons)| pair(verdict, reasons))
-            .map_err(refused)
         }
         other => panic!("no function for the row {other:?}"),
     }
+}
+
+fn outcome(row: &Value) -> Result<Value, Kind> {
+    read(row).map_err(|refusal| refusal.kind())
 }
 
 fn recorded(row: &Value) -> Result<&Value, &Text> {
@@ -183,13 +195,24 @@ fn row_named(wanted: &str) -> &'static Value {
         .unwrap_or_else(|| panic!("no row is named {wanted}"))
 }
 
+/// The count of places where `left` and `right` differ: a leaf that is not [`identical`], a
+/// member that one object holds and the other lacks, or a changed order of the members both objects
+/// hold. When each object has exactly one unshared member, `differences` counts the pair once if
+/// their positions match and their values are [`identical`].
 fn differences(left: &Value, right: &Value) -> usize {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
-            let only = |one: &'_ Object, other: &Object| -> Vec<Value> {
+            let only = |one: &'_ Object, other: &Object| -> Vec<(usize, Value)> {
                 one.iter()
-                    .filter(|(key, _)| other.get_text(key).is_none())
-                    .map(|(_, value)| value.clone())
+                    .enumerate()
+                    .filter(|(_, (key, _))| other.get_text(key).is_none())
+                    .map(|(at, (_, value))| (at, value.clone()))
+                    .collect()
+            };
+            let order = |one: &'_ Object, other: &Object| -> Vec<Text> {
+                one.iter()
+                    .filter(|(key, _)| other.get_text(key).is_some())
+                    .map(|(key, _)| key.clone())
                     .collect()
             };
             let (left_only, right_only) = (only(left, right), only(right, left));
@@ -199,8 +222,13 @@ fn differences(left: &Value, right: &Value) -> usize {
                     right.get_text(key).map(|other| differences(value, other))
                 })
                 .sum();
-            let renamed = matches!((left_only.as_slice(), right_only.as_slice()), ([one], [other]) if one == other);
+            let reordered = usize::from(order(left, right) != order(right, left));
+            let renamed = matches!(
+                (left_only.as_slice(), right_only.as_slice()),
+                ([(at, one)], [(other_at, other)]) if at == other_at && identical(one, other)
+            );
             shared
+                + reordered
                 + if renamed {
                     1
                 } else {
@@ -212,9 +240,7 @@ fn differences(left: &Value, right: &Value) -> usize {
             .zip(right)
             .map(|(one, other)| differences(one, other))
             .sum(),
-        _ => usize::from(
-            std::mem::discriminant(left) != std::mem::discriminant(right) || !same(left, right),
-        ),
+        _ => usize::from(!identical(left, right)),
     }
 }
 
@@ -286,9 +312,13 @@ fn each_stated_row_gives_an_outcome_of_its_own_beside_the_scripts() {
     );
     let (unassigned, nan) = stated.split_last().expect("three stated rows");
     let found = outcome(unassigned).expect("the library returns a result");
-    let reason = Value::String(Text::from("withheld at ['\u{378}', '\\u2028']"));
-    assert_eq!(list(&list(&found)[1]), [reason]);
-    assert!(!identical(&found, recorded(unassigned).expect("a result")));
+    let script = recorded(unassigned).expect("a result");
+    let mut expected = list(script).to_vec();
+    expected[1] = Value::Array(vec![Value::String(Text::from(
+        "withheld at ['\u{378}', '\\u2028']",
+    ))]);
+    assert!(identical(&found, &Value::Array(expected)), "{found:?}");
+    assert!(!identical(&found, script));
     for row in nan {
         let reasons = list(&list(recorded(row).expect("the script returns a result"))[1]);
         assert!(
@@ -370,6 +400,85 @@ fn a_document_without_its_commit_release_or_command_first_is_refused() {
 }
 
 #[test]
+fn a_row_whose_name_and_function_disagree_is_malformed() {
+    let row = row_named("package_verdict/absent-package");
+    assert_eq!(function(row), Ok("package_verdict"));
+    let mut edited = row.clone();
+    let Value::Object(members) = &mut edited else {
+        panic!("a row is an object");
+    };
+    members.insert("function", Value::String(Text::from("comparison_read")));
+    assert!(function(&edited).is_err());
+    for row in rows() {
+        assert!(function(row).is_ok(), "{}", name(row));
+    }
+}
+
+#[test]
+fn differences_count_a_signed_zero_and_a_reordering_as_places_of_their_own() {
+    let parse = |source: &str| json::parse_unique(source).expect("JSON");
+    let zero = parse(r#"{"a": 0.0, "b": 1}"#);
+    assert_eq!(differences(&zero, &parse(r#"{"a": -0.0, "b": 1}"#)), 1);
+    assert_eq!(differences(&zero, &parse(r#"{"a": -0.0, "b": 2}"#)), 2);
+    assert_eq!(differences(&zero, &parse(r#"{"b": 1, "a": 0.0}"#)), 1);
+    assert_eq!(differences(&zero, &parse(r#"{"b": 2, "a": 0.0}"#)), 2);
+    assert_eq!(differences(&zero, &parse(r#"{"c": 0.0, "b": 1}"#)), 1);
+    assert_eq!(differences(&zero, &parse(r#"{"b": 1, "c": 0.0}"#)), 2);
+    assert_eq!(differences(&zero, &parse(r#"{"a": 0, "b": 1}"#)), 1);
+    assert_eq!(differences(&zero, &parse(r#"{"b": 1}"#)), 1);
+}
+
+#[test]
+fn a_fault_names_the_member_and_its_holder() {
+    for (row, sentence) in [
+        (
+            "package_verdict/absent-package",
+            "the package entry holds no package",
+        ),
+        (
+            "package_verdict/verdicts-array",
+            "the verdicts of the package entry is no object: ['safety']",
+        ),
+        (
+            "lane_verdict/refusals-number",
+            "the refusals of the lane entry cannot be iterated: 1",
+        ),
+        (
+            "package_verdict/open-item-number",
+            "the package's open and reasons joins a value that is no text: 1",
+        ),
+        (
+            "comparison_read/entry-array",
+            "the comparison entry is no object: ['missing']",
+        ),
+        (
+            "lane_verdict/obligations-number",
+            "the lane's obligations cannot hold an id: 1",
+        ),
+        (
+            "lane_verdict/blocked-array-holding",
+            "the lane's blocked is no object: ['r1']",
+        ),
+        (
+            "lane_verdict/blocked-value-array",
+            "the record's blocked holds an unhashable value: ['w']",
+        ),
+        (
+            "comparison_read/absent-withheld",
+            "the receipt's ranking holds no withheld",
+        ),
+        (
+            "comparison_read/reason-array",
+            "the comparison's reasons hold an unhashable value: ['x']",
+        ),
+    ] {
+        let refusal = read(row_named(row)).expect_err(row);
+        assert_eq!(refusal.kind(), Kind::Fault, "{row}");
+        assert_eq!(refusal.sentence().to_str(), Some(sentence), "{row}");
+    }
+}
+
+#[test]
 fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
     for wanted in [
         "combine/pass-unrun",
@@ -378,7 +487,17 @@ fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
         "combine/empty",
         "combine/one-fail",
         "combine/no-text",
+        "demoted/pass",
+        "demoted/pass-reason",
+        "demoted/fail",
+        "demoted/fail-reason",
+        "decided/pass",
+        "decided/pass-reason",
+        "decided/pass-binding",
         "decided/pass-both",
+        "decided/fail",
+        "decided/fail-reason",
+        "decided/fail-binding",
         "decided/fail-both",
         "lane_verdict/no-lane",
         "lane_verdict/missing",
@@ -394,8 +513,12 @@ fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
         "package_verdict/no-entry",
         "package_verdict/missing",
         "package_verdict/other-package",
+        "package_verdict/other-class",
         "package_verdict/other-revision",
         "package_verdict/both-bindings",
+        "package_verdict/fail",
+        "package_verdict/uncredited-open",
+        "package_verdict/uncredited-reasons",
         "package_verdict/fail-uncredited",
         "package_verdict/pass-uncredited",
         "package_verdict/credited-other-text",
@@ -404,6 +527,12 @@ fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
         "comparison_read/no-columns",
         "comparison_read/row",
         "comparison_read/outcome",
+        "comparison_read/reason",
+        "comparison_read/withheld",
+        "comparison_read/extra",
+        "comparison_read/other-revision",
+        "comparison_read/patched",
+        "comparison_read/label",
         "comparison_read/revision-patch-label",
         "comparison_read/reason-and-withheld-once",
         "comparison_read/extra-behind-both",
@@ -429,11 +558,73 @@ fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
             "package_verdict/open-text",
         ]
     );
-    for function in ["lane_verdict", "package_verdict", "comparison_read"] {
-        let faults = rows()
-            .iter()
-            .filter(|row| name(row).starts_with(function) && recorded(row).is_err())
-            .count();
-        assert!(faults > 15, "{function}: {faults} faulting rows");
+    for row in [
+        "lane_verdict/absent-id",
+        "lane_verdict/absent-job",
+        "lane_verdict/job-array",
+        "lane_verdict/job-object",
+        "lane_verdict/module-array",
+        "lane_verdict/module-object",
+        "lane_verdict/entry-array",
+        "package_verdict/entry-array",
+        "comparison_read/entry-array",
+        "comparison_read/receipt-array",
+        "lane_verdict/refusal-text",
+        "lane_verdict/absent-receipt",
+        "lane_verdict/absent-judge",
+        "lane_verdict/absent-obligations",
+        "lane_verdict/absent-refusals",
+        "lane_verdict/refusal-without-code",
+        "lane_verdict/refusal-without-reason",
+        "package_verdict/absent-package",
+        "package_verdict/absent-class",
+        "package_verdict/absent-revision",
+        "package_verdict/absent-verdicts",
+        "package_verdict/absent-item",
+        "package_verdict/absent-credited",
+        "package_verdict/absent-open",
+        "package_verdict/absent-reasons",
+        "comparison_read/absent-receipt",
+        "comparison_read/no-columns-absent-verdict",
+        "comparison_read/no-columns-absent-reasons",
+        "comparison_read/absent-hardware",
+        "comparison_read/absent-label",
+        "comparison_read/absent-revision",
+        "comparison_read/absent-patch",
+        "comparison_read/absent-reasons",
+        "comparison_read/absent-ranking",
+        "comparison_read/absent-withheld",
+        "comparison_read/absent-rows",
+        "comparison_read/absent-outcomes",
+        "comparison_read/absent-class",
+        "comparison_read/absent-key",
+        "lane_verdict/blocked-number",
+        "lane_verdict/blocked-bool",
+        "lane_verdict/blocked-is-null",
+        "lane_verdict/obligations-number",
+        "lane_verdict/obligations-bool",
+        "lane_verdict/obligations-null",
+        "lane_verdict/blocked-array-holding",
+        "lane_verdict/blocked-text-holding",
+        "lane_verdict/blocked-at-array",
+        "lane_verdict/blocked-at-text",
+        "lane_verdict/blocked-at-number",
+        "lane_verdict/blocked-at-null",
+        "lane_verdict/blocked-value-array",
+        "lane_verdict/blocked-value-object",
+        "lane_verdict/blocked-text-and-number",
+        "lane_verdict/blocked-nan",
+        "lane_verdict/refusals-number",
+        "package_verdict/open-number",
+        "package_verdict/reasons-bool",
+        "comparison_read/reasons-number",
+        "comparison_read/no-columns-number-reasons",
+        "package_verdict/raw-number",
+        "package_verdict/open-item-number",
+        "comparison_read/no-columns-reason-number",
+        "comparison_read/reason-array",
+        "comparison_read/withheld-object",
+    ] {
+        assert_eq!(outcome(row_named(row)), Err(Kind::Fault), "{row}");
     }
 }

@@ -30,14 +30,14 @@ fn string(value: impl Into<Text>) -> Value {
     Value::String(value.into())
 }
 
-fn refused(what: &str, rule: &str, value: &Value) -> Refusal {
+fn fault(what: &str, rule: &str, value: &Value) -> Refusal {
     Refusal::fault(text!("the ", what, " ", rule, ": ", str_of(value)))
 }
 
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
-        other => Err(refused(what, "is no object", other)),
+        other => Err(fault(what, "is no object", other)),
     }
 }
 
@@ -57,14 +57,14 @@ fn holds(container: &Value, id: &Text, what: &str) -> Result<bool, Refusal> {
             Ok(items.iter().any(|item| same(item, &wanted)))
         }
         Value::String(holder) => Ok(holder.contains(id)),
-        other => Err(refused(what, "cannot hold an id", other)),
+        other => Err(fault(what, "cannot hold an id", other)),
     }
 }
 
-fn member_object<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Object, Refusal> {
-    match member(object, key, what)? {
+fn member_object<'a>(holder: &'a Object, key: &str, what: &str) -> Result<&'a Object, Refusal> {
+    match member(holder, key, what)? {
         Value::Object(found) => Ok(found),
-        other => Err(refused(
+        other => Err(fault(
             &format!("{key} of the {what}"),
             "is no object",
             other,
@@ -79,15 +79,15 @@ fn member_items<'a>(
 ) -> Result<Cow<'a, [Value]>, Refusal> {
     let value = member(object, key, what)?;
     iterated(value)
-        .ok_or_else(|| refused(&format!("{key} of the {what}"), "cannot be iterated", value))
+        .ok_or_else(|| fault(&format!("{key} of the {what}"), "cannot be iterated", value))
 }
 
-fn joined(items: &[Value], what: &str) -> Result<Text, Refusal> {
+fn joined<'a>(items: impl IntoIterator<Item = &'a Value>, what: &str) -> Result<Text, Refusal> {
     let texts = items
-        .iter()
+        .into_iter()
         .map(|item| match item {
             Value::String(text) => Ok(text),
-            other => Err(refused(what, "joins a value that is no text", other)),
+            other => Err(fault(what, "joins a value that is no text", other)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Text::join("; ", texts))
@@ -97,6 +97,27 @@ fn unhashable(value: &Value) -> bool {
     matches!(value, Value::Array(_) | Value::Object(_))
 }
 
+/// `first_of_each` keeps the first value in each `python::same` equivalence class, in input order.
+/// An array or object in `values` triggers a fault whose message uses `what` and `rule`.
+fn first_of_each<'a>(
+    values: impl IntoIterator<Item = &'a Value>,
+    what: &str,
+    rule: &str,
+) -> Result<Vec<Value>, Refusal> {
+    let mut distinct: Vec<Value> = Vec::new();
+    for value in values {
+        if unhashable(value) {
+            return Err(fault(what, rule, value));
+        }
+        if !distinct.iter().any(|kept| same(kept, value)) {
+            distinct.push(value.clone());
+        }
+    }
+    Ok(distinct)
+}
+
+/// `combine` gives `unrun` where `verdicts` is not empty and each verdict is the text `unrun`, and
+/// otherwise the verdict [`worst`] reads from `verdicts`, which is `inconclusive` for an empty list.
 pub fn combine(verdicts: &[Value]) -> &'static str {
     let unrun = string("unrun");
     if !verdicts.is_empty() && verdicts.iter().all(|verdict| equal(verdict, &unrun)) {
@@ -113,6 +134,9 @@ pub fn demoted(verdict: &Value, reasons: &[Value]) -> Value {
     }
 }
 
+/// `decided` gives `inconclusive` with `binding` followed by `reasons` where `binding` is not
+/// empty, whatever `verdict` is, and otherwise [`demoted`] with `reasons`. A binding is a reason
+/// that the evidence stands for another package, class, revision or patch, or under a label.
 pub fn decided(verdict: &Value, binding: &[Value], reasons: &[Value]) -> (Value, Vec<Value>) {
     if binding.is_empty() {
         (demoted(verdict, reasons), reasons.to_vec())
@@ -124,8 +148,10 @@ pub fn decided(verdict: &Value, binding: &[Value], reasons: &[Value]) -> (Value,
 }
 
 /// `lane_verdict` returns the verdict, the reasons and the identity of the catalog record
-/// `record_id`, with `null` as the identity where the lane gives none. `catalog` holds each record
-/// under its id; of two entries of `lanes` with the record's `job` and `module`, the last stands.
+/// `record_id`. `catalog` holds each record under its id; of two entries of `lanes` with the
+/// record's `job` and `module`, the last stands. The identity is an object of the record's `job` and
+/// `module` and the entry's `receipt_sha256` and `judge_sha256`, in that order, and `null` where no
+/// entry stands, the entry is `null` or the entry holds `missing`.
 pub fn lane_verdict(
     record_id: &Text,
     lanes: &[LaneEntry],
@@ -139,7 +165,7 @@ pub fn lane_verdict(
     let module = record.get("module").unwrap_or(&Value::Null);
     for (name, value) in [("job", job), ("module", module)] {
         if unhashable(value) {
-            return Err(refused(&format!("record's {name}"), "is no key", value));
+            return Err(fault(&format!("record's {name}"), "is no key", value));
         }
     }
     let found = lanes.iter().rev().find(|lane| {
@@ -172,12 +198,14 @@ pub fn lane_verdict(
     }
     let identity = Value::Object(identity);
     let at = match lane.get("blocked") {
+        None => None,
         Some(Value::Object(blocked)) => blocked.get_text(record_id),
-        Some(blocked) if holds(blocked, record_id, "lane's blocked")? => {
-            let sentence = text!("the lane's blocked is no object: ", str_of(blocked));
-            return Err(Refusal::fault(sentence));
+        Some(blocked) => {
+            if holds(blocked, record_id, "lane's blocked")? {
+                return Err(fault("lane's blocked", "is no object", blocked));
+            }
+            None
         }
-        _ => None,
     };
     if let Some(at) = at {
         let values = withheld(object(at, "record's blocked")?)?;
@@ -223,19 +251,11 @@ pub fn lane_verdict(
 /// `null` with nothing, so the first value orders against each other one exactly when every pair
 /// has an order.
 fn withheld(blocked: &Object) -> Result<Vec<Value>, Refusal> {
-    let mut distinct: Vec<Value> = Vec::new();
-    for (_, value) in blocked.iter() {
-        if unhashable(value) {
-            return Err(refused(
-                "record's blocked",
-                "holds an unhashable value",
-                value,
-            ));
-        }
-        if !distinct.iter().any(|kept| same(kept, value)) {
-            distinct.push(value.clone());
-        }
-    }
+    let mut distinct = first_of_each(
+        blocked.iter().map(|(_, value)| value),
+        "record's blocked",
+        "holds an unhashable value",
+    )?;
     if distinct
         .iter()
         .any(|value| matches!(value, Value::Float(float) if float.is_nan()))
@@ -300,7 +320,7 @@ pub fn package_verdict(
         Value::String(raw) if raw.starts_with(&Text::from("fail")) => "fail",
         Value::String(_) => "inconclusive",
         other => {
-            return Err(refused("raw verdict", "is no text", other));
+            return Err(fault("raw verdict", "is no text", other));
         }
     };
     let mut reasons = if verdict == "pass" {
@@ -309,10 +329,9 @@ pub fn package_verdict(
         vec![raw.clone()]
     };
     if !truthy(member(entry, "credited", "package entry")?) {
-        let mut open = member_items(entry, "open", "package entry")?.into_owned();
+        let open = member_items(entry, "open", "package entry")?;
         let held = member_items(entry, "reasons", "package entry")?;
-        open.extend(held.iter().cloned());
-        let mut why = joined(&open, "package's open and reasons")?;
+        let mut why = joined(open.iter().chain(held.iter()), "package's open and reasons")?;
         if why.is_empty() {
             why = Text::from("a kind failed");
         }
@@ -322,9 +341,12 @@ pub fn package_verdict(
 }
 
 /// `comparison_read` returns the verdict and the reasons of the hardware row `key` of `frame_class`
-/// in `entry.receipt` when `rows` is true, and of outcome `key` otherwise. It collects the reasons
-/// from the receipt's `reasons`, its `ranking.withheld` and `extra`, keeping the first occurrence of
-/// each value. An `entry` that is `None` or `null` gives `unrun`.
+/// in `entry.receipt` when `rows` is true, and of outcome `key` otherwise. A receipt without
+/// `columns` gives `inconclusive` with one sentence of its `verdict` and its joined `reasons`. The
+/// binding is a sentence where the entry's `revision` differs from `revision` or its `patch` from
+/// [`NO_PATCH`], then the hardware column's `label` where truthy, and goes to [`decided`] ahead of
+/// the reasons. The reasons are the receipt's `reasons`, its `ranking.withheld` and `extra`, each
+/// value at its first place. An `entry` that is `None` or `null` gives `unrun`.
 pub fn comparison_read(
     entry: Option<&Value>,
     revision: &Text,
@@ -344,7 +366,7 @@ pub fn comparison_read(
     let Some(columns) = receipt.get("columns") else {
         let verdict = member(receipt, "verdict", "comparison receipt")?;
         let reasons = member_items(receipt, "reasons", "comparison receipt")?;
-        let why = joined(&reasons, "receipt's reasons")?;
+        let why = joined(reasons.iter(), "receipt's reasons")?;
         let sentence = text!("the comparison reads ", str_of(verdict), ": ", why);
         return Ok((string("inconclusive"), vec![Value::String(sentence)]));
     };
@@ -374,19 +396,11 @@ pub fn comparison_read(
     let ranking = member_object(receipt, "ranking", "comparison receipt")?;
     let withheld = member_items(ranking, "withheld", "receipt's ranking")?;
     let extra: Vec<Value> = extra.iter().cloned().map(Value::String).collect();
-    let mut reasons: Vec<Value> = Vec::new();
-    for reason in held.iter().chain(withheld.iter()).chain(&extra) {
-        if unhashable(reason) {
-            return Err(refused(
-                "comparison's reasons",
-                "hold an unhashable value",
-                reason,
-            ));
-        }
-        if !reasons.iter().any(|kept| same(kept, reason)) {
-            reasons.push(reason.clone());
-        }
-    }
+    let reasons = first_of_each(
+        held.iter().chain(withheld.iter()).chain(&extra),
+        "comparison's reasons",
+        "hold an unhashable value",
+    )?;
     let values = if rows {
         member(hardware, "rows", "receipt's hardware column")?
     } else {
