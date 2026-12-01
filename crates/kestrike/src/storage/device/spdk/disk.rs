@@ -40,7 +40,7 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
     refusal_for,
 };
-use super::limits::{Limits, LimitsError};
+use super::limits::{Limits, LimitsError, NamespaceFacts};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
@@ -344,8 +344,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// Authenticates the assignment and reads the local record the fresh path
     /// persisted, writing nothing and refusing an absent, invalid or differently
     /// bound record, before connecting; then checks Identify and geometry, forms
-    /// the [`DeviceAcceptance`] record, and confirms by Get Features that the
-    /// controller holds the record's host ID, before allocating the qpair.
+    /// the [`DeviceAcceptance`] record, confirms by Get Features that the
+    /// controller holds the record's host ID, and reads the namespace again,
+    /// refusing one that changed, before allocating the qpair.
     ///
     /// A present record does not by itself authorize a connect. After a fresh
     /// first acquisition, the caller attaches only after its `E`
@@ -500,6 +501,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // this address, in this process or another, from connecting to it while this driver lives.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, own.exhid.bytes());
+            // SPDK skips the Changed Namespace List read on a Namespace Attribute Changed notice when this byte is 1.
+            opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
         let Some(ctrlr) = ctrlr else {
@@ -634,7 +637,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `IdentifyRaw::capture` copies controller data from the same Identify structure that `identity_matches`
     /// reads, and the acceptance record uses that copy. A record that holds [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) ends the
-    /// configuration.
+    /// configuration. After the confirmation succeeds, [`namespace_unchanged`] reads the namespace again, and the
+    /// qpair allocation uses the handle and facts of that second read.
     ///
     /// # Safety
     ///
@@ -721,13 +725,23 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
         // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
-        // application callback its admin polls run.
+        // application callback its admin polls run. `namespace_unchanged` then reads any namespace change those polls
+        // served.
         unsafe {
             confirm_host_id::<N>(
                 ctrlr,
                 exhid,
                 request,
                 Duration::from_micros(config.timeout_admin_us),
+            )
+        }?;
+        // SAFETY: the confirmation's callback has run, and only this thread polls `ctrlr`.
+        let ns = unsafe {
+            namespace_unchanged::<N>(
+                ctrlr,
+                expected.nsid,
+                (attach_facts.identify.raw(), facts),
+                &mut qopts,
             )
         }?;
         qopts.io_queue_size = limits.io_queue_size;
@@ -1719,6 +1733,7 @@ const EXTENDED_HOST_ID: u32 = 1;
 ///
 /// `ctrlr` is connected and polled only on this thread, and no other application-submitted admin command is
 /// outstanding, so `admin_done` is the only callback during these polls that writes application memory.
+/// Each callback SPDK runs inside these polls leaves `ctrlr` enabled and operational on the same connection.
 /// `request` points to a live, unsubmitted `AdminRequest<16>` that stays allocated until its callback ran or the
 /// controller detached; the callback runs inside the submit, an admin poll or a detach on this thread.
 unsafe fn confirm_host_id<N: Native>(
@@ -1766,5 +1781,47 @@ unsafe fn confirm_host_id<N: Native>(
         }
         Some(_) if request.payload == exhid.bytes() => Ok(()),
         Some(_) => Err(SpdkAttachError::HostIdMismatch),
+    }
+}
+
+/// Returns the handle for `nsid` on `ctrlr` if the namespace still matches `accepted`: `nsid` is a member of the
+/// active list, and a fresh Identify capture and facts read equal the accepted values. Changes to other namespace
+/// IDs leave the result as it is.
+///
+/// # Errors
+///
+/// `Identity(IdentityPart::Namespace)` when SPDK returns no controller data, `nsid` is outside the active list, the
+/// lookup answers null, SPDK returns no namespace data, or the capture or the facts differ from `accepted`.
+///
+/// # Safety
+///
+/// `ctrlr` is connected and exclusive to this thread through the call, so walks, lookups and polls of it run on
+/// this thread alone and the Identify structures stay unwritten while the read copies them.
+unsafe fn namespace_unchanged<N: Native>(
+    ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
+    nsid: u32,
+    accepted: (&IdentifyRaw, NamespaceFacts),
+    opts: &mut sys::spdk_nvme_io_qpair_opts,
+) -> Result<NonNull<sys::spdk_nvme_ns>, SpdkAttachError> {
+    let changed = || SpdkAttachError::Identity(IdentityPart::Namespace);
+    // SAFETY: the caller keeps `ctrlr` attached and exclusive to this thread, so its controller data and namespace
+    // stay live and unwritten for these reads.
+    unsafe {
+        let data = N::controller_data(ctrlr.as_ptr());
+        let identity = data.as_ref().ok_or_else(changed)?;
+        let first = N::first_active_namespace(ctrlr.as_ptr());
+        let listed = namespace_listed(nsid, first, |id| {
+            N::next_active_namespace(ctrlr.as_ptr(), id)
+        });
+        let ns = (listed.then(|| N::namespace(ctrlr.as_ptr(), nsid)))
+            .and_then(NonNull::new)
+            .ok_or_else(changed)?;
+        let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), nsid);
+        if raw.as_ref() != Some(accepted.0)
+            || N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), opts) != accepted.1
+        {
+            return Err(changed());
+        }
+        Ok(ns)
     }
 }

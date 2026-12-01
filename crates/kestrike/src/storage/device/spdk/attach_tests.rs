@@ -1166,6 +1166,11 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
             Call::NamespaceFacts,
             Call::GetFeature,
             Call::Admin,
+            Call::ControllerData,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
             Call::AllocQpair,
             Call::RegisterTimeout,
         ],
@@ -1894,7 +1899,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.lookups.clone()),
-        [2],
+        [2, 2],
         "the lookup names the recorded namespace"
     );
     assert_eq!(disk.acceptance().identity().nsid, 2);

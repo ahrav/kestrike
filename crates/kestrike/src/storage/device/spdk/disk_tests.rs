@@ -184,6 +184,43 @@ pub(super) struct Script {
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
     pub(super) connected: Option<([u8; 16], String)>,
+    /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
+    pub(super) connected_list_option: Option<u8>,
+    /// The callback the next admin poll runs, behind its `Call::Admin` record.
+    pub(super) polling: Option<Box<dyn FnOnce()>>,
+    /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
+    /// list and the read's late completion writes into the freed list.
+    pub(super) list_held: bool,
+    pub(super) notices: Notices,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Notices {
+    pub(super) served: u32,
+    pub(super) list_reads: u32,
+    pub(super) freed_writes: u32,
+}
+
+/// Models one namespace change notice: counts it, counts a Changed Namespace List read when the last connect
+/// carried `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when
+/// [`Script::list_held`] holds that read, and then applies `change` to the script.
+pub(super) fn serve_notice(change: impl FnOnce(&mut Script)) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.notices.served += 1;
+        if script.connected_list_option == Some(0) {
+            script.notices.list_reads += 1;
+            if script.list_held {
+                script.notices.freed_writes += 1;
+            }
+        }
+        change(script);
+    });
+}
+
+pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(move || serve_notice(change)));
+    });
 }
 
 thread_local! {
@@ -368,12 +405,15 @@ pub(crate) struct Scripted;
 // stop, and the fixture writes only those bytes. Register reads
 // answer the scripted words or a disabled controller, the Identify reads
 // return null or a pointer into the script's boxed fixture, which stays in
-// place until a test replaces it outside a native call, and no method
-// dereferences a controller, namespace or qpair.
+// place until a test replaces it outside a native call or inside the
+// `Script::polling` callback of an admin poll, which runs after the driver's
+// last use of each pointer an earlier Identify read returned. Methods treat
+// controller, namespace and qpair pointers as opaque handles.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: [u8; 16]) {
         record(Call::ConnectOptions, 0);
         opts.extended_host_id = exhid;
+        opts.disable_read_changed_ns_list_log_page = 0;
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -389,7 +429,10 @@ unsafe impl Native for Scripted {
             .take_while(|&&byte| byte != 0)
             .map(|&byte| char::from(byte.to_ne_bytes()[0]))
             .collect();
-        SCRIPT.with_borrow_mut(|script| script.connected = Some((opts.extended_host_id, address)));
+        SCRIPT.with_borrow_mut(|script| {
+            script.connected = Some((opts.extended_host_id, address));
+            script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
+        });
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
             NonNull::dangling().as_ptr()
         } else {
@@ -688,6 +731,9 @@ unsafe impl Native for Scripted {
 
     unsafe fn process_admin_completions(ctrlr: *mut sys::spdk_nvme_ctrlr) -> i32 {
         record(Call::Admin, ctrlr.addr());
+        if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
+            polling();
+        }
         let (io, rc): (Vec<usize>, _) = SCRIPT.with_borrow_mut(|script| {
             let count = script.admin_runs_io.min(script.queued.len());
             (
