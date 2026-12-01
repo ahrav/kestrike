@@ -18,6 +18,11 @@ lock, the host's roots, the mappings record, the controller, the bind request, t
 `cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
 names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell/binding_start.rs` as text.
 
+The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
+driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
+single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
+list, since the `Disk` trait of the start commit ends at the reservation methods.
+
 ## Commands
 
 Run them from the root of a checkout of the commit that holds this file. `head` is that commit. Each block
