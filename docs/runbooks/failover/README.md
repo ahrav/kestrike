@@ -150,7 +150,24 @@ only on the form it can read in full, and every other form is held:
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
   with a destination free of spaces, quotes, parentheses, angle brackets,
   backslashes, `%` and `&`: no other tag, no image, no reference link and no
-  link title. On every line, inside a fenced block or a code span too, the
+  link title. A code span is one `check` pairs on one line: a run of
+  backticks, not behind a backslash, up to the next run of that length on
+  the line. The page pairs a run with one on a later line of the paragraph
+  too, and can show as text what stands between two spans of a line. It
+  also pairs no backtick inside a tag, inside the destination, title or
+  label of a link, inside a web address, which runs from `://` or `www.`
+  to the next blank, or inside the label of a footnote's definition
+  (`[^label]:`). So a code span opens behind plain text: between it and
+  the span before it, on its line and on the lines before it back to a
+  blank line or fenced block, stand no `<` but in an anchor that leads its
+  line, no link but a whole `[text](destination)` as above, and neither a
+  web address nor a `[^` without its `]` that runs up to the backtick. A
+  line that keeps a backtick outside those spans (a span that runs on to
+  the next line, a backtick behind a backslash) or opens a span elsewhere
+  holds no `<` and no link of
+  another form, inside a span either, and neither does a line after it, up
+  to the next blank line or fenced block. On every line, inside a fenced
+  block or a code span too, the
   text holds no comment opener, and a run of three backticks or tildes
   stands only at the first column. A
   mild header over other text is held as a header that states no effect is.
@@ -219,11 +236,15 @@ only on the form it can read in full, and every other form is held:
   cannot place in a build (no `mod` line it reads declares the file) is
   refused too: name such a file without its directory. A line that names a
   `.rs` or `.py` file keeps to plain text, as a runbook with a mild header
-  does, or `check` refuses the entry; a line of a fenced block is read as
+  does, or `check` refuses the entry: it keeps no backtick outside the code
+  spans of its line, opens each code span behind plain text as stated there,
+  and follows no line that does otherwise, back to the last blank
+  line or fenced block. A line of a fenced block is read as
   written and with its escapes decoded, in a runbook that holds no comment
   opener, no run of three backticks or tildes off the first column of a
-  line, and no other tag than such an
-  anchor. Cite a source by path only where the procedure rests on it.
+  line, no other tag than such an
+  anchor, and no `<` on a line that keeps or follows such a backtick. Cite a
+  source by path only where the procedure rests on it.
 - A change that cites a `.rs` or `.py` file outside test code in this README
   anchors one declaration of that file in the member `sections` of
   `index.json`, under the anchor of a section that holds the citing line (the
@@ -262,7 +283,12 @@ only on the form it can read in full, and every other form is held:
   a fenced block too.
   Outside fenced blocks, comments and code spans, a line holds an HTML tag
   only as one closed anchor `<a id="..."></a>` that leads the line and
-  carries no other attribute. The line that ends a comment block holds no
+  carries no other attribute. A code span is one `check` pairs on one line,
+  as stated above for a runbook with a mild header: a line that keeps a
+  backtick outside such spans or opens one elsewhere than behind plain
+  text, and each line after it up to the next blank
+  line, fenced block or comment, holds no `<` at all. The line that ends a
+  comment block holds no
   `<` behind the comment's end: the page shows what stands there as raw
   HTML. A heading is
   a line that starts with its `#` run behind at most three spaces, holds
@@ -340,11 +366,11 @@ aws dynamodb get-item --profile {store_read_profile} --region {region} --table-n
   --consistent-read --key '{"pk":{"S":"shard#<shard>"}}'
 ```
 
-The command that decodes `val` into the record's fields: `TBD - BLOCKS
-EXECUTION`. No production binary decodes a store record; the decoder it would
-call is `Record::decode` of `crates/kestrike/src/failover/records.rs` (shard
-and volume records), `failover/standbys.rs` (the census) and `failover/loss.rs`
-(the receipt).
+The command that decodes `val` into the record's fields:
+`TBD - BLOCKS EXECUTION`. No production binary decodes a store record; the
+decoder it would call is `Record::decode` of
+`crates/kestrike/src/failover/records.rs` (shard and volume records),
+`failover/standbys.rs` (the census) and `failover/loss.rs` (the receipt).
 
 ## Parameters
 

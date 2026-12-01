@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -69,8 +69,9 @@
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
-- **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's `Command::Handoff { id, shard, generation,
-  attempts }` through `ZoneLoop::command` (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
+- **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
+  `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`
+  (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
   owner; no production command reaches it and its signer is unnamed (GD-1's prerequisite).
 - **Expected invariant:** at most `{wave_handoffs}` transfers in flight; an owner and its standby are never in
   flight together (APART in `failover/rollout/gate.rs`).

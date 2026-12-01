@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use super::Sources;
 use crate::environ::{Environ, remove, set};
@@ -32,12 +32,10 @@ pub(crate) fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, S
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
-    let output = Command::new("git")
+    let output = crate::git::command(&environ(), "git")
         .arg("-C")
         .arg(root)
         .args(args)
-        .env_clear()
-        .envs(environ())
         .output()
         .expect("git starts");
     assert!(
