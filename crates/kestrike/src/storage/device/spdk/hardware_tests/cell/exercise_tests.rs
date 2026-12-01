@@ -1748,7 +1748,9 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
     let (ledger, mut book) = cycle.ledger();
     let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
     let mut counted = Counted(0);
-    let refused = check(&scene, (ledger, &mut book), Some(&mut counted), &mut || Some(9));
+    let refused = check(&scene, (ledger, &mut book), Some(&mut counted), &mut || {
+        Some(9)
+    });
     assert_eq!(
         refused,
         Err("the peer's ledger is of another seed or key count".to_owned())
