@@ -3021,6 +3021,11 @@ fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_s
         run.control.describe()
     );
     assert_eq!(steps_begun(&run.control), 2);
+    assert_eq!(
+        run.control.next_due(),
+        Some(20),
+        "the second step's end is due behind a first step whose one write was written back"
+    );
     run.control.advance_to(20);
     run.pick();
     assert_eq!(run.delivered, tokens(&[3]));
