@@ -6,8 +6,8 @@ use super::binding::OwnerLock;
 use super::channel::SOCKET;
 use super::commands::{
     LIFECYCLE, Settle, admitted_start, answering, blank, ceased, custody_exit, custody_held,
-    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, ruled_by, settle_step, stated,
-    stopped, unit_env,
+    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, ruled_by, settle_step,
+    settled_by, stated, stopped, unit_env,
 };
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
@@ -16,7 +16,7 @@ use super::measure::{Device, Standing};
 use super::ops::Op;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
-use super::record::Binding;
+use super::record::{Binding, Released};
 use super::rules::Event;
 use super::state;
 use super::units::{Live, Stopped, Units};
@@ -499,4 +499,42 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
     assert!(lifecycle(dir).is_ok());
     assert!(dir.join(LIFECYCLE).is_file());
     assert_eq!(super::exercise::last_start(dir).unwrap(), 0);
+}
+
+#[test]
+fn a_refused_release_still_waits_for_the_node_and_reads_it() {
+    let mut clock = counting();
+    let refused = || Err("release: the mappings file: mappings".to_owned());
+    let mut reads = 0;
+    let read = || {
+        reads += 1;
+        (reads > 1).then(|| "ok".to_owned())
+    };
+    let (label, kept) = settled_by(Settle::Release, refused, read, (&mut clock, u64::MAX));
+    assert_eq!(label, "ok");
+    assert_eq!(kept, Err("release: the mappings file: mappings".to_owned()));
+    let freed = || Ok("ok".to_owned());
+    let unread = || -> Option<String> { panic!("a proven release reads its own node") };
+    let (label, kept) = settled_by(Settle::Release, freed, unread, (&mut clock, u64::MAX));
+    assert_eq!((label.as_str(), kept), ("ok", Ok(())));
+}
+
+#[test]
+fn a_node_that_never_returns_reads_unopened_with_no_mappings_file() {
+    let mut now = 0_u64;
+    let mut clock = || {
+        now += 1_000_000;
+        Some(now)
+    };
+    let unasked = || -> Released { panic!("no mappings file asks no release") };
+    let (label, kept) = settled_by(Settle::Read, unasked, || None, (&mut clock, 2_500_000));
+    assert_eq!(label, "Unopened");
+    assert!(kept.is_err_and(|why| why.contains("did not return inside the limit")));
+    let (label, kept) = settled_by(
+        Settle::Read,
+        unasked,
+        || Some("ok".to_owned()),
+        (&mut clock, u64::MAX),
+    );
+    assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }

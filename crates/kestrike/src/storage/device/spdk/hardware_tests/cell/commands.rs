@@ -196,7 +196,12 @@ pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
     }
 }
 
-fn settled(base: &Base, serial: &str, binder: &Binder, limit_us: u64) -> Released {
+fn settled(
+    base: &Base,
+    serial: &str,
+    binder: &Binder,
+    limit_us: u64,
+) -> (String, Result<(), String>) {
     let held = OwnerLock::acquire(&base.state)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
@@ -205,28 +210,51 @@ fn settled(base: &Base, serial: &str, binder: &Binder, limit_us: u64) -> Release
             let held = super::binding::held(&lock, (&instance, &boot))?;
             Ok(held.map(|(_, current)| current))
         });
-    match settle_step(held) {
-        Settle::Release => release(serial, None, binder, limit_us),
-        Settle::Read => {
-            let mut now = clock_us;
-            let read = super::measure::awaited(
-                || unrecorded_read(binder.host(), serial),
-                &mut now,
-                limit_us,
-                || std::thread::sleep(NODE_POLL),
-            );
-            read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
-        }
+    settled_by(
+        settle_step(held),
+        || release(serial, None, binder, limit_us),
+        || unrecorded_read(binder.host(), serial),
+        (&mut clock_us, limit_us),
+    )
+}
+
+/// The label and status are independent: a block-node label can accompany an error. A refused release still waits
+/// up to `limit_us` for `read` to return a label.
+pub(crate) fn settled_by(
+    step: Settle,
+    release: impl FnOnce() -> Released,
+    read: impl FnMut() -> Option<String>,
+    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+) -> (String, Result<(), String>) {
+    let refused = match step {
+        Settle::Release => match release() {
+            Ok(label) => return (label, Ok(())),
+            Err(why) => Err(why),
+        },
+        Settle::Read => Ok(()),
         Settle::Refuse(why) => Err(why),
+    };
+    let pause = || std::thread::sleep(NODE_POLL);
+    match (
+        super::measure::awaited(read, clock, limit_us, pause),
+        refused,
+    ) {
+        (Some(label), refused) => (label, refused),
+        (None, refused) => {
+            let late = "the volume's block node did not return inside the limit";
+            let why = refused
+                .err()
+                .map_or_else(|| late.to_owned(), |why| format!("{why}; {late}"));
+            ("Unopened".to_owned(), Err(why))
+        }
     }
 }
 
 fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
-    let released = settled(base, serial, &binder(base), limit_us);
+    let (read, released) = settled(base, serial, &binder(base), limit_us);
     if let Err(error) = &released {
         eprintln!("cell: {error}");
     }
-    let read = released.clone().unwrap_or_else(|_| "Unopened".to_owned());
     let line = serde_json::json!({"kernel_read": read}).to_string();
     let written = tagged(&mut std::io::stdout().lock(), "RELEASE", &line);
     if let Err(error) = &written {
