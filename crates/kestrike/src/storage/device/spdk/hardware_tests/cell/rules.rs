@@ -88,14 +88,14 @@ pub(crate) enum Answer {
     Hit {
         version: u64,
         intact: bool,
-        at_us: u64,
+        at_us: Option<u64>,
     },
     Miss,
     Other,
 }
 
 impl Answer {
-    pub(crate) fn hit(pattern: &Pattern, key: u64, version: u64, bytes: &[u8], at_us: u64) -> Self {
+    pub(crate) fn hit(pattern: &Pattern, key: u64, version: u64, bytes: &[u8], at_us: Option<u64>) -> Self {
         Self::Hit {
             version,
             intact: bytes == pattern.content(key, version),
