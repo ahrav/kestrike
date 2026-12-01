@@ -125,8 +125,14 @@ impl Exercise {
             return Err(Reader::name("BYTES"));
         }
         let prefix = shape.prefix();
-        if prefix.as_ref().is_ok_and(|&prefix| prefix >= self.base.bytes) {
-            return Err(format!("{}: the prefix fills the volume", Reader::name("KEYS")));
+        if prefix
+            .as_ref()
+            .is_ok_and(|&prefix| prefix >= self.base.bytes)
+        {
+            return Err(format!(
+                "{}: the prefix fills the volume",
+                Reader::name("KEYS")
+            ));
         }
         prefix.map_err(|why| format!("{}: {why}", Reader::name("KEYS")))?;
         Ok((pattern, shape))
@@ -193,9 +199,13 @@ fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
 }
 
 fn canonical(digits: &[u8]) -> Option<u64> {
-    let plain = digits.first().is_some_and(|first| (b'1'..=b'9').contains(first))
+    let plain = digits
+        .first()
+        .is_some_and(|first| (b'1'..=b'9').contains(first))
         && digits.iter().all(u8::is_ascii_digit);
-    plain.then(|| std::str::from_utf8(digits).ok()?.parse().ok()).flatten()
+    plain
+        .then(|| std::str::from_utf8(digits).ok()?.parse().ok())
+        .flatten()
 }
 
 pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {

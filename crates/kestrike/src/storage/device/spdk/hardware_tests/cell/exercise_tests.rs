@@ -1112,7 +1112,11 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
     std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
     std::fs::write(dir.join("cell-open"), "").unwrap();
-    assert_eq!(last_start(dir).unwrap(), 0, "a staged name and another name");
+    assert_eq!(
+        last_start(dir).unwrap(),
+        0,
+        "a staged name and another name"
+    );
     cycle.publish("start", 1, &start_record(base, 1, BOOT, (5, None, Some(6))));
     for name in [
         "cell-start.007",
@@ -1127,7 +1131,10 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     std::fs::write(dir.join("cell-open.01"), "").unwrap();
-    assert!(clean(dir, 3, &third, base).is_err(), "a malformed open name");
+    assert!(
+        clean(dir, 3, &third, base).is_err(),
+        "a malformed open name"
+    );
     std::fs::remove_file(dir.join("cell-open.01")).unwrap();
     assert_eq!(last_start(dir).unwrap(), 1);
 }
@@ -1289,7 +1296,13 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
     assert!(!scratch.path().join(super::channel::SOCKET).exists());
 
     let storages = Storages::default();
-    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+    let (_, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     rig.stop_refuses = true;
     let served = super::exercise::serve(
         &mut rig,
@@ -1301,7 +1314,10 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         (|| Some(0), 60),
     );
     match served {
-        Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader; stop stop-driver", false)),
+        Err(cut) => assert_eq!(
+            (cut.what.as_str(), cut.unproven),
+            ("reader; stop stop-driver", false)
+        ),
         Ok(_) => panic!("a class the storage refuses gave a clean stop"),
     }
 }
@@ -1482,7 +1498,10 @@ fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
     let other = start_record(&cycle.base, 4, BOOT, (cycle.clock.get(), None, None));
     for unread in [String::new(), other] {
         cycle.publish("start", 2, &unread);
-        assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err(), "{unread:?}");
+        assert!(
+            clean(cycle.dir(), 3, &first, &cycle.base).is_err(),
+            "{unread:?}"
+        );
     }
     cycle.publish("start", 2, &start);
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
