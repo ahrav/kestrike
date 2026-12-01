@@ -691,8 +691,19 @@ pub(crate) fn tenures<T>(
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(joined(why, unbound(env)));
     }
-    let ended = driven(of, io, (lock, env), custody, run, last);
-    custody_ended(of.state, of.boot, early, ended)
+    let driven = driven(of, io, (lock, env), custody, run, last);
+    closed(of.state, of.boot, early, driven)
+}
+
+pub(crate) fn closed<T>(
+    state: &Path,
+    boot: &str,
+    early: bool,
+    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), String>),
+) -> Result<(T, Stopped), String> {
+    let ended = custody_ended(state, boot, early, ended);
+    drop(held);
+    ended
 }
 
 fn joined(what: String, ended: Result<(), String>) -> String {
@@ -702,7 +713,7 @@ fn joined(what: String, ended: Result<(), String>) -> String {
     }
 }
 
-/// `driven` runs `run` over the bench of the bound volume. It draws no session ahead of the bench: a store that an earlier process left aside is put back first, the bench draws behind each zeroing, and behind the run the store is advanced past the last session an open took.
+/// `driven` runs `run` over the bench of the bound volume. It draws no session ahead of the bench: a store that an earlier process left aside is put back first, the bench draws behind each zeroing, and behind the run the store is advanced past the last session an open took. It returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
 fn driven<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
@@ -710,13 +721,13 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> Result<(T, Stopped), String> {
+) -> (Option<OwnerLock>, Result<(T, Stopped), String>) {
     if let Err(cut) = recover_store(of.state) {
-        return Err(joined(cut.what, unbound(env)));
+        return (Some(lock), Err(joined(cut.what, unbound(env))));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => return Err(joined(refused.code, unbound(env))),
+        Err(refused) => return (Some(lock), Err(joined(refused.code, unbound(env)))),
     };
     let guard = AbortOnUnwind;
     let mut bench = Bound {
@@ -740,7 +751,7 @@ fn driven<T>(
         std::mem::forget((env, arena));
         *custody = Some(lock);
         let unproven = "a driver's stop is unproven".to_owned();
-        return Ok((ran, Stopped::Unproven(unproven)));
+        return (None, Ok((ran, Stopped::Unproven(unproven))));
     }
     let last = last(&ran);
     let behind = last.is_some_and(|last| {
@@ -755,7 +766,7 @@ fn driven<T>(
         }
         Ok(()) => Stopped::Clean,
     };
-    Ok((ran, stopped))
+    (Some(lock), Ok((ran, stopped)))
 }
 
 pub(crate) fn staged<T>(

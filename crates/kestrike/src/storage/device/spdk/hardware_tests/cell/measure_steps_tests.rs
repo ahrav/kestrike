@@ -10,11 +10,11 @@ use super::binding::{Host, OwnerLock, Record};
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Device, Standing, Stopped, Unclaimed, admit, admit_by, admitted, admitted_by,
-    advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared, concluded,
-    custody_begun, custody_ended, device as probed, finished, handed_back, load_of, mark, marked,
-    node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed, published,
-    read_label, retired, runnable, sealed, sealed_by, settled, shed, shown_attribute, staged,
-    stale_step,
+    advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared, closed,
+    concluded, custody_begun, custody_ended, device as probed, finished, handed_back, load_of,
+    mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
+    published, read_label, retired, runnable, sealed, sealed_by, settled, shed, shown_attribute,
+    staged, stale_step,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
@@ -2048,7 +2048,59 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
     let (locked, checked) = (at("bound(of.state"), at("custody_begun(of.state"));
-    assert!(locked < checked && checked < at("driven(of"));
+    let (driven, closed) = (
+        at("driven(of"),
+        at("closed(of.state, of.boot, early, driven)"),
+    );
+    assert!(locked < checked && checked < driven && driven < closed);
+    let from = source.find("pub(crate) fn closed<T>(").unwrap();
+    let tail = &source[from..];
+    let tail = &tail[..tail.find("\n}\n").unwrap()];
+    let ended = tail.find("custody_ended(").unwrap();
+    assert!(ended < tail.find("drop(held)").unwrap());
+}
+
+/// A second command that takes the owner lock behind the first one's tenure writes its own stop mark, so the first command removes its mark while its tenure's lock is still held.
+#[test]
+fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
+    use super::binding::RecordStep;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let boot = super::binding::BOOT;
+    let marker = dir.join("cell-unstopped");
+    let locked = || freed(|| OwnerLock::acquire(&dir).map_err(|_| "the owner lock".to_owned()));
+    let lock = locked().unwrap();
+    mark(&dir, boot).unwrap();
+
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (reached, state) = (seen.clone(), dir.clone());
+    let observe = move |step: RecordStep| {
+        let marked = state.join("cell-unstopped").exists();
+        let second = OwnerLock::acquire(&state).map(drop);
+        (reached.borrow_mut()).push((step, marked, second.map_err(|error| error.kind())));
+    };
+    let clean: Result<(u8, Stopped), String> = Ok((7, Stopped::Clean));
+    let tail = || closed(&dir, boot, true, (Some(lock), clean.clone()));
+    let (ended, _) = super::owner_tests::scripted(Vec::new(), Box::new(observe), tail);
+    assert_eq!(ended, clean);
+
+    let seen = seen.borrow();
+    let refused = Err(ErrorKind::WouldBlock);
+    assert!(seen.contains(&(RecordStep::Unlink, true, refused)));
+    assert!(seen.contains(&(RecordStep::DirectorySync, false, refused)));
+    assert!(seen.iter().all(|(_, _, second)| *second == refused));
+    assert!(!marker.exists());
+    drop(locked().unwrap());
+
+    let unproven = || {
+        Ok((
+            7u8,
+            Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        ))
+    };
+    assert_eq!(closed(&dir, boot, true, (None, unproven())), unproven());
+    assert_eq!(std::fs::read(&marker).unwrap(), boot.as_bytes());
 }
 
 #[test]
