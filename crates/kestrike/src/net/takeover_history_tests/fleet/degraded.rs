@@ -573,9 +573,13 @@ impl Fleet<'_> {
         taken.filter(|attempt| attempt.refused.is_none()).count() as u32
     }
 
+    /// The requests `zone`'s double logged, none in a fleet with no zone double. In a fleet that holds zone doubles
+    /// the read stops on a missing double of `zone`.
     pub(super) fn events(&self, zone: Zone) -> Vec<Event> {
-        let double = self.zones.iter().find(|double| double.zone == zone);
-        double.map_or_else(Vec::new, |double| double.events())
+        if self.zones.is_empty() {
+            return Vec::new();
+        }
+        self.zones[self.double_at(zone)].events()
     }
 
     fn reading(&self, zone: Zone) -> Reading {

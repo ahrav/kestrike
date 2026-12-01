@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::super::super::checkpoint::tests::{Inline, slot_image_under};
 use super::super::super::config::StorageConfig;
 use super::super::super::device::Operation;
-use super::super::super::device::sim::{Media, SimControl, media};
+use super::super::super::device::sim::{Captured, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
@@ -615,7 +615,7 @@ fn named(entry: &CaptureEntry, n: u8, slot: u64) -> CaptureEntry {
 }
 
 /// Asserts that the attempt ended before its commit with `outcome`, the pool as the relaunch found it and no device
-/// command, and that a stale `LoadComplete` reopens nothing.
+/// command past the root gate, and that a stale `LoadComplete` reopens nothing.
 fn refused(
     storage: &Storage<TestPlatform>,
     volume: &TestVolume<'_, '_>,
@@ -630,7 +630,7 @@ fn refused(
         "no table write"
     );
     assert_eq!(
-        past_the_root_gate(control),
+        past_the_root_gate(volume, control),
         0,
         "no device command past the root gate"
     );
@@ -640,33 +640,116 @@ fn refused(
     );
 }
 
-/// The events of `control`'s capture past the root gate: every event but the root probes, the reads inside the root
-/// area that a warm bootstrap issues before its load, and their completions.
-pub(super) fn past_the_root_gate(control: &SimControl) -> usize {
-    use super::super::super::device::sim::Captured;
-    let root_area = crate::failover::records::ROOT_UNITS * super::super::super::IO_UNIT as u64;
-    let mut probes = Vec::new();
-    let events = control.capture().events;
+/// The device byte ranges of the root gate's two probes under `volume`'s metadata area, slot A's then slot B's: one
+/// block of the area's block length at the slot's block index.
+pub(super) fn root_probes<D: super::super::super::device::Disk>(
+    volume: &super::super::Volume<'_, '_, TestPlatform, D>,
+) -> [(u64, u32); 2] {
+    use crate::storage::Slot;
+    let unit = volume.metadata.area.layout().unit;
+    [Slot::A, Slot::B].map(|slot| (slot.block() * u64::from(unit), unit))
+}
+
+/// The events of `control`'s capture past the root gate: every event but the two probes of [`root_probes`] that a
+/// warm bootstrap issues before its load, and their completions.
+pub(super) fn past_the_root_gate<D: super::super::super::device::Disk>(
+    volume: &super::super::Volume<'_, '_, TestPlatform, D>,
+    control: &SimControl,
+) -> usize {
+    past_the_probes(&control.capture().events, root_probes(volume))
+}
+
+/// The events of `events` other than the root gate's probes and their completions. A read is a slot's probe when its
+/// range is that slot's of `probes` and no earlier read took it, so a second read of a slot, a read inside the root
+/// area of another start or length, and a write over a root block each count, with their completions.
+fn past_the_probes(events: &[Captured], probes: [(u64, u32); 2]) -> usize {
+    let mut unread = probes.map(Some);
+    let mut tokens = Vec::new();
     let past = events.iter().filter(|event| match event {
         Captured::Submitted {
             token,
             operation: Operation::Read,
             device,
             ..
-        } if device.start() < root_area => {
-            probes.push(*token);
-            false
+        } => {
+            let range = Some((device.start(), device.byte_len()));
+            match unread.iter_mut().find(|probe| **probe == range) {
+                Some(probe) => {
+                    *probe = None;
+                    tokens.push(*token);
+                    false
+                }
+                None => true,
+            }
         }
         Captured::Submitted { .. } => true,
-        Captured::Delivered { token, .. } => match probes.iter().position(|probe| probe == token) {
+        Captured::Delivered { token, .. } => match tokens.iter().position(|probe| probe == token) {
             Some(at) => {
-                probes.swap_remove(at);
+                tokens.swap_remove(at);
                 false
             }
             None => true,
         },
     });
     past.count()
+}
+
+/// The root-gate filter leaves out one read of each probe's range and its completion, and counts every other event:
+/// a second read of a slot, a read of a slot's start that runs past its block, a read of another block of the root
+/// area, a write over a root block, and the completion of each.
+#[test]
+fn the_root_gate_filter_leaves_out_one_probe_of_each_slot_and_counts_every_other_event() {
+    use super::super::super::device::{CommandToken, DeviceRange, DeviceStatus};
+    let unit = super::super::super::IO_UNIT as u32;
+    let probes = [(0, unit), (u64::from(unit), unit)];
+    let [a, b] = probes;
+    let run = |commands: &[(Operation, (u64, u32))]| {
+        let mut events = Vec::new();
+        for (at, &(operation, (start, len))) in commands.iter().enumerate() {
+            let token = CommandToken::from_raw(at as u64);
+            events.push(Captured::Submitted {
+                token,
+                operation,
+                device: DeviceRange::new(start, len).unwrap(),
+                host: 0,
+                ordinal: at as u64,
+            });
+            events.push(Captured::Delivered {
+                token,
+                status: DeviceStatus::Kernel(len as i32),
+            });
+        }
+        past_the_probes(&events, probes)
+    };
+    let read = |range| (Operation::Read, range);
+    for (case, commands, past) in [
+        ("the two probes", vec![read(a), read(b)], 0),
+        ("slot B's probe first", vec![read(b), read(a)], 0),
+        ("slot A read twice", vec![read(a), read(a)], 2),
+        ("a third read of slot A", vec![read(a), read(b), read(a)], 2),
+        (
+            "a probe past its block",
+            vec![read(a), read((b.0, 2 * unit))],
+            2,
+        ),
+        (
+            "another block of the root area",
+            vec![read(a), read((2 * b.0, unit))],
+            2,
+        ),
+        (
+            "a write over root A",
+            vec![(Operation::Write, a), read(b)],
+            2,
+        ),
+        (
+            "a slot read",
+            vec![read(a), read(b), read((9 * b.0, unit))],
+            2,
+        ),
+    ] {
+        assert_eq!(run(&commands), past, "{case}");
+    }
 }
 
 /// The free and placeable units of the relaunched pool before any load.
@@ -768,7 +851,7 @@ fn a_conversion_panic_closes_the_attempt_and_a_relaunch_loads_warm() {
         );
         assert_eq!((units(storage), resident(storage)), (before, 0));
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -1598,9 +1681,9 @@ fn a_foreign_activation_record_changes_no_warm_load() {
     relaunch(&store, whole(&entries), |storage, volume, control| {
         settle(volume, control);
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
-            "the warm bootstrap submits no device command"
+            "no device command past the root gate"
         );
         live(storage, volume);
         assert_eq!(
@@ -1644,7 +1727,7 @@ fn a_panicking_install_worker_poisons_the_gate_and_fails_the_attempt_closed() {
             Err(ReserveError::Closed)
         ));
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -1960,7 +2043,11 @@ fn a_refused_worker_start_fails_the_attempt_closed_at_every_parallel_stage() {
                 false => Ok(()),
             };
             assert_eq!(gate, expected, "{at:?}");
-            assert_eq!(past_the_root_gate(control), 0, "{at:?}: no device command");
+            assert_eq!(
+                past_the_root_gate(volume, control),
+                0,
+                "{at:?}: no device command past the root gate"
+            );
         });
     }
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -2351,7 +2438,7 @@ fn a_poisoned_shard_gate_ends_publication_metadata_failed() {
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_ne!(volume.readiness(), State::Loaded);
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -2677,7 +2764,7 @@ fn failures_in_one_lane_of_several_fold_or_fail_closed() {
                 Err(super::super::super::gate::GateError::Poisoned)
             ));
             assert_eq!(
-                past_the_root_gate(control),
+                past_the_root_gate(volume, control),
                 0,
                 "no device command past the root gate"
             );
@@ -3269,7 +3356,7 @@ fn a_hold_over_a_used_pool_or_a_poisoned_gate_fails_the_attempt() {
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
     assert_eq!(units(&storage), before);
     assert_eq!(
-        past_the_root_gate(&control),
+        past_the_root_gate(&volume, &control),
         0,
         "no device command past the root gate"
     );
