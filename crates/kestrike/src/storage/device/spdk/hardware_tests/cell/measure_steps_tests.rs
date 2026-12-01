@@ -900,3 +900,43 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert_eq!(aside, "the live store\n");
     assert!(store_absent(dir).unwrap());
 }
+
+#[test]
+fn a_stop_mark_is_removed_only_between_two_boot_ids_of_the_written_form() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    let mut unterminated = earlier.as_bytes().to_vec();
+    unterminated[35] = 0xff;
+    let malformed: [&[u8]; 6] = [
+        &[b'-'; 36],
+        &[b'6'; 36],
+        b"6f2a9a1c0-000-4000-8000-000000000001",
+        b"6f2a9a1c-0000-4000-8000-00000000001\n",
+        &unterminated,
+        &[b'a'; 257],
+    ];
+    for held in malformed {
+        std::fs::write(&marker, held).unwrap();
+        let kept = marked(dir, later).unwrap_err();
+        assert!(
+            kept.contains("reboot the host before the next bind"),
+            "{kept}"
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), held);
+    }
+    std::fs::write(&marker, earlier).unwrap();
+    for current in ["", "the boot behind a reboot", &"-".repeat(36)] {
+        let kept = marked(dir, current).unwrap_err();
+        assert!(
+            kept.contains("reboot the host before the next bind"),
+            "{kept}"
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), earlier.as_bytes());
+    }
+    assert_eq!(marked(dir, later), Ok(()));
+    assert!(!marker.exists());
+    assert_eq!(marked(dir, "the boot behind a reboot"), Ok(()));
+}

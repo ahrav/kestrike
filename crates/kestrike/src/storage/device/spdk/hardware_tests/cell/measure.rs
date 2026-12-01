@@ -110,8 +110,12 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
 }
 
 fn well_formed(boot: &[u8]) -> bool {
-    let word = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte) || *byte == b'-';
-    boot.len() == 36 && boot.iter().all(word)
+    let hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    let placed = |(at, byte): (usize, &u8)| match at {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => hex(byte),
+    };
+    boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
 pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
@@ -124,6 +128,9 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
         ),
         Some(held) if !well_formed(&held) => Err(format!(
             "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
+        )),
+        Some(_) if !well_formed(boot.as_bytes()) => Err(format!(
+            "{UNSTOPPED} stands and the host's boot id is malformed: reboot the host before the next bind"
         )),
         Some(_) => state::remove(state, UNSTOPPED).map(drop).map_err(failed),
     }
