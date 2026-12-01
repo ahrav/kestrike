@@ -209,7 +209,9 @@ pub struct Read<R> {
     key: Key,
     version: Version,
     value: R,
-    fetched: bool,
+    /// For a [`Client::read_sent`] read, `sent_at` holds the serving-clock sample the caller took before sending the
+    /// request.
+    sent_at: Option<u64>,
 }
 
 impl<R: std::fmt::Debug> std::fmt::Debug for Read<R> {
@@ -245,9 +247,10 @@ impl<R> Read<R> {
 }
 
 /// A `Naming` identifies an acknowledged shard-record read, sent at `sent_at`, whose record names the tenure's shard,
-/// generation, owner, attempt and active volume. Only [`Read::naming`] constructs one, from a value the client read;
-/// renewing a record-basis window requires one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// generation, owner, attempt and active volume. Only [`Read::naming`] constructs one, from a read sent through
+/// [`Client::read_sent`], and its `sent_at` is the sample that read carries. A renewal takes the value by move, so
+/// each `Naming` can renew a record-basis window at most once.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Naming {
     sent_at: u64,
     shard: Shard,
@@ -256,22 +259,23 @@ pub(crate) struct Naming {
 }
 
 impl Naming {
-    pub(crate) fn sent_at(self) -> u64 {
+    pub(crate) fn sent_at(&self) -> u64 {
         self.sent_at
     }
 
     /// `names` compares the read's shard, `(g, owner, E)` and active volume with those of `session`.
-    pub(crate) fn names(self, session: &crate::storage::Session) -> bool {
+    pub(crate) fn names(&self, session: &crate::storage::Session) -> bool {
         (self.shard, self.target, self.active)
             == (session.shard(), session.target(), session.active())
     }
 }
 
 impl Read<ShardRecord> {
-    /// Returns the [`Naming`] of this read sent at `sent_at`, when the client read the value and the record names
-    /// the shard, `(g, owner, E)` and active volume of `session`.
-    pub(crate) fn naming(&self, session: &crate::storage::Session, sent_at: u64) -> Option<Naming> {
-        (self.fetched && names(&self.value, session)).then_some(Naming {
+    /// Returns the [`Naming`] of a read sent through [`Client::read_sent`] at the sample it carries, when the record
+    /// names the shard, `(g, owner, E)` and active volume of `session`.
+    pub(crate) fn naming(&self, session: &crate::storage::Session) -> Option<Naming> {
+        let sent_at = self.sent_at?;
+        names(&self.value, session).then_some(Naming {
             sent_at,
             shard: session.shard(),
             target: session.target(),
@@ -290,13 +294,18 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
         && record.active == session.active()
 }
 
-/// The record window's planted break: while `NAMES_ANY` is set, every read record names the tenure.
+/// The record window's planted breaks: while `NAMES_ANY` is set, the naming check treats every record as naming the
+/// tenure, and [`restamp`] replaces the sample a read carries.
 #[cfg(test)]
 pub(crate) mod plant {
     use std::cell::Cell;
 
     thread_local! {
         pub(crate) static NAMES_ANY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn restamp<R>(read: &mut super::Read<R>, sent_at: u64) {
+        read.sent_at = Some(sent_at);
     }
 }
 
@@ -636,6 +645,24 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
+    /// Reads `key` as [`Client::read`] does. The result carries `sent_at`, a serving-clock sample the caller took
+    /// before the call. Only a read made here builds a [`Naming`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub(crate) fn read_sent<R: Tracked>(
+        &mut self,
+        key: Key,
+        sent_at: u64,
+    ) -> Result<Read<R>, StoreError> {
+        let read = self.read_one(key).map(|(mut read, raised)| {
+            read.sent_at = Some(sent_at);
+            (read, raised)
+        });
+        self.settle_one(read)
+    }
+
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
     /// log write after the last read; the results return after that write completes. Once a result withdraws the
     /// client, every later key returns [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the
@@ -703,7 +730,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
-                fetched: true,
+                sent_at: None,
             },
             raised,
         ))
@@ -1107,7 +1134,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
-                fetched: false,
+                sent_at: None,
             },
             raised,
         ))

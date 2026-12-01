@@ -2013,8 +2013,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
     /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
-    /// volume. If either `own` or a previously latched volume differs from the session's active volume, the view
-    /// withdraws the tenure.
+    /// volume. If `own` differs from that volume, the observed cause takes precedence over the fallback
+    /// [`Cause::Attachment`](crate::failover::serving::Cause::Attachment).
     pub fn observe_shard_view(
         &mut self,
         own: crate::failover::records::VolumeId,
@@ -2030,20 +2030,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (own, misbound) = match self.volume.window_basis() {
             Some(crate::storage::Basis::Record) => {
                 let active = session.active();
-                let latched = self.ownership_view.own().unwrap_or(active);
-                (active, own != active || latched != active)
+                self.ownership_view.anchor(active);
+                (active, own != active)
             }
             _ => (own, false),
         };
         let observed = self
             .ownership_view
             .observe(session, own, shard, volume, owner, now_us);
-        // A record-basis tenure binds both the caller's `own` and any latched `own` to `session.active()`; a mismatch
-        // withdraws the tenure. `observed` supplies the cause when present; otherwise the mismatch supplies
-        // `Cause::Flipped`.
-        if let Some(cause) =
-            observed.or(misbound.then_some(crate::failover::serving::Cause::Flipped))
-        {
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::Attachment);
+        if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
         if let Some(exit) = self.exit.as_mut() {

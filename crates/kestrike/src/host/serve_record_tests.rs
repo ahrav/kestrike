@@ -574,8 +574,10 @@ fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting(
 }
 
 /// In `State::Recovering` a bare `Event::Refresh` records the serving sample in `withhold().refreshed_at()` and keeps
-/// the serving window, before and after a naming read opens the window from its own `sent_at`. When a `Naming`
-/// identifies a later tenure of the shard, `owner.authority_renewal` rejects it and keeps the window.
+/// all three window bounds: before a naming read, while the window that read opened is open, and after it closed.
+/// The open-window refresh samples after `sent_at` and the closed-window refresh samples after `closed_at`, so a bare
+/// refresh that renewed would move a bound. When a `Naming` identifies a later tenure of the shard,
+/// `owner.authority_renewal` rejects it and keeps the window.
 #[test]
 fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_the_window() {
     use crate::failover::serving::{Event, Outcome, Reason, Rejection};
@@ -586,6 +588,12 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
     inline(|| {
         cross(&mut owner, &control, &gate, &world);
         let withheld = Outcome::Stayed(Reason::Availability);
+        let none = owner.serving_window();
+        assert_eq!(
+            none,
+            (None, None, None),
+            "premise: no window at the crossing"
+        );
         let at = world.serving();
         assert_eq!(
             owner.authority_event(Event::Refresh { at }, world.now()),
@@ -593,25 +601,50 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
         );
         assert_eq!(owner.withhold().refreshed_at(), Some(at));
         assert_eq!(
-            owner.serving_window().0,
-            None,
+            owner.serving_window(),
+            none,
             "a bare refresh opens no window"
         );
+        advance(&mut owner, &world, STEP);
         assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
         let sent_at = renewal.sent_at().expect("the naming read");
+        let open = owner.serving_window();
         assert_eq!(
-            owner.serving_window().0,
-            Some(sent_at),
+            (open.0, open.1),
+            (Some(sent_at), Some(sent_at + DELTA)),
             "the naming read opens the window"
         );
         advance(&mut owner, &world, STEP);
         let later = world.serving();
+        assert!(
+            later > sent_at,
+            "premise: the clock moved past the naming read"
+        );
         assert_eq!(
             owner.authority_event(Event::Refresh { at: later }, world.now()),
             withheld,
             "a bare refresh extends no open window"
         );
-        assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
+        assert_eq!(owner.withhold().refreshed_at(), Some(later));
+        assert_eq!(owner.serving_window(), open, "the open bounds stay");
+        advance(&mut owner, &world, sent_at + DELTA - world.serving());
+        let closed = owner.serving_window();
+        let closed_at = closed.2.or(closed.1).expect("premise: the window closed");
+        assert!(closed_at <= world.serving(), "premise: the window closed");
+        assert_eq!(owner.authority_state(), State::Recovering);
+        advance(&mut owner, &world, STEP);
+        let after = world.serving();
+        assert!(after > closed_at, "premise: sent after the last close");
+        assert_eq!(
+            owner.authority_event(Event::Refresh { at: after }, world.now()),
+            withheld,
+        );
+        assert_eq!(
+            owner.serving_window(),
+            closed,
+            "a closed window stays closed"
+        );
+        assert!(!owner.record_window_open(world.now()), "no admission");
         let other = World::new();
         let mut writer = crate::storage::store_tests::client(&other.store);
         let read = writer.read::<ShardRecord>(key()).expect("the shard record");
@@ -621,10 +654,9 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
             .expect("the bumped record");
         let session = Session::activate(writer.bump(&read).expect("the second bump"));
         let session = session.expect("a later session");
-        let fetched = (other.client().read::<ShardRecord>(key())).expect("the later record");
-        let naming = fetched
-            .naming(&session, later)
-            .expect("names the later tenure");
+        let fetched =
+            (other.client().read_sent::<ShardRecord>(key(), after)).expect("the later record");
+        let naming = fetched.naming(&session).expect("names the later tenure");
         assert_eq!(
             owner.authority_renewal(naming, world.now()),
             Outcome::Rejected(Rejection::Unsupported {
@@ -632,11 +664,12 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
             }),
             "a read of another tenure renews nothing"
         );
-        assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
+        assert_eq!(owner.serving_window(), closed);
     });
 }
 /// In `State::Serving`, a bare `Event::Refresh` preserves `window_start`, `window_end` and `expired_at` while the
-/// window is open. After expiry, it preserves the closed bounds and the expiry refusal.
+/// window is open and after it closed. The open-window refresh samples after the naming read's `sent_at` and the
+/// closed-window refresh samples after `closed_at`, so a bare refresh that renewed would move a bound.
 #[test]
 fn a_bare_refresh_in_serving_keeps_the_window_bounds_open_or_closed() {
     use crate::failover::serving::Event;
@@ -647,8 +680,19 @@ fn a_bare_refresh_in_serving_keeps_the_window_bounds_open_or_closed() {
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         assert_eq!(owner.authority_state(), State::Serving);
+        let sent_at = renewal.sent_at().expect("the naming read");
         let open = owner.serving_window();
+        assert_eq!(
+            (open.0, open.1),
+            (Some(sent_at), Some(sent_at + DELTA)),
+            "premise: the naming read's window"
+        );
+        advance(&mut owner, &world, STEP);
         let at = world.serving();
+        assert!(
+            at > sent_at,
+            "premise: the clock moved past the naming read"
+        );
         owner.authority_event(Event::Refresh { at }, world.now());
         assert_eq!(
             owner.serving_window(),
@@ -662,7 +706,10 @@ fn a_bare_refresh_in_serving_keeps_the_window_bounds_open_or_closed() {
             "premise: closed"
         );
         let closed = owner.serving_window();
+        let closed_at = closed.2.or(closed.1).expect("premise: the close");
+        advance(&mut owner, &world, STEP);
         let at = world.serving();
+        assert!(at > closed_at, "premise: sent after the last close");
         owner.authority_event(Event::Refresh { at }, world.now());
         assert_eq!(
             owner.serving_window(),
@@ -701,7 +748,8 @@ fn a_clock_fault_seen_by_the_live_gate_closes_the_record_window() {
     });
 }
 
-/// For the shard record the tenure's own bump committed, `Naming` requires an acknowledged read of that record.
+/// For the shard record the tenure's own bump committed, `Naming` requires an acknowledged read of that record sent
+/// with a serving sample, and the `Naming` carries that sample.
 #[test]
 fn the_bump_s_own_committed_record_is_no_naming_read_and_a_read_of_it_is() {
     let world = World::new();
@@ -710,14 +758,68 @@ fn the_bump_s_own_committed_record_is_no_naming_read_and_a_read_of_it_is() {
     let bumped = client.bump(&read).expect("the bump");
     let committed = bumped.committed().clone();
     let session = Session::activate(bumped).expect("a session");
-    let fetched = (world.client().read::<ShardRecord>(key())).expect("the bumped record");
+    let unsampled = (world.client().read::<ShardRecord>(key())).expect("the bumped record");
+    let fetched = (world.client().read_sent::<ShardRecord>(key(), 7)).expect("the bumped record");
     assert_eq!(fetched, committed, "one record at one version");
-    assert_eq!(committed.naming(&session, 7), None, "an own commit");
+    assert_eq!(committed.naming(&session), None, "an own commit");
     assert_eq!(
-        fetched.naming(&session, 7).map(|naming| naming.sent_at()),
+        unsampled.naming(&session),
+        None,
+        "a read with no serving sample"
+    );
+    assert_eq!(
+        fetched.naming(&session).map(|naming| naming.sent_at()),
         Some(7),
         "an acknowledged read"
     );
+}
+
+/// A retained naming read anchors the serving window to its original send sample `kept_at`: its second `Naming`,
+/// used for renewal on a later turn, preserves the window `[kept_at, kept_at + DELTA)`.
+#[test]
+fn a_read_kept_from_an_earlier_turn_renews_at_its_own_send_sample_and_no_later() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let last = renewal.sent_at().expect("the naming read");
+        advance(&mut owner, &world, STEP);
+        let kept_at = world.serving();
+        assert!(
+            kept_at > last,
+            "premise: the kept read follows the last renewal"
+        );
+        let kept =
+            (world.client().read_sent::<ShardRecord>(key(), kept_at)).expect("the kept read");
+        let naming = kept.naming(owner.tenure()).expect("names the tenure");
+        owner.authority_renewal(naming, world.now());
+        let renewed = (Some(kept_at), Some(kept_at + DELTA));
+        let (start, end, _) = owner.serving_window();
+        assert_eq!(
+            (start, end),
+            renewed,
+            "premise: the kept read renews at its sample"
+        );
+        advance(&mut owner, &world, 3 * STEP);
+        assert!(world.serving() > kept_at, "premise: a later turn");
+        let naming = kept.naming(owner.tenure()).expect("names the tenure");
+        assert_eq!(
+            naming.sent_at(),
+            kept_at,
+            "the naming carries the read's sample"
+        );
+        owner.authority_renewal(naming, world.now());
+        let (start, end, _) = owner.serving_window();
+        assert_eq!(
+            (start, end),
+            renewed,
+            "a kept read renews no later than its send sample"
+        );
+        advance(&mut owner, &world, kept_at + DELTA - world.serving());
+        assert_eq!(owner.authority_report().refusal, expired());
+    });
 }
 
 fn slow_naming_answer() {
@@ -1208,15 +1310,39 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::Flipped)),
+            (State::Withdrawn, Some(Cause::Attachment)),
+            "a read that names the tenure shows no successor"
         );
+        assert!(!owner.has_successor());
     });
 }
 
-/// The Live view withdraws a record-basis tenure whose view latched another volume before the crossing, on a record
-/// that names the latched volume.
+/// When both reads are unanswered and the holder names a volume different from the bump's, the owner withdraws the
+/// record-basis tenure with `Cause::Attachment`, a cause that names no successor.
 #[test]
-fn a_volume_latched_before_the_crossing_withdraws_the_record_basis_tenure_at_the_live_view() {
+fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
+{
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let other = VolumeId::new("vol-0f").unwrap();
+        advance(&mut owner, &world, STEP);
+        owner.observe_shard_view(other, None, None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Attachment)),
+        );
+        assert!(!owner.has_successor(), "no read showed a successor");
+    });
+}
+
+/// A pre-crossing observation latches a volume different from the bump's. A holder and a record that both name the
+/// bump's volume keep the tenure serving inside its window, and a later record naming the latched volume withdraws it.
+#[test]
+fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_live_view() {
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
@@ -1226,16 +1352,93 @@ fn a_volume_latched_before_the_crossing_withdraws_the_record_basis_tenure_at_the
         assert_eq!(owner.window_basis(), None, "premise: before the crossing");
         owner.observe_shard_view(other, None, None, None, world.now());
         rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let active = owner.tenure().active();
+        assert_ne!(active, other, "premise: the bump committed another volume");
+        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+        assert_eq!(
+            read.value().active,
+            active,
+            "premise: the record names the bump's volume"
+        );
+        advance(&mut owner, &world, STEP);
+        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Serving, None),
+            "a holder and a record of the bump's volume keep the tenure"
+        );
+        assert!(owner.record_window_open(world.now()), "inside its window");
+        assert_eq!(owner.authority_report().refusal, None);
         rewrite(&world.store, |record| record.active = other);
         let read = (world.client().read::<ShardRecord>(key())).expect("the rewritten record");
         advance(&mut owner, &world, STEP);
-        let active = owner.tenure().active();
         owner.observe_shard_view(active, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Flipped)),
         );
     });
+}
+
+fn no_instance(
+    _: crate::failover::records::Host,
+) -> Option<crate::failover::attachments::InstanceId> {
+    None
+}
+
+fn first_duty_turn(
+    holder: fn(VolumeId) -> VolumeId,
+) -> (Option<Exit>, Vec<(u64, bool)>, Option<Cause>) {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let records = crate::host::duties::Records {
+            holder: crate::failover::poll::Holder {
+                volume: holder(owner.tenure().active()),
+                ..fresh_tests::holder()
+            },
+            instance: &no_instance,
+        };
+        let lane = crate::host::Lane::inline(world.client(), owner.storage());
+        let mut duties = crate::host::Duties::new(
+            (&gate, crate::failover::reconcile::StandbyGate::qualified()),
+            lane,
+            records,
+            None,
+            crate::host::lane::tests::bounds(),
+            crate::host::duties::tests::periods(),
+        );
+        let before = world.timed.reads.borrow().len();
+        let exit = duties.turn(&mut owner, world.now());
+        let reads = world.timed.reads.borrow()[before..].to_vec();
+        (exit, reads, owner.authority_withdrawal())
+    })
+}
+
+#[test]
+fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_with_no_job() {
+    let (exit, reads, withdrawn) = first_duty_turn(|_| VolumeId::new("vol-0f").unwrap());
+    assert_eq!(
+        exit,
+        Some(Exit::Fault(
+            "duties: the holder names another volume than the bump committed".to_owned()
+        ))
+    );
+    assert_eq!(reads, Vec::new(), "no duty job reached the store");
+    assert_eq!(
+        withdrawn, None,
+        "the refusal precedes the view's withdrawal"
+    );
+    let (exit, reads, withdrawn) = first_duty_turn(|active| active);
+    assert_eq!((exit, withdrawn), (None, None), "the twin keeps serving");
+    assert_eq!(
+        reads.len(),
+        2,
+        "the twin's view reads both records: {reads:?}"
+    );
 }
 
 #[test]

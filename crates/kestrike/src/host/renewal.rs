@@ -19,12 +19,12 @@ use crate::storage::store::{Client, Key, Naming, Read, Store, StoreError, Waterm
 use crate::storage::{Basis, Disk, Platform, Session, Volume};
 
 trait ShardRead {
-    fn read_shard(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
+    fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError>;
 }
 
 impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
-    fn read_shard(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError> {
-        self.read(Key::Shard(shard))
+    fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError> {
+        self.read_sent(Key::Shard(shard), sent_at)
     }
 }
 
@@ -129,15 +129,13 @@ impl<'c> Renewal<'c> {
         }
         let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let read = self.client.read_shard(tenancy.session().shard());
+        let read = self.client.read_shard(tenancy.session().shard(), sent_at);
         #[cfg(test)]
-        let at = plant::answered(tenancy, sent_at, now_us);
-        #[cfg(not(test))]
-        let at = sent_at;
+        let read = plant::answered(tenancy, read, now_us);
         let naming = read
             .as_ref()
             .ok()
-            .and_then(|read| read.naming(tenancy.session(), at));
+            .and_then(|read| read.naming(tenancy.session()));
         if let Some(naming) = naming {
             tenancy.renew(naming, now_us);
             return Ok(());
@@ -199,16 +197,23 @@ pub(crate) mod plant {
     use std::cell::Cell;
 
     use super::Tenancy;
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Read, StoreError};
 
     thread_local! {
         pub(crate) static AT_ANSWER: Cell<bool> = const { Cell::new(false) };
     }
 
-    pub(super) fn answered(tenancy: &mut impl Tenancy, sent_at: u64, now_us: u64) -> u64 {
-        if AT_ANSWER.get() {
-            tenancy.sample(now_us)
-        } else {
-            sent_at
+    pub(super) fn answered(
+        tenancy: &mut impl Tenancy,
+        mut read: Result<Read<ShardRecord>, StoreError>,
+        now_us: u64,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        if AT_ANSWER.get()
+            && let Ok(read) = &mut read
+        {
+            crate::storage::store::plant::restamp(read, tenancy.sample(now_us));
         }
+        read
     }
 }

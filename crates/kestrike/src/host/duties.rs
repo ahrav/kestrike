@@ -561,6 +561,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) -> Option<Exit> {
+        if let Some(exit) = self.misbound(owner) {
+            self.open = Open::Stopped;
+            self.publish(owner, now, true);
+            return Some(exit);
+        }
         self.inbound(owner, now);
         self.intake(owner, now);
         self.acknowledged.clear();
@@ -617,6 +622,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let exit = self.roll(owner, now);
         self.publish(owner, now, exit.is_some());
         exit
+    }
+
+    fn misbound<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<Exit> {
+        let active = owner.tenure().active();
+        (owner.window_basis() == Some(crate::storage::Basis::Record)
+            && self.records.holder.volume != active)
+            .then(|| {
+                Exit::Fault(
+                    "duties: the holder names another volume than the bump committed".to_owned(),
+                )
+            })
     }
 
     /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.
@@ -895,7 +914,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
         match &shard {
-            Some(read) if names => match read.naming(owner.tenure(), sent_at) {
+            Some(read) if names => match read.naming(owner.tenure()) {
                 Some(naming) => {
                     owner.authority_renewal(naming, now);
                 }

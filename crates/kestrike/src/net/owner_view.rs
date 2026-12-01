@@ -151,14 +151,23 @@ impl OwnerView {
         cause
     }
 
+    /// Changing `own` preserves the last accepted shard record and resets the volume-specific state.
+    pub(super) fn anchor(&mut self, own: VolumeId) {
+        if self.own == Some(own) {
+            return;
+        }
+        self.own = Some(own);
+        self.fresh = None;
+        self.retired = false;
+        self.own_read = None;
+        self.layout = None;
+        self.attaches = None;
+    }
+
     /// What the records give the own volume, or `None` before an observation names it. The role follows the last
     /// accepted shard record; `Standby` also needs that record to name the own volume active and the last
     /// own-volume read to list a local pair, and without an own-volume read a role other than `Owner` or
     /// `Replacement` is `None`.
-    pub(super) fn own(&self) -> Option<VolumeId> {
-        self.own
-    }
-
     pub(super) fn recorded(&self) -> Option<Recorded<'_>> {
         let own = self.own?;
         let role = self
