@@ -20,9 +20,11 @@ names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell
 
 ## Commands
 
-Run them from the root of a checkout of the commit that holds this file. `head` is that commit.
+Run them from the root of a checkout of the commit that holds this file. `head` is that commit. Each block
+starts with `set -e`, so it ends at the first command that fails.
 
 ```sh
+set -e
 start=a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3
 head="$(git rev-parse HEAD)"
 cell=crates/kestrike/src/storage/device/spdk/hardware_tests/cell
@@ -67,6 +69,7 @@ later build of the kind (this commit's tree, each candidate's tree) runs these c
 checkout, with `kind` set as above:
 
 ```sh
+set -e
 cp "$kind/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
 cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
