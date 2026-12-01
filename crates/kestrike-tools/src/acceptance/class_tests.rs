@@ -206,7 +206,7 @@ fn each_row_gives_the_recorded_object_and_a_fault_where_the_script_raised() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(rows().len() > 130, "{} rows", rows().len());
+    assert!(rows().len() > 150, "{} rows", rows().len());
 }
 
 #[test]
@@ -224,6 +224,7 @@ fn each_stated_row_gives_an_outcome_of_its_own_beside_the_scripts() {
             ("judge_class/controller-reset-member-number", "fault"),
             ("judge_class/comparison-citation-null-frame", "fault"),
             ("judge_class/lane-blocked-nan", "fault"),
+            ("judge_class/budget-row-frame-number", "fault"),
         ]
     );
     for (row, kind) in stated_rows {
@@ -253,6 +254,7 @@ fn each_row_differs_from_its_control_at_one_place_and_in_outcome_unless_alike() 
             continue;
         };
         let control = row_named(word(control));
+        assert_eq!(function(row), function(control), "{}", name(row));
         let count = differences(row, control);
         let alike = matches!(object(row).get("alike"), Some(Value::Bool(true)));
         let recorded_alike = same_outcome(&recorded_outcome(row), &recorded_outcome(control));
@@ -422,6 +424,10 @@ fn a_fault_names_the_member_and_its_holder() {
             "the class judgment reads a sizing scenario as an object",
         ),
         (
+            "judge_class/budget-row-frame-number",
+            "the class judgment reads the class's frame class as a text: 1",
+        ),
+        (
             "judge_class/citation-number",
             "the class judgment reads a citation as a text: 1",
         ),
@@ -512,4 +518,144 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
             .collect::<Vec<_>>(),
         [Text::from("origin_demand")]
     );
+}
+
+fn count(value: &Value, sentence: &Text) -> usize {
+    match value {
+        Value::String(text) => usize::from(text == sentence),
+        Value::Array(items) => items.iter().map(|item| count(item, sentence)).sum(),
+        Value::Object(object) => object.iter().map(|(_, item)| count(item, sentence)).sum(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
+    let world = world(&[]);
+    let preservation = field(field(&world.ctx.document, "qualification"), "preservation");
+    let handoff = text(field(preservation, "handoff")).clone();
+    let class_list =
+        "the policy names no readiness-review class list, so no class is accepted for scoring";
+    let percentile =
+        "the policy declares no F percentile, so fill_latency's measured value is undefined";
+    let restart = "no model projection runs a same-host restart; the joins project host loss and the \
+                   successor's recovery";
+    let cold = "actual volume loss starts cold; its retention of S is no claim and certifies no \
+                host-loss recovery";
+    let table: [(&str, &str, Text); 18] = [
+        (
+            "quantitative_gaps/class-list",
+            "quantitative_gaps/lifted",
+            Text::from(class_list),
+        ),
+        (
+            "quantitative_gaps/envelope",
+            "quantitative_gaps/lifted",
+            Text::from("the envelope declares no n_max, so the blocks' header is unfrozen"),
+        ),
+        (
+            "quantitative_gaps/population",
+            "quantitative_gaps/lifted",
+            Text::from(
+                "the frame names no frozen population manifest, so the blocks' workload is unfrozen",
+            ),
+        ),
+        (
+            "quantitative_gaps/alpha",
+            "quantitative_gaps/lifted",
+            Text::from("familywise_alpha 0.05 is provisional"),
+        ),
+        (
+            "quantitative_gaps/power",
+            "quantitative_gaps/lifted",
+            Text::from("power 0.9 is provisional"),
+        ),
+        (
+            "member_row/unscored",
+            "member_row/rto",
+            Text::from("no frame stratum or policy budget row for this class"),
+        ),
+        (
+            "member_row/no-budget",
+            "member_row/rto",
+            Text::from("rto declares no accepted budget"),
+        ),
+        (
+            "member_row/f-no-percentile",
+            "member_row/f",
+            Text::from(percentile),
+        ),
+        (
+            "member_row/sustained-no-band",
+            "member_row/sustained",
+            Text::from(
+                "the policy declares no readiness fill_band, so sustained fill readiness is undefined",
+            ),
+        ),
+        (
+            "judge_class/same-host-restart",
+            "judge_class/no-unrun-kind",
+            Text::from(restart),
+        ),
+        (
+            "judge_class/kind-cites-nothing",
+            "judge_class/host-loss",
+            Text::from("no model citation for this column"),
+        ),
+        (
+            "judge_class/cold-warm-free",
+            "judge_class/cold-off-warm-free",
+            Text::from(cold),
+        ),
+        (
+            "judge_class/structural-handoff",
+            "judge_class/structural-preserved",
+            handoff.clone(),
+        ),
+        (
+            "judge_class/retains-unpreserved",
+            "judge_class/no-retains-unpreserved",
+            handoff,
+        ),
+        (
+            "judge_class/no-members",
+            "judge_class/host-loss",
+            Text::from("none"),
+        ),
+        (
+            "judge_class/gap-class-list",
+            "judge_class/host-loss",
+            Text::from(class_list),
+        ),
+        (
+            "judge_class/no-budget",
+            "judge_class/host-loss",
+            Text::from("rto declares no accepted budget"),
+        ),
+        (
+            "judge_class/no-percentile",
+            "judge_class/host-loss",
+            Text::from(percentile),
+        ),
+    ];
+    for (with, without, sentence) in table {
+        let (with, without) = (row_named(with), row_named(without));
+        for (found, beside) in [
+            (
+                outcome(with).expect("an outcome"),
+                outcome(without).expect("an outcome"),
+            ),
+            (
+                recorded_outcome(with).expect("a result").clone(),
+                recorded_outcome(without).expect("a result").clone(),
+            ),
+        ] {
+            assert!(
+                count(&found, &sentence) > count(&beside, &sentence),
+                "{} against {}: {sentence}",
+                name(with),
+                name(without)
+            );
+        }
+    }
 }
