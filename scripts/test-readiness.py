@@ -6081,10 +6081,10 @@ class Runbooks(unittest.TestCase):
                                 "caller outside the zone loop's actuation, is proposed.",
             "Global abort": "the gate stays closed, and no caller of an ungated pairing write outside the zone "
                             "loop's actuation ships",
-            "Highest effect and overlays": "(step 9, the decision to open the gate)",
+            "Highest effect and overlays": "(step 11, the decision to open the gate)",
             "Entry points": "A proposed gate-opening change, or a proposed caller of an ungated pairing write "
                             "outside the zone loop's actuation, an operator's retire command among them.",
-            "Evidence": "The record of steps 1 to 9",
+            "Evidence": "The record of steps 1 to 11",
         }
         for name, mark in rows.items():
             row = re.search(rf"^\| {re.escape(name)} \|.*$", text, re.M)
@@ -6092,13 +6092,13 @@ class Runbooks(unittest.TestCase):
             with self.subTest("the header", row=name):
                 self.assertIn(mark, row.group())
         with self.subTest("the steps that read and change nothing"):
-            self.assertIn("Steps 1 to 8 are READ-ONLY", " ".join(text.split()))
+            self.assertIn("Steps 1 to 10 are READ-ONLY", " ".join(text.split()))
         with self.subTest("the steps, the decision last"):
-            self.assertEqual(re.findall(r"^### Step (\w+): ", text, re.M), [str(n) for n in range(1, 10)])
+            self.assertEqual(re.findall(r"^### Step (\w+): ", text, re.M), [str(n) for n in range(1, 12)])
         with self.subTest("the decision waits for the step"):
-            decision = self.step("RB-activation.md", 9)
-            self.assertTrue(decision.startswith("### Step 9: Decide "), decision[:40])
-            self.assertIn("**Precondition:** steps 1 to 8 hold with evidence.", decision)
+            decision = self.step("RB-activation.md", 11)
+            self.assertTrue(decision.startswith("### Step 11: Decide "), decision[:40])
+            self.assertIn("**Precondition:** steps 1 to 10 hold with evidence.", decision)
 
         def flat(path):
             return " ".join(committed(path).replace("///", " ").split())
@@ -6159,6 +6159,471 @@ class Runbooks(unittest.TestCase):
                      'volume"); assert_eq!(stored_volume(&store, active).state, VolumeState::Retired);'):
             with self.subTest("the test the step names", code=code):
                 self.assertEqual(pinned.count(code), 1)
+
+    def decide(self):
+        """The number of RB-activation's last step, the decision, with the runbook's text."""
+        text = (ROOT / rd.RUNBOOKS / "RB-activation.md").read_text(encoding="utf-8")
+        steps = re.findall(r"^### Step (\d+): (.*)$", text, re.M)
+        assert steps and steps[-1][1] == "Decide", steps
+        assert [int(number) for number, _ in steps] == list(range(1, len(steps) + 1)), steps
+        return len(steps), text
+
+    def test_a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence_arena_of_every_host(self):
+        # Every deployed owner publishes checkpoints and rolls at a bound, and no code enforces the builders that
+        # make it so: `Duties::new` sets neither a capture policy nor a roll, ROLL-START asks for a roll cap and a
+        # capture policy, a request without a capture policy resumes `cut`, and one without the intake is dropped.
+        # Two statements raise `roll_due` and none lowers it, so the gate's `roll` refusal stands for such a tenure.
+        last, text = self.decide()
+        owners = self.step("RB-activation.md", 9)
+        with self.subTest("the step's name"):
+            self.assertTrue(owners.startswith(
+                "### Step 9: Serving duties hold a capture policy, a roll cap and the request intake - **Effect:** "
+                "READ-ONLY"), owners[:120])
+        action = owners.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("builds the duties through `Duties::capturing`, `Duties::rolling` and `Duties::requesting`",
+                     "ends the tenure before it serves when `Duties::capturing` refuses the policy (`Uncaptured`, "
+                     "`host/duties_capture.rs`)",
+                     "Every deployed owner publishes checkpoints, and a tenure bound starts one cooperative "
+                     "same-host restart where the record names a standby (R1 and D22 of #255)",
+                     "`Duties::new` builds serving duties with none of the three, each builder is optional, and "
+                     "duties without one serve"):
+            with self.subTest("what the step confirms", mark=mark):
+                self.assertIn(mark, action)
+        policy = action.partition("- No capture policy:")[2].partition("- No roll cap:")[0]
+        for mark in ("the tenure publishes no checkpoint and completes no planned exit",
+                     "It starts no bound roll (ROLL-START)",
+                     "a requested restart or transfer resumes `cut` before any drain stage (REQUEST-START)",
+                     "At a suffix bound it sets `entries.roll_due` (`stepped` in `host/duties.rs`), refuses "
+                     "mutations before their acknowledgment and serves hits",
+                     "No turn of the tenure lowers the flag",
+                     "A restart of the owner lowers the flag and leaves the bound",
+                     "the next tenure reports the flag unavailable until a suffix step samples its log",
+                     "only a Publish raises the floor its capacity counts from",
+                     "A Publish by a tenure with a capture policy moves the bound",
+                     "While the flag reads true the deploy gate refuses the restart of the standby's host with "
+                     "`roll` (`Reason::Roll`, `failover/rollout/gate.rs`)"):
+            with self.subTest("duties with no capture policy", mark=mark):
+                self.assertIn(mark, policy)
+        cap = action.partition("- No roll cap:")[2].partition("- No request intake:")[0]
+        for mark in ("the tenure starts no bound roll, whatever its capture policy (`roll_starts`)",
+                     "At a due handoff, a capture start with no free checkpoint slot or a stage refused for "
+                     "placement it sets `entries.roll_due`",
+                     "the gate refuses the restart of its standby's host with `roll` for as long as the flag "
+                     "reads true"):
+            with self.subTest("duties with no roll cap", mark=mark):
+                self.assertIn(mark, cap)
+        intake = action.partition("- No request intake:")[2]
+        for mark in ("a planned request changes nothing on the tenure (`admit_request`)",
+                     "it starts neither the deploy gate's restart nor a transfer"):
+            with self.subTest("duties with no request intake", mark=mark):
+                self.assertIn(mark, intake)
+        holds = owners.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        with self.subTest("the expected invariant"):
+            self.assertIn("every tenure of a deployed owner serves under duties built through all three builders",
+                          holds)
+        deviation = owners.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("a place builds serving duties without one of the three builders",
+                     "lets a tenure serve after `Duties::capturing` refused its policy: the gate stays closed"):
+            with self.subTest("the deviation", mark=mark):
+                self.assertIn(mark, deviation)
+        arena = self.step("RB-activation.md", 3)
+        with self.subTest("step 3's name"):
+            self.assertTrue(arena.startswith("### Step 3: Every host runs on storage with no sequence arena - "),
+                            arena[:90])
+        before = arena.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        anchor = "step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
+        for mark in ("the change ships an owner process", "Every owner process publishes checkpoints",
+                     f"([step 9](#{anchor}))", "the condition binds every host"):
+            with self.subTest("step 3's precondition", mark=mark):
+                self.assertIn(mark, before)
+        with self.subTest("the step the precondition links"):
+            self.assertIn(anchor, rd.anchors(text))
+        layout = arena.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("confirm that every host runs on a storage with no sequence arena",
+                     "a deployed host caches no object above `EXTENT_PAYLOAD` (253,952 bytes, "
+                     "`storage/geometry.rs`) until a warm installer for multi-extent entries exists",
+                     "`Duties::capturing` refuses a storage with a sequence arena (`CaptureRefusal::SequenceArena`, "
+                     "`host/duties_capture.rs`) and returns the duties with no capture policy, which step 9 admits "
+                     "to no deployed host",
+                     "without an arena a FILL of a larger object refuses `Layout(MultipleExtents)`"):
+            with self.subTest("step 3's action", mark=mark):
+                self.assertIn(mark, layout)
+        with self.subTest("step 3's deviation"):
+            self.assertIn("a host runs on a storage with a sequence arena, or a workload needs larger objects on any "
+                          "host: the gate stays closed",
+                          arena.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0])
+        for gone in ("every host that publishes checkpoints", "A publishing host", "on a publishing host",
+                     "the change enables checkpoint capture on a host", "no capturing tenure on a storage"):
+            with self.subTest("the condition is no longer a publishing host's alone", gone=gone):
+                self.assertNotIn(gone, arena)
+        flat = " ".join(text.split())
+        for mark in (f"TWO-PERSON-REQUIRED (step {last}, the decision to open the gate)",
+                     f"The record of steps 1 to {last}, in `{{evidence_store}}`",
+                     f"Steps 1 to {last - 1} are READ-ONLY",
+                     f"- **Precondition:** steps 1 to {last - 1} hold with evidence."):
+            with self.subTest("the header and the decision count the steps", mark=mark):
+                self.assertIn(mark, flat)
+        for number in range(1, last):
+            with self.subTest("a step ahead of the decision reads and changes nothing", step=number):
+                self.assertIn("- **Effect:** READ-ONLY - **Precondition:**", self.step("RB-activation.md", number))
+        source = ROOT / "crates/kestrike/src"
+        for path, code in (("host/duties.rs", "            capture: None,"),
+                           ("host/duties.rs", "            rolling: None,"),
+                           ("host/duties.rs", "            roll_due: false,"),
+                           ("host/duties.rs",
+                            "self.roll_due |= due.handoff || (due.publication && self.capture.is_none());"),
+                           ("host/duties_status.rs",
+                            "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),"),
+                           ("host/duties_roll.rs", "let bound = roll.roll_deadline.is_some();"),
+                           ("host/duties_roll.rs", "&& (self.capture.as_ref()).is_some_and(|capture| "
+                                                   "matches!(capture.pass, Pass::Idle))"),
+                           ("host/duties_roll.rs",
+                            "Step::StopFills if !self.capture_runs() => Step::Resume(Resume::Cut),"),
+                           ("host/duties_roll.rs",
+                            "let Some((key, _)) = self.rolling.as_ref().and_then(|roll| roll.requests) else {"),
+                           ("host/duties_capture.rs",
+                            "None if self.lane.storage().has_sequence_arena() && !admit_arena => {"),
+                           ("failover/rollout/gate.rs",
+                            "if entry.roll_due == Some(true) || entry.roll_active == Some(true) {"),
+                           ("storage/geometry.rs", "pub const EXTENT_PAYLOAD: u64 = 253_952;")):
+            with self.subTest("the code the steps are written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        # Every line of code under `host/` that names the flag, whatever its form: a tuple assignment, a
+        # `mem::take` or a struct update that lowered it would name it too. Two of the lines write the flag and both
+        # raise it; a new line fails here until the runbooks' sentences on the flag are read again.
+        named = [(path.name, line.strip()) for path in sorted((source / "host").glob("*.rs"))
+                 if not path.name.endswith("_tests.rs")
+                 for line in path.read_text(encoding="utf-8").splitlines()
+                 if "roll_due" in line and not line.lstrip().startswith("//")]
+        with self.subTest("each statement that writes the flag raises it"):
+            self.assertEqual(named, [
+                ("duties.rs", "roll_due: bool,"),
+                ("duties.rs", "roll_due: false,"),
+                ("duties.rs", "self.roll_due |= due.handoff || (due.publication && self.capture.is_none());"),
+                ("duties.rs", "pub fn roll_due(&self) -> bool {"),
+                ("duties.rs", "self.roll_due"),
+                ("duties_capture.rs", "self.roll_due |= bound;"),
+                ("duties_roll.rs", "let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {"),
+                ("duties_status.rs", "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),")])
+
+    def test_a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change(self):
+        # The first report a production build seals freezes the schema, and a reader accepts its own schema alone:
+        # `authenticated` refuses other bytes before it reads the writer. So a host that writes another schema reads
+        # without a fresh report to its zone's loop, and no rule on this tree states how such a build rolls out.
+        last, text = self.decide()
+        named = {title: number for number, title in re.findall(r"^### Step (\d+): (.*)$", text, re.M)}
+        number = named.get("A change of the report schema has a stated rollout")
+        with self.subTest("the step's name and its place ahead of the decision"):
+            self.assertIn(number, [str(at) for at in range(1, last)], sorted(named))
+        schema = self.step("RB-activation.md", number) if number else ""
+        with self.subTest("the step's effect and precondition"):
+            self.assertIn("- **Effect:** READ-ONLY - **Precondition:** the change ships a production build that "
+                          "seals a host report.", schema)
+        action = schema.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("how a build that writes another report schema than a zone's readers accept rolls out",
+                     "which side moves first, the hosts that write the reports or the loop that reads them",
+                     "what a reader does with the other schema while builds of both run",
+                     f"On this tree no rule states it: `{rd.TBD}`",
+                     "the first report a production build seals freezes schema 3",
+                     "an appended label included, uses a new schema (the module documentation of "
+                     "`failover/report.rs`)",
+                     "A reader accepts its own schema alone",
+                     "`authenticated` refuses other bytes at the schema field, before it reads the writer or "
+                     "verifies the tag",
+                     "the zone's loop counts the refusal under `zones.events.refused.schema` and accepts no report "
+                     "of a host that writes another schema",
+                     "(the `report-schema` row of [RB-route-deploy](RB-route-deploy.md))",
+                     "Once that host's last accepted report is older than the loop's fresh window, the deploy gate "
+                     "reads the host without a fresh report (`Observation::report` in `failover/rollout/gate.rs`)",
+                     "it refuses `stale` an admission that needs the report",
+                     "grades the host's own restart `Inconclusive` (`failover/rollout/grade.rs`)",
+                     "an action unverified past the progress bound halts the wave `progress-unverified` "
+                     "(`Gate::action_halt`)",
+                     "The same holds in the other direction, for a loop of the new build over hosts of the old "
+                     "one"):
+            with self.subTest("the action", mark=mark):
+                self.assertIn(mark, action)
+        with self.subTest("the blocked line names the issue that decides the rule"):
+            self.assertIn(f"On this tree no rule states it: `{rd.TBD}` (issue #2673).", action)
+        for mark in ("The one rule this tree holds refuses the wave and states no rollout",
+                     "a build reads and writes one report schema (`Family::Report` of `FormatSet::current` in "
+                     "`failover/rollout/formats.rs`)",
+                     "`compatible` there asks each of two builds to read every version the other writes",
+                     "`Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails "
+                     "that against the set the release lists for the build of a host with a fresh report "
+                     "(`failover/rollout/gate.rs`)",
+                     "So where the release lists each build's own set, the deploy gate admits no wave between host "
+                     "builds of two report schemas"):
+            with self.subTest("the rule the gate holds between host builds", mark=mark):
+                self.assertIn(mark, action)
+        with self.subTest("the expected invariant"):
+            self.assertIn("a stated order of the two sides and a stated reader rule",
+                          schema.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0])
+        with self.subTest("the deviation"):
+            self.assertIn("the change states no rule: the gate stays closed",
+                          schema.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0])
+        source = ROOT / "crates/kestrike/src/failover"
+        report = (source / "report.rs").read_text(encoding="utf-8")
+        for path, code in (("report.rs", "pub const SCHEMA: u16 = 3;"),
+                           ("report.rs", "A production build's first sealed report freezes them."),
+                           ("report.rs", "a change to any of them, an appended label included, uses a new schema."),
+                           ("report.rs", "return Err(ReportError::Schema { found });"),
+                           ("report/status/events.rs", "ReportError::Schema { .. } => Refused::Schema,"),
+                           ("zone_loop/deploy.rs", "&& silence.silent_us <= fresh_us"),
+                           ("rollout/gate.rs", "self.host(host).filter(|fact| fact.fresh)?.report"),
+                           ("rollout/gate.rs", "let report = observation.report(host).ok_or(Reason::Stale)?;"),
+                           ("rollout/gate.rs", "return Some(Reason::ProgressUnverified);"),
+                           ("rollout/grade.rs", "let (Some(record), Some(report)) = (fact.record, "
+                                                "observation.report(serving)) else {"),
+                           ("rollout/formats.rs", "Family::Report => Versions::one(version(report::SCHEMA)),"),
+                           ("rollout/formats.rs", "self.reads.0 <= writer.writes.0 && writer.writes.1 <= self.reads.1"),
+                           ("rollout/formats.rs", "return Err(FormatRefusal::PresentReads(family));"),
+                           ("rollout/formats.rs", "return Err(FormatRefusal::TargetReads(family));"),
+                           ("rollout/gate.rs", "sets.all(|(_, set)| set == first).then_some(first)"),
+                           ("rollout/gate.rs", "let report = observation.report(fact.host);"),
+                           ("rollout/gate.rs", "if let Err(reason) = formats(&release, &digest) {"),
+                           ("rollout/gate.rs", "compatible(present, target).map_err(|_| Reason::Incompatible)"),
+                           ("rollout/gate.rs", "} => self.start(release, authorization, observation, false),"),
+                           ("rollout/gate.rs", "} => self.start(release, authorization, observation, true),")):
+            with self.subTest("the code the step is written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        check = report.partition("pub(crate) fn authenticated<'a>(")[2]
+        order = [check.find(code) for code in ("if found != schema {", "let writer = take_writer(", "ct_eq(tag)")]
+        with self.subTest("the schema is checked ahead of the writer and the tag"):
+            self.assertEqual(order, sorted(order))
+            self.assertNotIn(-1, order)
+        row = next(row for row in json.loads(committed(ALARMS))["rows"] if row["id"] == "report-schema")
+        with self.subTest("the count the catalog's row reads"):
+            self.assertEqual((row["signal"], row["runbook"]), ("zones.events.refused.schema", "RB-route-deploy"))
+
+    def guide_row(self, name, alarm):
+        """The cells of guide `name`'s one decision row for `alarm`: id, severity, meaning, first read, procedure."""
+        lines = [line for found, line in table_lines((ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8"))
+                 if found == alarm]
+        assert len(lines) == 1, (name, alarm, len(lines))
+        cells = [cell.strip() for cell in lines[0].strip().strip("|").split("|")]
+        assert len(cells) == 5, (name, alarm, len(cells))
+        return cells
+
+    def test_a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_rolling_duties_end(self):
+        # `roll_due` reports that the tenure stands at a bound. ROLL-START starts the roll only under a roll cap and
+        # a capture policy, and nothing lowers the flag inside a tenure, so for other duties the flag stands and the
+        # gate refuses the standby's host for as long. The row says which owner rolls and which does not.
+        _, _, means, read, procedure = self.guide_row("RB-route-deploy.md", "handoff-due")
+        for mark in ("a stage refused for placement, or, for duties with no capture policy, a due publication "
+                     "(`stepped` in `host/duties.rs`)",
+                     "The flag reports the bound and not a roll to come",
+                     "only duties built through both `Duties::capturing` and `Duties::rolling` start that restart by "
+                     "themselves (ROLL-START in `host/duties_roll.rs`)",
+                     "no turn of a tenure lowers the flag"):
+            with self.subTest("what the alarm means", mark=mark):
+                self.assertIn(mark, means)
+        with self.subTest("the read that tells duties with no capture policy"):
+            self.assertIn("`entries.captures.refused`, which reads unavailable for duties with no capture policy "
+                          "(`Duties::captures` in `host/duties_capture.rs`)", read)
+        for mark in ("An owner whose duties hold a capture policy and a roll cap starts the bound roll itself once "
+                     "its local checks hold, which need a named standby",
+                     "An owner whose duties hold no capture policy or no roll cap starts no bound roll",
+                     "`entries.roll_due` stays true for the rest of the tenure",
+                     "the tenure refuses mutations at the bound and serves hits",
+                     "the gate keeps refusing its standby's restart with `roll`",
+                     "A restart of an owner with no capture policy lowers the flag and leaves the bound",
+                     "the next tenure reports the flag unavailable until a suffix step samples its log",
+                     "its log admits no record past the same bound",
+                     "a flag that clears with no later checkpoint in `entries.checkpoint` shows no repair",
+                     "Only a Publish by a tenure with a capture policy moves the bound",
+                     "No deployed owner is built without a capture policy or a roll cap ([RB-activation]("
+                     "RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
+                     "))",
+                     "name such an owner in the escalation with its `entries.captures.refused`",
+                     "no report field shows a missing roll cap"):
+            with self.subTest("what the operator does", mark=mark):
+                self.assertIn(mark, procedure)
+        for gone in ("The owner starts an eligible bound roll itself", "placement, or a due publication."):
+            with self.subTest("no sentence gives every owner a roll", gone=gone):
+                self.assertNotIn(gone, " ".join((means, procedure)))
+        step = STEP_G1.search((ROOT / rd.RUNBOOKS / "RB-route-deploy.md").read_text(encoding="utf-8"))
+        cleared = " ".join(STEP_DEVIATION.search(step.group()).group(1).split())
+        for mark in ("the field no longer reads it: the condition ended; record it.",
+                     "For `handoff-due`, an `entries.roll_due` that no longer reads true does not show by itself "
+                     "that the bound ended",
+                     "a restart of an owner with no capture policy lowers the flag and leaves the bound",
+                     "each tenure starts with the flag down (`Duties::new` in `host/duties.rs`) and reports it "
+                     "unavailable until a suffix step samples its log",
+                     "Read `entries.checkpoint`: with no later checkpoint there the cleared flag shows no repair, "
+                     "as the row says; go to step G2."):
+            with self.subTest("step G1 reads a flag that cleared", mark=mark):
+                self.assertIn(mark, cleared)
+        with self.subTest("the step of RB-activation the row links"):
+            self.assertIn("step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake",
+                          rd.anchors((ROOT / rd.RUNBOOKS / "RB-activation.md").read_text(encoding="utf-8")))
+        source = ROOT / "crates/kestrike/src"
+        for path, code in (("host/duties.rs",
+                            "self.roll_due |= due.handoff || (due.publication && self.capture.is_none());"),
+                           ("host/duties.rs", "roll_due: false,\n            sampled: false,"),
+                           ("host/duties_roll.rs", "let bound = roll.roll_deadline.is_some();"),
+                           ("host/duties_roll.rs", "&& (self.capture.as_ref()).is_some_and(|capture| "
+                                                   "matches!(capture.pass, Pass::Idle))"),
+                           ("host/duties_capture.rs", "refused: counts.map(|capture| capture.refused),"),
+                           ("host/duties_status.rs",
+                            "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),"),
+                           ("net/owner.rs", "captures: observed.captures,"),
+                           ("failover/rollout/gate.rs",
+                            "if entry.roll_due == Some(true) || entry.roll_active == Some(true) {")):
+            with self.subTest("the code the row is written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        contract = json.loads((source / "failover/report/contract.json").read_text(encoding="utf-8"))
+        with self.subTest("the report's fields the row reads"):
+            self.assertEqual(sorted(field for field in contract["units"] if "roll" in field),
+                             ["entries.roll_active", "entries.roll_due"])
+            self.assertIn("entries.captures.refused", contract["nullable"])
+            self.assertIn("entries.checkpoint", contract["units"])
+
+    def test_a_committed_handoff_runbook_reads_handoff_due_as_a_bound_and_gives_no_owner_a_roll_it_starts_not(self):
+        # The header's entry points tell the planned handoff from the bound the deploy row `handoff-due` reads.
+        # ROLL-START starts the bound roll only under a roll cap and a capture policy, so the header gives the roll
+        # to that owner alone and sends the reader to the deploy row for the other.
+        text = (ROOT / rd.RUNBOOKS / "RB-handoff.md").read_text(encoding="utf-8")
+        entry = dict(HEADER_ROW.findall(text))["Entry points"]
+        for mark in ("The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes",
+                     "`handoff-due` reads a bound of the owner's tenure and not this procedure",
+                     "an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once "
+                     "its local checks hold (ROLL-START in `host/duties_roll.rs`)",
+                     "an owner whose duties hold no capture policy or no roll cap starts none "
+                     "([RB-route-deploy](RB-route-deploy.md))"):
+            with self.subTest("the entry points", mark=mark):
+                self.assertIn(mark, entry)
+        with self.subTest("no sentence gives every owner a roll"):
+            self.assertNotIn("reads a roll the owner starts itself", text)
+        _, _, _, _, procedure = self.guide_row("RB-route-deploy.md", "handoff-due")
+        for mark in ("An owner whose duties hold a capture policy and a roll cap starts the bound roll itself once "
+                     "its local checks hold",
+                     "An owner whose duties hold no capture policy or no roll cap starts no bound roll"):
+            with self.subTest("the deploy row the entry points send the reader to", mark=mark):
+                self.assertIn(mark, procedure)
+        roll = (ROOT / "crates/kestrike/src/host/duties_roll.rs").read_text(encoding="utf-8")
+        check = roll.partition("pub(super) fn roll_starts<")[2].partition("\n    }\n")[0]
+        for code in ("let bound = roll.roll_deadline.is_some();",
+                     "let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {",
+                     "&& (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))"):
+            with self.subTest("the code the entry points are written from", code=code):
+                self.assertIn(code, check)
+
+    def test_a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy(self):
+        # For duties with no capture policy a due publication sets `roll_due`, and ROLL-START starts no roll for
+        # them, so the publication stays due: the row sends such an owner to no roll's conditions. An owner with a
+        # capture policy and a roll cap publishes in its roll unless a placement condition suppressed that Publish.
+        _, _, _, read, procedure = self.guide_row("RB-route-recovery.md", "publication-stuck")
+        with self.subTest("the reads of the row"):
+            self.assertEqual(read, "`entries.publication_due`, `entries.checkpoint_age_us`, `entries.roll_due`, "
+                                   "`entries.roll_active`, `entries.captures.refused`")
+        due = procedure.partition("`entries.roll_due` true:")[2].partition("Both false:")[0]
+        anchor = "step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
+        for mark in ("the tenure also stands at a bound, which the deploy guide's `handoff-due` row reads "
+                     "([RB-route-deploy](RB-route-deploy.md))",
+                     "An owner whose duties hold a capture policy and a roll cap publishes in the roll it starts",
+                     "unless a capture start with no free checkpoint slot or a stage refused for placement set the "
+                     "flag (`Duties::rolling` in `host/duties_roll.rs`)",
+                     "read that row's handoff and standby-capacity diagnosis for what the roll waits for",
+                     "An owner with no capture policy, whose `entries.captures.refused` reads unavailable, publishes "
+                     "nothing and starts no roll (ROLL-START)",
+                     "for it a due publication sets the flag as a due handoff does (`stepped` in `host/duties.rs`)",
+                     "the publication stays due for the rest of the tenure",
+                     f"No deployed owner is built so ([RB-activation](RB-activation.md#{anchor}))",
+                     "name it in the escalation"):
+            with self.subTest("a publication due beside a roll due", mark=mark):
+                self.assertIn(mark, due)
+        for gone in ("publishes only through a planned same-host restart", "so the due publication sets the roll due",
+                     "waits for that roll's conditions"):
+            with self.subTest("no roll is promised to an owner with no capture policy", gone=gone):
+                self.assertNotIn(gone, procedure)
+        with self.subTest("the step of RB-activation the row links"):
+            self.assertIn(anchor, rd.anchors((ROOT / rd.RUNBOOKS / "RB-activation.md").read_text(encoding="utf-8")))
+        source = ROOT / "crates/kestrike/src"
+        for path, code in (("host/duties.rs",
+                            "self.roll_due |= due.handoff || (due.publication && self.capture.is_none());"),
+                           ("host/duties.rs", "capture.publish_due |= due.publication;"),
+                           ("host/duties_roll.rs", "&& (self.capture.as_ref()).is_some_and(|capture| "
+                                                   "matches!(capture.pass, Pass::Idle))"),
+                           ("host/duties_capture.rs", "self.roll_unpublished |= bound;"),
+                           ("host/duties_capture.rs", "refused: counts.map(|capture| capture.refused),")):
+            with self.subTest("the code the row is written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        row = next(row for row in json.loads(committed(ALARMS))["rows"] if row["id"] == "publication-stuck")
+        with self.subTest("the signal and the window the catalog's row reads"):
+            self.assertEqual((row["signal"], row["window"], row["runbook"]),
+                             ("entries.publication_due", {"reports": 6}, "RB-route-recovery"))
+
+    def test_a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by_itself(self):
+        # The gate refuses a standby's host `roll` while its owner's entry reads `roll_due` or `roll_active` true. A
+        # roll clears that flag, and ROLL-START starts one only under a roll cap and a capture policy; for other
+        # duties nothing lowers the flag inside the tenure, so step 4 names the owner whose hold stands.
+        held = self.step("RB-wave.md", 4)
+        action = held.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        roll = action.partition("clear by themselves once their input clears.")[2].partition("`rebuilding` from")[0]
+        anchor = "step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
+        for mark in ("The input of `roll` is the report of the owner that the candidate's host stands by for",
+                     "whose entry reads `entries.roll_active` or `entries.roll_due` true",
+                     "`entries.roll_active` reads true while a roll or a requested restart of that owner runs, and "
+                     "clears when the exit restarts the tenure or resumes it in place",
+                     "`entries.roll_due` clears by itself only where that owner's duties hold a capture policy and "
+                     "a roll cap",
+                     "the owner starts its bound roll, and the tenure the roll starts reports the flag unavailable "
+                     "or false until it reaches a bound of its own",
+                     "An owner built without `Duties::capturing` or `Duties::rolling` starts no roll",
+                     "no turn of its tenure lowers `entries.roll_due` (ROLL-START in `host/duties_roll.rs`)",
+                     "so a `roll` on that flag stands until the tenure ends",
+                     "The `handoff-due` row of the deploy guide [RB-route-deploy](RB-route-deploy.md) tells an owner "
+                     "with no capture policy by its `entries.captures.refused`, which reads unavailable",
+                     "no report field shows a missing roll cap",
+                     f"[RB-activation](RB-activation.md#{anchor}) admits no owner of the second kind to a deployed "
+                     "host"):
+            with self.subTest("the input of the roll refusal", mark=mark):
+                self.assertIn(mark, roll)
+        with self.subTest("no sentence has the report tell an owner with no roll cap"):
+            self.assertNotIn("tells the two owners apart", held)
+        contract = json.loads((ROOT / "crates/kestrike/src/failover/report/contract.json")
+                              .read_text(encoding="utf-8"))
+        with self.subTest("the report's fields on a roll and on the capture policy"):
+            self.assertEqual(sorted(field for field in contract["units"] if "roll" in field),
+                             ["entries.roll_active", "entries.roll_due"])
+            self.assertIn("entries.captures.refused", contract["nullable"])
+        with self.subTest("the refusal stays among those that call for no Resume"):
+            self.assertIn("`placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears.",
+                          action)
+            self.assertIn("None of these calls for `Resume`", action.partition("`rebuilding` from")[2])
+        deviation = held.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("the deviation"):
+            self.assertIn("For `roll`, name in the escalation the owner whose entry reads the flag, with what the "
+                          "`handoff-due` row read on it", deviation)
+        with self.subTest("the step of RB-activation the step links"):
+            self.assertIn(anchor, rd.anchors((ROOT / rd.RUNBOOKS / "RB-activation.md").read_text(encoding="utf-8")))
+        source = ROOT / "crates/kestrike/src"
+        gate = (source / "failover/rollout/gate.rs").read_text(encoding="utf-8")
+        ready = gate.partition("fn owner_ready(")[2].partition("\n}\n")[0]
+        for code in ("let report = observation.report(record.owner).ok_or(Reason::Stale)?;",
+                     "if entry.roll_due == Some(true) || entry.roll_active == Some(true) {",
+                     "return Err(Reason::Roll);"):
+            with self.subTest("the gate's check of the owner a candidate stands by for", code=code):
+                self.assertIn(code, ready)
+        for code in ("if record.standby == Some(host) {", "owner_ready(record, observation)?;"):
+            with self.subTest("the caller that checks each shard the candidate stands by for", code=code):
+                self.assertIn(code, gate)
+        waits = gate.partition("fn waits(self) -> bool {")[2].partition("\n    }\n")[0]
+        with self.subTest("the refusal holds the zone and is not waited out in Verifying"):
+            self.assertNotIn("Self::Roll", waits)
+            self.assertIn("Self::Busy | Self::HostCap | Self::HandoffCap | Self::Spacing | Self::Canary", waits)
+        for path, code in (("host/duties_roll.rs", "let bound = roll.roll_deadline.is_some();"),
+                           ("host/duties_roll.rs", "&& (self.capture.as_ref()).is_some_and(|capture| "
+                                                   "matches!(capture.pass, Pass::Idle))"),
+                           ("host/duties_roll.rs",
+                            "matches!(kind, Some(ExitKind::Restart | ExitKind::Roll { .. }))"),
+                           ("host/duties.rs", "            roll_due: false,"),
+                           ("host/duties_status.rs",
+                            "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),"),
+                           ("host/duties_status.rs", "roll_active: Some(self.restart_active()),")):
+            with self.subTest("the code the sentences are written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
 
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG

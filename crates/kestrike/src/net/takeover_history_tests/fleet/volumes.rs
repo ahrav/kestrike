@@ -9,6 +9,13 @@
 //! replacement's blank media and reservation table and attaches cold. The operator's `release_hold` is a harness
 //! action.
 //!
+//! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one, and no tenure
+//! of a fleet run does (`Fleet::capturing` is empty unless a test fills it). A restart or a takeover over a
+//! replacement therefore builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
+//! activation's does: the bring-up formats a volume no tenure formatted and rewrites the roots of one that a tenure
+//! did, and the tenure serves an empty index. Each tenure rises from the source it carries (`Fleet::opened`), and
+//! the replacement's cold start is counted once, by the first tenure that serves it ([`VolumeLog::cold`]).
+//!
 //! The fleet takes each shard's blocker from the loop's status rows: `VolumeImpaired` for a retained impaired volume,
 //! `CorrelatedHold` for a latched receipt and `DeviceFailureHold` for a shard whose restart or takeover holds at a
 //! device step of a stalled or lost volume.
@@ -27,7 +34,7 @@ use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, V
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::super::{Event, Source};
+use super::super::Event;
 use super::hosts::Up;
 use super::reconcile::{Aim, Ending};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
@@ -268,7 +275,9 @@ pub(crate) struct VolumeLog {
     /// Each retirement request the operator served through RB-retirement exit B ([`Fleet::serve_retirement`]), by
     /// shard, with the shard's flip requests until then and whether the displaced volume's retirement committed.
     pub(crate) served_retirements: Vec<(u32, usize, bool)>,
-    /// The shards whose owner activated by the fresh path and attached cold.
+    /// The shard of each replacement volume a tenure served, counted once a replacement by the first tenure that
+    /// served it: the fresh activation's, or the restart's or the takeover's that followed an activation whose
+    /// tenure a crash dropped while it rose. That tenure attached cold.
     pub(crate) cold: Vec<u32>,
     /// Fresh activations that refused, by check.
     pub(crate) fresh_refused: Vec<String>,
@@ -825,7 +834,9 @@ impl Fleet<'_> {
     /// one extended Report through the host's device double. Every other ended incarnation gives its slot back. An
     /// exit that names a rerun and a failed role read queue the next incarnation under either record
     /// ([`Fleet::queue_rerun`]). A tenure it acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`,
-    /// a returning host's restart, carried to its accounting.
+    /// a returning host's restart, carried to its accounting. The tenure rises from the source it carries: warm
+    /// where the record the restart read names a checkpoint, and cold over a replacement volume, whose record names
+    /// none, where the bring-up writes the roots and the tenure retains nothing.
     ///
     /// A host that does not run starts no incarnation. While another holder's tenure of the cell is live, the
     /// incarnation starts once every GET in flight to the cell has its outcome ([`Fleet::drain_cell`], whose stall
@@ -1049,7 +1060,7 @@ impl Fleet<'_> {
             from: before.attempts,
             returned,
         };
-        self.queue_rise(live, at, (risen, Source::Named), then)?;
+        self.queue_rise(live, at, risen, then)?;
         Ok(Restarted::Rising)
     }
 
@@ -1202,7 +1213,9 @@ impl Fleet<'_> {
     /// that follows the activation's bump reads the restart role and holds with kind `Restart`, at a kept command or
     /// at a restart's refusal that carries a recovery hint. A retry after a failed role read, an exit that names a
     /// rerun or a hold keeps the installed media, reservation table and local record, and its tenure attaches cold as
-    /// the activation's would, whichever role it read.
+    /// the activation's would, whichever role it read. The first tenure that serves the replacement counts its cold
+    /// start (`Cell::cold_start_due`): this one, or a later restart's or takeover's when a crash drops this one while
+    /// it rises.
     ///
     /// A first activation ends what the displaced volume's processes left: the cell's holds and, through
     /// [`Fleet::end_displaced`], each next incarnation and each tenure's rerun queued for the cell, which are
@@ -1280,7 +1293,7 @@ impl Fleet<'_> {
                 cell.attempts.clear();
                 // The waits that published these statuses ran on the volume the replacement displaces.
                 cell.published.get_mut().clear();
-                cell.cold = true;
+                (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
                 let cell = &mut self.cells[at];
@@ -1366,7 +1379,7 @@ impl Fleet<'_> {
         let lost_at = self.cells[at].lost_at.unwrap_or(self.round);
         let risen = self.rise(live, ground, (at, local.pair()), (*tenure, control, now));
         let then = super::owners::Then::Fresh { lost_at };
-        self.queue_rise(live, at, (risen, Source::Cold), then)
+        self.queue_rise(live, at, risen, then)
     }
 
     /// The replacement crash-table cell's effect: the `n`-th write of the lost shard's receipt, shard record or new
