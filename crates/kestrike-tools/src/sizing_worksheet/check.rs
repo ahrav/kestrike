@@ -6,7 +6,7 @@
 //! each input's `at` and `floor`, each row, each scenario, and the cover of rows and inputs by the
 //! scenarios. A conjunction stops at its first false part, and values compare by [`equal`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use super::{Constants, check_input, malformed, names};
@@ -93,6 +93,8 @@ const SCENARIO_KEYS: [&str; 6] = [
 /// the scenarios' document order, then one for each owner input with value `null`, each handoff
 /// input, and each envelope input that the frame's envelope sets to `null`, in the inputs' document
 /// order. `records` supplies the committed records for the worksheet's pins and the frame's rules.
+/// `check` compares the pins with `records` and reads the frame record's members as they stand;
+/// `measurement_frame::check` validates the records.
 ///
 /// `check` passes `sources`, `constants` and `counts` to [`check_input`] for each input, so one
 /// `Sources` and one `Constants` for the checkout's root serve the whole check. The root of
@@ -161,7 +163,9 @@ pub fn load(path: &Path, form: Form) -> Result<Value, Refusal> {
 struct Tables<'w> {
     assumptions: &'w Object,
     inputs: &'w Object,
+    input_index: HashMap<&'w Text, &'w Value>,
     rows: &'w Object,
+    row_index: HashMap<&'w Text, &'w Value>,
     scenarios: &'w Object,
     frame: &'w Value,
 }
@@ -171,7 +175,7 @@ impl Tables<'_> {
     ///
     /// `input` returns a fault where the worksheet holds no input `name` or the input is no object.
     fn input(&self, name: &Text) -> Result<&Object, Refusal> {
-        match self.inputs.get_text(name) {
+        match self.input_index.get(name) {
             Some(Value::Object(entry)) => Ok(entry),
             Some(_) => Err(Refusal::fault(text!("input ", name, " is no object"))),
             None => Err(Refusal::fault(text!("the worksheet holds no input ", name))),
@@ -187,10 +191,19 @@ impl Tables<'_> {
         let Value::String(name) = name else {
             return Ok(false);
         };
-        match self.rows.get_text(name) {
+        match self.row_index.get(name) {
             None => Ok(false),
             Some(Value::Object(row)) => Ok(spells(row.get("unit"), &[unit])),
             Some(_) => Err(Refusal::fault(text!("row ", name, " is no object"))),
+        }
+    }
+
+    fn lookup(&self, value: &Value) -> Result<Option<&Object>, Refusal> {
+        match value {
+            Value::String(name) if self.input_index.contains_key(name) => {
+                self.input(name).map(Some)
+            }
+            _ => Ok(None),
         }
     }
 }
@@ -267,38 +280,20 @@ fn tables<'w>(worksheet: &'w Value, records: &'w Records) -> Result<Tables<'w>, 
     Ok(Tables {
         assumptions,
         inputs,
+        input_index: inputs.iter().map(|(name, input)| (name, input)).collect(),
         rows,
+        row_index: rows.iter().map(|(name, row)| (name, row)).collect(),
         scenarios,
         frame: records.get(RecordKind::Frame).document(),
     })
 }
 
 fn measured_at(tables: &Tables<'_>, name: &Text, entry: &Object) -> Result<(), Refusal> {
-    let at = match entry.get("at") {
-        None => return Ok(()),
-        Some(Value::Object(at)) => at,
-        Some(other) => {
-            return Err(Refusal::fault(text!(
-                "input ",
-                name,
-                " holds the ",
-                type_name(other),
-                " ",
-                repr(other),
-                " as its `at`"
-            )));
-        }
+    let Some(Value::Object(at)) = entry.get("at") else {
+        return Ok(());
     };
-    let owner = text!("input ", name);
     for (_, at) in at.iter() {
-        hashable(&owner, "an `at` input", at)?;
-        let kind = match at {
-            Value::String(at) => match tables.inputs.get_text(at) {
-                Some(_) => tables.input(at)?.get("kind"),
-                None => None,
-            },
-            _ => None,
-        };
+        let kind = tables.lookup(at)?.and_then(|input| input.get("kind"));
         if !spells(kind, &AT) {
             return refused(text!(
                 "input ",
@@ -316,20 +311,21 @@ fn floor(tables: &Tables<'_>, name: &Text, entry: &Object) -> Result<(), Refusal
     let Some(floor) = entry.get("floor") else {
         return Ok(());
     };
-    let low = match floor {
-        Value::String(floor) if tables.inputs.get_text(floor).is_some() => {
-            Some(tables.input(floor)?)
-        }
-        _ => None,
-    };
-    let unit = key(name, entry, "unit")?;
+    let low = tables.lookup(floor)?;
+    let subject = text!("input ", name);
+    let unit = key(&subject, entry, "unit")?;
     let held = match low {
         Some(low)
             if spells(low.get("kind"), &["structural"])
                 && low.get("unit").is_some_and(|low| equal(low, unit)) =>
         {
-            let value = key(name, entry, "value")?;
-            *value == Value::Null || at_least(name, value, key(name, low, "value")?)?
+            let value = key(&subject, entry, "value")?;
+            *value == Value::Null
+                || at_least(
+                    name,
+                    value,
+                    key(&text!("input ", str_of(floor)), low, "value")?,
+                )?
         }
         _ => false,
     };
@@ -374,7 +370,7 @@ fn row_reads(tables: &Tables<'_>) -> Result<BTreeMap<Text, BTreeSet<Text>>, Refu
         let read = names(value)?;
         let missing: Vec<&Text> = read
             .iter()
-            .filter(|input| tables.inputs.get_text(input).is_none())
+            .filter(|input| !tables.input_index.contains_key(input))
             .collect();
         if !missing.is_empty() {
             return refused(text!(
@@ -434,8 +430,9 @@ fn shaped<'r>(name: &Text, row: &'r Value) -> Result<Option<(&'r Object, &'r Tex
     if !keyed || !spells(row.get("level"), &LEVELS) {
         return Ok(None);
     }
-    let resource = key(name, row, "resource")?;
-    hashable(&text!("row ", name), "its resource", resource)?;
+    let subject = text!("row ", name);
+    let resource = key(&subject, row, "resource")?;
+    hashable(&subject, "its resource", resource)?;
     if !spells(Some(resource), &RESOURCES)
         || !spells(row.get("unit"), &["s", "ratio"])
         || !row.get("meaning").is_some_and(is_text)
@@ -508,12 +505,12 @@ fn scenario_check(
         }
     };
     let owner = text!("scenario ", name);
-    let class = key(name, scenario, "class")?;
+    let class = key(&owner, scenario, "class")?;
     hashable(&owner, "its class", class)?;
     let classes = CLASSES.map(|(class, _)| class);
     let class_name = match class {
         Value::String(class_name)
-            if spells(Some(class), &classes) && is_text(key(name, scenario, "trigger")?) =>
+            if spells(Some(class), &classes) && is_text(key(&owner, scenario, "trigger")?) =>
         {
             class_name
         }
@@ -525,7 +522,7 @@ fn scenario_check(
             ));
         }
     };
-    let quantile = key(name, scenario, "quantile")?;
+    let quantile = key(&owner, scenario, "quantile")?;
     if *quantile != Value::Null {
         hashable(&owner, "its quantile", quantile)?;
         let quantiles = QUANTILES.map(|(quantile, _)| quantile);
@@ -538,15 +535,15 @@ fn scenario_check(
             ));
         }
     }
-    let Some(steps) = steps(tables, &owner, key(name, scenario, "steps")?)? else {
+    let Some(steps) = steps(tables, &owner, key(&owner, scenario, "steps")?)? else {
         return refused(text!(
             "scenario ",
             name,
             " has a step that is no list of time rows with an optional ratio input"
         ));
     };
-    let ratios = ratios(tables, name, steps)?;
-    let capacity = match key(name, scenario, "capacity")? {
+    let ratios = ratios(tables, name, &steps)?;
+    let capacity = match key(&owner, scenario, "capacity")? {
         Value::Array(capacity) if ratio_rows(tables, &owner, capacity)? => capacity,
         _ => {
             return refused(text!(
@@ -557,7 +554,7 @@ fn scenario_check(
         }
     };
     let cold = *class_name == FRAME_COLD;
-    let carried = match key(name, scenario, "assumptions")? {
+    let carried = match key(&owner, scenario, "assumptions")? {
         Value::Array(carried) if known(tables, &owner, carried)? => carried,
         _ => return refused(text!("scenario ", name, " names an unknown assumption")),
     };
@@ -571,7 +568,7 @@ fn scenario_check(
     let mut mine = BTreeSet::new();
     for row in steps
         .iter()
-        .flat_map(|step| step_rows(step).iter())
+        .flat_map(|(rows, _)| rows.iter())
         .chain(capacity)
     {
         mine.insert(named(&owner, row)?);
@@ -620,17 +617,20 @@ fn scenario_check(
     Ok(*quantile == Value::Null)
 }
 
+type Step<'s> = (&'s [Value], Option<&'s Value>);
+
 fn steps<'s>(
     tables: &Tables<'_>,
     owner: &Text,
     steps: &'s Value,
-) -> Result<Option<&'s [Value]>, Refusal> {
+) -> Result<Option<Vec<Step<'s>>>, Refusal> {
     let Value::Array(steps) = steps else {
         return Ok(None);
     };
     if steps.is_empty() {
         return Ok(None);
     }
+    let mut parts = Vec::new();
     for step in steps {
         let Value::Object(step) = step else {
             return Ok(None);
@@ -653,41 +653,27 @@ fn steps<'s>(
                 return Ok(None);
             }
         }
+        parts.push((rows.as_slice(), step.get("ratio")));
     }
-    Ok(Some(steps))
-}
-
-fn step_rows(step: &Value) -> &[Value] {
-    match step {
-        Value::Object(step) => match step.get("rows") {
-            Some(Value::Array(rows)) => rows,
-            _ => &[],
-        },
-        _ => &[],
-    }
+    Ok(Some(parts))
 }
 
 /// `ratios` returns the names of the steps' `ratio` inputs. It checks each ratio's kind and unit in
 /// step order, and then each ratio's `store`.
-fn ratios(tables: &Tables<'_>, name: &Text, steps: &[Value]) -> Result<Vec<Text>, Refusal> {
+fn ratios(tables: &Tables<'_>, name: &Text, steps: &[Step<'_>]) -> Result<Vec<Text>, Refusal> {
     let owner = text!("scenario ", name);
-    let held: Vec<&Value> = steps
-        .iter()
-        .filter_map(|step| match step {
-            Value::Object(step) => step.get("ratio"),
-            _ => None,
-        })
-        .collect();
     let mut ratios = Vec::new();
-    for ratio in &held {
+    for ratio in steps.iter().filter_map(|(_, ratio)| *ratio) {
         hashable(&owner, "a step's ratio", ratio)?;
-        let measured = match ratio {
-            Value::String(ratio) if tables.inputs.get_text(ratio).is_some() => {
-                let input = tables.input(ratio)?;
+        let measured = match tables.lookup(ratio)? {
+            Some(input) => {
                 spells(input.get("kind"), &["measured"])
-                    && spells(Some(key(ratio, input, "unit")?), &["ratio"])
+                    && spells(
+                        Some(key(&text!("input ", str_of(ratio)), input, "unit")?),
+                        &["ratio"],
+                    )
             }
-            _ => false,
+            None => false,
         };
         if !measured {
             return refused(text!(
@@ -765,13 +751,14 @@ fn absent<'o>(object: &'o Object, seen: &BTreeSet<Text>) -> BTreeSet<&'o Text> {
 
 fn open_item(tables: &Tables<'_>, name: &Text) -> Result<Option<Text>, Refusal> {
     let entry = tables.input(name)?;
+    let subject = text!("input ", name);
     let kind = entry.get("kind");
-    if spells(kind, &["owner"]) && *key(name, entry, "value")? == Value::Null {
+    if spells(kind, &["owner"]) && *key(&subject, entry, "value")? == Value::Null {
         return Ok(Some(text!(
             "owner input ",
             name,
             " is unrecorded (",
-            str_of(key(name, entry, "owner")?),
+            str_of(key(&subject, entry, "owner")?),
             ")"
         )));
     }
@@ -780,9 +767,9 @@ fn open_item(tables: &Tables<'_>, name: &Text) -> Result<Option<Text>, Refusal> 
             "input ",
             name,
             " has no measured source: ",
-            str_of(key(name, entry, "owner")?),
+            str_of(key(&subject, entry, "owner")?),
             ": ",
-            str_of(key(name, entry, "draft")?)
+            str_of(key(&subject, entry, "draft")?)
         )));
     }
     if spells(kind, &["envelope"]) {
@@ -819,10 +806,10 @@ fn member<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Refusal> {
         .ok_or_else(|| Refusal::fault(text!("the worksheet holds no member ", key)))
 }
 
-fn key<'v>(name: &Text, object: &'v Object, key: &str) -> Result<&'v Value, Refusal> {
+fn key<'v>(subject: &Text, object: &'v Object, key: &str) -> Result<&'v Value, Refusal> {
     object
         .get(key)
-        .ok_or_else(|| Refusal::fault(text!(name, " holds no member ", key)))
+        .ok_or_else(|| Refusal::fault(text!(subject, " holds no member ", key)))
 }
 
 /// `hashable` returns a fault naming `what` of `owner` where `value` is an array or an object, the

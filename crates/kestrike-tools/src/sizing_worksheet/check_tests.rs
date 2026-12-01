@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 
 use super::{
@@ -51,10 +52,10 @@ fn edited(row: &Object) -> Value {
     edited
 }
 
-fn row_records(row: &Object, committed: &Records) -> Records {
+fn row_records<'r>(row: &Object, committed: &'r Records) -> Cow<'r, Records> {
     match row.get("records") {
-        Some(overrides) => records_with(members(overrides)),
-        None => committed.clone(),
+        Some(overrides) => Cow::Owned(records_with(members(overrides))),
+        None => Cow::Borrowed(committed),
     }
 }
 
@@ -100,9 +101,13 @@ fn expected(row: &Object) -> &Value {
             );
             assert_ne!(json::dump(library), json::dump(script), "{row:?}");
             if members(library).get("fault").is_some() {
+                let raised = word(
+                    row.get("raises")
+                        .expect("a fault row names the script's exception"),
+                );
                 assert_eq!(
                     json::dump(script),
-                    "{\"raises\":\"TypeError\"}\n",
+                    format!("{{\"raises\":\"{raised}\"}}\n"),
                     "{row:?}"
                 );
             }
@@ -257,7 +262,7 @@ fn each_worksheet_rule_refuses_by_its_message() {
             "{}",
             name(row)
         );
-        let sentence = word(members(&found).get("refused").expect("the row is refused"));
+        let sentence = refused_with(&found);
         if row.get("library").is_none() {
             let asserted = word(row.get("asserts").expect("a row names what it asserts"));
             assert!(sentence.contains(asserted), "{}: {sentence:?}", name(row));
@@ -329,16 +334,17 @@ fn every_row_that_names_a_control_differs_from_it_in_one_member() {
     for row in &named {
         beside(row);
     }
-    assert_eq!(named.len(), 64, "the rows name their controls");
+    assert_eq!(named.len(), 81, "the rows name their controls");
 }
 
 /// Each triple names a test's line in the script, a part of its refusal's sentence and a row that
-/// breaks that test alone beside a passing control.
+/// breaks that test beside a passing control. Each row keeps the later tests but for 395's, whose
+/// tables the later tests read.
 const ALONE: [(u32, &str, &str); 26] = [
     (383, "the worksheet keys are not", "version 0"),
     (386, "the worksheet pins another", "T844 row 47"),
     (388, "the property map does not name", "T844 row 48"),
-    (391, "the assumptions omit a store", "T844 row 26"),
+    (391, "the assumptions omit a store", "l-data-ratio empty"),
     (
         393,
         "the store-qualification assumption is not",
@@ -373,7 +379,11 @@ const ALONE: [(u32, &str, &str); 26] = [
         "host_ram reads unit_entries",
     ),
     (423, "keys are not ['assumptions', 'capacity'", "T844 row 2"),
-    (425, "names no frame class or no trigger", "T844 row 3"),
+    (
+        425,
+        "names no frame class or no trigger",
+        "standby-takeover trigger empty",
+    ),
     (428, "quantile is none of", "T844 row 4"),
     (430, "has a step that is no list of time rows", "T844 row 9"),
     (
@@ -406,7 +416,7 @@ fn each_of_the_twenty_six_tests_fires_alone_beside_a_control() {
         let row = row(name);
         let control = beside(row);
         let found = answer(&planted, &records, &edited(row));
-        let said = word(members(&found).get("refused").expect("the row is refused"));
+        let said = refused_with(&found);
         assert!(said.contains(part), "{line}: {said:?}");
         for (other, other_part, _) in ALONE.iter().filter(|(other, _, _)| *other != line) {
             assert!(
@@ -441,7 +451,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
 
 #[test]
 fn every_new_row_answers_as_recorded() {
-    assert_eq!(answers("new"), 97);
+    assert_eq!(answers("new"), 134);
 }
 
 #[test]
@@ -460,11 +470,7 @@ fn the_four_tests_no_row_of_the_table_fires_refuse_beside_their_controls() {
 fn a_version_of_zero_true_a_float_or_two_to_the_sixty_fourth_is_refused() {
     let found = named_rows(&["version 0", "version true", "version 1.0", "version 2^64"]);
     for found in &found {
-        let said = word(
-            members(found)
-                .get("refused")
-                .expect("the version is refused"),
-        );
+        let said = refused_with(found);
         assert!(said.starts_with("malformed sizing worksheet: the worksheet keys are not "));
     }
     assert!(passes(&named_rows(&["version 2^64 - 1"])[0]));
@@ -474,11 +480,7 @@ fn a_version_of_zero_true_a_float_or_two_to_the_sixty_fourth_is_refused() {
 fn a_statistics_pin_off_while_the_frame_pin_holds_is_refused() {
     let found = named_rows(&["the statistics pin off while the frame holds"]);
     assert_eq!(
-        word(
-            members(&found[0])
-                .get("refused")
-                .expect("the pin is refused")
-        ),
+        refused_with(&found[0]),
         "malformed sizing worksheet: the worksheet pins another statistics than the committed one"
     );
 }
@@ -490,7 +492,7 @@ fn a_float_floor_equal_to_the_value_passes_and_a_null_value_under_a_floor_stays_
         "a value below a float floor",
         "a null value under its floor",
     ]);
-    let open = |found: &Value| texts(members(found).get("open").expect("the worksheet passes"));
+    let open = |found: &Value| open_of(found);
     let unrecorded = "owner input checkpoint_slots is unrecorded (fleet owners (#91 Q11))";
     assert!(!open(&found[0]).iter().any(|item| item == unrecorded));
     assert!(members(&found[1]).get("refused").is_some());
@@ -504,7 +506,7 @@ fn a_scenario_reads_an_input_through_an_at_and_a_floor_one_step_deep() {
         "a floor read through an at input is followed no further",
         "a floor read through a row",
     ]);
-    let refused = |found: &Value| word(members(found).get("refused").expect("refused")).to_owned();
+    let refused = |found: &Value| refused_with(found).to_owned();
     assert_eq!(
         refused(&found[0]),
         "malformed sizing worksheet: scenario standby-takeover of class warm-takeover reads \
@@ -518,7 +520,7 @@ fn a_scenario_reads_an_input_through_an_at_and_a_floor_one_step_deep() {
 }
 
 #[test]
-fn the_eight_lookups_of_an_array_or_an_object_are_faults() {
+fn each_lookup_of_an_array_or_an_object_in_a_set_or_a_table_is_a_fault() {
     let names = [
         "a list resource",
         "a list among a row's assumptions",
@@ -546,10 +548,12 @@ fn the_eight_lookups_of_an_array_or_an_object_are_faults() {
     }
 }
 
-const STATED: [&str; 13] = [
+const STATED: [&str; 18] = [
     "T844 row 32",
     "T844 row 33",
     "T844 row 34",
+    "a comment outside ASCII in an expression",
+    "a frame record without its version",
     "a list after an unknown assumption of a row",
     "a list among a row's assumptions",
     "a list among a scenario's assumptions",
@@ -558,8 +562,11 @@ const STATED: [&str; 13] = [
     "a list class",
     "a list quantile",
     "a list ratio",
+    "a list ratio ahead of a null ratio",
     "a list resource",
+    "a statistics record without its version",
     "an object quantile",
+    "an unread input named by an unassigned code point",
 ];
 
 #[test]
@@ -653,16 +660,33 @@ fn a_worksheet_refused_ahead_of_its_inputs_lists_no_source_beside_its_control() 
 #[test]
 fn a_worksheet_file_that_is_absent_is_refused_by_its_path() {
     let directory = Scratch::new("worksheet-absent");
-    let path = directory.0.join("sizing.json");
+    let path = directory.0.join("absent.json");
     let refusal: Refusal = load(&path, Form::Path).expect_err("an absent file is refused");
     assert_eq!(refusal.kind(), Kind::Refused);
     let said = refusal.sentence().to_string();
-    assert!(
-        said.starts_with(&format!(
-            "sizing worksheet PosixPath('{}') is unreadable: ",
-            path.display()
-        )),
-        "{said}"
+    let part = "is unreadable: ";
+    let through = |sentence: &str| -> String {
+        let end = sentence.find(part).expect("the refusal names the read") + part.len();
+        sentence[..end].to_owned()
+    };
+    let shown = Text::from_os(path.as_os_str()).repr();
+    assert_eq!(
+        through(&said),
+        format!("sizing worksheet PosixPath({shown}) {part}")
+    );
+    let script = word(
+        members(
+            load_row("an absent file")
+                .get("script")
+                .expect("the script's answer"),
+        )
+        .get("refused")
+        .expect("the script refuses an absent file"),
+    );
+    let directory_text = directory.0.to_str().expect("a scratch path is UTF-8");
+    assert_eq!(
+        through(&said.replace(directory_text, "<dir>")),
+        through(script)
     );
     fs::write(&path, worksheet_text()).expect("the worksheet is written");
     assert!(load(&path, Form::Path).is_ok());
@@ -720,11 +744,7 @@ fn the_worksheet_is_checked_against_the_records_passed() {
         "the worksheet pinned to other records",
     ]);
     assert!(refused_with(&found[0]).contains("pins another frame"));
-    let open = texts(
-        members(&found[1])
-            .get("open")
-            .expect("the worksheet passes"),
-    );
+    let open = open_of(&found[1]);
     assert_eq!(open.len(), 40);
     assert!(
         !open
@@ -736,15 +756,7 @@ fn the_worksheet_is_checked_against_the_records_passed() {
 #[test]
 fn a_value_above_its_floor_passes() {
     let found = named_rows(&["checkpoint_slots above its floor"]);
-    assert_eq!(
-        texts(
-            members(&found[0])
-                .get("open")
-                .expect("the worksheet passes")
-        )
-        .len(),
-        40
-    );
+    assert_eq!(open_of(&found[0]).len(), 40);
 }
 
 /// `at_least` orders an integer against a double by exact value: 2^53 + 3 is below the double
@@ -776,11 +788,7 @@ fn a_floor_compares_an_integer_and_a_double_exactly() {
 #[test]
 fn the_open_items_follow_the_inputs_document_order_across_kinds() {
     let found = named_rows(&["an envelope input behind the owner inputs"]);
-    let open = texts(
-        members(&found[0])
-            .get("open")
-            .expect("the worksheet passes"),
-    );
+    let open = open_of(&found[0]);
     assert_eq!(
         open.last().map(String::as_str),
         Some("the frame envelope declares no n_max")
@@ -806,12 +814,16 @@ fn a_listed_sentence_sorts_by_code_point_and_writes_each_name_by_repr() {
     }
 }
 
-fn loads(name: &str) -> (Vec<u8>, &'static Object) {
-    let row = items(recorded("loads"))
+fn load_row(name: &str) -> &'static Object {
+    items(recorded("loads"))
         .iter()
         .map(members)
         .find(|row| word(row.get("name").expect("a load is named")) == name)
-        .expect("the document holds the load");
+        .expect("the document holds the load")
+}
+
+fn loads(name: &str) -> (Vec<u8>, &'static Object) {
+    let row = load_row(name);
     let hex = word(row.get("bytes").expect("a load holds its bytes"));
     let bytes = (0..hex.len())
         .step_by(2)
@@ -857,4 +869,130 @@ fn load_reads_utf_8_alone_and_refuses_a_file_that_is_no_json() {
         refusal.sentence().to_string().starts_with(prefix),
         "{refusal}"
     );
+}
+
+/// The library reads a worksheet nested to the JSON reader's depth, which the script refuses at
+/// its recursion limit; the loaded worksheet then passes the check with its 41 open items.
+#[test]
+fn load_reads_a_worksheet_nested_to_the_readers_depth_that_the_script_refuses() {
+    let directory = Scratch::new("worksheet-deep");
+    let path = directory.0.join("deep.json");
+    let (bytes, script) = loads("a worksheet nested 1,000 levels deep");
+    fs::write(&path, bytes).expect("the file is written");
+    assert!(
+        word(script.get("refused").expect("the script refuses it"))
+            .starts_with("sizing worksheet is not JSON: maximum recursion depth exceeded")
+    );
+    let worksheet = load(&path, Form::Path).expect("the library reads it");
+    let (planted, records) = (planted(), records());
+    let found = answer(&planted, &records, &worksheet);
+    assert_eq!(open_of(&found).len(), 41);
+}
+
+fn open_of(found: &Value) -> Vec<String> {
+    texts(members(found).get("open").expect("the worksheet passes"))
+}
+
+#[test]
+fn each_conjunct_of_a_rule_refuses_beside_its_control() {
+    for found in named_rows(&[
+        "a row of resource gpu",
+        "a step with a third key",
+        "a step of empty rows",
+        "a step that is no object",
+        "steps that are no list",
+        "a capacity that is no list",
+        "a scenario's assumptions that are no list",
+        "a row that is no object",
+        "the assumptions without host-loss-keeps-volume",
+        "the assumptions without actual-volume-loss",
+        "a property map of R14 and R18",
+        "a floor naming an absent input",
+        "a floor naming an owner input of its unit",
+        "an at naming an absent input",
+        "a step scaled by an absent input",
+        "a step scaled by a measured input of unit s",
+    ]) {
+        assert!(members(&found).get("refused").is_some(), "{found:?}");
+    }
+}
+
+#[test]
+fn the_rule_that_comes_first_in_the_scripts_order_decides_within_a_pass() {
+    let found = named_rows(&[
+        "a floor refused ahead of a later input's at",
+        "an at refused ahead of a later input's floor",
+        "an undeclared name ahead of a missing store assumption in one row",
+        "a quantile refused ahead of a capacity in one scenario",
+        "an unread input ahead of rows of both families",
+        "a null ratio ahead of a list ratio",
+        "a time row in the capacity ahead of a list",
+        "two rows broken in document order apart from code point order",
+        "a frame pin off beside a statistics record without its version",
+    ]);
+    let parts = [
+        "owner input checkpoint_slots is below its floor",
+        "input peak_ram is measured at no",
+        "row store_load reads undeclared inputs",
+        "quantile is none of",
+        "inputs ['spare'] are read by no scenario",
+        "scales a step by no measured ratio input",
+        "has a capacity row that is no ratio row",
+        "row volume_read breaks the row shape",
+        "pins another frame",
+    ];
+    for (found, part) in found.iter().zip(parts) {
+        assert!(refused_with(found).contains(part), "{found:?}");
+    }
+    let fault = named_rows(&["a list ratio ahead of a null ratio"]);
+    assert!(members(&fault[0]).get("fault").is_some());
+}
+
+#[test]
+fn a_ratio_is_read_with_its_class_and_its_at_one_step_deep() {
+    let found = named_rows(&[
+        "a cold scenario scaled by the warm ratio",
+        "an owner input read by no scenario",
+        "an owner input reached through a ratio's at alone",
+    ]);
+    assert_eq!(
+        refused_with(&found[0]),
+        "malformed sizing worksheet: scenario actual-volume-loss of class volume-loss-control \
+         reads l_data_ratio, bound to warm-takeover"
+    );
+    assert!(refused_with(&found[1]).contains("inputs ['ratio_objects'] are read by no scenario"));
+    assert!(
+        open_of(&found[2])
+            .iter()
+            .any(|item| item == "owner input ratio_objects is unrecorded (x)")
+    );
+}
+
+#[test]
+fn the_statistics_pin_is_checked_against_the_records_passed() {
+    let found = named_rows(&[
+        "the committed worksheet beside other statistics",
+        "the worksheet pinned to other statistics",
+    ]);
+    assert!(refused_with(&found[0]).contains("pins another statistics"));
+    assert_eq!(json::dump(&found[1]), json::dump(recorded("committed")));
+}
+
+#[test]
+fn a_record_without_its_version_is_a_fault() {
+    for found in named_rows(&[
+        "a frame record without its version",
+        "a statistics record without its version",
+    ]) {
+        assert!(members(&found).get("fault").is_some(), "{found:?}");
+    }
+}
+
+#[test]
+fn the_planted_sources_start_no_python_from_the_path() {
+    let planted = planted();
+    let (sources, _) = planted.sources();
+    let python = std::path::Path::new(sources.python());
+    assert!(python.is_absolute(), "{}", python.display());
+    assert!(!python.exists(), "{}", python.display());
 }
