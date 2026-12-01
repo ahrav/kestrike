@@ -330,6 +330,28 @@ fn a_connect_dials_a_missing_or_stale_socket_again_until_its_limit() {
 }
 
 #[test]
+fn a_socket_path_too_long_or_holding_a_nul_is_refused_before_a_dial() {
+    use std::os::unix::ffi::OsStringExt;
+    let scratch = Scratch::new();
+    let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let mut nul = scratch.path().join(SOCKET).into_os_string().into_vec();
+    nul.extend_from_slice(b"\0/x");
+    let nul = std::path::PathBuf::from(std::ffi::OsString::from_vec(nul));
+    let long = scratch.path().join("d".repeat(120));
+    for dir in [nul, long] {
+        let span = Duration::from_micros(1_000);
+        let refused = Remote::connect(&dir, ("run", 4, 9), 8, (ticking(10), span)).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| error.contains("InvalidInput")),
+            "{refused:?}"
+        );
+    }
+    drop(silent);
+}
+
+#[test]
 fn each_wait_of_a_remote_ends_at_its_limit() {
     let scratch = Scratch::new();
     let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();

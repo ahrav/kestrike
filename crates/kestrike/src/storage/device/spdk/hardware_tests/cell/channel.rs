@@ -369,7 +369,7 @@ fn dial(path: &Path) -> std::io::Result<UnixStream> {
     let name = path.as_os_str().as_bytes();
     // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    if name.len() >= address.sun_path.len() {
+    if name.len() >= address.sun_path.len() || name.contains(&0) {
         return Err(ErrorKind::InvalidInput.into());
     }
     address.sun_family = libc::AF_UNIX as libc::sa_family_t;
