@@ -34,10 +34,11 @@ pub(crate) const READ_COMMANDS: u32 = 4;
 pub(crate) const READ_AHEAD: u8 = 0;
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
 
-/// A refused open or attach; `code` becomes the open record's `reason_code`.
+/// `code` identifies the open or attach refusal; `stop` names the teardown step that failed while handling it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub(crate) code: String,
+    pub(crate) stop: Option<String>,
     pub(crate) unproven: bool,
 }
 
@@ -45,7 +46,19 @@ impl Refused {
     pub(crate) fn new(code: impl Into<String>) -> Self {
         Self {
             code: code.into(),
+            stop: None,
             unproven: false,
+        }
+    }
+
+    pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
+        match stop {
+            Ok(()) => self,
+            Err(cut) => Self {
+                stop: Some(cut.what),
+                unproven: self.unproven || cut.unproven,
+                ..self
+            },
         }
     }
 }
@@ -58,10 +71,11 @@ pub(crate) struct Cut {
 
 impl From<Refused> for Cut {
     fn from(refused: Refused) -> Self {
-        Self {
+        let cut = Self {
             what: refused.code,
             unproven: refused.unproven,
-        }
+        };
+        cut.behind(refused.stop.map_or(Ok(()), |stop| Err(Self::new(stop))))
     }
 }
 
@@ -341,6 +355,7 @@ impl Opened {
 pub(crate) struct OpenRecord {
     pub(crate) open: Opened,
     pub(crate) reason_code: String,
+    pub(crate) stop: Option<String>,
     pub(crate) generation: Option<u64>,
     pub(crate) session: Option<u64>,
     pub(crate) owner_file: bool,
@@ -442,15 +457,14 @@ impl OwnerFile {
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let value: serde_json::Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
         let object = value.as_object()?;
-        if object.len() != 4 || object.get("form")?.as_u64()? != FORM {
-            return None;
-        }
         let file = Self {
             serial: object.get("serial")?.as_str()?.to_owned(),
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
         };
-        (file.session == file.captured.named.session && file.line() == text).then_some(file)
+        let activated = crate::storage::recovery::Session::is_activated(file.session);
+        let agreed = file.session == file.captured.named.session;
+        (activated && agreed && file.line() == text).then_some(file)
     }
 }
 
@@ -520,7 +534,7 @@ fn live<D: crate::storage::Disk>(volume: &mut RigVolume<'_, '_, D>) -> bool {
     }
 }
 
-/// `cold` propagates `try_attach` failures directly. On bootstrap refusal, `cold` preserves the refusal code and sets `unproven` if `shut` fails.
+/// On a bootstrap refusal, `code` identifies the refusal. If `shut` returns `Err(cut)`, `stop` names the failed teardown step and `unproven` equals `cut.unproven`.
 fn cold<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
@@ -551,13 +565,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         Some(Err(code)) => code,
         None => "Bootstrapping".to_owned(),
     };
-    Err(match shut(rig, volume) {
-        Ok(()) => Refused::new(refusal),
-        Err(cut) => Refused {
-            code: format!("{refusal}; stop {}", cut.what),
-            unproven: cut.unproven,
-        },
-    })
+    Err(Refused::new(refusal).behind(shut(rig, volume)))
 }
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
@@ -613,10 +621,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     };
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
-        Err(cut) => Err(Refused {
-            code: format!("{refusal}; stop {}", cut.what),
-            unproven: cut.unproven,
-        }),
+        stop => Err(Refused::new(refusal).behind(stop)),
     }
 }
 
@@ -656,6 +661,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     let mut record = OpenRecord {
         open: Opened::Refused,
         reason_code: String::new(),
+        stop: None,
         generation: None,
         session: None,
         owner_file: false,
@@ -719,6 +725,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     match attempt {
         Ok(tenure) => (record, Some(tenure)),
         Err(refused) => {
+            record.stop = refused.stop;
             record.fallback = false;
             record.reason_code = refused.code;
             record.unproven = refused.unproven;
@@ -842,9 +849,8 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
         }
     };
     let pool = arena.report(PoolKind::ReceiveWrite).buffer_len;
-    let block = table.geometry().block_size();
-    let most = table.geometry().max_transfer().min(pool);
-    let span = u64::from(most.checked_div(block).map_or(0, |blocks| blocks * block));
+    let span = u64::from(table.geometry().max_transfer().min(pool));
+    debug_assert!(span.is_multiple_of(u64::from(table.geometry().block_size())));
     let (mut at, mut out) = (0, Vec::with_capacity(4));
     let mut fault = (span == 0).then(|| "zero span".to_owned());
     while at < end && fault.is_none() {

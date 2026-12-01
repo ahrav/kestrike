@@ -163,7 +163,7 @@ struct Reading {
     id: u64,
     key: u64,
     op: ReadOp,
-    len: usize,
+    class: Class,
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
@@ -248,12 +248,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
-                let len = class.metadata + class.body;
                 self.reads.push(Reading {
                     id,
                     key,
                     op,
-                    len,
+                    class,
                     seen: 0,
                     pattern: None,
                     matched: true,
@@ -424,7 +423,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let whole = reading.matched && reading.seen == reading.len;
+    let Class { metadata, body } = reading.class;
+    let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
+    let whole = reading.matched && split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {

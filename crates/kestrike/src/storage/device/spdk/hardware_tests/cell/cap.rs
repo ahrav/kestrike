@@ -36,8 +36,7 @@ impl<D: Disk> Capped<D> {
     }
 
     fn admit(&self, device: DeviceRange) -> Result<(), SubmitRefusal> {
-        let end = device.start().checked_add(u64::from(device.byte_len()));
-        if end.is_some_and(|end| end <= self.bytes) {
+        if device.end() <= self.bytes {
             return Ok(());
         }
         let reason = if self.stopped {
