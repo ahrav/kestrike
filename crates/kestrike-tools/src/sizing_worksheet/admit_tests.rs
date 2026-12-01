@@ -10,7 +10,10 @@ use std::sync::LazyLock;
 use super::{Context, admit};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::evidence_problem;
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
+use crate::sizing_worksheet::receipt_shape;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -243,7 +246,7 @@ fn calls_in(
 ) -> Vec<Result<super::Admitted, crate::hit_gate::Refusal>> {
     let context = object(member(row, "context"));
     let receipt = match member(context, "problem") {
-        Value::Null => Ok(&documents.receipt),
+        Value::Null => Ok(object(&documents.receipt)),
         problem => Err(text(problem).clone()),
     };
     let calibration = match member(context, "calibration") {
@@ -253,7 +256,7 @@ fn calls_in(
     let values = files.localized(&documents.values);
     let mut context = Context::new(
         &documents.frame,
-        &documents.inputs,
+        object(&documents.inputs),
         &values,
         receipt,
         calibration,
@@ -298,7 +301,7 @@ fn recorded(outcome: &Value) -> Outcome {
 }
 
 fn expected(row: &Object) -> Vec<Outcome> {
-    let script = array(member(row, "script")).iter().map(recorded).collect();
+    let script: Vec<Outcome> = array(member(row, "script")).iter().map(recorded).collect();
     let Some(library) = row.get("library") else {
         return script;
     };
@@ -310,7 +313,44 @@ fn expected(row: &Object) -> Vec<Outcome> {
     );
     let library: Vec<Outcome> = array(library).iter().map(recorded).collect();
     assert_ne!(library, script, "row {id}");
+    if plain(member(row, "differs")) == "644" {
+        let read: Vec<Outcome> = script.iter().map(reader_form).collect();
+        assert_eq!(library, read, "row {id}");
+    }
     library
+}
+
+/// `reader_form` writes each sentence's `[Errno N] <reason>: '<path>'` tail as `<reason>`.
+fn reader_form(outcome: &Outcome) -> Outcome {
+    let tail = |sentence: &str| {
+        let (head, rest) = sentence.split_once("[Errno ")?;
+        let (reason, _) = rest.split_once("] ")?.1.rsplit_once(": '")?;
+        Some(format!("{head}{reason}"))
+    };
+    outcome.clone().map(|(value, conditions)| {
+        let conditions = conditions
+            .into_iter()
+            .map(|sentence| tail(&sentence.to_string()).map_or(sentence, Text::from));
+        (value, conditions.collect())
+    })
+}
+
+#[test]
+fn a_library_outcome_at_644_that_changes_more_than_the_reader_s_tail_is_refused() {
+    let absent = row("644-absent");
+    assert_eq!(run(absent), expected(absent));
+    let mut moved = absent.clone();
+    let mut library = array(member(&moved, "library")).to_vec();
+    let Value::Object(outcome) = &mut library[0] else {
+        panic!("a library outcome is an object");
+    };
+    let sentence = plain(&array(member(outcome, "conditions"))[0]).replace("@absent", "@other");
+    outcome.insert(
+        "conditions",
+        Value::Array(vec![Value::String(Text::from(sentence))]),
+    );
+    moved.insert("library", Value::Array(library));
+    assert!(std::panic::catch_unwind(|| expected(&moved)).is_err());
 }
 
 #[test]
@@ -331,7 +371,41 @@ fn each_recorded_row_gives_the_script_s_value_conditions_or_fault() {
         assert_eq!(run(row), expected(row), "row {}", plain(member(row, "row")));
         count += 1;
     }
-    assert_eq!(count, 178);
+    assert_eq!(count, 201);
+}
+
+/// For a row with a null `context.problem`, `shape_marked` checks that `unshaped: true` marks exactly the
+/// receipts that fail `receipt_shape`; a non-null `context.problem` makes it return `true`.
+fn shape_marked(row: &Object) -> bool {
+    *member(context(row), "problem") != Value::Null
+        || receipt_shape(object(&Documents::of(row).receipt))
+            != matches!(row.get("unshaped"), Some(Value::Bool(true)))
+}
+
+#[test]
+fn a_row_is_marked_unshaped_exactly_where_its_receipt_fails_the_shape_test() {
+    for row in rows() {
+        assert!(shape_marked(row), "row {}", plain(member(row, "row")));
+    }
+    let mut marked = row("measured").clone();
+    marked.insert("unshaped", Value::Bool(true));
+    assert!(!shape_marked(&marked));
+    let mut unmarked = row("fault-cells-list").clone();
+    unmarked.remove("unshaped");
+    assert!(!shape_marked(&unmarked));
+}
+
+#[test]
+fn each_row_differs_from_its_control_in_one_member() {
+    for row in rows() {
+        if let Some(control) = row.get("control") {
+            let id = plain(member(row, "row"));
+            assert!(
+                differs_in_one_member(row, self::row(plain(control))),
+                "{id}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -347,8 +421,9 @@ fn a_condition_that_another_kind_reads_leaves_the_outcome_as_it_stands() {
     ] {
         let (row, control) = (row(id), row(control));
         assert!(differs_in_one_member(row, control), "{id}");
-        assert_eq!(run(row), run(control), "{id}");
-        assert_eq!(run(row), expected(row), "{id}");
+        let outcome = run(row);
+        assert_eq!(outcome, run(control), "{id}");
+        assert_eq!(outcome, expected(row), "{id}");
     }
 }
 
@@ -492,8 +567,9 @@ fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
         let control = self::row(plain(member(row, "control")));
         assert_eq!(line(control), later, "{id}");
         assert!(differs_in_one_member(row, control), "{id}");
-        assert_eq!(run(row), expected(row), "{id}");
-        assert_ne!(run(row), run(control), "{id}");
+        let outcome = run(row);
+        assert_eq!(outcome, expected(row), "{id}");
+        assert_ne!(outcome, run(control), "{id}");
     }
 }
 
@@ -504,6 +580,9 @@ fn a_reason_fires_ahead_of_a_member_that_a_later_line_reads_and_that_is_missing(
         ("620-before-fault-621", "620", "621"),
         ("625-before-fault-626", "625", "626"),
         ("644-before-fault-645", "644", "645"),
+        ("598-before-fault-599", "598", "599"),
+        ("601-p75", "601", "603"),
+        ("637-before-fault-635", "637", "635"),
     ] {
         let row = row(id);
         assert_eq!(line(row), reason, "{id}");
@@ -517,47 +596,122 @@ fn a_reason_fires_ahead_of_a_member_that_a_later_line_reads_and_that_is_missing(
 }
 
 #[test]
-fn a_context_reads_one_reference_once_and_a_fresh_context_reads_it_again() {
-    let once = row("table-once");
-    let outcomes = run(once);
-    assert_eq!(outcomes, expected(once));
-    assert!(
-        outcomes
-            .iter()
-            .all(|outcome| matches!(outcome, Ok((Some(_), _))))
-    );
-    let fresh = row("table-fresh");
-    assert!(differs_in_one_member(fresh, once));
-    assert!(matches!(&run(fresh)[..], [Ok((None, reasons))] if reasons.len() == 1));
-    let kept = row("table-problem-kept");
-    let outcomes = run(kept);
-    assert_eq!(outcomes, expected(kept));
-    assert!(
-        outcomes
-            .iter()
-            .all(|outcome| matches!(outcome, Ok((None, _))))
-    );
+fn a_receipt_note_stands_only_beside_an_admitted_measured_or_calibrated_value() {
+    let noted = |outcome: &Outcome| {
+        matches!(outcome, Ok((_, conditions))
+            if conditions.iter().any(|sentence| sentence.to_string().contains(" control notes")))
+    };
+    for (id, control) in [
+        ("625-noted", "conditions"),
+        ("592-noted", "calibrated-label"),
+    ] {
+        let (row, control) = (row(id), row(control));
+        assert!(differs_in_one_member(row, control), "{id}");
+        let outcome = run(row);
+        assert_eq!(outcome, expected(row), "{id}");
+        assert!(
+            matches!(&outcome[..], [Ok((None, reasons))] if reasons.len() == 1),
+            "{id}"
+        );
+        assert!(!noted(&outcome[0]), "{id}");
+        assert!(noted(&run(control)[0]), "{id}");
+    }
+    let owner = run(row("owner-noted"));
+    assert_eq!(owner, run(row("owner")));
+    assert!(!noted(&owner[0]));
 }
 
 #[test]
-fn a_fresh_context_over_the_same_files_reads_the_reference_again() {
-    for (first, fresh) in [
-        ("table-once", "table-fresh"),
-        ("table-problem-kept", "table-problem-fresh"),
+fn a_context_reads_one_reference_once_and_a_fresh_context_reads_it_again() {
+    for (first, fresh, admits) in [
+        ("table-once", "table-fresh", true),
+        ("table-problem-kept", "table-problem-fresh", false),
     ] {
         let (first, fresh) = (row(first), row(fresh));
         assert_eq!(edits(first), edits(fresh));
+        assert!(differs_in_one_member(fresh, first));
         let documents = Documents::of(first);
         let files = Files::new();
-        assert_eq!(
-            outcomes(calls_in(first, &documents, &files)),
-            expected(first)
+        let kept = outcomes(calls_in(first, &documents, &files));
+        assert_eq!(kept, expected(first));
+        assert!(
+            kept.iter()
+                .all(|outcome| matches!(outcome, Ok((value, _)) if value.is_some() == admits))
         );
-        assert_eq!(
-            outcomes(calls_in(fresh, &documents, &files)),
-            expected(fresh)
-        );
+        let again = outcomes(calls_in(fresh, &documents, &files));
+        assert_eq!(again, expected(fresh));
+        match &again[..] {
+            [Ok((None, reasons))] => assert!(admits && reasons.len() == 1),
+            [Ok((Some(_), _))] => assert!(!admits),
+            other => panic!("one outcome, not {other:?}"),
+        }
     }
+}
+
+#[test]
+fn a_context_opens_a_reference_s_file_once_and_a_fresh_context_opens_it_again() {
+    let documents = Documents::of(row("table-once"));
+    let files = Files::new();
+    let values = files.localized(&documents.values);
+    let receipt = object(&documents.receipt);
+    let inputs = object(&documents.inputs);
+    let admitted = |context: &mut Context<'_>, name: &str| {
+        let name = Text::from(name);
+        let entry = inputs
+            .get_text(&name)
+            .expect("the worksheet holds the input");
+        matches!(
+            admit(&name, entry, &documents.scenario, context),
+            Ok((Some(_), _))
+        )
+    };
+    let mut opens = Opens::of(&files.scratch.0);
+    let mut context = Context::new(&documents.frame, inputs, &values, Ok(receipt), None);
+    assert!(admitted(&mut context, "detection"));
+    assert_eq!(opens.opened(), ["detection"]);
+    assert!(admitted(&mut context, "authority"));
+    assert_eq!(opens.opened(), Vec::<String>::new());
+    let mut fresh = Context::new(&documents.frame, inputs, &values, Ok(receipt), None);
+    assert!(admitted(&mut fresh, "authority"));
+    assert_eq!(opens.opened(), ["detection"]);
+}
+
+#[test]
+fn a_reference_whose_read_faulted_is_read_again_in_the_same_context() {
+    let measured = row("measured");
+    let mut documents = Documents::of(measured);
+    let path = json::parse(r#"["values", "detection", 0, "evidence", "path"]"#).expect("a path");
+    documents.put(array(&path), Value::String(Text::from("@link")));
+    let files = Files::new();
+    let link = files.scratch.0.join("link");
+    std::os::unix::fs::symlink("/proc/self/mem", &link).expect("the link is made");
+    let values = files.localized(&documents.values);
+    let mut context = Context::new(
+        &documents.frame,
+        object(&documents.inputs),
+        &values,
+        Ok(object(&documents.receipt)),
+        None,
+    );
+    let name = Text::from("detection");
+    let entry = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection");
+    let first = admit(&name, entry, &documents.scenario, &mut context);
+    assert!(
+        matches!(&first, Err(refusal) if refusal.kind() == Kind::Fault),
+        "{first:?}"
+    );
+    std::fs::remove_file(&link).expect("the link is removed");
+    let content = plain(member(object(member(&RECORDED, "files")), "detection"));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&link)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .expect("the evidence file is written in the link's place");
+    let second = admit(&name, entry, &documents.scenario, &mut context);
+    assert_eq!(outcomes(vec![second]), expected(measured));
 }
 
 fn detection_key() -> &'static str {
@@ -575,26 +729,26 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
     documents.put(array(&path), Value::String(Text::from("/proc/self/mem")));
     let mut context = Context::new(
         &documents.frame,
-        &documents.inputs,
+        object(&documents.inputs),
         &documents.values,
-        Ok(&documents.receipt),
+        Ok(object(&documents.receipt)),
         None,
     );
     let name = Text::from("detection");
     let entry = object(&documents.inputs)
         .get("detection")
         .expect("the worksheet holds detection");
+    let reference = member(
+        object(&array(member(object(&documents.values), "detection"))[0]),
+        "evidence",
+    );
+    let reader = evidence_problem(reference, &Text::from("evidence")).expect_err("the read faults");
+    let sentence = format!("sizing input 'detection': {}", reader.sentence());
     for _ in 0..2 {
         let refusal =
             admit(&name, entry, &documents.scenario, &mut context).expect_err("the read faults");
         assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
-        assert!(
-            refusal
-                .sentence()
-                .to_string()
-                .starts_with("sizing input 'detection': "),
-            "{refusal}"
-        );
+        assert_eq!(refusal.sentence().to_string(), sentence);
     }
 }
 
@@ -632,9 +786,9 @@ fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
     let values = Value::Object(Object::new());
     let mut context = Context::new(
         &documents.frame,
-        &documents.inputs,
+        object(&documents.inputs),
         &values,
-        Ok(&documents.receipt),
+        Ok(object(&documents.receipt)),
         None,
     );
     let name = Text::from("e_max");
@@ -648,6 +802,48 @@ fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
         refusal.sentence().to_string(),
         "sizing input 'e_max': the frame holds no envelope"
     );
+}
+
+#[test]
+fn each_fault_of_a_value_list_or_of_evidence_kinds_gives_its_own_sentence() {
+    for (id, what) in [
+        ("fault-599-after-two", "a value holds no statistic"),
+        ("fault-599-object", "a value is no object"),
+        (
+            "fault-599-null",
+            "the inputs file's values of the input are not iterable",
+        ),
+        (
+            "fault-602",
+            "the inputs file holds several values at the quantile",
+        ),
+    ] {
+        match &refusals(row(id))[..] {
+            [Err(refusal)] => assert_eq!(
+                refusal.sentence().to_string(),
+                format!("sizing input 'detection': {what}"),
+                "{id}"
+            ),
+            other => panic!("{id} gives a fault, not {other:?}"),
+        }
+    }
+    let kinds = json::parse(r#"["inputs", "detection", "evidence"]"#).expect("a path");
+    for (admits, what) in [
+        ("5", "the input's evidence kinds are not iterable"),
+        ("[1]", "the input's evidence kinds are no texts"),
+    ] {
+        let row = row("625-evidence");
+        let mut documents = Documents::of(row);
+        documents.put(array(&kinds), json::parse(admits).expect("a value"));
+        match &calls_in(row, &documents, &Files::new())[..] {
+            [Err(refusal)] => assert_eq!(
+                refusal.sentence().to_string(),
+                format!("sizing input 'detection': {what}"),
+                "{admits}"
+            ),
+            other => panic!("{admits} gives a fault, not {other:?}"),
+        }
+    }
 }
 
 fn provenance(document: &Object) -> Result<(), String> {
@@ -787,17 +983,39 @@ fn chained(levels: usize, branches: usize) -> Documents {
     documents
 }
 
+fn tree(level: usize, levels: usize, branches: usize) -> Vec<Text> {
+    let Ok((_, own)) = &expected(row("measured"))[0] else {
+        panic!("the recorded row measured admits");
+    };
+    let mut conditions: Vec<Text> = own
+        .iter()
+        .map(|sentence| {
+            let sentence = sentence.to_string();
+            let rest = sentence
+                .strip_prefix("detection: ")
+                .expect("a condition names its input");
+            Text::from(format!("m{level}: {rest}"))
+        })
+        .collect();
+    if level < levels {
+        for _ in 0..branches {
+            conditions.extend(tree(level + 1, levels, branches));
+        }
+    }
+    conditions
+}
+
 #[test]
 fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
     assert_eq!(super::MAX_AT_INPUTS, 64);
     let files = Files::new();
-    let outcomes = |documents: &Documents, names: &[&str]| {
+    let admitted_all = |documents: &Documents, names: &[&str]| {
         let values = files.localized(&documents.values);
         let mut context = Context::new(
             &documents.frame,
-            &documents.inputs,
+            object(&documents.inputs),
             &values,
-            Ok(&documents.receipt),
+            Ok(object(&documents.receipt)),
             None,
         );
         names
@@ -807,7 +1025,6 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
                     .get(name)
                     .expect("the chain holds the input");
                 admit(&Text::from(*name), entry, &documents.scenario, &mut context)
-                    .map(|(value, conditions)| (value.is_some(), conditions.len()))
                     .map_err(|refusal| (refusal.kind(), refusal.sentence().to_string()))
             })
             .collect::<Vec<_>>()
@@ -815,29 +1032,33 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
     let bound = |input: &str| {
         Err((
             Kind::Fault,
-            format!("sizing input '{input}': the call follows more at inputs than MAX_AT_INPUTS"),
+            format!("sizing input '{input}': the call follows more at inputs than 64"),
         ))
     };
-    let leaf = match &outcomes(&chained(0, 1), &["m0"])[..] {
-        [Ok((true, conditions))] => *conditions,
-        other => panic!("one input admits, not {other:?}"),
-    };
+    let value = Some(Value::Float(4194304.0));
+    let admitted = |level, levels, branches| Ok((value.clone(), tree(level, levels, branches)));
+    let mut reversed = tree(0, 1, 1);
+    let own = reversed.len() / 2;
+    reversed[own..].reverse();
+    let one = admitted_all(&chained(1, 1), &["m0"]);
+    assert_eq!(one, vec![admitted(0, 1, 1)]);
+    assert_ne!(one, vec![Ok((value.clone(), reversed))]);
     let deepest = chained(64, 1);
     assert_eq!(
-        outcomes(&deepest, &["m0", "m0"]),
-        vec![Ok((true, 65 * leaf)), Ok((true, 65 * leaf))]
+        admitted_all(&deepest, &["m0", "m0"]),
+        vec![admitted(0, 64, 1), admitted(0, 64, 1)]
     );
     let past = chained(65, 1);
     assert_eq!(
-        outcomes(&past, &["m0", "m1", "m0"]),
-        vec![bound("m64"), Ok((true, 65 * leaf)), bound("m64")]
+        admitted_all(&past, &["m0", "m1", "m0"]),
+        vec![bound("m64"), admitted(1, 65, 1), bound("m64")]
     );
     assert_eq!(
-        outcomes(&chained(5, 2), &["m0"]),
-        vec![Ok((true, 63 * leaf))]
+        admitted_all(&chained(5, 2), &["m0"]),
+        vec![admitted(0, 5, 2)]
     );
     assert_eq!(
-        outcomes(&chained(6, 2), &["m0", "m1"]),
-        vec![bound("m1"), Ok((true, 63 * leaf))]
+        admitted_all(&chained(6, 2), &["m0", "m1"]),
+        vec![bound("m1"), admitted(1, 6, 2)]
     );
 }
