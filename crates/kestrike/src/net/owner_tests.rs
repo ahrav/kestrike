@@ -350,6 +350,17 @@ fn start_over<'s, 'a, 'm>(
     for (key, metadata, payload) in objects {
         publish(storage, &mut device, key, *metadata, payload);
     }
+    start_on(config, storage, device, receive, transport)
+}
+
+/// Starts an owner over `device`, whose volume already holds the test's objects, with `transport`'s ends as its peers.
+pub(super) fn start_on<'s, 'a, 'm>(
+    config: OwnerConfig,
+    storage: &'s Storage<TestPlatform>,
+    device: Device<'s, 'a>,
+    receive: &'m PacketPool<'a>,
+    transport: Mux<'a>,
+) -> (TestOwner<'s, 'a, 'm>, SimControl) {
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();

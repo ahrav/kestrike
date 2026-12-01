@@ -339,6 +339,11 @@ pub trait Tracked: Record + sealed::Sealed {
         }
     }
 
+    /// Record kinds can override `creation` to restrict which formats a create writes.
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        self.encoded(key)
+    }
+
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
@@ -377,6 +382,27 @@ pub trait Tracked: Record + sealed::Sealed {
 impl Tracked for ShardRecord {
     fn names(&self, key: &Key) -> bool {
         *key == Key::Shard(self.shard)
+    }
+
+    /// A `Shared` record that holds a label or a binding encodes bytes that decode without them, so `encoded`
+    /// returns `Field` for it before any request.
+    fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        let bytes = self.encode();
+        match Self::decode(&bytes) {
+            Ok(decoded) if decoded == *self && decoded.names(key) => Ok(bytes),
+            Ok(_) => Err(CodecError::Field),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
+    /// record.
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        let bytes = self.encoded(key)?;
+        match self.creatable() {
+            true => Ok(bytes),
+            false => Err(CodecError::Version),
+        }
     }
 
     fn namespace(&self) -> Option<Namespace> {
@@ -641,10 +667,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Before any request: [`StoreError::Withdrawn`] once the client is withdrawn, [`StoreError::Namespace`], which
     /// withdraws the client, for a shard record of another store instance, and [`StoreError::Codec`] when `value`
     /// does not encode as a record of `key`. After the request: the errors of the write and of the watermark check.
+    /// For a shard record outside CREATE-WITHIN-WRITES, `create` returns [`StoreError::Codec`] before issuing a
+    /// request.
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value.encoded(&key).map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -660,7 +688,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// [`StoreError::Codec`] or [`StoreError::Namespace`] before any request when `record` does not encode as a shard
-    /// record or names another store instance;
+    /// record, [`Tracked::creation`] refuses its format, or it names another store instance;
     /// [`StoreError::Refused`] with [`Refusal::Condition`] for a page that exists with another value or version;
     /// [`StoreError::Unavailable`] when the read of such a page returns no value;
     /// [`StoreError::Regression`], which withdraws the client, when such a page reads below the mark the client holds
@@ -669,7 +697,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         self.namespaced(&record)?;
         record
-            .encoded(&Key::Shard(record.shard))
+            .creation(&Key::Shard(record.shard))
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
@@ -907,8 +935,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)`
-    /// than `target`, holds `E = 0` or names `standby` as owner; otherwise the errors of [`Client::replace`] after its
-    /// request.
+    /// than `target`, holds `E = 0` or names `standby` as owner; [`StoreError::Codec`] before any request when the
+    /// designated record has no encoding, as for a record of `Instance` or `Attached` reach; otherwise the errors of
+    /// [`Client::replace`] after its request.
     pub(crate) fn designate(
         &mut self,
         read: &Read<ShardRecord>,

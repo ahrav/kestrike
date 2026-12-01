@@ -2254,3 +2254,59 @@ fn an_enrolled_standby_on_a_displaced_volume_publishes_unrecorded_from_a_retired
         assert_eq!((entry.tenure, entry.serving), (None, None));
     }
 }
+
+#[test]
+fn a_single_reach_role_read_ends_the_arm_in_its_first_period_and_the_recovery_refuses() {
+    use crate::failover::records::Reach;
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = store(shard_record(), with_c());
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            spare: None,
+            standby: None,
+            reach,
+            ..record
+        });
+        let registry = own_holds();
+        let now = Cell::new(0);
+        let link = super::Link::default();
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(&link),
+                ..standby(owner_host(), local_record(), &registry, &now)
+            },
+            &mut |_, _| Some(witness_of(&store)),
+            &no_persist,
+        );
+        assert_eq!(
+            stood.exit,
+            Some(Exit::Rerun(Rerun::RoleChanged)),
+            "{reach:?}"
+        );
+        assert_eq!(stood.periods, 1, "{reach:?}");
+        assert_eq!(stood.calls, two_reads(), "{reach:?}");
+        assert!(stood.persists.is_empty(), "{reach:?}");
+        assert!(
+            stood.device == "unconnected" && commands(&registry).is_empty(),
+            "{reach:?}"
+        );
+        assert_eq!(link.status.take(), None, "{reach:?}");
+
+        let holder = holder_on(volume_id(), owner_host(), instance_of(owner_host()));
+        let next = role(&mut client(&store), shard(), &holder).unwrap();
+        assert_eq!(next, Role::SingleReach, "{reach:?}");
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let pair = super::recover_tests::role_pair(next, &store);
+        let disk = super::fencer_tests::host(&registry, pair, 1).0;
+        let recovery = super::recover_tests::recovered(next, &store, disk, &arena, &clock);
+        let (exit, device) = super::recover_tests::ended(recovery);
+        assert_eq!(
+            exit,
+            Exit::Refused(super::Refusal::SingleReach),
+            "{reach:?}"
+        );
+        assert!(matches!(device, Release::Unconnected), "{reach:?}");
+        assert!(commands(&registry).is_empty(), "{reach:?}");
+    }
+}
