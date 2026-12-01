@@ -262,3 +262,41 @@ fn the_ledger_refuses_rows_of_another_shape_and_sessions_no_activation_issues() 
     }
     assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
 }
+
+#[test]
+fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
+    let _live = Live::enter();
+    let scratch = Scratch::new();
+    let path = scratch.path().join(LEDGER);
+    let file = || {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap()
+    };
+    let line = super::ledger::Line {
+        seq: 0,
+        op: Op::Fill,
+        key: 3,
+        version: 1,
+        session: SESSION,
+    };
+    let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
+    let mut over = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    assert!(over.append(Op::Fill, 3, 1, SESSION).is_err());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"",
+        "the refusal writes nothing"
+    );
+    assert_eq!(
+        over.append(Op::Fill, 3, 1, SESSION)
+            .map(|line| line.seq)
+            .ok(),
+        None
+    );
+    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
+    assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+}
