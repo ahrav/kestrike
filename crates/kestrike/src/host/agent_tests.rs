@@ -140,11 +140,17 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
     }
 }
 
+/// Runs `body` with `plant` armed on this thread, and disarms the plant when `body` returns or unwinds.
 pub(crate) fn planted<R>(plant: &'static str, body: impl FnOnce() -> R) -> R {
+    struct Armed(&'static str);
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            disarm(self.0);
+        }
+    }
     arm(plant);
-    let result = body();
-    disarm(plant);
-    result
+    let _armed = Armed(plant);
+    body()
 }
 
 /// The record of `shard` with active volume `vol-<shard>`, the volume of [`status`]'s process for that shard.
@@ -568,10 +574,38 @@ fn an_armed_agent_mutant_fires_only_on_a_decision_it_changes() {
     );
 }
 
+/// [`planted`] disarms its plant when its body unwinds: a caller that catches the body's panic reads no plant armed
+/// on the thread.
+#[test]
+fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
+    for plant in [
+        "unrevalidated",
+        "published-only",
+        "unbound",
+        "any-hold",
+        "fresh-latch",
+        "unordered",
+        "kept-order",
+    ] {
+        let unwound = std::panic::catch_unwind(|| {
+            planted(plant, || {
+                assert!(armed(), "{plant} is armed for the body");
+                panic!("a body that unwinds")
+            })
+        });
+        assert!(
+            unwound.is_err(),
+            "{plant}: the body's panic reaches the caller"
+        );
+        assert!(!armed(), "{plant} is disarmed once its body unwound");
+    }
+}
+
 /// The `published-only` mutant fires where its clear changes the kept nominations. A kept nomination that no
 /// standby process took, and that the detector publishes again under a new observation generation, is kept unsent
-/// with the mutant as without it. The mutant fires once the last tick published nothing and its clear drops the
-/// kept nomination.
+/// with the mutant as without it: the mutant's clear meets the first generation's entry and does not fire. It fires
+/// on a sent nomination the last tick published again, which its clear returns to unsent, and once the last tick
+/// published nothing and its clear drops the kept nomination.
 #[test]
 fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominations() {
     let records = [record(1, 11, Some(OWN))];
@@ -594,6 +628,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
         },
     );
     assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let first = agent.kept.clone();
     let mut t = 60;
     while agent.watch().census().nominations < 2 {
         assert!(t <= 200, "the detector publishes the target again");
@@ -608,14 +643,34 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
     };
     let republished = kept(&agent);
     assert_eq!(republished, [(agent.watch().published()[0], None)]);
+    // The loop's turns kept the second publication with no plant armed. The armed clear meets the entry the sync turn
+    // left: the same shard and target, unsent, under the generation before the placement moved.
+    assert_eq!(first.len(), 1, "the sync turn kept the first publication");
+    let (earlier, later) = (first[0].nominated, republished[0].0);
+    assert_eq!(
+        (first[0].sent_at, earlier.shard, earlier.nomination),
+        (None, later.shard, later.nomination)
+    );
+    assert!(earlier.generation < later.generation, "{earlier:?}");
+    agent.kept = first;
     let changed = planted("published-only", || {
         agent.keep();
         fired()
     });
     assert_eq!(
         (changed, kept(&agent)),
-        (false, republished),
+        (false, republished.clone()),
         "the clear and the last tick's publication rebuild the same unsent nomination"
+    );
+    agent.kept[0].sent_at = Some(t);
+    let changed = planted("published-only", || {
+        agent.keep();
+        fired()
+    });
+    assert_eq!(
+        (changed, kept(&agent)),
+        (true, republished),
+        "the clear returns a sent nomination the last tick published again to unsent"
     );
     at(&mut agent, t, &[]);
     assert!(agent.watch().published().is_empty());
@@ -3417,6 +3472,21 @@ fn the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_mov
             !scaled,
             "the parked row is evicted past the set grace, scaled {scaled}"
         );
+        // The syncs list the shard for other hosts and the row received at 0 holds no latch, so its age alone
+        // decides: the sync at the grace keeps it and the sync one microsecond later drops it.
+        let bound = if scaled { grace } else { RESTART_GRACE_US };
+        let mut kept = make(&[status(1, Phase::Parked)]);
+        sync_at(&mut kept, bound, &moved, &[]);
+        assert_eq!(
+            kept.statuses.len(),
+            1,
+            "an unlisted row stays at the grace, scaled {scaled}"
+        );
+        sync_at(&mut kept, bound + 1, &moved, &[]);
+        assert!(
+            kept.statuses.is_empty(),
+            "an unlisted row leaves one microsecond past the grace, scaled {scaled}"
+        );
     }
 }
 
@@ -3611,6 +3681,48 @@ fn a_waiting_status_leaves_the_owner_baseline_so_a_replay_adds_nothing() {
     );
 }
 
+/// A `Standby` status counts no tenure's progress, with a tenure or without one: an owner status at a tenure, then
+/// a `Standby` status of the same volume and incarnation that names a later tenure and counts of its own, then a
+/// replay of the owner status and an owner sample of higher counts add the owner's counts once. The `Standby`
+/// status leaves the baseline at the owner's tenure, so the agent takes both owner statuses.
+#[test]
+fn a_waiting_status_with_a_tenure_adds_no_progress_and_leaves_the_owner_baseline() {
+    let records = [record(1, OWN, Some(11))];
+    let owner = status(1, Phase::Serving);
+    let mut agent = synced(&records, &[owner]);
+    let (generation, epoch) = owner.tenure.unwrap();
+    let later = ShardGeneration::new(generation.get() + 1).unwrap();
+    let waiting = Status {
+        tenure: Some((later, epoch)),
+        io: 7,
+        completions: 3,
+        ..waiting_status(1)
+    };
+    assert_eq!(waiting.run(), owner.run(), "one incarnation");
+    let advanced = Status {
+        io: owner.io + 50,
+        completions: owner.completions + 5,
+        ..owner
+    };
+    for (now, statuses) in [(1, vec![waiting]), (2, vec![owner]), (3, vec![advanced])] {
+        agent.turn(
+            now,
+            Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+    }
+    let out = at(&mut agent, H, &[]);
+    let (header, _) = beat_to(&out, 11);
+    assert_eq!(
+        (header.io, header.completions),
+        (advanced.io, advanced.completions),
+        "the owner's counts, once"
+    );
+}
+
 /// A waiting status's entry for a role this host owns produces no owner entry: the producer gauge counts the owned
 /// role missing.
 #[test]
@@ -3674,6 +3786,45 @@ fn a_waiting_standby_beside_an_owned_shard_reads_as_no_owner() {
     assert!(
         !sent.is_empty() && sent.iter().all(|to| *to == volume(2)),
         "a nomination reaches the waiting process alone: {sent:?}"
+    );
+}
+
+/// A waiting process that stops publishes no further status, and the health bit follows the last synced record of
+/// its role. The host owns shard 1 with a standby on host 11 and waits as shard 2's standby; shard 1's process keeps
+/// publishing. One restart grace after the wait's last status the host reads healthy while the record names it
+/// standby, and the sync keeps the row because it lists the role for this host. A record that names this host owner
+/// with no standby, as a takeover or a planned transfer leaves it, keeps the host healthy. The sync whose record
+/// names a standby on another host turns the bit false in its own turn: the kept row's receipt is older than the
+/// grace, and the bit is host-wide, so it reads false beside the fresh entry of shard 1's serving owner.
+#[test]
+fn a_stopped_waiting_process_moves_the_health_bit_only_once_a_sync_names_its_host_owner_with_a_standby_elsewhere()
+ {
+    let grace = RESTART_GRACE_US;
+    let owned = record(1, OWN, Some(11));
+    let serving = [status(1, Phase::Serving)];
+    let standby = [owned, record(2, 12, Some(OWN))];
+    let mut agent = synced(&standby, &[serving[0], waiting_status(2)]);
+    let healthy = |out: &Outputs| beat_to(out, 11).0.healthy;
+    let waited = sync_at(&mut agent, grace + H, &standby, &serving);
+    assert!(
+        healthy(&waited),
+        "a wait silent past the grace under a record that names this host standby"
+    );
+    let unprotected = [owned, record(2, OWN, None)];
+    let promoted = sync_at(&mut agent, grace + 2 * H, &unprotected, &serving);
+    assert!(healthy(&promoted), "this host owner with no standby");
+    let protected = [owned, record(2, OWN, Some(11))];
+    let designated = sync_at(&mut agent, grace + 3 * H, &protected, &serving);
+    let (header, entries) = beat_to(&designated, 11);
+    assert!(
+        !header.healthy,
+        "this host owner with a standby on another host: the kept row reads silent at once"
+    );
+    let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
+    assert_eq!(
+        shards,
+        [1],
+        "shard 1's serving owner is fresh under the false bit"
     );
 }
 
@@ -3806,8 +3957,8 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
     // A sync at the read target and at one attempt above it keeps the latch; another owner, another active volume,
-    // a target two above, a record of another shard older than the read, or a record of a later generation at the
-    // read's attempts clears it.
+    // a target two above, a record of another shard older than the read, a record of a later generation at the
+    // read's attempts, or the record a flip of the read writes, the next generation at no attempt, clears it.
     let other_shard = ShardRecord {
         attempts: 1,
         ..record(2, OWN, None)
@@ -3817,6 +3968,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         generation: ShardGeneration::new(generation).unwrap(),
         ..records[0]
     };
+    let flipped = crate::failover::flip::flipped(&records[0]).expect("the read names a spare");
     let bumped = ShardRecord {
         attempts: records[0].attempts + 1,
         ..records[0]
@@ -3838,6 +3990,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&records, &[held]);
         assert!(
@@ -3853,6 +4006,25 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     };
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[], Some(&[older])));
+    // The generation orders ahead of the attempts: a record of the generation before the read's is older at the
+    // read's attempts and at two above them, where the same record at the read's generation clears the latch.
+    let before = ShardGeneration::new(records[0].generation.get() - 1).unwrap();
+    for (attempts, case) in [
+        (records[0].attempts, "at the read's attempts"),
+        (records[0].attempts + 2, "two attempts above the read's"),
+    ] {
+        let earlier = ShardRecord {
+            generation: before,
+            attempts,
+            owner: host(11),
+            ..records[0]
+        };
+        let mut agent = synced(&records, &[held]);
+        assert!(
+            latched(&mut agent, REPORT_US, &[], Some(&[earlier])),
+            "a record of an earlier generation {case}"
+        );
+    }
     // A sync that lists no record of the shard ends the host's role in it and clears the latch, and a later sync
     // that lists the record again sets none.
     let mut agent = synced(&records, &[held]);
@@ -3875,6 +4047,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         },
         other_shard,
         later_generation,
+        flipped,
     ] {
         let mut agent = synced(&[moved], &[]);
         assert!(

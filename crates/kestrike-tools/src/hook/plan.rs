@@ -296,10 +296,7 @@ fn unbased_checks(
         checks.extend([Check::Links, Check::LinksSelfTest]);
     }
     if holds_check(reads, local, Check::Contract)? {
-        checks.push(Check::Contract);
-    }
-    if holds_check(reads, local, Check::Contract)? && holds_check(reads, local, Check::Replay)? {
-        checks.push(Check::Replay);
+        checks.extend([Check::Contract, Check::Replay]);
     }
     for check in [Check::Judges, Check::Gameday, Check::HostStop] {
         if holds_check(reads, local, check)? {
@@ -309,9 +306,8 @@ fn unbased_checks(
     Ok(checks)
 }
 
-/// `based_checks` are the checks `paths`, changed from `base` to `local`, require. It reads whether the tip
-/// holds the replay on every line, and each other check's file only where a change to that check's inputs
-/// makes the answer count.
+/// `based_checks` calls `holds_check` for a check only when `paths` holds a change to that check's
+/// inputs.
 fn based_checks(
     reads: Reads<'_>,
     base: &Text,
@@ -325,7 +321,7 @@ fn based_checks(
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
     let held = Held {
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: holds_check(reads, local, Check::Replay)?,
+        replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)

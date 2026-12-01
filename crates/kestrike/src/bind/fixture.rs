@@ -170,7 +170,7 @@ impl Fixture {
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
     pub(super) fn under(base: &Path, sector: u32) -> Self {
-        let root = crate::scratch::own_dir(base, "bind-fixture", 0o777);
+        let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
         let fixture = Self {
             root,
@@ -204,6 +204,7 @@ impl Fixture {
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
         fixture.file("proc/swaps", "Filename Type Size Used Priority\n");
         fixture.file("proc/uptime", "100.00 400.00\n");
+        fixture.file("proc/stat", "processes 1\n");
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
         // procfs links `thread-self` to the calling thread's directory; a

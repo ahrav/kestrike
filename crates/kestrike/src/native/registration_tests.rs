@@ -1867,7 +1867,7 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
     // The recording closure stands in for both native finalizers: the finish
     // refuses on a live registration before either and runs both on a count of zero.
     let mut finalizers = Vec::new();
-    let counted = match env.finish_with(|| false, |finalizer| finalizers.push(finalizer)) {
+    let counted = match env.finish_with(&self::watchdog(), |finalizer| finalizers.push(finalizer)) {
         Ok(()) => 0,
         Err(Unfinished::Registered(_, count)) => count,
         other => panic!("{cut:?}: {other:?}"),

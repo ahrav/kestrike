@@ -143,4 +143,5 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
+    SingleReach,
 }

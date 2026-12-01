@@ -12,7 +12,9 @@
 //!
 //! - ONE-ROUTE: [`Sink::deliver`] hands a request to the inbox of the tenure that serves the request's shard on the
 //!   addressed host, the route a host's link side takes, and reports every other request as an unknown delivery,
-//!   which the deploy phase resends.
+//!   which the deploy phase resends. A cell's tenure takes requests while it holds the cell's slot of the live
+//!   tenures with its duties built ([`Fleet::unlink_ended`]): between a tenure's drop and the next tenure's duties
+//!   the cell has no route.
 //! - CONTROLLER: the controller of a zone opens the deploy phase once, with an empty action log, starts the release's
 //!   first color once every owner has acknowledged its workload and every zone has left its warm-up, and starts each
 //!   later color once the gate marks the preceding color done.
@@ -23,8 +25,10 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use crate::failover::planned::{Deadline, RequestKey};
-use crate::failover::records::Host;
-use crate::failover::rollout::{Authorization, Bounds, Command, FormatSet, Release, State, Wave};
+use crate::failover::records::{Host, ShardRecord};
+use crate::failover::rollout::{
+    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+};
 use crate::failover::zone_loop::directory::Color;
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
@@ -52,6 +56,12 @@ pub(crate) const PARTNER: usize = super::hosts::FAULTED;
 /// color is done: s2, owned by H0 with H5 its standby. H0 is the named standby of H3's s3, and H3 stands by no shard
 /// whose entry that exit runs on.
 pub(crate) const APART: usize = 2;
+/// The cell whose first restart request [`WaveCase::Retried`](super::hosts::WaveCase::Retried) lets pass its
+/// deadline: s0, owned by H0, the first restart zone 1's gate admits and so its release's canary there.
+pub(crate) const RETRIED: usize = 0;
+/// The start time, in seconds, at which each zone's controller opens its deploy phase: the phase's request `n`
+/// carries `Sequence::of(STARTED_S, n)`.
+const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
 
@@ -139,7 +149,7 @@ pub(crate) fn handoff_id() -> crate::failover::report::ExitOperation {
 fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us: u32) {
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
-    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, 1);
+    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
     opened.expect("the deploy phase opens");
     let rebuilt = zone_loop.rebuild_deploy(Vec::new(), now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
@@ -178,6 +188,8 @@ pub(crate) struct Transfer {
 struct Controller {
     opened: bool,
     started: Option<usize>,
+    /// The index in [`COLORS`] of the last color whose restarts [`Fleet::log_wave`] read at a `Done` outcome.
+    checked: Option<usize>,
     /// Each cell of the zone and its record's attempt count when the controller started its last color.
     attempts: Vec<(usize, u32)>,
     /// The planned restart the controller sent for [`PARTNER`] outside the gate, on the wide wave.
@@ -201,8 +213,9 @@ pub(crate) struct WaveLog {
     /// Each admission whose owner host and standby host of one shard were in flight together: the round, the shard
     /// and the hosts in flight, read from the shard records at the admission and the hosts' reports the loop read.
     pub(crate) together: Vec<(u64, u32, Vec<u64>)>,
-    /// Each admission of a host whose earlier admitted restart had not yet restarted its shard: the round, the host
-    /// and the two shards.
+    /// Each admission of a host whose earlier admitted restart had not yet restarted its shard, or had restarted it
+    /// on that host with the new tenure's bring-up still in progress: the round, the host and the two shards. A retry
+    /// takes its parent's place and is read against its host's other admissions.
     pub(crate) loads: Vec<(u64, u64, u32, u32)>,
     /// Each color a zone's gate read done while a shard its hosts owned kept the attempt count it had when the color
     /// started: the round, the zone, the color and the shard.
@@ -231,7 +244,13 @@ pub(crate) struct WaveLog {
     /// Each admitted restart that came before the checkpoint of a new tenure it waits for: the round, the zone, the
     /// admitted shard and the earlier admitted shard whose record, read from the store at the admission, kept the
     /// attempt count of its own admission or named no checkpoint of its tenure. The earlier shards read are the
-    /// zone's first admitted restart and every admitted restart of a host of an earlier color.
+    /// canary of the admitted restart's release in its zone, which is the first admitted restart of that release
+    /// that no retry replaced, and every admitted restart of that release on a host of an earlier color. The wait
+    /// for an earlier restart ends once a tick of its zone's loop after its admission ends with the shard's record
+    /// showing the attempt count above the admission's and a checkpoint of the session of the tenure the record
+    /// names, or showing another owner than the admitted host. An ended wait stays ended through each later restart
+    /// of that shard, such as the one [`WaveCase::Apart`](super::hosts::WaveCase::Apart) runs outside the gate,
+    /// while the tenure that restart opened has yet to name a checkpoint.
     pub(crate) early: Vec<(u64, u16, u32, u32)>,
     /// The duty store's answer to each write that met a step of the cell's fault, and the rounds in which the armed
     /// cell's duty store was down.
@@ -241,16 +260,45 @@ pub(crate) struct WaveLog {
     pub(crate) bound: Vec<crate::failover::planned::Binding>,
 }
 
+/// One admitted restart that no retry replaced: its zone and release, the admitted host with its place in the
+/// release's color order, the cell, the record's attempt count at the admission, and whether a record its zone's loop
+/// logged since then named the checkpoint of the tenure that restart opened, or another owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Restart {
+    zone: u16,
+    release: u64,
+    host: u64,
+    color: Option<usize>,
+    cell: usize,
+    attempts: u32,
+    published: bool,
+}
+
+/// What an admission met in its zone's rows ([`Waves::admit`]): the cell of an earlier admission of its host that
+/// had yet to restart its shard or to end its new tenure's bring-up, and the cell of each admitted restart it waits
+/// for whose new tenure had named no checkpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Met {
+    pub(super) load: Option<usize>,
+    pub(super) early: Vec<usize>,
+}
+
 /// The tenures' links by cell index, which the sink routes a request to, the zone controllers, the admitted
-/// restarts whose shard has yet to restart (`(zone, host, cell, attempts at admission)`) and the log.
+/// restarts whose shard has yet to restart (`(zone, host, cell, attempts at admission)`), those whose warm load is
+/// in progress, and the log. A cell's link is the one its tenure's duties were built with
+/// ([`Fleet::planned_duties`]), and it leaves the map at the first turn that finds that tenure out of the cell's
+/// slot ([`Fleet::unlink_ended`]).
 #[derive(Debug, Default)]
 pub(crate) struct Waves {
     links: Rc<RefCell<BTreeMap<usize, &'static Link>>>,
     controllers: BTreeMap<u16, Controller>,
     pending: Vec<(u16, u64, usize, u32)>,
-    /// Every admitted restart of the run, in order: the zone, the host, the cell, the attempt count at admission, and
-    /// whether a record its zone's loop logged since then named the checkpoint of the tenure that restart opened.
-    restarts: Vec<(u16, u64, usize, u32, bool)>,
+    /// Each admitted restart that restarted its shard on its host, while a bring-up of that cell is listed
+    /// (`Fleet::rising_at`): the zone, the host and the cell. The restart's warm load runs inside that bring-up,
+    /// which stays listed until the host loop has looked at the new tenure's active client session.
+    loading: Vec<(u16, u64, usize)>,
+    /// The admitted restarts of the run, in admission order.
+    restarts: Vec<Restart>,
     /// The hosts of each zone that the report its loop read last showed with an exit in progress or an active roll.
     exiting_now: BTreeMap<u16, Vec<u64>>,
     /// The cell whose handed transfer opens the neighbours' window on the host loop's next pass.
@@ -284,6 +332,103 @@ impl Waves {
         log.bound = crate::host::duties::transfer_tests::bindings();
         log
     }
+
+    /// Reads `zone`'s cells and their shard records into the rows. An admitted restart's wait ends, for the rest of
+    /// the run, once the record reads an attempt count above the admission's on the admitted host and names a
+    /// checkpoint of its own tenure's session; a record that names another owner ends the wait, as a takeover of
+    /// the admitted shard does. An admission whose record reads a higher attempt count than at the admission
+    /// leaves the pending rows, and the call returns each such admission's host and cell, the last admitted first.
+    pub(super) fn latch(
+        &mut self,
+        zone: u16,
+        records: &[(usize, ShardRecord)],
+    ) -> Vec<(u64, usize)> {
+        for row in &mut self.restarts {
+            let record = (records.iter())
+                .find(|(cell, _)| *cell == row.cell)
+                .map(|(_, r)| r);
+            let Some(record) = record.filter(|_| row.zone == zone && !row.published) else {
+                continue;
+            };
+            let session = u32::try_from(record.generation.get()).ok().and_then(|g| {
+                let epoch = record.attempts.checked_mul(2)?;
+                Some(crate::net::ownership::session_of(g, epoch))
+            });
+            let named =
+                (record.checkpoint.zip(session)).is_some_and(|(named, own)| named.session == own);
+            row.published =
+                record.owner.get() != row.host || (record.attempts > row.attempts && named);
+        }
+        let mut left = Vec::new();
+        for index in (0..self.pending.len()).rev() {
+            let (of, host, at, attempts) = self.pending[index];
+            let moved =
+                (records.iter()).any(|(cell, record)| *cell == at && record.attempts > attempts);
+            if of == zone && moved {
+                self.pending.remove(index);
+                left.push((host, at));
+            }
+        }
+        left
+    }
+
+    /// Takes `zone`'s admission of `action` on `cell` into the rows and returns what it met there; `color` is the
+    /// admitted host's place in the release's color order.
+    ///
+    /// A retry first takes its parent's place, the last admission of its cell: the gate admits a retry on its
+    /// parent's host and tenure once the parent's exit resumed in place, so the parent restarts nothing and its
+    /// tenure names no new checkpoint. The admission then meets a load of its host in the first row of its zone that
+    /// holds that host: an admission yet to restart its shard, or one whose new tenure's bring-up is still listed.
+    /// A restart then waits for the canary of its release in the zone, the first
+    /// admitted restart of that release left in the rows, and for every admitted restart of its release on a host
+    /// of an earlier color.
+    pub(super) fn admit(
+        &mut self,
+        zone: u16,
+        action: &Action,
+        cell: usize,
+        color: Option<usize>,
+    ) -> Met {
+        let host = action.host.get();
+        let retried = action.retry > 0;
+        let parent = (self.pending.iter()).rposition(|&(_, _, at, _)| at == cell);
+        if let Some(parent) = parent.filter(|_| retried) {
+            self.pending.remove(parent);
+        }
+        let waiting = (self.pending.iter()).map(|&(of, held, at, _)| (of, held, at));
+        let load = waiting
+            .chain(self.loading.iter().copied())
+            .find(|(of, held, _)| *of == zone && *held == host)
+            .map(|(_, _, at)| at);
+        self.pending.push((zone, host, cell, action.shard.2));
+        let Some(release) = action.release() else {
+            return Met {
+                load,
+                early: Vec::new(),
+            };
+        };
+        let parent = self.restarts.iter().rposition(|row| row.cell == cell);
+        if let Some(parent) = parent.filter(|_| retried) {
+            self.restarts.remove(parent);
+        }
+        let early = (self.restarts.iter())
+            .filter(|row| row.zone == zone && row.release == release)
+            .enumerate()
+            .filter(|(at, row)| *at == 0 || row.color < color)
+            .filter(|(_, row)| !row.published)
+            .map(|(_, row)| row.cell)
+            .collect();
+        self.restarts.push(Restart {
+            zone,
+            release,
+            host,
+            color,
+            cell,
+            attempts: action.shard.2,
+            published: false,
+        });
+        Met { load, early }
+    }
 }
 
 /// The request sink of one actuation, over each cell's shard and the host that served it at the actuation.
@@ -294,8 +439,15 @@ pub(crate) struct Sink {
     log: Rc<RefCell<WaveLog>>,
     /// Under [`Plant::RequestDropped`](super::Plant::RequestDropped) the sink answers `Delivered` and hands nothing.
     dropped: bool,
+    /// Whether the sink withheld a request under `dropped`: one that decoded under the addressed host's key, which
+    /// the unplanted sink logs and hands to a tenure that takes it.
+    pub(super) withheld: bool,
     /// In the refused fault cell the sink reseals each request one attempt below the tenure it names.
     stale: bool,
+    /// In the retried wave case, the shard whose request the sink reseals with a deadline of one microsecond when it
+    /// is the first request of its zone's deploy phase, so the owner's planned exit resumes in place on its deadline:
+    /// [`RETRIED`]'s, whose restart zone 1's phase sends first.
+    short: Option<Shard>,
 }
 
 impl RequestSink for Sink {
@@ -312,17 +464,24 @@ impl RequestSink for Sink {
         let at = (self.cells.iter()).position(|&(of, holder)| of == shard && holder == host);
         let link = at.and_then(|at| self.links.borrow().get(&at).copied());
         if self.dropped {
+            self.withheld = true;
             return Delivery::Delivered;
         }
         let resealed;
         let mut bound = *authenticated.request();
-        let request = match self.stale {
-            true => {
+        let first = bound.sequence == crate::failover::planned::Sequence::of(STARTED_S, 1);
+        let request = match (self.stale, self.short == Some(shard) && first) {
+            (true, _) => {
                 bound.attempts = bound.attempts.saturating_sub(1);
                 resealed = crate::failover::planned::encode(&bound, &key);
                 &resealed
             }
-            false => request,
+            (false, true) => {
+                bound.deadline_us = NonZeroU32::MIN;
+                resealed = crate::failover::planned::encode(&bound, &key);
+                &resealed
+            }
+            (false, false) => request,
         };
         let tenure = crate::oracle::Tenure {
             g: bound.generation.get(),
@@ -420,6 +579,17 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// Drops the link of each cell whose slot of `live` holds no tenure with serving duties: a tenure that a crash,
+    /// a teardown or a takeover took out of its slot, and the tenure before one that is still in its bring-up. The
+    /// sink then finds no link for the cell and answers an unknown delivery until the cell's next tenure builds its
+    /// duties. A tenure that holds its slot keeps its link, one whose duties named an exit and one of a paused host
+    /// included. [`Fleet::turn`] calls this ahead of the reconcilers' round, the one step that builds a sink.
+    pub(super) fn unlink_ended(&self, live: &Live<'_>) {
+        let serves =
+            |at: usize| (live[at].as_ref()).is_some_and(|serving| serving.duties.is_some());
+        self.waves.links.borrow_mut().retain(|&at, _| serves(at));
+    }
+
     /// The request sink of an actuation, in a scenario whose duties take planned requests.
     pub(super) fn sink(&self) -> Option<Sink> {
         if !self.config.scenario.plans() {
@@ -437,15 +607,19 @@ impl<'c> Fleet<'c> {
         ]
         .into_iter()
         .any(|plant| self.config.planted(plant));
+        let retried = self.config.scenario.wave().and_then(|(_, case)| case)
+            == Some(super::hosts::WaveCase::Retried);
         Some(Sink {
             links: self.waves.links.clone(),
             cells,
             round: self.round - self.host_start,
             log: self.waves.log.clone(),
             dropped,
+            withheld: false,
             stale: self.config.scenario.handoff_fault()
                 == Some(super::handoff_faults::HandoffFault::Refused)
                 && !self.config.planted(super::Plant::FaultUnarmed),
+            short: retried.then_some(self.cells[RETRIED].placement.shard),
         })
     }
 
@@ -473,13 +647,17 @@ impl<'c> Fleet<'c> {
         let partner = self.topology.members[self.cells[PARTNER].holder].host.get();
         let shown = !wide || self.waves.log.borrow().exiting.contains(&partner);
         // The apart case: once the zone's gate reads the first color done, the owner of `APART` runs a planned restart
-        // no gate admitted, and the second color starts once the report the loop read last shows that exit.
+        // no gate admitted, and the second color starts once the report the loop read last shows that exit. The
+        // controller sends that restart once no bring-up of the cell is listed ([`Fleet::rising_at`]). The gate
+        // reads the color done behind the bring-up of each tenure it restarted, and a gate planted to read it done
+        // earlier leaves the controller waiting: a cell at the start of its bring-up has no route, and a restart
+        // handed to the new tenure inside its bring-up ends it under its recovery's sweep.
         let apart = case == Some(WaveCase::Apart) && zone == self.cells[APART].placement.zone;
         let first_done = self.controller(zone).started == Some(0)
             && (self.reconcilers[r].zone_loop.as_ref())
                 .and_then(|zone_loop| zone_loop.deployed())
                 .is_some_and(|outcome| outcome.state == State::Done);
-        if apart && first_done && !self.controller(zone).injected {
+        if apart && first_done && !self.controller(zone).injected && !self.rising_at(APART) {
             self.inject(APART);
             self.waves.controllers.entry(zone.0).or_default().injected = true;
         }
@@ -654,7 +832,9 @@ impl<'c> Fleet<'c> {
     /// Ends the tenure of each admitted transfer's outgoing owner whose serving duties stopped on it, once the shard
     /// record names the target owner, in the order `Fleet::hand_off` takes for the scripted episode: the zone's hosts
     /// read the record the transfer wrote, then the fleet tears the outgoing owner down through `serve::teardown`.
-    /// The target's wait then reads its role and restarts the shard (`Fleet::rerun_changed`).
+    /// The target's wait then reads its role and restarts the shard (`Fleet::rerun_changed`). A stopped tenure whose
+    /// host is paused waits for the resume, as `Fleet::tear_down_ended` leaves one: a paused host's process runs
+    /// no teardown.
     pub(super) fn end_transferred(&mut self, live: &mut Live<'_>) {
         if self.config.scenario.hands_off().is_none() {
             return;
@@ -672,6 +852,7 @@ impl<'c> Fleet<'c> {
                 .is_some_and(|serving| serving.duty_exit == Some(crate::host::Exit::Stopped));
             if transfer.stopped.is_some()
                 || !stopped
+                || !self.stepping(at)
                 || self.record_now(at).owner.get() != transfer.to
             {
                 continue;
@@ -778,9 +959,9 @@ impl<'c> Fleet<'c> {
     /// shard, and each color its gate read done.
     ///
     /// A host is in flight at an admission while an admission of it in the zone has yet to restart its shard, its
-    /// shard record reading the attempt count it had at the admission, or while the report the loop read last shows
-    /// an exit in progress or an active roll on one of its entries. The shard records the check reads are the
-    /// store's at the admission.
+    /// shard record reading the attempt count it had at the admission, while the new tenure of such a restart on
+    /// that host is still in its bring-up, or while the report the loop read last shows an exit in progress or an
+    /// active roll on one of its entries. The shard records the check reads are the store's at the admission.
     pub(super) fn log_wave(&mut self, r: usize, survey: &crate::failover::zone_loop::plan::Survey) {
         if !self.config.scenario.plans() {
             return;
@@ -791,43 +972,22 @@ impl<'c> Fleet<'c> {
         let records: Vec<(usize, crate::failover::records::ShardRecord)> = (cells.iter())
             .map(|&at| (at, self.record_now(at)))
             .collect();
-        // An admitted restart's new tenure named its checkpoint once a record shows the attempt count above the
-        // admission's on the admitted host with a checkpoint of that tenure's session; a record that names another
-        // owner ends the wait, as a takeover of the admitted shard does.
-        for (of, by, at, before, published) in &mut self.waves.restarts {
-            let record = (records.iter())
-                .find(|(cell, _)| cell == at)
-                .map(|(_, r)| r);
-            let Some(record) = record.filter(|_| *of == zone.0 && !*published) else {
-                continue;
-            };
-            let session = u32::try_from(record.generation.get()).ok().and_then(|g| {
-                let epoch = record.attempts.checked_mul(2)?;
-                Some(crate::net::ownership::session_of(g, epoch))
-            });
-            let named =
-                (record.checkpoint.zip(session)).is_some_and(|(named, own)| named.session == own);
-            *published = record.owner.get() != *by || (record.attempts > *before && named);
-        }
-        let restarted: Vec<usize> = (self.waves.pending.iter().enumerate())
-            .filter(|&(_, &(of, _, at, attempts))| {
-                of == zone.0
-                    && (records.iter())
-                        .any(|(cell, record)| *cell == at && record.attempts > attempts)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        for index in restarted.into_iter().rev() {
-            let (of, host, at, _) = self.waves.pending.remove(index);
+        for (host, at) in self.waves.latch(zone.0, &records) {
             let shard = self.cells[at].placement.shard.get();
             // A record that moved to another owner is a takeover of the admitted shard, which restarted nothing on
             // the admitted host.
             let stayed =
                 (records.iter()).any(|(cell, record)| *cell == at && record.owner.get() == host);
             if stayed {
-                (self.waves.log.borrow_mut().restarted).push((of, host, shard, round));
+                (self.waves.log.borrow_mut().restarted).push((zone.0, host, shard, round));
+                self.waves.loading.push((zone.0, host, at));
             }
         }
+        // A restart's warm load ends with its cell's bring-up, whichever zone's loop ticks.
+        let loading = std::mem::take(&mut self.waves.loading);
+        self.waves.loading = (loading.into_iter())
+            .filter(|&(_, _, at)| self.rising_at(at))
+            .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host.
         let held: Vec<u32> = match &survey.observation.zone {
             Ok(view) => (self.waves.pending.iter())
@@ -875,7 +1035,8 @@ impl<'c> Fleet<'c> {
         let outcome = outcome.clone();
         self.waves.exiting_now.insert(zone.0, exiting.clone());
         let mut armed = Vec::new();
-        let mut log = self.waves.log.borrow_mut();
+        let wave_log = self.waves.log.clone();
+        let mut log = wave_log.borrow_mut();
         if let Ok(view) = &survey.observation.zone {
             for index in 0..log.transfers.len() {
                 let transfer = log.transfers[index];
@@ -923,11 +1084,16 @@ impl<'c> Fleet<'c> {
             }
         }
         for action in &outcome.admitted {
-            let (shard, attempts) = (action.shard.0, action.shard.2);
+            let shard = action.shard.0;
             let host = action.host.get();
-            let mut flight: Vec<u64> = (self.waves.pending.iter())
-                .filter(|(of, ..)| *of == zone.0)
-                .map(|&(_, held, ..)| held)
+            // The hosts that an admitted restart holds: the restarts yet to restart their shard, then the ones whose
+            // load is in progress.
+            let waiting = (self.waves.pending.iter()).map(|&(of, held, ..)| (of, held));
+            let loading = (self.waves.loading.iter()).map(|&(of, held, _)| (of, held));
+            let mut flight: Vec<u64> = waiting
+                .chain(loading)
+                .filter(|(of, _)| *of == zone.0)
+                .map(|(_, held)| held)
                 .chain(exiting.iter().copied())
                 .chain([host])
                 .collect();
@@ -953,44 +1119,21 @@ impl<'c> Fleet<'c> {
                     (log.unprotected).push((round, host, record.shard.get()));
                 }
             }
-            if matches!(
-                action.kind,
-                crate::failover::rollout::ActionKind::Restart { .. }
-            ) {
-                let color = |by: u64| {
-                    let member = self.member_of(crate::failover::sim::host(by))?;
-                    let partition = self.topology.members[member].partition.0;
-                    COLORS.iter().position(|c| u32::from(c.0) == partition)
-                };
-                let own = color(host);
-                let waited = (self.waves.restarts.iter())
-                    .filter(|(of, ..)| *of == zone.0)
-                    .enumerate()
-                    .filter(|(at, (_, by, ..))| *at == 0 || color(*by) < own);
-                for (_, &(_, _, at, _, published)) in waited {
-                    if !published {
-                        let other = self.cells[at].placement.shard.get();
-                        (log.early).push((round, zone.0, shard.get(), other));
-                    }
-                }
-            }
-            let earlier =
-                (self.waves.pending.iter()).find(|(of, held, ..)| *of == zone.0 && *held == host);
-            if let Some(&(_, _, at, _)) = earlier {
-                let other = self.cells[at].placement.shard.get();
-                (log.loads).push((round, host, other, shard.get()));
-            }
+            let color = (self.member_of(action.host)).and_then(|member| {
+                let partition = self.topology.members[member].partition.0;
+                COLORS.iter().position(|c| u32::from(c.0) == partition)
+            });
             let at = (cells.iter().copied())
                 .find(|&at| self.cells[at].placement.shard == shard)
                 .expect("an admitted shard of the zone");
-            self.waves.pending.push((zone.0, host, at, attempts));
-            if matches!(
-                action.kind,
-                crate::failover::rollout::ActionKind::Restart { .. }
-            ) {
-                self.waves
-                    .restarts
-                    .push((zone.0, host, at, attempts, false));
+            let met = self.waves.admit(zone.0, action, at, color);
+            for other in met.early {
+                let other = self.cells[other].placement.shard.get();
+                (log.early).push((round, zone.0, shard.get(), other));
+            }
+            if let Some(other) = met.load {
+                let other = self.cells[other].placement.shard.get();
+                (log.loads).push((round, host, other, shard.get()));
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
@@ -1032,9 +1175,14 @@ impl<'c> Fleet<'c> {
         let last = (log.states.iter().rev()).find(|(_, of, ..)| *of == zone.0);
         let changed =
             last.is_none_or(|(_, _, state, was)| (*state, was) != (outcome.state, &reason));
-        if changed && outcome.state == State::Done {
-            let controller = self.waves.controllers.get(&zone.0);
-            let color = controller.and_then(|c| c.started).map(|at| COLORS[at]);
+        // The restarts of a color are read once, at the first `Done` outcome since the controller started it. The
+        // gate reports each color done with the same state and reason, so a color it reads done on the tick that
+        // started it changes no state.
+        let controller = self.waves.controllers.get(&zone.0);
+        let started = controller.and_then(|c| c.started);
+        let unread = controller.is_some_and(|c| c.checked != started);
+        if unread && outcome.state == State::Done {
+            let color = started.map(|at| COLORS[at]);
             for (at, record) in &records {
                 let member = self.member_of(record.owner);
                 let partition = member.map(|member| self.topology.members[member].partition.0);
@@ -1053,6 +1201,12 @@ impl<'c> Fleet<'c> {
             (log.states).push((round, zone.0, outcome.state, reason));
         }
         drop(log);
+        if unread
+            && outcome.state == State::Done
+            && let Some(controller) = self.waves.controllers.get_mut(&zone.0)
+        {
+            controller.checked = started;
+        }
         for (at, from, to) in armed {
             self.arm_fault(at, from, to);
         }
@@ -1061,7 +1215,8 @@ impl<'c> Fleet<'c> {
 
 /// The first wave check `report`'s wave log breaks, in this order: a color its zone's gate read done while a shard of
 /// its hosts kept its attempt count ([`WAVE_UNRESTARTED`](super::oracles::WAVE_UNRESTARTED)), an admission of a host
-/// whose earlier admitted restart had yet to restart its shard ([`WAVE_ONE_LOAD`](super::oracles::WAVE_ONE_LOAD)),
+/// whose earlier admitted restart had yet to restart its shard or to end its new tenure's bring-up
+/// ([`WAVE_ONE_LOAD`](super::oracles::WAVE_ONE_LOAD)),
 /// an admission with a shard's owner host and standby host in flight together
 /// ([`WAVE_APART`](super::oracles::WAVE_APART)), an admission of a host that owned a shard with no live standby
 /// holding an enrolled pair ([`WAVE_UNPROTECTED`](super::oracles::WAVE_UNPROTECTED)), a deploy phase that read an
@@ -1106,7 +1261,11 @@ pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
 /// run at least two, one host restarted two of its shards in turn, every zone's controller started the release's
 /// second color, every zone's gate read `Done` last, and on the wide wave a zone's gate read a partner of a
 /// candidate in flight. In the refused case zone 1's gate halts, so the restart and done witnesses read the other
-/// zones.
+/// zones. In the retried case zone 1's second admission names its first one's host and shard, its gate held for a
+/// resumed exit at a round after the first admission's and before the second's, and the shard had not restarted when
+/// the second was admitted. That the second admission is the first one's retry is the rows' judgment, which reads
+/// the gate's `retry` field: while the first admission's tenure stands, a second admission that is no retry is a
+/// load of its host, and [`checked`] fails it ahead of this witness.
 pub(crate) fn witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use super::hosts::{
         COLOR_ADVANCED, PARTNER_IN_FLIGHT, SERIAL_RESTARTS, WAVE_ADMISSIONS, WAVE_DONE,
@@ -1177,6 +1336,25 @@ pub(crate) fn witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
         let before = held.is_some_and(|held| admitting.is_none_or(|first| held < first));
         witnesses.push((before, WAVE_HELD_UNPROTECTED));
     }
+    if case == Some(WaveCase::Retried) {
+        // Zone 1's second admission was of its first one's host and shard, its gate held for a resumed exit at a
+        // round between the two, and the shard restarted only after the second.
+        let mut admitted = (log.admitted.iter()).filter(|&&(_, zone, ..)| zone == 1);
+        let retried = (admitted.next().zip(admitted.next())).is_some_and(|(first, next)| {
+            (first.2, first.3) == (next.2, next.3)
+                && (log.states.iter()).any(|(round, of, state, reason)| {
+                    *of == 1
+                        && *state == State::Held
+                        && reason.as_deref() == Some("Resumed")
+                        && first.0 < *round
+                        && *round < next.0
+                })
+                && !(log.restarted.iter()).any(|&(zone, host, shard, round)| {
+                    (zone, host, shard) == (1, first.2, first.3) && round <= next.0
+                })
+        });
+        witnesses.push((retried, super::hosts::WAVE_RETRIED));
+    }
     witnesses
 }
 
@@ -1196,7 +1374,7 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
     };
     let (shard, from, to) = (transfer.shard, transfer.from, transfer.to);
     if report.config.scenario.hands_off() == Some(true) {
-        return ended_witnesses(report, shard, to);
+        return ended_witnesses(report, transfer);
     }
     let changed =
         (report.hosts.role_changes.iter()).any(|&(_, of, host)| of == shard && host == to);
@@ -1224,13 +1402,32 @@ pub(crate) fn handoff_witnesses(report: &super::Report) -> Vec<(bool, &'static s
     ]
 }
 
-/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` and parked with no
-/// device command until a view period of its park read its role again, the loop designated a host other than the
-/// target for the shard's fresh need, and that host took the shard over after a nomination and served every object
-/// its sweep asked for. They reuse the scripted ended handoff's witness names.
-fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'static str)> {
+/// The handed shard's recovery after `transfer`: its last recovery, when that one stands at a tenure above the tenure
+/// that the request the sink handed to the outgoing owner binds. The boot tenure's recovery, and any recovery that
+/// came before the request was handed, stand at or below that tenure, whichever host ran them, and a report whose
+/// sink handed the outgoing owner no request it took has none.
+fn recovered_after<'r>(
+    report: &'r super::Report,
+    transfer: &Transfer,
+) -> Option<&'r super::Recovered> {
+    let handed = (report.waves.handed.iter()).find(|handed| {
+        handed.taken && (handed.host, handed.shard) == (transfer.from, transfer.shard)
+    })?;
+    let recoveries = &report.shards[transfer.shard as usize - 1].recoveries;
+    (recoveries.last()).filter(|recovery| recovery.tenure > handed.tenure)
+}
+
+/// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
+/// command and parked until a view period of its park read its role again, the loop designated a host other than
+/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// object its sweep asked for. The load read is the shard's recovery after the transfer ([`recovered_after`]): the
+/// boot tenure's recovery is on the outgoing host, which the loop may designate. A command inside a view period of
+/// the park fails `hosts::PARKED_PERIOD` ahead of these witnesses. They reuse the scripted ended handoff's witness
+/// names.
+fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'static str)> {
     use super::hosts::{DESIGNATED_RECOVERED, FRESH_DESIGNATED, HANDOFF_ADMITTED, TARGET_PARKED};
     use crate::failover::standbys::Need;
+    let (shard, to) = (transfer.shard, transfer.to);
     let log = &report.hosts;
     let parked = log.parks.iter().any(|park| {
         park.shard == shard
@@ -1249,7 +1446,7 @@ fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'
         .filter(|d| d.shard == shard && d.host != to && d.repair == fresh)
         .map(|d| d.host)
         .collect();
-    let last = report.shards[shard as usize - 1].recoveries.last();
+    let last = recovered_after(report, transfer);
     let recovered = designated.iter().any(|&host| {
         let taken = (log.takeovers.iter()).any(|attempt| {
             attempt.shard == shard && attempt.host == host && attempt.refused.is_none()
@@ -1270,12 +1467,27 @@ fn ended_witnesses(report: &super::Report, shard: u32, to: u64) -> Vec<(bool, &'
     ]
 }
 
+/// A restart request of `shard` at generation 1 and attempt count 1, owned by host `to` and sealed under its key.
+fn sealed(to: Host, shard: Shard) -> [u8; crate::failover::planned::REQUEST_LEN] {
+    use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
+    let request = PlannedRequest {
+        kind: Kind::Restart,
+        operation: crate::failover::report::ExitOperation::new([7; 16]).unwrap(),
+        sequence: Sequence::of(1, 1),
+        shard,
+        generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+        attempts: 1,
+        owner: to,
+        deadline_us: NonZeroU32::new(DEADLINE_US).unwrap(),
+    };
+    encode(&request, &RequestKey::derive(&super::hosts::host_key(to)))
+}
+
 /// ONE-ROUTE: the sink hands a request to the tenure that serves its shard on the host it is addressed to, and
 /// answers an unknown delivery, with nothing handed, for a request addressed to another host, for a shard the
 /// addressed host does not serve, and for bytes that do not decode under the addressed host's key.
 #[test]
 fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addressed_host() {
-    use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
     use crate::failover::sim::host;
     let (shard, other) = (Shard::new(1).unwrap(), Shard::new(2).unwrap());
     let (serving, beside) = (host(1001), host(1002));
@@ -1286,20 +1498,9 @@ fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addr
         round: 7,
         log: Rc::default(),
         dropped: false,
+        withheld: false,
         stale: false,
-    };
-    let sealed = |to: Host, shard: Shard| {
-        let request = PlannedRequest {
-            kind: Kind::Restart,
-            operation: crate::failover::report::ExitOperation::new([7; 16]).unwrap(),
-            sequence: Sequence::of(1, 1),
-            shard,
-            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
-            attempts: 1,
-            owner: to,
-            deadline_us: NonZeroU32::new(DEADLINE_US).unwrap(),
-        };
-        encode(&request, &RequestKey::derive(&super::hosts::host_key(to)))
+        short: None,
     };
     let delivered = |link: &Link| {
         let mut count = 0;
@@ -1334,6 +1535,99 @@ fn the_sink_hands_a_request_only_to_the_tenure_that_serves_its_shard_on_the_addr
     );
 }
 
+/// In the retried case the sink reseals the first request of a deploy phase with a deadline of one microsecond under
+/// the addressed host's key when it is for the shard the sink names, every other field kept. It hands the phase's
+/// second request for that shard, and the first request of a phase for another shard, as each was sealed.
+#[test]
+fn the_sink_shortens_the_deadline_of_a_phase_s_first_request_for_the_shard_it_names() {
+    use crate::failover::planned::{Kind, PlannedRequest, Sequence, decode, encode};
+    use crate::failover::sim::host;
+    let (short, other) = (Shard::new(1).unwrap(), Shard::new(2).unwrap());
+    let (first, second) = (host(1001), host(1002));
+    let links: [&'static Link; 2] = [Box::leak(Box::default()), Box::leak(Box::default())];
+    let mut sink = Sink {
+        links: Rc::new(RefCell::new(BTreeMap::from([(0, links[0]), (1, links[1])]))),
+        cells: vec![(short, first), (other, second)],
+        round: 7,
+        log: Rc::default(),
+        dropped: false,
+        withheld: false,
+        stale: false,
+        short: Some(short),
+    };
+    let mut handed = Vec::new();
+    for (at, shard, to, counter) in [
+        (0, short, first, 1),
+        (0, short, first, 2),
+        (1, other, second, 1),
+    ] {
+        let sealed = PlannedRequest {
+            kind: Kind::Restart,
+            operation: crate::failover::report::ExitOperation::new([7; 16]).unwrap(),
+            sequence: Sequence::of(STARTED_S, counter),
+            shard,
+            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            attempts: 1,
+            owner: to,
+            deadline_us: NonZeroU32::new(DEADLINE_US).unwrap(),
+        };
+        let key = RequestKey::derive(&super::hosts::host_key(to));
+        assert_eq!(
+            sink.deliver(to, &encode(&sealed, &key)),
+            Delivery::Delivered
+        );
+        let mut taken = Vec::new();
+        links[at].inbox.drain(|inbound| taken.push(inbound));
+        let [Inbound::Request(request)] = taken[..] else {
+            panic!("one request for shard {shard:?}: {taken:?}");
+        };
+        let decoded = decode(request.as_bytes(), to, &key).expect("a request under the host's key");
+        handed.push((sealed, *decoded.request()));
+    }
+    let (sealed, shortened) = handed[0];
+    let expected = PlannedRequest {
+        deadline_us: NonZeroU32::MIN,
+        ..sealed
+    };
+    assert_eq!(shortened, expected);
+    assert_eq!(handed[1].1, handed[1].0, "the phase's second request");
+    assert_eq!(handed[2].1, handed[2].0, "another shard's request");
+}
+
+/// Under `Plant::RequestDropped` the sink answers `Delivered` for a request that decodes under the addressed host's
+/// key, hands and logs nothing, and notes that it withheld one. Bytes that do not decode under that key get the
+/// unplanted sink's answer, and the sink notes nothing for them.
+#[test]
+fn a_dropping_sink_notes_the_requests_it_withholds_and_no_undecoded_bytes() {
+    use crate::failover::sim::host;
+    let shard = Shard::new(1).unwrap();
+    let (serving, beside) = (host(1001), host(1002));
+    let link: &'static Link = Box::leak(Box::default());
+    let mut sink = Sink {
+        links: Rc::new(RefCell::new(BTreeMap::from([(0, link)]))),
+        cells: vec![(shard, serving)],
+        round: 7,
+        log: Rc::default(),
+        dropped: true,
+        withheld: false,
+        stale: false,
+        short: None,
+    };
+    assert_eq!(
+        sink.deliver(beside, &sealed(serving, shard)),
+        Delivery::Unknown
+    );
+    assert!(!sink.withheld, "the bytes decode under no key of H1002");
+    assert_eq!(
+        sink.deliver(serving, &sealed(serving, shard)),
+        Delivery::Delivered
+    );
+    assert!(sink.withheld);
+    let mut handed = 0;
+    link.inbox.drain(|_| handed += 1);
+    assert_eq!((handed, sink.log.borrow().handed.len()), (0, 0));
+}
+
 /// The reason a cell stopped before the withdrawal resumes its tenure for; `None` for every other cell.
 pub(crate) fn resume_of(
     fault: super::handoff_faults::HandoffFault,
@@ -1349,7 +1643,9 @@ pub(crate) fn resume_of(
 }
 
 /// The fault cell's witnesses: its fault met the step it names with the answer and the store-down rounds the cell
-/// states, or armed its injection, and the run took the path the cell's outcome follows.
+/// states, or armed its injection, and the run took the path the cell's outcome follows. A host served the shard
+/// after the fault when the shard's recovery after the transfer ([`recovered_after`]) is that host's with a full
+/// sweep: the outgoing host holds the boot tenure's recovery whether or not anything recovered after the fault.
 pub(crate) fn fault_witnesses(
     report: &super::Report,
     fault: super::handoff_faults::HandoffFault,
@@ -1380,8 +1676,7 @@ pub(crate) fn fault_witnesses(
         Some(answer) => log.answered == [answer] && log.down_rounds == fault.down_rounds(),
         None => log.armed,
     };
-    let recoveries = &report.shards[shard as usize - 1].recoveries;
-    let last = recoveries.last();
+    let last = recovered_after(report, transfer);
     let served_by = |host: u64| {
         last.is_some_and(|last| {
             last.host.get() == host

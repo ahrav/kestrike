@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check the failover readiness record: the gates that keep failover closed, the pinned files it reads, each
 failure scenario's evidence by kind, the graded items and their floors, the wave plan and authority roles, and the
-runbook index against the alarm catalog; and judge supplied evidence against it into a readiness recommendation.
+runbook index against the alarm catalog; judge supplied evidence against it into a readiness recommendation; and
+write the record's pins from the files they name.
 
 Usage:
   readiness.py check [--record F]
   readiness.py judge --inputs F [--record F] [--output F]
+  readiness.py pin [--record F]
   readiness.py digest RUNBOOK
 
 The record is `verification/readiness/failover.json`, read by this script and its tests. It holds:
@@ -19,7 +21,7 @@ The record is `verification/readiness/failover.json`, read by this script and it
             index and the alarm catalog may read null; a null pin skips the byte comparison and adds an open item to
             the gate PINS names for it, beside the reasons the rules that judge the file list for that gate. A
             present optional file holds at most INPUT_LIMIT bytes. A change to a file whose pin is not null updates
-            that pin here in the same change.
+            that pin here in the same change, which `pin` writes.
   kinds     the evidence kinds KINDS, in order: the acceptance record's evidence kinds `model`, `simulation`,
             `hardware` and `store`, then `staging`, `rehearsal` and `review`.
   gates     the GATES in order, each {owner, lifts_when, lifted}. A lift is a reviewed diff of this record. A lift of a
@@ -143,9 +145,13 @@ grades only items off the floors, so a missed budget is a gap an exception may c
 safety floor item keeps its simulation safety item on the floor beside it. GAMEDAY_SAFETY fixes the items of each
 package that stay on the safety floor, so no exception covers a staged safety failure, each item of a package carries
 the `guardrail` invalidator and, where the package names a profile, the `manifest` one, and each item of a tabletop
-carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a package whose oracle's
-`expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new revision voids the link its run observed.
-The label declares the change and the digest below does not read the index. A package's digest is `canonical` of its
+carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a rehearsal that lists a
+runbook, since its run carries out that runbook's procedure and a changed step changes what the run must show; and so
+does each item of a package whose oracle's `expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new
+revision voids the link its run observed. A causal package injects a fault and states its expected outcome in its own
+entry, which its digest covers; the runbooks it lists supply the reads, waits and approvals its prerequisites name, so
+its items owe no `runbook` label by that list. The label declares the change, and the digest below reads neither a
+runbook file nor the index. A package's digest is `canonical` of its
 entry without its `judge`, the run rule, the budgets its clauses name and, when it names a profile, the profile's row
 with the manifest fields the controller reads for it, so a change to one of them stales only the run records of the
 packages that read it. A row
@@ -198,21 +204,22 @@ is no SLUG; an index entry whose file is no UTF-8 file under `docs/runbooks/fail
 entry whose action anchor does not resolve, or whose action source does not decode, which reads STALE and names the
 anchor; an action path in another spelling than its source's repository-relative one; a DRAFT entry's action that holds
 a digest; rehearsal paths that name no anchor of the file; an entry whose alarms are not the present catalog's rows that
-link it; an entry other than DRAFT without the rehearsal, rung, paths, digests and revision its status needs; a
-rehearsal whose executor is its author, compared without case or surrounding space; entries of one file that differ; any
-class row with neither a staging citation nor a written staging exclusion; a citation of a package that grades none of
-the row's items, or of a package id under a source other than `gameday`; a source named `gameday`; a fault-injection
-manifest without its profiles and eligible-types maps; a malformed game-day catalog, budgets or units other than
-BUDGETS, a mode other than GAMEDAY_MODES fixes, budget bindings other than GAMEDAY_BOUNDS fixes, a profile whose action
-is not the one GAMEDAY_ACTIONS fixes or is no eligible action, prerequisites other than as many distinct texts as
-GAMEDAY_PREREQUISITES counts, a package that grades no item, whose clause items do not cover its items, whose items are
-not the items citing it, whose class is none of its items' classes, or whose graded class cites it under no cell of its
-kind; a bounded clause that grades a floor item; a package whose safety floor items are not the ones GAMEDAY_SAFETY
-fixes; a tabletop with a profile, a restoration other than `automatic`, a floor item or an item without the `runbook`
-invalidator; a package item without the `guardrail` invalidator or, where its package names a profile, the `manifest`
-one; a package that stops or restarts hosts, a partition or an AZ (HOST_STOPS) without the guardrails HOST_GUARD or with
-an `automatic` restoration; and a class row of its own whose safety floor lacks its simulation item while it leaves
-simulation unexcluded.
+link it; a paging alarm row whose runbook names no index entry; an entry other than DRAFT without the rehearsal, rung,
+paths, digests and revision its status needs; a rehearsal whose executor is its author, compared without case or
+surrounding space; entries of one file that differ; any class row with neither a staging citation nor a written staging
+exclusion; a citation of a package that grades none of the row's items, or of a package id under a source other than
+`gameday`; a source named `gameday`; a fault-injection manifest without its profiles and eligible-types maps; a
+malformed game-day catalog, budgets or units other than BUDGETS, a mode other than GAMEDAY_MODES fixes, budget bindings
+other than GAMEDAY_BOUNDS fixes, a profile whose action is not the one GAMEDAY_ACTIONS fixes or is no eligible action,
+prerequisites other than as many distinct texts as GAMEDAY_PREREQUISITES counts, a package that grades no item, whose
+clause items do not cover its items, whose items are not the items citing it, whose class is none of its items' classes,
+or whose graded class cites it under no cell of its kind; a bounded clause that grades a floor item; a package whose
+safety floor items are not the ones GAMEDAY_SAFETY fixes; a tabletop with a profile, a restoration other than
+`automatic`, a floor item or an item without the `runbook` invalidator; a rehearsal that lists a runbook, or a package
+whose oracle reads the runbook index, with an item without that invalidator; a package item without the `guardrail`
+invalidator or, where its package names a profile, the `manifest` one; a package that stops or restarts hosts, a
+partition or an AZ (HOST_STOPS) without the guardrails HOST_GUARD or with an `automatic` restoration; and a class row of
+its own whose safety floor lacks its simulation item while it leaves simulation unexcluded.
 
 On a well-formed record it prints a JSON report and then the line NOT READY, and exits 0: `gates`, every gate that reads
 `lifted: false`, in record order; `open`, each gate whose lift this check contradicts with the contradictions a lift
@@ -243,6 +250,23 @@ index, alarm catalog and game-day catalog leave uncontradicted. It judges the sh
 receipt: neither that evidence is fresh, that an alarm reaches its route, that a rehearsal happened, that a game day ran
 nor that a wave is authorized. Every pass prints NOT READY, because a verdict needs the evidence receipts that only
 `judge` reads.
+
+`pin` writes the pins `check` compares. It reads the record and, as `check` reads them, the files PINS names, and
+replaces the text of each pin's value that is not null and differs from the SHA-256 of its file's bytes with that
+digest (`pin_digests`, which gives `check` the value it compares each pin with). Every other byte of the record stays
+as it was, key order and layout included, and a record whose pins already agree is not written. A null pin stays null
+whether or not its file exists: pinning an optional file is a reviewed line of the record. `pin` builds no context and
+runs no rule of `check` beyond the pins' own, so it needs no Rust toolchain. The two `body_sha256` values under
+`parent` are digests of issue bodies, which no file of the tree holds, and `pin` leaves them. It prints one line per
+pin it wrote, `wrote pin <key>: <digest> of <path>`, and exits 0; each pin that is not null then equals its file's
+digest, which shows nothing about the files' contents or the record's other rules, so `check` still judges both. It
+exits 2, with the record as it was and nothing printed on standard output, for a record that is unreadable, over
+RECORD_LIMIT bytes, no JSON or one that repeats an object key; for one that holds a byte outside ASCII, since the write
+encodes text as the process's locale does; for pin keys other than PINS; for a null pin of an always-pinned file; for
+an always-pinned file that is absent or unreadable; for a pin that is not null and names an absent optional file, since
+unpinning a removed file is a line the change that removes it writes; for an optional file that is a link, no regular
+file or over INPUT_LIMIT bytes; and for a write that fails. The record is replaced, at the path its links and `..`
+steps resolve to, by a synced sibling file renamed over it (`write_receipt` of `scripts/hit-gate.py`).
 
 `judge` runs `check`, so it needs the Rust toolchain too, then reads an inputs file (INPUT_KEYS):
   revision    the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and game-day evidence must
@@ -286,7 +310,8 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               naming the stated and the rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record
               that differs from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
               absent `evidence`, or a directory the game-day judge refuses (its refusal passed on, a wrong-shaped
-              directory or a file over its size limit among them), leaves the record unconfirmed: a grade it would read
+              directory or a file over its size limit among them), or a rerun whose exit contradicts its record's
+              verdict, leaves the record unconfirmed: a grade it would read
               VERIFIED reads UNVERIFIED with that reason. For every other package the record's `verdict` and
               `objectives` are its producer's attestation: the judge checks the record's bindings and reads the outcome
               as stated, and since no script re-derives that outcome, a grade it would read VERIFIED reads UNVERIFIED
@@ -401,6 +426,7 @@ import json
 import os
 import posixpath
 import re
+import selectors
 import shutil
 import signal
 import stat
@@ -524,8 +550,8 @@ GAMEDAY_BOUNDS = {"GD-1": {("planned-handoff-dark-time", "planned-handoff-stagin
                   "GD-14": {("alarm-delivery-time", "paging-route-drill-staging")}}
 GAMEDAY_ACTIONS = {"GD-8": "aws:ebs:pause-volume-io"}
 RUNBOOK_INDEX = "runbook index"
-GAMEDAY_PREREQUISITES = {"GD-1": 8, "GD-2": 6, "GD-3": 7, "GD-4": 5, "GD-5": 6, "GD-6": 7, "GD-7": 6, "GD-8": 8,
-                         "GD-9": 5, "GD-10": 6, "GD-11": 4, "GD-12": 7, "GD-13": 9, "GD-14": 4}
+GAMEDAY_PREREQUISITES = {"GD-1": 11, "GD-2": 6, "GD-3": 7, "GD-4": 5, "GD-5": 6, "GD-6": 7, "GD-7": 6, "GD-8": 8,
+                         "GD-9": 5, "GD-10": 6, "GD-11": 4, "GD-12": 9, "GD-13": 11, "GD-14": 4}
 GAMEDAY_SAFETY = {"GD-1": ["planned-handoff-staging-safety"], "GD-2": ["host-loss-multi-shard-staging-safety"],
                   "GD-3": ["owner-standby-loss-staging-safety"], "GD-4": ["partition-loss-staging-safety"],
                   "GD-5": ["az-loss-return-staging-safety"], "GD-6": ["store-outage-staging-safety"],
@@ -568,7 +594,8 @@ RERUN, RERUN_KEYS = "GD-2", {"seal_sha256", "evidence"}
 GAMEDAY_TOOL = "gameday-judge"
 GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"))
 IMAGE_LINE = re.compile(rb"sha256 ([0-9a-f]{64})\n")
-REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written")
+REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written", re.DOTALL)
+REFUSAL_START = re.compile(r"^gameday-judge: ", re.MULTILINE)
 GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}
 if not all(name in (*OWNING, GAMEDAY_TOOL) for name in GAMEDAY_JUDGES.values()):
     raise SystemExit("an owning judge of a game-day package is not a key of the receipt's owning judges: a package "
@@ -653,6 +680,7 @@ OPENED = re.compile(rf"\]\([ \t]*$|{DEFINED}$")
 SOURCE = re.compile(r"(?<![\w.-])(?:\.{1,2}/)*([\w.-]+(?:/[\w.-]+)+\.(?:rs|py))(?=\.*(?:[^\w./-]|\Z))",
                     re.ASCII)
 INPUT_LIMIT = 1 << 20
+JSON_SPACE = re.compile(r"[ \t\n\r]*")
 HEADING = re.compile(r" {0,3}#{1,6}(?=[ \t]|$)")
 LEADING = re.compile(r'(?: {0,3}(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ))* {0,3}<a[ \t\f]+(?:id|name)="([^"&\0]+)"'
                      r"""(?:[ \t\f]+[A-Za-z_:][\w.:-]*(?:[ \t\f]*=[ \t\f]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*"""
@@ -721,17 +749,74 @@ def open_beneath(root, path):
     return descriptor, root / path
 
 
+def pin_digests(pins, files):
+    """Yield each key of PINS, in PINS order, with the value its pin holds when it agrees with `files`, the bytes
+    `pinned_files` read: None for a pin that reads null, and otherwise the SHA-256 of the bytes of the file PINS
+    names for it. Refuse pins keyed other than PINS, a null pin of an always-pinned file and a pin naming an absent
+    file, each when the walk reaches it. `check` compares each pin with the value yielded and `pin` writes it, so
+    both take a pin's digest from here."""
+    need(isinstance(pins, dict) and set(pins) == set(PINS), f"pins are not {sorted(PINS)}")
+    for key, (path, opens) in PINS.items():
+        value, data = pins[key], files[key]
+        if value is None:
+            need(opens is not None, f"pin {key} is null: {path} is always pinned")
+            yield key, None
+            continue
+        need(data is not None, f"pin {key} names {path}, which is absent")
+        yield key, hashlib.sha256(data).hexdigest()
+
+
 def check_pins(record, ctx):
     """Refuse a pin other than its file's bytes, a pin naming an absent file and a null pin of an always-pinned file."""
     pins = record["pins"]
-    need(isinstance(pins, dict) and set(pins) == set(PINS), f"pins are not {sorted(PINS)}")
-    for key, (path, opens) in PINS.items():
-        value, data = pins[key], ctx["files"][key]
-        if value is None:
-            need(opens is not None, f"pin {key} is null: {path} is always pinned")
-            continue
-        need(data is not None, f"pin {key} names {path}, which is absent")
-        need(hashlib.sha256(data).hexdigest() == value, f"pin {key} is not the SHA-256 of {path}")
+    for key, digest in pin_digests(pins, ctx["files"]):
+        need(digest == pins[key], f"pin {key} is not the SHA-256 of {PINS[key][0]}")
+
+
+def members(text, at):
+    """Yield each member of the JSON object that opens at `text[at]` as its key and the span [start, end) of its
+    value's text. `text` is JSON that `parse` admits, so each key is followed by a colon and each value by a comma
+    or the closing brace, with JSON whitespace between them."""
+    decoder = json.JSONDecoder()
+    at = JSON_SPACE.match(text, at + 1).end()
+    while text[at] != "}":
+        key, at = decoder.raw_decode(text, at)
+        start = JSON_SPACE.match(text, JSON_SPACE.match(text, at).end() + 1).end()
+        _, end = decoder.raw_decode(text, start)
+        yield key, start, end
+        at = JSON_SPACE.match(text, end).end()
+        if text[at] == ",":
+            at = JSON_SPACE.match(text, at + 1).end()
+
+
+def pin_spans(text):
+    """The span of each pin's value in `text`, the JSON text of a record whose top-level `pins` is an object: pin
+    key -> [start, end)."""
+    (at,) = (start for key, start, _ in members(text, text.index("{")) if key == "pins")
+    return {key: (start, end) for key, start, end in members(text, at)}
+
+
+def pinned(data, files):
+    """The text of the readiness record `data` with each pin at the value `pin_digests` yields for it over `files`
+    (`pinned_files`), and the pins that changed with their new values, in PINS order. Only the text of a changed
+    pin's value is replaced, so every other byte of the record stands as it was, key order and layout included. A
+    null pin yields null and so never changes. Refuses what `parse` and `pin_digests` refuse, a record that holds a
+    byte outside ASCII (the write encodes text as the process's locale does, and ASCII is what every locale writes
+    as the same bytes), and a result that does not decode to the record with those pins and no other change."""
+    record = parse(data, "readiness record")
+    pins = record.get("pins") if isinstance(record, dict) else None
+    digests = dict(pin_digests(pins, files))
+    need(data.isascii(), "the record holds a byte outside ASCII, which `pin` would write in the locale's encoding")
+    text = data.decode("ascii")
+    spans = pin_spans(text)
+    changed = {key: digest for key, digest in digests.items() if digest != pins[key]}
+    # The last span is replaced first, so the spans before it still name their values.
+    for key in sorted(changed, key=spans.get, reverse=True):
+        start, end = spans[key]
+        text = text[:start] + json.dumps(changed[key]) + text[end:]
+    need(parse(text, "readiness record") == {**record, "pins": digests}, "`pin` would change the record outside "
+         "its pins' values")
+    return text, changed
 
 
 def contradictions(record, ctx, judged):
@@ -2250,8 +2335,9 @@ def package_digest(e, rule, budgets, fis):
 def check_gamedays(record, ctx):
     """Refuse a package whose items are not the items citing it, whose class is none of its items' classes, that a
     class citing it does not grade or a class it grades does not cite under its kind, whose bounded clause grades a
-    floor item, whose safety floor items are not the ones GAMEDAY_SAFETY fixes, or that is a tabletop grading a floor
-    item or an item no runbook change invalidates; return each entry's mode, kind, digest and blocking reasons, and the
+    floor item, whose safety floor items are not the ones GAMEDAY_SAFETY fixes, that is a tabletop grading a floor
+    item, or that is a tabletop, a rehearsal that lists a runbook or a package whose oracle reads the runbook index and
+    grades an item no runbook change invalidates; return each entry's mode, kind, digest and blocking reasons, and the
     gamedays and budgets reasons."""
     packages = ctx["packages"]
     if packages is None:
@@ -2281,12 +2367,12 @@ def check_gamedays(record, ctx):
         held, fixed = sorted(i for i in e["items"] if items[i]["floor"] == "safety"), GAMEDAY_SAFETY.get(name, [])
         need(held == fixed, f"{name} holds the safety floor items {held}, not the items {fixed} GAMEDAY_SAFETY fixes: "
              "no exception covers a staged safety failure")
-        stale = [i for i in e["items"] if e["mode"] == "tabletop" and "runbook" not in items[i]["invalidators"]]
-        need(not stale, f"{name} is a tabletop of a runbook, and its items {stale} lack the runbook invalidator")
-        unbound = [i for i in e["items"] if RUNBOOK_INDEX in e["oracle"]["expected"]
-                   and "runbook" not in items[i]["invalidators"]]
-        need(not unbound, f"{name}'s oracle reads the runbook index, and its items {unbound} lack the runbook "
-             "invalidator")
+        unbound = [i for i in e["items"] if "runbook" not in items[i]["invalidators"]]
+        for reads, why in ((e["mode"] == "tabletop", f"{name} is a tabletop of a runbook"),
+                           (e["mode"] == "rehearsal" and bool(e["runbooks"]),
+                            f"{name} rehearses the runbooks {e['runbooks']}"),
+                           (RUNBOOK_INDEX in e["oracle"]["expected"], f"{name}'s oracle reads the runbook index")):
+            need(not (reads and unbound), f"{why}, and its items {unbound} lack the runbook invalidator")
         owed = ["guardrail", *(["manifest"] if e["injection"]["profile"] is not None else [])]
         unlabeled = [i for i in e["items"] if not set(owed) <= set(items[i]["invalidators"])]
         need(not unlabeled, f"{name} items {unlabeled} lack the invalidators {owed} of a package's run")
@@ -2467,7 +2553,8 @@ def confirmation(ev, identity):
     beside the rerun's when a key of the record is absent from the rerun's record, or the reverse, or reads another
     canonical JSON value there. Either seal refusal grades MISSING; a record that differs from the rerun's grades FAILED
     when the rerun reads DISPROVEN and MISSING otherwise. The doubt, which demotes a VERIFIED grade to UNVERIFIED, is
-    the reason no rerun confirms the record: no evidence named, an absent directory, or the judge's refusal of it. A
+    the reason no rerun confirms the record: no evidence named, an absent directory, the judge's refusal of it, or
+    the rerun's exit against its own record's verdict. A
     record the rerun reproduces under the pinned seal gives (None, None)."""
     run, pinned, again = ev["record"], ev["input"]["seal_sha256"], ev["rerun"]
     seal = run.get("seal")
@@ -2500,11 +2587,36 @@ if set(GAMEDAY_CONFIRMS) != set(GAMEDAY_JUDGES):
                      "exactly where a function confirms its run record by that judge's rerun")
 
 
+def exit_code(child, options=0):
+    """The exit code of the started `child`, read by one wait of this process, or None where that wait finds no child:
+    SIGCHLD's disposition discarded the status or another wait took it. `Popen.wait` reads such a child as exit 0.
+    With `options` os.WNOHANG the wait returns at once, and a child that still runs gives None and keeps
+    `child.returncode` None."""
+    try:
+        pid, status = os.waitpid(child.pid, options)
+    except ChildProcessError:
+        child.returncode = 0
+        return None
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    if pid:
+        child.returncode = os.waitstatus_to_exitcode(status)
+    return child.returncode
+
+
 def rerun(evidence, catalog, fis):
     """The game-day judge's record of the evidence directory `evidence` under the parsed game-day catalog and
     fault-injection profiles, as {record, identity, image_sha256}; or {missing: reason} when `evidence` is None or
-    absent, and {missing: reason, image_sha256} when the judge refuses the directory or fails on it, with the judge's
-    refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline and reads the child's
+    absent, and {missing: reason, image_sha256} when the judge refuses the directory, fails on it or exits against its
+    record's verdict. The tool exits 0 on a HELD record and 1 on any other, and a record is admitted at that pair
+    alone. At exit 2 the refusal passed on is the standard error from the first line that starts with
+    `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the one line the tool writes
+    ahead of that line, the usage line of a refused command line, quotes no name, so no name moves the refusal's
+    start. The rerun starts GAMEDAY_COMMAND
+    with no standard input, no deadline and neither BASH_ENV nor SHELLOPTS of this process, so the launcher's shell
+    reads no startup file and traces no argument onto standard error, and reads the child's
     wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
     tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
     checkout's `target` and removes; the catalog, the profiles and the tool's record stand there as well.
@@ -2538,25 +2650,28 @@ def rerun(evidence, catalog, fis):
             child = subprocess.Popen((*GAMEDAY_COMMAND, "--fresh-build", build, GAMEDAY_TOOL, f"--evidence={evidence}",
                                       f"--record={written}", f"--catalog={named['catalog']}",
                                       f"--profiles={named['profiles']}", "--identity"),
-                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err)
-            try:
-                child.returncode = code = os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])
-            except ChildProcessError:
-                child.returncode = 0
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                     env={name: value for name, value in os.environ.items()
+                                          if name not in ("BASH_ENV", "SHELLOPTS")})
+            if (code := exit_code(child)) is None:
                 return {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
                         "image_sha256": None}
             out.seek(0)
             err.seek(0)
-            printed, lines = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace").split("\n")
+            printed, said = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace")
         image = {"image_sha256": printed.group(1).decode() if printed and code not in (126, 127) else None}
-        if lines[-1] == "":
-            lines.pop()
-        last = lines[-1] if lines else ""
+        said = said[:-1] if said.endswith("\n") else said
+        last = said[said.rfind("\n") + 1:]
         if code == 2:
-            refused = REFUSAL_LINE.fullmatch(last)
+            start = REFUSAL_START.search(said)
+            whole = said[start.start():] if start else last
+            refused = REFUSAL_LINE.fullmatch(whole)
             return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: "
-                               f"{refused.group(1) if refused else last}", **image}
+                               f"{refused.group(1) if refused else whole}", **image}
         if code in (0, 1) and (record := judged_record(written)):
+            if (code == 0) != (record["verdict"] == "HELD"):
+                return {"missing": f"the game-day judge's exit {code} contradicts its record's verdict "
+                                   f"{record['verdict']}", **image}
             return {"record": record, "identity": {"seal_sha256": record["seal"]["sha256"],
                                                    "run_status": record["run_status"], "verdict": record["verdict"]},
                     **image}
@@ -3267,32 +3382,68 @@ def checkout_commit(lane):
         raise Refusal(f"the checkout's commit cannot be read: {error}") from error
 
 
+def drained(child):
+    """The exit code of the started `child`, as `exit_code` reads it, and the bytes of its standard output and its
+    standard error. The two pipes are read together, each as it has bytes ready, so a child that fills one pipe while
+    the other is read goes on. Once the child has exited, the bytes the pipes hold are taken and the read ends, so a
+    process the child left holding a pipe is not waited for."""
+    pipes, code = (child.stdout, child.stderr), None
+    held = {pipe: bytearray() for pipe in pipes}
+    with selectors.DefaultSelector() as ready:
+        for pipe in pipes:
+            ready.register(pipe, selectors.EVENT_READ)
+        while ready.get_map():
+            if child.returncode is None:
+                code = exit_code(child, os.WNOHANG)
+            keys = ready.select(0.05 if child.returncode is None else 0)
+            for key, _ in keys:
+                if chunk := os.read(key.fd, 1 << 16):
+                    held[key.fileobj] += chunk
+                else:
+                    ready.unregister(key.fileobj)
+            if not keys and child.returncode is not None:
+                break
+    if child.returncode is None:
+        code = exit_code(child)
+    return (code, *(bytes(held[pipe]) for pipe in pipes))
+
+
 def modified_files(root=ROOT):
     """The tracked files of the checkout at `root` that git does not show to hold their commit's bytes: each one that
     differs from the commit in the working tree or in the index, and each one an index flag (assume-unchanged or
     skip-worktree) leaves out of that comparison. Untracked files are left out. A Refusal when git cannot read the
-    checkout."""
+    checkout or the exit status of a git child is lost. Git's two streams are read through pipes until git has exited
+    (`drained`). A name is git's bytes for it turned to text by `os.fsdecode`, so a name that is no UTF-8 is listed,
+    and git's standard error is decoded for a nonzero exit alone, with each byte off UTF-8 escaped."""
     def git(*args):
         try:
-            done = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], capture_output=True,
-                                  text=True, check=False)
+            with subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    code, printed, said = drained(child)
+                except BaseException:
+                    child.kill()
+                    raise
         except OSError as error:
             raise Refusal(f"the checkout's state cannot be read: {error}") from error
-        if done.returncode != 0:
-            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {done.returncode}: "
-                          f"{done.stderr.strip()}")
-        return done.stdout
+        if code is None:
+            raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
+        if code != 0:
+            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: "
+                          f"{said.decode('utf-8', 'backslashreplace').strip()}")
+        return printed
 
     changed = {line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()}
     # `ls-files -v` tags an entry H when git compares it and with another letter when a flag hides it.
-    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split("\0") if entry and entry[0] != "H"}
-    return sorted(changed | hidden)
+    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split(b"\0") if entry and entry[:1] != b"H"}
+    return sorted(os.fsdecode(name) for name in changed | hidden)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check the failover readiness record and judge its evidence.")
+    parser = argparse.ArgumentParser(description="Check the failover readiness record, judge its evidence and "
+                                     "write its pins.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "judge"):
+    for name in ("check", "judge", "pin"):
         commands.add_parser(name).add_argument("--record", default=str(RECORD))
     commands.choices["judge"].add_argument("--inputs", required=True)
     commands.choices["judge"].add_argument("--output")
@@ -3301,6 +3452,16 @@ def main(argv=None):
     try:
         if args.command == "digest":
             sys.stdout.write(entry_digest(args.runbook, ROOT) + "\n")
+            return 0
+        if args.command == "pin":
+            # `write_receipt` refuses a path that holds a `..` step or whose last component or the directory above
+            # it is a link, so the record is read and replaced at the path its links and `..` steps resolve to.
+            path = os.path.realpath(args.record)
+            text, changed = pinned(gate.read_file(path, "readiness record", RECORD_LIMIT), pinned_files())
+            if changed:
+                gate.write_receipt(path, text)
+            sys.stdout.write("".join(f"wrote pin {key}: {digest} of {PINS[key][0]}\n"
+                                     for key, digest in changed.items()))
             return 0
         lane = gate.lane_module()
         data = gate.read_file(args.record, "readiness record", RECORD_LIMIT)

@@ -69,7 +69,8 @@
 //!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
 //!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
-//!   `Standby` status gives no heartbeat entry. The producer-missing gauge counts the owned roles of the last
+//!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
+//!   producer-missing gauge counts the owned roles of the last
 //!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
 //!   accepted sync. A seal the writer refuses reports its [`SealError`] in
 //!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
@@ -817,9 +818,10 @@ impl Agent {
                 None => self.newest.push((status.volume, status.incarnation)),
             }
             self.latch(status);
-            // A status without a tenure counts no tenure's progress, so it leaves the baseline and the totals to the
-            // last tenure's status: a replay of that status then reads as the same sample.
-            let tenured = status.tenure.is_some();
+            // A status without a tenure and a `Standby` status count no tenure's progress, so each leaves the
+            // baseline and the totals to the last tenure's status: a replay of that status then reads as the same
+            // sample.
+            let tenured = status.tenure.is_some() && status.phase != Phase::Standby;
             let (io, completions) = same.map_or((0, 0), |last| (last.io, last.completions));
             if tenured {
                 self.progress.0 = (self.progress.0).saturating_add(status.io - io);
@@ -977,7 +979,8 @@ impl Agent {
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than [`RESTART_GRACE_US`].
+    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
+    /// set another.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1004,6 +1007,14 @@ impl Agent {
         self.grace_us
     }
 
+    /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
+    /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
+    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
+    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
+    /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
+    /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
+    /// while it is still fresh.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;

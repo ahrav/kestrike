@@ -44,7 +44,7 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{
     Ended as Exited, Phase, RecordedRole, RecoveryRefusal, RecoveryStatus, VolumeEntry, held_tenure,
 };
@@ -68,6 +68,8 @@ pub enum Role {
     Restart,
     /// The shard record names this host owner of this active volume at `E = 0`.
     Fresh,
+    /// The shard record names this host owner of this active volume and states `Instance` or `Attached` reach.
+    SingleReach,
     /// `target` is the record's `(g, owner, E)`, which a nomination must name for the takeover to start.
     Standby { target: Target },
     /// Every other case on a volume that is neither retired nor deleted: the host of a spare that no flip made
@@ -122,10 +124,10 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
         }
     }
     if shard.owner == holder.host {
-        return if shard.attempts > 0 {
-            Role::Restart
-        } else {
-            Role::Fresh
+        return match (shard.reach, shard.attempts) {
+            (Reach::Instance | Reach::Attached, _) => Role::SingleReach,
+            (Reach::Shared, 0) => Role::Fresh,
+            (Reach::Shared, _) => Role::Restart,
         };
     }
     if shard.standby == Some(holder.host) {
@@ -208,6 +210,15 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     pub(crate) fn target(&self) -> Target {
         self.authority.session().target()
     }
+
+    /// The warm source the tenure's authority carries to the attach, as the restart or takeover built it
+    /// ([`Restarted::warm`]).
+    ///
+    /// [`Restarted::warm`]: crate::failover::restart::Restarted::warm
+    #[cfg(test)]
+    pub(crate) fn warm(&self) -> Option<&crate::storage::WarmSource> {
+        self.authority.warm()
+    }
 }
 
 /// An incarnation that returned no usable [`Tenure`], and the fencer's driver, table or
@@ -257,6 +268,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// [`Role::SingleReach`] ends with [`Exit::Refused`] of [`Refusal::SingleReach`], ahead of both sequences.
 ///
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
@@ -309,6 +321,7 @@ where
                 })
         }),
         Role::Retired => Ok(Err((Exit::Retired, None))),
+        Role::SingleReach => Ok(Err((Exit::Refused(Refusal::SingleReach), None))),
         Role::Standby { .. } | Role::Unnamed => {
             return match deviceless(fencer) {
                 Ok(fencer) => {
@@ -395,8 +408,10 @@ pub struct Signals<'w, W, N, T> {
     /// Waits until the view period passed or `bound_us` microseconds of it passed, whichever comes first, on the
     /// clock `now` reads, and returns whether the view period passed. The arm calls it with a bound of at most
     /// [`STATUS_US`] and at most half of `window_us`, and of one microsecond at least, so it publishes and reads
-    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's status fresh at the agent between
-    /// role reads; a longer one leaves the agent without a fresh status once the last read is [`STALE_US`] old.
+    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's
+    /// status fresh at the agent between role reads; a longer one ends the republication of a read once that read is
+    /// [`STALE_US`] old, and the agent, which dates a status at its arrival, keeps that read's last copy fresh for
+    /// [`STALE_US`] past its arrival and then holds no fresh status of the wait until a later role read publishes.
     pub period: W,
     /// Takes the pending witness of a nomination of this standby's shard. The source holds at most one witness: a
     /// witness the host's detector sends replaces an unread one, and a call takes it, so an expired witness never
@@ -538,9 +553,9 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
-    let witness = || match (nominations.borrow_mut())() {
-        Some(latest) => Some(latest),
-        None => pending.take(),
+    let witness = || {
+        let taken = pending.take();
+        (nominations.borrow_mut())().or(taken)
     };
     // A delivered witness waits unread for at most half its lifetime, and the role read has the other half.
     let bound = STATUS_US.min(window_us / 2).max(1);
@@ -564,7 +579,9 @@ where
                 publisher.again(now());
                 None
             }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Restart | Role::Fresh | Role::SingleReach, ..)) => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
                 if unenrolled(&volume, &shard) =>

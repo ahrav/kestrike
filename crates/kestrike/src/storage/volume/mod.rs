@@ -86,7 +86,7 @@ mod ended_read_sweep_tests;
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
-pub(crate) use fence::UNGATED;
+pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
 #[cfg(test)]
@@ -130,6 +130,7 @@ pub(crate) use metadata::{PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
+pub(crate) use open::Coded;
 pub use open::OpenReason;
 mod placement;
 pub use placement::PlacementRefusal;

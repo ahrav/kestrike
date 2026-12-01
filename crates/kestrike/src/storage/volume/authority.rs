@@ -466,6 +466,12 @@ impl ServingAuthority {
         self.warm.take()
     }
 
+    /// The warm source a restart or takeover named, until the attach takes it.
+    #[cfg(test)]
+    pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
+        self.warm.as_deref()
+    }
+
     fn crossed(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
@@ -1153,6 +1159,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     super::fence::succeeded(status, limits.report_bytes())
                 });
             let verdict = match own {
+                Some(_) if limits.is_some() && self.table.single_reach().is_some() => {
+                    Err(super::fence::GateRefusal::Unsupported)
+                }
                 Some(own) => super::fence::judge(succeeded, &parsed, own, &self.authority.bounds),
                 None => Err(super::fence::GateRefusal::AuthorityLost),
             };

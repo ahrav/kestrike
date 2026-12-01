@@ -20,7 +20,7 @@ use sys::{
 };
 
 use super::super::acceptance::{
-    AcceptedIdentity, DeviceAcceptance, Mechanism, Supply, SupplyVerdict, mechanism,
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
 };
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
@@ -39,13 +39,17 @@ use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
-    IdentityPart, disconnect_outcome, identity_matches, recorded_identity, refusal_for,
+    IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
+    refusal_for,
 };
+use super::connect::Inspected;
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
-use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, OwnerLock};
+use crate::bind::{
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
+};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
@@ -142,31 +146,15 @@ pub enum SpdkAttachError {
     Unsupplied(Box<DeviceAcceptance>),
 }
 
-/// The code is the variant's name in lowercase words joined by `-`.
+/// The refusal's code as [`OpenReason`](crate::storage::OpenReason) writes it. An `Unsupplied` refusal then writes
+/// its record on the lines that follow.
 impl std::fmt::Display for SpdkAttachError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Config => f.write_str("config"),
-            Self::Authority(error) => write!(f, "authority error={error:?}"),
-            Self::ExtendedReportUnsupported => f.write_str("extended-report-unsupported"),
-            Self::ReservationLimits => f.write_str("reservation-limits"),
-            Self::Mappings => f.write_str("mappings"),
-            Self::Stale => f.write_str("stale"),
-            Self::AlreadyAttached => f.write_str("already-attached"),
-            Self::DeviceLock(kind) => write!(f, "device-lock error={kind:?}"),
-            Self::Connect => f.write_str("connect"),
-            Self::Identity(part) => write!(f, "identity {part}"),
-            Self::Limits(error) => write!(f, "limits error={error:?}"),
-            Self::Geometry => f.write_str("geometry"),
-            Self::Capture => f.write_str("capture"),
-            Self::Qpair => f.write_str("qpair"),
-            Self::HostIdMismatch => f.write_str("host-id-mismatch"),
-            Self::HostIdUnconfirmed(failure) => {
-                write!(f, "host-id-unconfirmed failure={failure:?}")
-            }
-            Self::KernelBinding => f.write_str("kernel-binding"),
-            Self::Unsupplied(record) => write!(f, "unsupplied\n{record}"),
+        crate::storage::volume::Coded::write_code(self, f)?;
+        if let Self::Unsupplied(record) = self {
+            write!(f, "\n{record}")?;
         }
+        Ok(())
     }
 }
 
@@ -288,7 +276,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     limits: Limits,
     reservation_limits: Option<ReservationLimits>,
     /// Host ID and key of the own Report record.
-    own: Pair,
+    own: Option<Pair>,
     state: State,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
@@ -318,7 +306,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     facts: AttachFacts,
     /// The record the attach formed from `facts`.
     acceptance: DeviceAcceptance,
-    /// The device lock of `address`, held from attach until a successful detach or the driver's drop.
+    /// The device lock of `address`. A successful detach releases it; the drop of an undetached driver leaves it held.
     device: Option<DeviceLock>,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
@@ -341,6 +329,11 @@ impl<N: Native> std::fmt::Debug for SpdkDisk<'_, N> {
 impl<N: Native> Drop for SpdkDisk<'_, N> {
     fn drop(&mut self) {
         if self.state != State::Detached {
+            // The controller stays attached to this process, so its host-wide device lock stays held until the
+            // process exits and the kernel closes the descriptor.
+            if let Some(device) = self.device.take() {
+                std::mem::forget(device);
+            }
             return;
         }
         if let Some(slots) = self.slots.take() {
@@ -350,6 +343,32 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
         if let Some(request) = self.log_page.request() {
             // SAFETY: the controller detached, so SPDK holds no reference to the request, which `serve_statistics` allocated with `Box`.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
+        }
+    }
+}
+
+fn reserves(kind: DeviceKind) -> bool {
+    mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
+}
+
+fn sent(kind: DeviceKind, own: Option<Pair>) -> Option<Exhid> {
+    own.filter(|_| reserves(kind)).map(|own| own.exhid)
+}
+
+/// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
+/// on a returned refusal or an unwind, keeps the lock held until the process exits while the attached set names
+/// `address`, and releases the lock once a rollback detach has removed the address.
+struct Custody<'a> {
+    device: Option<DeviceLock>,
+    address: &'a str,
+}
+
+impl Drop for Custody<'_> {
+    fn drop(&mut self) {
+        if let Some(device) = self.device.take()
+            && attached().contains(self.address)
+        {
+            std::mem::forget(device);
         }
     }
 }
@@ -419,7 +438,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (authority.pair(), Some(&authority.record.binding().volume)),
+            (
+                Some(authority.pair()),
+                Checked::Volume(&authority.record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(authority);
@@ -459,7 +481,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (record.pair(), Some(&record.binding().volume)),
+            (
+                Some(record.pair()),
+                Checked::Volume(&record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(AttachAuthority { record });
@@ -470,11 +495,25 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
-    /// `connect_locked` with `admitted` absent, so the driver it returns installs no attach authority.
-    ///
-    /// # Errors
-    ///
-    /// This method propagates all errors from [`connect_locked`](Self::connect_locked).
+    pub(crate) fn inspect(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        provenance: Provenance<'_>,
+        nvme: &NvmeBinding,
+        limits: ReservationLimits,
+    ) -> Result<Inspected<'l, N>, SpdkAttachError> {
+        let read = Checked::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+        };
+        Self::connect_locked(host, lock, registration, config, (None, read), limits)
+            .map(Inspected::new)
+    }
+
+    #[cfg(test)]
     pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
@@ -483,31 +522,43 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        Self::connect_locked(host, lock, registration, config, (own, None), limits)
+        let held = (Some(own), Checked::Nothing);
+        Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`. With `admitted`, the volume an attach
-    /// checked its record against, a file that now records another volume refuses `Binding` before the device lock
-    /// and the connect, so the check and the connect agree on one mapping.
+    /// Connects the controller the locked mappings file records under `own`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, admitted): (Pair, Option<&str>),
+        (own, checked): (Option<Pair>, Checked<'_>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
         let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if let Checked::Read {
+            instance,
+            boot,
+            nvme,
+        } = checked
+            && (mappings.instance != instance
+                || mappings.boot != boot
+                || mappings.nvme.as_ref() != Some(nvme))
+        {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if admitted.is_some_and(|volume| volume != binding.volume) {
+        if let Checked::Volume(volume) = checked
+            && volume != binding.volume
+        {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
@@ -527,21 +578,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
-        let host_id = match mechanism(binding.kind, Supply::Ownership) {
-            Some(Mechanism::SingleReach) => [0; 16],
-            _ => own.exhid.bytes(),
-        };
+        let sent = sent(binding.kind, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
         // this address, in this process or another, from connecting to it while this driver lives.
         let ctrlr = unsafe {
-            N::connect_options(&mut opts, host_id);
+            N::connect_options(&mut opts, sent.map(Exhid::bytes));
             NonNull::new(N::connect(&trid, &opts))
         };
         let Some(ctrlr) = ctrlr else {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
+        };
+        let mut custody = Custody {
+            device: Some(device),
+            address: &binding.bdf,
         };
         // SAFETY: the controller is connected, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
         let mut disk = unsafe {
@@ -555,9 +607,26 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 registration,
             )
         }?;
-        disk.hold(device);
+        if let Some(device) = custody.device.take() {
+            disk.hold(device);
+        }
         Ok(disk)
     }
+}
+
+/// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
+#[derive(Clone, Copy)]
+enum Checked<'a> {
+    /// An attach supplies its local record's volume.
+    Volume(&'a str),
+    /// An inspection supplies the instance, the boot and the NVMe binding it read.
+    Read {
+        instance: &'a str,
+        boot: &'a str,
+        nvme: &'a NvmeBinding,
+    },
+    #[cfg(test)]
+    Nothing,
 }
 
 /// What configuring a connected controller produced.
@@ -571,7 +640,8 @@ struct Configured {
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
-    /// `hold` retains the device lock of the driver's address until a successful detach or the driver's drop.
+    /// `hold` gives the driver the device lock of its address. A successful detach releases the lock; the drop of an
+    /// undetached driver leaves it held.
     pub(super) fn hold(&mut self, device: DeviceLock) {
         self.device = Some(device);
     }
@@ -583,19 +653,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry `own`'s extended host
-    /// ID, with no qpair allocated and no callback registered, and is polled
-    /// only on this thread; `expected.address` is marked attached for it, and
+    /// The connection options for `ctrlr` carry `own`'s extended host ID when `own` is `Some` and `kind`'s S3
+    /// mechanism is `NvmeReservations`, and a zero host ID in every other case.
+    /// The caller invokes this function before allocating a qpair or registering a callback, and only this thread
+    /// polls `ctrlr`. The attached set contains `expected.address`, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
-    /// confirmation by Get Features shows the controller holds that ID.
+    /// confirmation by Get Features shows the controller holds that ID. The
+    /// caller must keep `ctrlr` exclusive through the call: active-list
+    /// walks, namespace lookups and polls of `ctrlr` run on this thread alone.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        own: Pair,
+        own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
@@ -608,7 +681,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 expected,
                 config,
                 reservation_limits,
-                own.exhid,
+                sent(kind, own),
                 request,
             )
         } {
@@ -629,8 +702,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 return Err(error);
             }
         };
-        // SAFETY: `configure` succeeded only after the Get Features callback ran, so SPDK holds no pointer to the
-        // request.
+        // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
         let lease = registration.device_attached();
         let ready = registration.readiness();
@@ -641,9 +713,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: (mechanism(kind, Supply::Ownership)
-                == Some(Mechanism::NvmeReservations))
-            .then_some(reservation_limits),
+            reservation_limits: reserves(kind).then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -675,39 +745,47 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// When `kind`'s S3 mechanism is `NvmeReservations`, the caller connects `ctrlr` with options carrying
-    /// `exhid`. The caller invokes this function before allocating a qpair or registering a callback.
-    /// Only this thread polls `ctrlr`. `request` meets the contract of
+    /// When `exhid` is `Some`, the connection options for `ctrlr` carry that
+    /// extended host ID. `ctrlr` has no qpair allocated and no callback registered, and is
+    /// polled only on this thread. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
-    /// `exhid`.
+    /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
+    /// active-list walks, namespace lookups and polls of `ctrlr` run on this
+    /// thread alone.
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        exhid: Exhid,
+        exhid: Option<Exhid>,
         request: NonNull<AdminRequest<16>>,
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
+        // The caller must keep the controller exclusive from `N::first_active_namespace` through `N::namespace`: the walk reads the namespace tree, and `N::namespace` can insert a node for an in-range ID.
         let (ns, raw) = unsafe {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
             let pci = N::pci_ids(ctrlr.as_ptr());
-            let ns = NonNull::new(N::namespace(ctrlr.as_ptr(), expected.nsid))
+            let first = N::first_active_namespace(ctrlr.as_ptr());
+            let listed = namespace_listed(expected.nsid, first, |id| {
+                N::next_active_namespace(ctrlr.as_ptr(), id)
+            });
+            let ns = (listed.then(|| N::namespace(ctrlr.as_ptr(), expected.nsid)))
+                .and_then(NonNull::new)
                 .ok_or(Identity(IdentityPart::Namespace))?;
             identity_matches(&identity.sn, &identity.mn, pci, expected).map_err(Identity)?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
             (ns, raw)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        let reserves = mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations);
+        let reserves = reserves(kind);
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
         let mut qopts = sys::spdk_nvme_io_qpair_opts::default();
-        // SAFETY: `ns` belongs to the attached controller.
+        // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
         let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut qopts) };
         let limits = facts
             .limits(config.queue_depth)
@@ -749,7 +827,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
-        if reserves {
+        if let Some(exhid) = exhid {
             // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
             // application callback its admin polls run.
             unsafe {
@@ -982,10 +1060,10 @@ impl<N: Native> SpdkDisk<'_, N> {
             slots: Some(Slots::new(limits.depth)),
             limits,
             reservation_limits: None,
-            own: Pair {
+            own: Some(Pair {
                 exhid: Exhid::new([1; 16]).unwrap(),
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-            },
+            }),
             state: State::Running,
             registered: None,
             medium_withheld: false,
@@ -1013,13 +1091,14 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Takes `authority` as this attach's and closes the medium gate until a gate pass for the own pair.
     fn install_authority(&mut self, authority: AttachAuthority) {
-        self.own = authority.pair();
+        self.own = Some(authority.pair());
         self.authority = Some(authority);
         self.medium_withheld = true;
     }
 
     pub fn own(&self) -> Pair {
         self.own
+            .expect("every driver outside an inspection connects under its pair")
     }
 
     #[cfg(test)]
@@ -1039,7 +1118,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_own(&mut self, own: Pair) {
-        self.own = own;
+        self.own = Some(own);
     }
 
     /// Returns the attachment pair persisted before connect.
@@ -1253,7 +1332,8 @@ impl<N: Native> SpdkDisk<'_, N> {
         &mut self,
         registration: &ArenaRegistration<'_>,
     ) -> Result<(), SubmitRefusal> {
-        if registration.id() != self.registration || !registration.is_ready() {
+        if self.own.is_none() || registration.id() != self.registration || !registration.is_ready()
+        {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         self.reservation_registered = Some(registration.range());
@@ -1439,8 +1519,12 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Whether the registers show the controller enabled and ready: the restart sequence's ready observation, which carries no deadline. A failed register read reads all ones, which reports the controller as not ready.
     pub fn ready(&self) -> bool {
+        self.ready_status().is_some()
+    }
+
+    fn ready_status(&self) -> Option<u32> {
         if self.state != State::Running {
-            return false;
+            return None;
         }
         // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it; the register reads and the mask functions take no other argument and keep no pointer.
         let (cc, csts, en, rdy) = unsafe {
@@ -1451,7 +1535,17 @@ impl<N: Native> SpdkDisk<'_, N> {
             );
             (cc, csts, masks.0, masks.1)
         };
-        cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0
+        (cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0).then_some(csts)
+    }
+
+    fn reach_ready(&self) -> bool {
+        let Some(csts) = self.ready_status() else {
+            return false;
+        };
+        // SAFETY: both fields of the register union are plain data over the same 32 bits.
+        let fatal = unsafe { sys::spdk_nvme_csts_register { raw: csts }.bits.cfs() } != 0;
+        // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it.
+        !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
 }
 
@@ -1464,6 +1558,11 @@ impl<N: Native> SpdkDisk<'_, N> {
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
+// For the single-reach item of the `Disk` contract, I11: `single_reach`
+// returns `Some` only from the driver that owns the qpair, while its
+// record's S3 slot reads `SingleReach`, it holds the device lock and the
+// controller reads enabled and ready with CSTS.CFS and the failure flag
+// clear, and only for `own`, the pair `admit_medium` opens for.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -1481,8 +1580,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
-        (single && self.device.is_some() && self.ready())
-            .then(|| crate::storage::SingleReach::stated(self.own))
+        self.own
+            .filter(|_| single && self.device.is_some() && self.reach_ready())
+            .map(crate::storage::SingleReach::stated)
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that
@@ -1491,7 +1591,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// refused a namespace formatted with metadata or protection information
     /// ([`super::limits::NamespaceFacts::limits`], `Formatted`), so each transfer moves exactly its sector count.
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
-        if gate.own() != self.own {
+        if Some(gate.own()) != self.own {
             return;
         }
         if let Some(range) = self.reservation_registered {
@@ -1504,10 +1604,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::reservation::ReportError> {
-        let limits = self
-            .reservation_limits
-            .expect("reservation Reports have validated limits");
-        check_report_identity(bytes, limits, self.own)
+        let (Some(limits), Some(own)) = (self.reservation_limits, self.own) else {
+            return Err(super::super::reservation::ReportError::Unchecked);
+        };
+        check_report_identity(bytes, limits, own)
     }
 
     unsafe fn submit_reservation(
@@ -1533,6 +1633,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             ReservationCommand::PreemptLineage(lineage) => lineage.pair() != a.pair(),
             ReservationCommand::PreemptEnded(ended) => ended.pair() != a.pair(),
         }) {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        if self.own.is_none() {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         let limits = self
