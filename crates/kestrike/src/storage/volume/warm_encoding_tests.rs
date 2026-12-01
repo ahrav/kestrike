@@ -4,7 +4,8 @@ use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
     Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
 };
-use crate::storage::device::BlockWrite;
+use crate::storage::device::sim::{Captured, SimControl};
+use crate::storage::device::{BlockWrite, Operation};
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::readiness::State;
@@ -26,6 +27,7 @@ use super::helpers::PARK;
 
 const COUNT: u8 = 4;
 const REMOVED: u8 = 2;
+const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
 fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
@@ -69,6 +71,7 @@ struct Seen {
     readiness: State,
     removed: Option<Result<(), LookupError>>,
     found: usize,
+    root_reads: Vec<(u64, u32)>,
     wrote: Vec<u64>,
     record_kept: bool,
     forced_cold: MetadataOutcome,
@@ -87,6 +90,19 @@ fn other(write: BlockWrite) -> BlockWrite {
         BlockWrite::Atomic => BlockWrite::Sealed,
         BlockWrite::Sealed => BlockWrite::Atomic,
     }
+}
+
+fn root_reads(control: &SimControl) -> Vec<(u64, u32)> {
+    (control.capture().events.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } if device.start() < ROOT_BYTES => Some((device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn shard_record(records: &Shared) -> ShardRecord {
@@ -169,7 +185,7 @@ fn recovered_by(case: Case) -> Seen {
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let before = shard_record(&records);
     let media = a.media.borrow().clone();
-    let (warm, readiness, removed, found, wrote) = {
+    let (warm, readiness, removed, found, reads, wrote) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
@@ -183,6 +199,7 @@ fn recovered_by(case: Case) -> Seen {
         }
         let warm = volume.metadata_outcome();
         let readiness = volume.readiness();
+        let reads = root_reads(&control);
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -201,7 +218,7 @@ fn recovered_by(case: Case) -> Seen {
             resident
         };
         PARK.with(|park| park.set(false));
-        (warm, readiness, removed, found, wrote)
+        (warm, readiness, removed, found, reads, wrote)
     };
     let record_kept = shard_record(&records) == before && *a.media.borrow() == media;
     let storage = storage(1);
@@ -215,6 +232,7 @@ fn recovered_by(case: Case) -> Seen {
         readiness,
         removed,
         found,
+        root_reads: reads,
         wrote,
         record_kept,
         forced_cold,
@@ -276,6 +294,15 @@ fn a_warm_load_over_a_suffix_block_of_its_own_encoding_opens_and_applies_the_rem
         };
         assert_eq!(seen.written, written, "{area:?}: the writers' encodings");
         assert_eq!(seen.warm, MetadataOutcome::Open, "{area:?}: {seen:?}");
+        assert_eq!(
+            seen.root_reads,
+            [(0, IO_UNIT as u32), (IO_UNIT as u64, IO_UNIT as u32)],
+            "{area:?}: one read of each root slot"
+        );
+        assert_eq!(
+            seen.wrote, [0u64; 0],
+            "{area:?}: the warm attach writes no metadata"
+        );
         assert_eq!(seen.found, usize::from(COUNT) - 1, "{area:?}: {seen:?}");
         assert_eq!(
             seen.removed,

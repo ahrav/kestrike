@@ -742,6 +742,21 @@ fn the_sealed_encoders_reproduce_the_committed_root_slot_and_delta_blocks() {
 }
 
 #[test]
+fn a_warm_probe_of_the_committed_sealed_root_decodes_its_format_and_root() {
+    let probed = probe(
+        Crc32c::detect(),
+        &area(SEALED),
+        FIXTURE_ROOT,
+        Slot::A,
+        false,
+    );
+    assert!(
+        matches!(probed, Probe::Decoded(Ok((format, ref root))) if format == FORMAT && *root == fixture_root()),
+        "{probed:?}"
+    );
+}
+
+#[test]
 fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_values() {
     const WRITER: u64 = 0x0000_0003_0000_0004;
     let literal = |slot: u64, version: u64, extents: std::ops::Range<u64>| {
