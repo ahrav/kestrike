@@ -48,8 +48,8 @@ def hook_module():
 
 
 def index_and_worktree(repo, env):
-    """Return HEAD, every index entry and its flags, the staged and unstaged diffs, the status, the stash
-    list, and the mode and content of every worktree file of `repo`."""
+    """Return HEAD, every index entry and its flags, the staged and unstaged diffs, the status with its branch
+    headers, the stash list, and the mode and content of every worktree file of `repo`."""
     def git(*args):
         return subprocess.run(("git", *args), cwd=repo, env=env, capture_output=True, check=True).stdout
 
@@ -59,7 +59,7 @@ def index_and_worktree(repo, env):
         ("flags", ("ls-files", "-v", "-z")),
         ("staged", ("diff", "--cached", "--binary")),
         ("unstaged", ("diff", "--binary")),
-        ("status", ("status", "--porcelain=v2", "-z", "--untracked-files=all")),
+        ("status", ("status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all")),
         ("stashes", ("stash", "list")),
     )}
     for folder, folders, files in os.walk(repo):
@@ -413,12 +413,14 @@ class PrePushChecks(unittest.TestCase):
         (guard / "pre-push").write_text("#!/bin/sh\ncat > /dev/null\necho user guard refused >&2\nexit 37\n")
         (guard / "pre-push").chmod(0o755)
         global_config = Path(self.env["GIT_CONFIG_GLOBAL"])
+        # The shell words the missing hook with the C library's text for the error, which follows the locale of the
+        # process, so that row pins the C locale. The project words the other three reasons.
         refusals = (
             ("a check fails", "", {"STUB_TEST_SELECT_TESTS": "3"}, "failed: python3 scripts/test-select-tests.py"),
             ("the user-wide hook refuses", str(guard), {}, "user guard refused"),
             ("the user-wide hook path is this one", str(ROOT / ".githooks"), {},
              "global hook path points back to this hook"),
-            ("the user-wide hook is missing", str(Path(self.temp.name) / "missing"), {},
+            ("the user-wide hook is missing", str(Path(self.temp.name) / "missing"), {"LC_ALL": "C"},
              "missing/pre-push: No such file or directory"),
         )
         for refusal, hooks_path, env, reason in refusals:
@@ -437,6 +439,15 @@ class PrePushChecks(unittest.TestCase):
                 self.assertEqual(changed(before, after), [])
         self.assertEqual(subprocess.run(("git", "--git-dir", str(remote), "for-each-ref"), env=self.env, text=True,
                                         capture_output=True, check=True).stdout, "")
+
+    def test_the_snapshot_names_the_branch_of_head(self):
+        # Neither switch moves HEAD to another commit or touches the index or a file, so the branch headers of the
+        # status are the one part that differs.
+        before = index_and_worktree(self.repo, self.env)
+        for switch in (("checkout", "-q", "--detach"), ("checkout", "-q", "-B", "other")):
+            with self.subTest(switch=switch[-1]):
+                self.git(*switch)
+                self.assertEqual(changed(before, index_and_worktree(self.repo, self.env)), ["status"])
 
     def links(self):
         """Commit a model links registry that enrolls `tla/M.tla` and cites `crates/cited.rs`, with the check and
