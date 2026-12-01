@@ -1,5 +1,6 @@
 30e4287e81bc40084763822192cf4bdadb2fe18480fb150e9d58a9099a6f05b3  src/failover/fixtures/volume-v2.rec
 7fd2172769618b84ffe0fe1eeb185c057d5b27230b2b6be186223435d2033dc8  src/failover/fixtures/volume-v3.rec
+74f79df2d4347adfd6e3cd60e1129ac66665835e945970fdafd98d466a260a9d  src/failover/fixtures/volume-v4.rec
 975f0a82a4eeb2556d9f3e15e9ae4ac163c34560a2dc627ceeb6b675de53bf2b  src/failover/fixtures/planned-restart-v1.req
 31632b2ba44dbcab308ebe6eb4cd4c871dec566ed7b70996f4d762a5205ad57e  src/failover/fixtures/planned-transfer-v1.req
 efa32567ff84b9e1b36d23e5b164d9409328e28cfe76b56dab5589f5c4f4f302  src/sim/fixtures/planted-v1.bundle

@@ -134,8 +134,9 @@ pub(crate) struct ZoneLog {
     /// The volume-record commits of the outage that end one leftover entry and change nothing else, by shard and
     /// host.
     pub(crate) down_ends: Vec<(u32, u64)>,
-    /// Each `End` step the down zone's loop planned during the outage, by shard and host, with its round and whether
-    /// the zone host hold held on that tick.
+    /// Each end the down zone's loop committed during the outage, by shard and host: an `End` step with a committed
+    /// write of the loop's own incarnation that moved the entry to `Ended`, with the round of its tick and whether
+    /// the zone host hold held on that tick. An entry that another writer ended has no tick here.
     pub(crate) end_ticks: Vec<(u32, u64, u64, bool)>,
     /// The leftover entries counted by both `dropped` and `detached` whose latest entry in the volume record is a
     /// `Gone` event by the run's end ([`Fleet::reclaims`]).
@@ -612,8 +613,8 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// Logs each `End` step the loop of an outage's down zone planned, with whether the zone host hold held on its
-    /// tick.
+    /// Logs each of `ends`, the entries that one actuation of the loop of an outage's down zone ended by a committed
+    /// write of its own, with whether the zone host hold held on the tick that planned them.
     pub(super) fn down_ends(&mut self, zone: Zone, ends: &[(u32, u64)], held: bool) {
         if self
             .outage
@@ -625,6 +626,13 @@ impl Fleet<'_> {
         let round = self.round - self.host_start;
         (self.zone_log.end_ticks)
             .extend(ends.iter().map(|&(shard, host)| (shard, host, round, held)));
+    }
+
+    /// Whether `host` held a leftover live entry of `shard` when the open outage of `zone` began.
+    pub(super) fn down_leftover(&self, zone: Zone, shard: u32, host: Host) -> bool {
+        let outage = self.outage.as_ref().filter(|outage| outage.zone == zone);
+        let mut volumes = outage.into_iter().flat_map(|outage| &outage.volumes);
+        volumes.any(|of| of.shard == shard && of.leftover.contains(&host.get()))
     }
 
     /// The witness of the one detach request [`Plant::DownDetach`] sends into an outage's down zone: an ended entry
@@ -839,10 +847,13 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// The create, attach and detach requests the loop sent into `zone`, zeros in a fleet with no zone double.
-    fn zone_requests_of(&self, zone: Zone) -> [u32; 3] {
-        let at = self.zones.iter().position(|double| double.zone == zone);
-        at.map_or([0; 3], |at| self.zone_requests[at])
+    /// The create, attach and detach requests the loop sent into `zone`, zeros in a fleet with no zone double. In a
+    /// fleet that holds zone doubles the read stops on a missing double of `zone`.
+    pub(super) fn zone_requests_of(&self, zone: Zone) -> [u32; 3] {
+        if self.zones.is_empty() {
+            return [0; 3];
+        }
+        self.zone_requests[self.double_at(zone)]
     }
 }
 

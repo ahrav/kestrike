@@ -125,6 +125,8 @@ pub enum SpdkAttachError {
     AlreadyAttached,
     /// The host-wide device lock of the recorded address is held elsewhere, or its directory refused the lock.
     DeviceLock(std::io::ErrorKind),
+    /// This variant carries the overflow UID refusal from `DeviceLock::acquire`.
+    OverflowUser(crate::bind::OverflowUserRefusal),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity.
@@ -144,6 +146,15 @@ pub enum SpdkAttachError {
     KernelBinding,
     /// A recorded [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) stops attachment before Get Features and qpair creation.
     Unsupplied(Box<DeviceAcceptance>),
+}
+
+impl SpdkAttachError {
+    pub(crate) fn of_device_lock(error: std::io::Error) -> Self {
+        match crate::bind::OverflowUserRefusal::of(&error) {
+            Some(refusal) => Self::OverflowUser(refusal),
+            None => Self::DeviceLock(error.kind()),
+        }
+    }
 }
 
 /// The refusal's code as [`OpenReason`](crate::storage::OpenReason) writes it. An `Unsupplied` refusal then writes
@@ -566,7 +577,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::KernelBinding);
         }
         let device = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &binding.bdf)
-            .map_err(|error| SpdkAttachError::DeviceLock(error.kind()))?;
+            .map_err(SpdkAttachError::of_device_lock)?;
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();
@@ -1520,8 +1531,12 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Whether the registers show the controller enabled and ready: the restart sequence's ready observation, which carries no deadline. A failed register read reads all ones, which reports the controller as not ready.
     pub fn ready(&self) -> bool {
+        self.ready_status().is_some()
+    }
+
+    fn ready_status(&self) -> Option<u32> {
         if self.state != State::Running {
-            return false;
+            return None;
         }
         // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it; the register reads and the mask functions take no other argument and keep no pointer.
         let (cc, csts, en, rdy) = unsafe {
@@ -1532,7 +1547,17 @@ impl<N: Native> SpdkDisk<'_, N> {
             );
             (cc, csts, masks.0, masks.1)
         };
-        cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0
+        (cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0).then_some(csts)
+    }
+
+    fn reach_ready(&self) -> bool {
+        let Some(csts) = self.ready_status() else {
+            return false;
+        };
+        // SAFETY: both fields of the register union are plain data over the same 32 bits.
+        let fatal = unsafe { sys::spdk_nvme_csts_register { raw: csts }.bits.cfs() } != 0;
+        // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it.
+        !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
 }
 
@@ -1545,6 +1570,11 @@ impl<N: Native> SpdkDisk<'_, N> {
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
+// For the single-reach item of the `Disk` contract, I11: `single_reach`
+// returns `Some` only from the driver that owns the qpair, while its
+// record's S3 slot reads `SingleReach`, it holds the device lock and the
+// controller reads enabled and ready with CSTS.CFS and the failure flag
+// clear, and only for `own`, the pair `admit_medium` opens for.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -1563,7 +1593,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
         self.own
-            .filter(|_| single && self.device.is_some() && self.ready())
+            .filter(|_| single && self.device.is_some() && self.reach_ready())
             .map(crate::storage::SingleReach::stated)
     }
 

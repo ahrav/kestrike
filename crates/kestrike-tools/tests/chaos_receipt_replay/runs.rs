@@ -42,6 +42,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         eprintln!("the umask case is passed over: root opens a directory without its read bit");
         return;
     }
+    super::adopting();
     let tree = Tree::new(&format!(
         "umask 022\nread -r stat < /proc/$$/stat\n\
          printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\n\

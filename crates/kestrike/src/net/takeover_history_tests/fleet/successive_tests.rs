@@ -3,7 +3,7 @@
 //! commits, a successor stopped after its ownership write on either side of its reservation preempt, and recovery by
 //! a third host.
 
-use super::degraded_tests::{judged, unrun};
+use super::degraded_tests::{failed_at, judged, unrun};
 use super::hosts;
 use super::oracles;
 use super::repair_tests::planted;
@@ -32,8 +32,9 @@ fn served(of: &Incarnation) -> Option<Tenure> {
     }
 }
 
-/// Sets `report`'s whole-run request counts to the sums of its incarnations' requests, after an alteration that
-/// changed a request or removed an incarnation, so the alteration alone decides the judgment.
+/// Sets `report`'s whole-run request counts to the sums of its incarnations' requests, and the snapshots of its store
+/// windows to the requests of the incarnations before them (`respan`), after an alteration that changed a request
+/// or removed an incarnation, so the alteration alone decides the judgment.
 fn retotal(report: &mut Report) {
     let mut totals = std::collections::BTreeMap::new();
     for of in &report.degraded.restarts.incarnations {
@@ -46,6 +47,7 @@ fn retotal(report: &mut Report) {
         }
     }
     report.degraded.restarts.totals = totals.into_iter().collect();
+    super::degraded_tests::respan(report);
 }
 
 /// Whether `witness` reads unreached in `report`, whatever the judgment says of it.
@@ -57,8 +59,8 @@ fn unreached(report: &Report, witness: &'static str) -> bool {
 
 /// Exchanges the stories of shards `a` and `b` in `report`: their record versions with their store versions,
 /// activations, incarnations with
-/// their requests, logged takeovers with the witnesses addressed for them, and recoveries, each kept on its own
-/// shard's key, volume and placement.
+/// their requests and the replies to their reads, logged takeovers with the witnesses addressed for them, and
+/// recoveries, each kept on its own shard's key, volume and placement.
 fn exchanged(report: &mut Report, a: u32, b: u32) {
     use crate::storage::store::Key;
     let row = |report: &Report, shard: u32| {
@@ -101,6 +103,9 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
     for of in &mut report.degraded.restarts.incarnations {
         let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
         (of.shard, of.volume) = (other(shard).get(), moved(of.volume));
+        if let Some(reply) = of.replied.as_mut() {
+            (reply.shard, reply.active) = (other(reply.shard), moved(reply.active));
+        }
         for (key, _) in &mut of.sent {
             *key = match *key {
                 Key::Shard(shard) => Key::Shard(other(shard)),
@@ -131,6 +136,24 @@ fn foreign_read() -> crate::storage::store::sim::Sent {
     crate::storage::store::sim::Sent {
         reads: 1,
         ..Default::default()
+    }
+}
+
+/// Sets the reply of each incarnation of shard `shard` that holds one to the last version of the shard's record at
+/// the count the incarnation read, where the history holds a version at that count: the replies a store that held
+/// the report's versions returns. An alteration of a version or of a count is then judged by the clause that reads
+/// it, and not by a reply's equality with the version it was.
+fn reread(report: &mut Report, shard: u32) {
+    let histories = report.evidence.histories.iter();
+    let versions: Vec<_> = histories
+        .filter(|(of, _)| of.get() == shard)
+        .flat_map(|(_, versions)| versions.iter().copied())
+        .collect();
+    for of in &mut report.degraded.restarts.incarnations {
+        let read = versions.iter().rfind(|version| version.attempts == of.from);
+        if let (true, Some(reply), Some(read)) = (of.shard == shard, of.replied.as_mut(), read) {
+            *reply = *read;
+        }
     }
 }
 
@@ -310,6 +333,238 @@ pub(super) fn dropped_fence_on(root: u64) {
     assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
 }
 
+/// `Fleet::fence_dropped` reads the `DroppedFence` plant as having changed the store where a coverage page's history
+/// holds one of the write-backs of `Fleet::drop_fence`, and only there. Each case seeds the stale-view fleet, where
+/// s0's coverage page 0 holds the empty page and then the seeded session's fence and its page 1 the empty page
+/// alone, and reads no dropped fence before the plant. On the seeded pages the plant writes page 0 back to the empty
+/// page's fence and page 1 not at all; a second call finds no page with a lower earlier fence and writes nothing;
+/// and a write-back the store does not apply leaves the pages with no dropped fence. With a later fence on both
+/// pages: two write-backs the store does not apply read no dropped fence; one applied beside one that is not reads
+/// one, as the first of the two writes and as the second; and both applied read one. The store's history decides,
+/// not its replies or the moment: two write-backs applied under an unknown reply read a dropped fence, two commit
+/// replies for writes the store did not keep read none, a write-back held until the plant's next request reads
+/// one, two held past the plant's last request read none until the store's next request applies them, and two the
+/// store parks read none until their release.
+#[test]
+fn the_dropped_fence_plant_reads_planted_only_where_a_page_write_back_committed() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Outcome, Store, Write};
+    let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+    // The fences of the committed versions of s0's two coverage pages, oldest first: the pages its record
+    // declares, and every page of the shard the store holds.
+    let fences = |fleet: &Fleet<'_>| -> [Vec<u64>; 2] {
+        let shard = fleet.cells[0].placement.shard;
+        let (of, pages) = fleet.page_fences().swap_remove(0);
+        assert_eq!(of, shard);
+        let store = fleet.store.0.borrow();
+        let stored = store
+            .keys()
+            .filter(|key| matches!(key, Key::Page(of, _) if *of == shard));
+        assert_eq!(stored.count(), pages.len());
+        pages.try_into().expect("two pages")
+    };
+    // The seeded fleet, with a later fence committed on both of s0's pages when `raised`, and the pages' fences.
+    let seeded = |raised: bool| {
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let fleet = seeded.expect("a recorded topology");
+        let [page, other] = fences(&fleet);
+        let [0, session] = page[..] else {
+            panic!("the empty page and the seeded fence: {page:?}");
+        };
+        assert!(session > 0 && other == [0], "{session} {other:?}");
+        let mut pages = [page, other];
+        for page in [0, 1].into_iter().filter(|_| raised) {
+            let key = Key::Page(fleet.cells[0].placement.shard, page);
+            let last = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored page");
+            let value = CoveragePage {
+                fence: session + 2,
+                ..CoveragePage::decode(&last.value).expect("a page")
+            };
+            let write = Write::Exact {
+                expect: last.version,
+                value: value.encode(),
+            };
+            let outcome = fleet.store.clone().write(&key, &write);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            pages[usize::from(page)].push(session + 2);
+        }
+        assert_eq!(fences(&fleet), pages);
+        assert!(!fleet.fence_dropped(), "a dropped fence before the plant");
+        (fleet, pages)
+    };
+    // `pages` with each page of `written` written back: behind its last version, the fence of its latest earlier
+    // version below that one's, the seeded session's on a raised page 0 and the empty page's otherwise.
+    let behind = |pages: &[Vec<u64>; 2], written: &[usize]| {
+        let mut pages = pages.clone();
+        for &page in written {
+            let last = *pages[page].last().expect("a version");
+            let earlier = pages[page].iter().rev().find(|fence| **fence < last);
+            let earlier = *earlier.expect("a lower earlier fence");
+            pages[page].push(earlier);
+        }
+        pages
+    };
+    // The plant on the seeded pages: page 0 written back, and nothing at the second call.
+    let (mut fleet, pages) = seeded(false);
+    fleet.drop_fence(0);
+    assert!(fleet.fence_dropped(), "page 0 written back");
+    assert_eq!(fences(&fleet), behind(&pages, &[0]));
+    fleet.drop_fence(0);
+    assert_eq!(fences(&fleet), behind(&pages, &[0]), "a second write-back");
+    // Each case: the pages' start, the arms of the plant's writes, and the pages written back when the plant
+    // returns, with a dropped fence read exactly where that list holds a page.
+    let unknown = [Arm::Timeout { commit: true }, Arm::Failure { commit: true }];
+    let cases: [(bool, &[Arm], &[usize]); 9] = [
+        (false, &[Arm::Unavailable], &[]),
+        (true, &[Arm::Unavailable, Arm::Unavailable], &[]),
+        (true, &[Arm::Unavailable], &[1]),
+        (true, &[Arm::Pass, Arm::Unavailable], &[0]),
+        (true, &[], &[0, 1]),
+        (true, &unknown, &[0, 1]),
+        (true, &[Arm::LostWrite, Arm::LostWrite], &[]),
+        (true, &[Arm::Delay], &[0, 1]),
+        (true, &[Arm::Delay, Arm::Delay], &[]),
+    ];
+    for (raised, arms, written) in cases {
+        let (mut fleet, pages) = seeded(raised);
+        for arm in arms {
+            fleet.store.schedule(*arm);
+        }
+        fleet.drop_fence(0);
+        assert_eq!(fleet.fence_dropped(), !written.is_empty(), "{arms:?}");
+        assert_eq!(fences(&fleet), behind(&pages, written), "{arms:?}");
+    }
+    // Two write-backs the store holds past the plant's last request: its next request applies both.
+    let (mut fleet, pages) = seeded(true);
+    fleet.store.schedule(Arm::Delay);
+    fleet.store.schedule(Arm::Delay);
+    fleet.drop_fence(0);
+    assert!(!fleet.fence_dropped(), "two write-backs held");
+    let shard = fleet.cells[0].placement.shard;
+    assert!(fleet.store.clone().read(&Key::Page(shard, 0)).is_ok());
+    assert!(fleet.fence_dropped(), "two held write-backs applied");
+    assert_eq!(fences(&fleet), behind(&pages, &[0, 1]));
+    // Two write-backs the store parks: a request leaves them parked, and their release applies both.
+    let (mut fleet, pages) = seeded(true);
+    fleet.store.schedule(Arm::Hold);
+    fleet.store.schedule(Arm::Hold);
+    fleet.drop_fence(0);
+    assert!(fleet.store.clone().read(&Key::Page(shard, 0)).is_ok());
+    assert!(!fleet.fence_dropped(), "two write-backs parked");
+    assert_eq!(fences(&fleet), pages);
+    let released = fleet.store.release();
+    assert!(
+        matches!(released[..], [Outcome::Committed(_), Outcome::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(fleet.fence_dropped(), "two parked write-backs released");
+    assert_eq!(fences(&fleet), behind(&pages, &[0, 1]));
+}
+
+/// A stale-view offer under `DroppedFence` reads planted from the store's page histories, not from the plant being
+/// armed. On the booted stale-view fleet with no script, s0's serving tenure is offered as
+/// `Fleet::successive_deposed` offers a deposed one, with no takeover before the offer, and the fleet reads no
+/// dropped fence before it. Where the store gives neither write-back a reply, both pages end under the tenure's
+/// session, the tenure's INVALIDATE is acknowledged and the fleet reads no dropped fence. Where the store gives the
+/// first write-back alone no reply, page 0 ends under the tenure's session and the INVALIDATE is acknowledged, as
+/// in that case, and the fleet reads a dropped fence: the write-back of page 1 committed and that page ends at the
+/// empty page's fence. Where both commit, the fleet reads a dropped fence, page 0 ends below the tenure's session
+/// and the INVALIDATE, whose coverage write meets that fence, is unacknowledged. Where the store holds both
+/// write-backs past the plant's last request, the offer's first request applies them, and the offer reads as where
+/// both commit.
+#[test]
+fn a_dropped_fence_offer_reads_planted_only_where_a_write_back_of_the_plant_committed() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::store::sim::Arm;
+    use std::cmp::Ordering::{Equal, Less};
+    // The arms of the plant's two write-backs, then what the offer reads: whether the fleet reads a dropped fence,
+    // whether the INVALIDATE was acknowledged, page 0's last fence against the tenure's session, and whether page 1
+    // ends at the empty page's fence.
+    let cases: [(&[Arm], _); 4] = [
+        (
+            &[Arm::Unavailable, Arm::Unavailable],
+            (false, true, Equal, false),
+        ),
+        (&[Arm::Unavailable], (true, true, Equal, true)),
+        (&[], (true, false, Less, true)),
+        (&[Arm::Delay, Arm::Delay], (true, false, Less, true)),
+    ];
+    for (arms, read) in cases {
+        let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let mut offered = None;
+        let _ = fleet.play_script_with(draws, |fleet, live, _| {
+            assert!(hosts::acknowledged_on_h0(fleet), "H0's boot workload");
+            assert!(!fleet.fence_dropped(), "no offer yet");
+            fleet.stale_report_answered(live, 0);
+            let serving = live[0].take();
+            live.push(serving);
+            for arm in arms {
+                fleet.store.schedule(*arm);
+            }
+            fleet.successive_deposed(live, 0);
+            let [of] = &fleet.degraded.successive.deposed[..] else {
+                panic!("one offer: {:?}", fleet.degraded.successive.deposed);
+            };
+            // The fence of the last committed version of s0's coverage page `page`.
+            let last = |page: u16| {
+                let key = Key::Page(fleet.cells[0].placement.shard, page);
+                let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored page");
+                CoveragePage::decode(&item.value).expect("a page").fence
+            };
+            let own = super::degraded::fence_of(of.tenure);
+            // Page 1 ends at the empty page's fence or, with no write-back committed, under the tenure's session.
+            let other = last(1);
+            assert!(own > 0 && [0, own].contains(&other), "{other} {own}");
+            let pages = (last(0).cmp(&own), other == 0);
+            assert!(of.held, "{of:?}");
+            assert!(!fleet.planted, "the flag is read at the report");
+            offered = Some((fleet.fence_dropped(), of.acknowledged, pages.0, pages.1));
+            Err(Stopped::Stalled(Stall {
+                identity: String::new(),
+                shard: None,
+                waited: "the test's end",
+                round: fleet.round,
+            }))
+        });
+        assert_eq!(offered, Some(read), "{arms:?}");
+    }
+}
+
+/// A run under `DroppedFence` whose plant wrote no page back reads unplanted. The isolated cell deposes its tenures
+/// with no stale-view offer, so the armed plant never writes: the report reads `planted` false and holds the page
+/// fences of the legal run, in which fences rose on a page and none fell.
+#[test]
+fn a_run_whose_dropped_fence_plant_wrote_no_page_back_reads_unplanted() {
+    let config = Config::successive(1, Cell::Isolated);
+    let legal = run_shared(&config).expect("a run inside the limits");
+    let report = run(&config.hostile(Plant::DroppedFence, 0)).expect("a run inside the limits");
+    assert!(!report.planted, "{}", report.summary());
+    assert_eq!(report.evidence.fences, legal.evidence.fences);
+    let mut pages = report.evidence.fences.iter().flat_map(|(_, pages)| pages);
+    assert!(pages.clone().all(|fences| fences.is_sorted()));
+    assert!(pages.any(|fences| fences.first() < fences.last()));
+}
+
+/// A stale-view run under `DroppedFence` reads planted at its report. The plant writes the coverage pages of each
+/// deposed tenure's shard back before the tenure's offer, no store fault meets those writes, and the report's page
+/// fences hold a fence below the one before it.
+#[test]
+fn a_stale_view_run_under_the_dropped_fence_plant_reads_planted() {
+    let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+    let report = run(&config).expect("a run inside the limits");
+    assert!(report.planted, "{}", report.summary());
+    let mut pages = report.evidence.fences.iter().flat_map(|(_, pages)| pages);
+    assert!(pages.any(|fences| !fences.is_sorted()));
+}
+
 /// The fences of the committed versions of page 0 of shard number `shard`, oldest first, from `report`'s evidence.
 fn page_fences(report: &Report, shard: u32) -> &[u64] {
     let mut fences = report.evidence.fences.iter();
@@ -329,21 +584,32 @@ fn successor_of(report: &Report, shard: u32) -> Tenure {
 /// A report of the deposed-stale-view cell built from the isolated cell's legal run `isolated`: its scenario names the
 /// stale-view cell, and each deposed tenure held its INVALIDATE, sent one read and one write of its shard's coverage
 /// page 0 and no request on its record, met no Reservation Conflict, saw no Report of its owner go out over the
-/// offer and withdrew by the cause of a fence on page 0 that is its successor's session, as the live cell's run logs
-/// them. The live runs are on the scheduled row.
+/// offer and withdrew by the cause of a fence on page 0 that is its successor's session, and the run's duty exits
+/// are one `Exit::Deposed` for each deposed tenure, named in a turn whose shard record named its successor's tenure
+/// under another pair's reservation and closed under that tenure, as the live cell's run logs them. The live runs
+/// are on the scheduled row.
 fn stale_view_of(isolated: &Report) -> Report {
     let mut report = isolated.clone();
     report.config.scenario = Scenario::Successive(Cell::StaleView);
-    let fences: Vec<u64> = (report.degraded.successive.deposed.iter())
-        .map(|of| super::degraded::fence_of(successor_of(&report, of.shard)))
+    let successors: Vec<Tenure> = (report.degraded.successive.deposed.iter())
+        .map(|of| successor_of(&report, of.shard))
         .collect();
-    for (of, fence) in report.degraded.successive.deposed.iter_mut().zip(fences) {
+    report.duties.exits.clear();
+    for (of, next) in (report.degraded.successive.deposed.iter_mut()).zip(successors) {
         (of.published, of.held, of.acknowledged) = (false, true, false);
         let shard = Shard::new(of.shard).expect("a shard number");
         of.conflicted = 0;
         of.requests = vec![(Key::Page(shard, 0), (1, 1))];
+        let fence = super::degraded::fence_of(next);
         of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
         of.reports.1 = of.reports.0;
+        let records = ExitRecords {
+            named: Some((next.g, next.a)),
+            held_by_other: true,
+            closed: (next.g, next.a),
+        };
+        let exit = crate::host::Exit::Deposed;
+        (report.duties.exits).push((of.shard, of.tenure, exit, records));
     }
     report
 }
@@ -563,6 +829,58 @@ pub(super) fn stopped_on(root: u64, preempted: bool) {
     );
 }
 
+/// The state a stopped takeover's next incarnation finds holds the reservation commands of that takeover's own
+/// attempt: `Fleet::successive_stopped` reads the volume's command log from the offset its caller took when the
+/// attempt's period started. On a seeded fleet of a stopped-successor cell, a refusal before the device failure is
+/// armed reads nothing; the armed takeover's reading holds the commands logged since its offset; a second refusal
+/// of s2's successor reads the commands since its own, later offset; and a refusal of another cell's takeover reads
+/// that cell's table from that cell's offset. Each reading stays in the log, where the stopped-commands rule accepts
+/// exactly one.
+#[test]
+fn a_stopped_takeover_s_found_state_holds_the_commands_of_its_own_attempt() {
+    use crate::storage::ReservationCommand;
+    let config = Config::successive(1, Cell::Interrupted { preempted: false });
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    let (at, member) = (hosts::TAKEN, hosts::TAKER);
+    let (own, _) = fleet.cells[at].local_of(member).expect("s2's standby");
+    let table = std::rc::Rc::clone(&fleet.cells[at].world.reservation);
+    let logged = |reports: u64| {
+        let mut table = table.borrow_mut();
+        for not_before in 0..reports {
+            table.log.push(ReservationCommand::Report { not_before });
+            table.issuers.push(own);
+        }
+        table.log.len()
+    };
+    fleet.successive_stopped(at, member, own, 0);
+    assert_eq!(fleet.degraded.successive.found, []);
+    let armed = logged(1);
+    fleet.successive_arm(at, member);
+    assert_eq!(fleet.degraded.successive.armed, Some(armed));
+    let second = logged(2);
+    fleet.successive_stopped(at, member, own, armed);
+    logged(1);
+    fleet.successive_stopped(at, member, own, second);
+    let commands = |fleet: &Fleet<'_>| -> Vec<(u32, Vec<&'static str>)> {
+        let found = fleet.degraded.successive.found.iter();
+        found
+            .map(|found| (found.shard, found.commands.clone()))
+            .collect()
+    };
+    assert_eq!(
+        commands(&fleet),
+        [(SHARD, vec!["report", "report"]), (SHARD, vec!["report"])]
+    );
+    // Another cell's table is shorter than the armed offset, which is an offset of s2's table alone.
+    let other = fleet.cells[0].placement.standby;
+    let (pair, _) = fleet.cells[0].local_of(other).expect("s0's standby");
+    let from = fleet.cells[0].world.reservation.borrow().log.len();
+    assert!(from < armed);
+    fleet.successive_stopped(0, other, pair, from);
+    assert_eq!(commands(&fleet)[2..], [(1, Vec::new())]);
+}
+
 #[test]
 fn a_third_host_recovers_the_volume_warm_after_its_first_two_owners_are_lost() {
     third_host_on(1);
@@ -585,6 +903,31 @@ pub(super) fn third_host_on(root: u64) {
     let mut changes = owners.clone();
     changes.dedup();
     assert_eq!(changes, [H0, H5, third]);
+    // The loop named the third host standby of s2 after boot, on a census slot it reserved, so the cell's credit
+    // reads F4 with its reservation and coverage witnesses: a copy of the report with no reservation counted, and
+    // one whose census never covered the zone's named standbys, each judged again, earns no credit.
+    let named = report.recon.designations.iter();
+    let named: Vec<u64> = (named.filter(|named| named.shard == SHARD))
+        .map(|named| named.host)
+        .collect();
+    assert!(named.contains(&third), "{named:?}");
+    assert!(report.config.scenario.judges("census cap"));
+    assert_eq!(report.verdicts.census, Some(Verdict::Pass));
+    let rejudged = |alter: &dyn Fn(&mut Report)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        report.verdicts = report.judged();
+        report.credit()
+    };
+    assert_eq!(rejudged(&|_| {}), Verdict::Pass);
+    assert_eq!(
+        rejudged(&|report| report.recon.reservations = 0),
+        Verdict::Unrun(oracles::NO_RESERVATION)
+    );
+    assert_eq!(
+        rejudged(&|report| report.recon.covered.clear()),
+        Verdict::Unrun(oracles::NO_COVERAGE)
+    );
 }
 
 #[test]
@@ -608,7 +951,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         ),
         (
             oracles::SUCCESSIVE_STOPPED,
-            "a stopped takeover ended other than refused at its cell's check, logged reservation commands other than those through the one its device failed, or its next incarnation found other records or another table than those commands left",
+            "a stopped-successor cell's run holds other than one takeover of s2 that returned no tenure, or that takeover ended other than refused at its cell's check, logged reservation commands other than those through the one its device failed, or its next incarnation found other records or another table than those commands left",
         ),
         (
             oracles::SUCCESSIVE_INTERRUPTED,
@@ -620,15 +963,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         ),
         (
             oracles::SUCCESSIVE_MINTED,
-            "an incarnation returned a tenure of s2 that s2 did not activate, that no version of its record names or that no bump of a record naming its host by that incarnation through its arm's commands produced, s2's record ends at another target than the last one returned, s2 activated a tenure after its boot tenure that no incarnation returned or activated one twice, or s2 did not activate its seeded boot tenure once and first",
+            "an incarnation returned a tenure of s2 that s2 did not activate, that no version of its record names or that no bump of a record naming its host by that incarnation through its arm's commands produced, an incarnation of s2 ended with a tenure the fleet dropped, or ended with no tenure and logged a returned target, s2's record ends at another target than the last one returned, s2 activated a tenure after its boot tenure that no incarnation returned or activated one twice, or s2 did not activate its seeded boot tenure once and first",
         ),
         (
             oracles::SUCCESSIVE_SEEDED,
-            "a shard row of a successive cell holds another placement than its layout gives its index, or another owner or standby host than the layout gives the seeded members",
+            "a successive cell's report holds a shape the fleet's shape check refuses, or a shard row of it holds another placement than its layout gives its index, or another owner or standby host than the layout gives the seeded members",
         ),
         (
             oracles::SUCCESSIVE_BOUND,
-            "an owner process of a successive cell sent more requests of a record in one incarnation than its intended operations, its store actor sent a request outside an incarnation, or an incarnation names another host than its store actor's",
+            "an owner process of a successive cell sent more requests of a record in one incarnation than its intended operations, its store actor sent a request outside an incarnation, an incarnation names another host than its store actor's, or the returning cell's report holds other windows over H5's owner process than its script's one store outage, closed",
         ),
     ];
     for (rule, text) in texts {
@@ -770,20 +1113,27 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         Some(hosts::DEPOSED_FENCED)
     );
     // A second activation of s0 that no takeover of s0 returned, with the deposed tenure's cause at that
-    // activation's fence: the fence is bound to the tenure a takeover of the shard returned.
+    // activation's fence and every version of s0's coverage pages that carried the successor's fence at it: the
+    // fence is bound to the tenure a takeover of the shard returned.
     assert_eq!(judged(&stale), None);
     let unreturned = |r: &mut Report| {
         let shard = r.degraded.successive.deposed[0].shard;
         let mut activated =
             (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
         let (_, tenure, _) = activated.nth(1).expect("s0's second activation");
+        let was = super::degraded::fence_of(*tenure);
         tenure.a += 2;
         let fence = super::degraded::fence_of(*tenure);
         r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        for of in pages_of(r, 0).iter_mut().flatten() {
+            if *of == was {
+                *of = fence;
+            }
+        }
     };
     assert_eq!(missing(&stale, &unreturned), Some(hosts::DEPOSED_FENCED));
     // The duties' request evidence over the offer names a read of the shard's record, on a key of its own and
-    // beside the page's requests on one key.
+    // beside a write on that key.
     let key_of =
         |of: &successive::Deposed| Key::Shard(Shard::new(of.shard).expect("a shard number"));
     let read = |r: &mut Report| {
@@ -1045,8 +1395,8 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     assert_eq!(judged(&taking), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&taking, hosts::RETURN_BEFORE_COMMIT));
     // The store window of H5's owner process logged as a latency or an unknown-outcome window, its rounds and
-    // counts kept: the takeover it stopped met no store outage. The dependency-fault judgment fails the window,
-    // which is not the script's episode, and the witness reads unreached.
+    // counts kept: the takeover it stopped met no store outage. The cell's bound fails the window, which is not its
+    // script's store outage, and the witness reads unreached.
     for action in [
         faults::Action::Latency(super::degraded::LATENCY_ROUNDS),
         faults::Action::Unknown { commit: false },
@@ -1056,7 +1406,11 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         let mut windows = relabeled.degraded.windows.iter_mut();
         let window = windows.find(|window| window.reach.holds(actor));
         window.expect("the window of H5's owner process").action = action.clone();
-        assert_eq!(judged(&relabeled), Some(oracles::UNSCRIPTED), "{action:?}");
+        assert_eq!(
+            judged(&relabeled),
+            Some(oracles::SUCCESSIVE_BOUND),
+            "{action:?}"
+        );
         assert!(
             unreached(&relabeled, hosts::RETURN_BEFORE_COMMIT),
             "{action:?}"
@@ -1100,7 +1454,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     assert_eq!(judged(&commandless), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&commandless, hosts::RETURN_BEFORE_COMMIT));
     // H5's refused takeovers with every request row zeroed: a row that counts no read and no write is no request
-    // the outage stopped.
+    // the outage stopped. The outage's span holds no row that counts none, so the bound fails the rows too.
     let unsent = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations[..h0] {
             if of.shard == SHARD && of.takeover {
@@ -1111,10 +1465,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &unsent),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut zeroed = returning.clone();
+    unsent(&mut zeroed);
+    assert_eq!(judged(&zeroed), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&zeroed, hosts::RETURN_BEFORE_COMMIT));
     // H5's takeovers of s2 after H0's restart are those whose read of s2's record returned the record H0's bump
     // wrote, at the target the restart returned.
     let bumped = returning.degraded.restarts.incarnations[h0].returned;
@@ -1192,6 +1546,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let expected = [
         (false, hosts::RETURN_BEFORE_COMMIT),
         (true, hosts::RETURN_AFTER_COMMIT),
+        (true, oracles::FAULT_HEALED),
     ];
     assert_eq!(witnesses, expected);
     // A takeover of H5 after H0's restart logged under H0's host with a reservation command: its store actor is
@@ -1227,6 +1582,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
             .iter_mut()
             .filter(|version| version.attempts == from);
         read.for_each(|version| (version.owner, version.standby) = (other, None));
+        reread(r, SHARD);
     };
     assert_eq!(
         altered(&returning, &unowned),
@@ -1338,7 +1694,9 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut taking = returning.clone();
     taking.degraded.restarts.incarnations[waits].takeover = true;
     assert!(unreached(&taking, hosts::RETURN_AFTER_COMMIT));
-    // H5's takeovers of s2 after H0's restart with every request cleared: none of them read a record.
+    // H5's takeovers of s2 after H0's restart with every request cleared: none of them read a record. They ran in
+    // the outage's first recovery window, whose span holds no row that counts no request, so the bound fails the
+    // cleared rows too.
     let silent = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations {
             if lost(of) {
@@ -1349,12 +1707,13 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &silent),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut silenced = returning.clone();
+    silent(&mut silenced);
+    assert_eq!(judged(&silenced), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&silenced, hosts::RETURN_BEFORE_COMMIT));
     // The same takeovers with the row of s2's record cleared, their reply and their read of the volume record
-    // kept: none of them counted a read of s2's record.
+    // kept: none of them counted a read of s2's record. The bound fails the cleared row as it fails the cleared
+    // requests above.
     let uncounted = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations {
             if lost(of) {
@@ -1370,10 +1729,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &uncounted),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut unread_record = returning.clone();
+    uncounted(&mut unread_record);
+    assert_eq!(judged(&unread_record), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&unread_record, hosts::RETURN_BEFORE_COMMIT));
     // H0's wait for s0 removed, with its requests: s1's wait alone does not show that H0 restarted every shard H3
     // took over.
     let unwaited = |r: &mut Report| {
@@ -1644,8 +2003,9 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
 /// target, a boot owner other than the one s2's placement seeds, one tenure activated twice, a successor's activation
 /// before the boot tenure's, a returned target that no version of s2's record names, a record that ends above the
 /// last returned target, an acquired tenure with no request of the shard record or with no reservation command, a
-/// returned target under another host than its incarnation's, and a restart or a takeover that read a record naming
-/// another owner or another standby; the two-winners rule rejects a placed shard with no history or with a history of
+/// returned target under another host than its incarnation's, a restart or a takeover that read a record naming
+/// another owner or another standby, and a takeover whose own read returned a record naming another standby; the
+/// two-winners rule rejects a placed shard with no history or with a history of
 /// no version, and a version of another shard in s2's history; the cold rule rejects a record seeded on another
 /// volume than s2's placement; the bound rejects a takeover of a host that is no member or of a member's store actor
 /// under a host the layout does not give it; the two-winners rule rejects a found record and its version of s2's
@@ -1715,6 +2075,24 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             judged_after(&stopped, &twice),
             Some(oracles::SUCCESSIVE_INTERRUPTED),
             "a second later activation of a tenure the stopped takeover never named"
+        );
+        // The stopped takeover logged as a restart: no takeover of s2 stopped, where the cell stops one.
+        let unstopped = |r: &mut Report| r.degraded.restarts.incarnations[first].takeover = false;
+        assert_eq!(
+            judged_after(&stopped, &unstopped),
+            Some(oracles::SUCCESSIVE_STOPPED),
+            "no takeover of s2 that returned no tenure"
+        );
+        // s2's next incarnation logged a round before the stopped takeover: it follows the takeover in the log
+        // and not in the run.
+        let earlier = |r: &mut Report| {
+            let incarnations = &mut r.degraded.restarts.incarnations;
+            incarnations[next].round = incarnations[first].round - 1;
+        };
+        assert_eq!(
+            judged_after(&stopped, &earlier),
+            Some(oracles::SUCCESSIVE_INTERRUPTED),
+            "a next incarnation in an earlier round than the stopped takeover"
         );
         let relogged = |r: &mut Report| {
             r.degraded.successive.found[0].commands.pop();
@@ -2354,6 +2732,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         ran.expect("H5's activation").1 = tenure;
         let recovered = r.shards[hosts::TAKEN].recoveries.last_mut();
         recovered.expect("H5's recovery").tenure = tenure;
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&isolated, &reused),
@@ -2399,6 +2778,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         for of in &mut r.degraded.restarts.incarnations {
             if of.shard == SHARD {
                 of.volume = other;
+                if let Some(reply) = of.replied.as_mut() {
+                    reply.active = other;
+                }
                 for (key, _) in &mut of.sent {
                     if let crate::storage::store::Key::Volume(volume) = key {
                         *volume = other;
@@ -2558,6 +2940,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .expect("s2");
         let mut bumped = *versions.last().expect("H5's record");
         bumped.attempts += 1;
+        again.replied = versions.last().copied();
         alter(&mut again, &mut bumped);
         versions.push(bumped);
         r.degraded.restarts.incarnations.push(again);
@@ -2572,6 +2955,34 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         judged_after(&isolated, &|r| rebumped(r, &|_, _| ())),
         None,
         "one more restart of H5 by its own bump"
+    );
+    // The same restart with its returned target, its version, its activation and its recovery kept, under the ending
+    // of a tenure the fleet dropped, which the incarnation acquired and never served, and under each ending that
+    // names no tenure: each fails, since a returned target stands under a served tenure or an unopened one alone.
+    // Under the ending of a tenure whose session did not open, which keeps its target, the report passes.
+    let unserved = [
+        Ending::Discarded,
+        Ending::Refused {
+            check: None,
+            store: None,
+            held: None,
+        },
+        Ending::Waits,
+        Ending::Unnamed,
+    ];
+    for ending in unserved {
+        let ended = |r: &mut Report| rebumped(r, &|again, _| again.ending = ending.clone());
+        assert_eq!(
+            judged_after(&isolated, &ended),
+            Some(oracles::SUCCESSIVE_MINTED),
+            "{ending:?}"
+        );
+    }
+    let sessionless = |r: &mut Report| rebumped(r, &|again, _| again.ending = Ending::Unopened);
+    assert_eq!(
+        judged_after(&isolated, &sessionless),
+        None,
+        "a returned target under the ending of a tenure whose session did not open"
     );
     let misowned = |r: &mut Report| {
         rebumped(r, &|again, bumped| {
@@ -2625,6 +3036,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let mut bumped = *versions.last().expect("H5's record");
         bumped.attempts += 1;
         versions.push(bumped);
+        reread(r, SHARD);
         r.evidence.activations.push((shard, tenure, host));
         let recoveries = &mut r.shards[hosts::TAKEN].recoveries;
         let mut recovered = *recoveries.last().expect("H5's recovery");
@@ -2655,6 +3067,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             tenure.a += 2;
         }
         incarnations.push(again);
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&isolated, &minted),
@@ -2770,6 +3183,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let taken = taken.expect("the third host's takeover");
         (taken.host, taken.actor) = (stranger.get(), actor);
         taken.returned.as_mut().expect("the returned target").owner = stranger;
+        reread(r, SHARD);
         retotal(r);
     };
     let foreign = |r: &mut Report| estranged(r, super::restarting::owner_actor(9));
@@ -2885,11 +3299,28 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .iter_mut()
             .filter(|version| version.owner.get() == H5);
         written.for_each(|version| version.standby = version.standby.map(|_| other));
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&third, &undesignated),
         Some(oracles::SUCCESSIVE_MINTED),
         "a takeover that read a record naming another standby"
+    );
+    // The third host's takeover with a reply of s2's record that names H3 standby, the record's versions as the run
+    // wrote them: the record that takeover's own read returned does not name its host.
+    let misreplied = |r: &mut Report| {
+        let other = crate::failover::records::Host::new(H3).expect("H3");
+        let incarnations = r.degraded.restarts.incarnations.iter_mut();
+        let taken = incarnations
+            .into_iter()
+            .rfind(|of| of.shard == SHARD && of.takeover);
+        let reply = taken.expect("the third host's takeover").replied.as_mut();
+        reply.expect("the reply to the takeover's read").standby = Some(other);
+    };
+    assert_eq!(
+        judged_after(&third, &misreplied),
+        Some(oracles::SUCCESSIVE_MINTED),
+        "a takeover whose own read returned a record naming another standby"
     );
     // H5's versions of s2's record under H3: no version names the target H5's takeover returned.
     let unwritten = |r: &mut Report| {
@@ -2902,6 +3333,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .iter_mut()
             .filter(|version| version.owner.get() == H5);
         written.for_each(|version| version.owner = other);
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&third, &unwritten),
@@ -2990,6 +3422,16 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         .collect();
     disordered.evidence.activations.swap(of_s2[1], of_s2[2]);
     assert_eq!(unrun(&disordered), Some(hosts::THIRD_HOST));
+    // H5's takeover, the first that served s2, logged a round after the crash of H5 fired: the crash that lost the
+    // first successor does not lie between the two takeovers.
+    let crashed = third.hosts.fired[1].expect("the crash of H5");
+    let mut late = third.clone();
+    let mut takeovers = late.degraded.restarts.incarnations.iter_mut();
+    let first = takeovers.find(|of| of.shard == SHARD && of.takeover);
+    let first = first.expect("H5's takeover of s2");
+    assert!(first.round <= crashed);
+    first.round = crashed + 1;
+    assert_eq!(unrun(&late), Some(hosts::THIRD_HOST));
     // The third host's takeover, with its store actor, its activation and its recovery, moved to H0: three
     // activations on two hosts. The minted rule fails the returned target, which no version of s2's record names,
     // and the witness reads unreached.
@@ -3010,6 +3452,162 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
     retotal(&mut repeated);
     assert_eq!(judged(&repeated), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&repeated, hosts::THIRD_HOST));
+}
+
+/// The whole-run request bound of a successive cell holds the incarnations of the last round a report can hold. In
+/// the isolated-owner report H5's takeover that serves s2, logged at that round with its requests taken out of its
+/// actor's whole-run counts, fails the bound for requests outside an incarnation, and with a page count no version
+/// of s2's record holds it fails the bound at that round. With its requests in the whole-run counts it passes.
+#[test]
+fn the_successive_bound_holds_an_incarnation_of_the_last_round_a_report_can_hold() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let incarnations = &isolated.degraded.restarts.incarnations;
+    let serves = |of: &Incarnation| of.shard == SHARD && of.takeover && served(of).is_some();
+    let at = incarnations.iter().position(serves);
+    let at = at.expect("H5's takeover that serves s2");
+    let actor = super::restarting::owner_actor(hosts::TAKER);
+    assert_eq!(incarnations[at].actor, actor);
+    let mut moved = isolated.clone();
+    moved.degraded.restarts.incarnations[at].round = u64::MAX;
+    // The takeover's requests leave its actor's whole-run counts, and a row they emptied leaves with them.
+    let mut uncounted = moved.clone();
+    let totals = &mut uncounted.degraded.restarts.totals;
+    for (key, sent) in &incarnations[at].sent {
+        let mut rows = totals.iter_mut();
+        let (_, total) = rows
+            .find(|(of, _)| *of == (actor, *key))
+            .expect("the key's whole-run row");
+        total.reads -= sent.reads;
+        total.writes -= sent.writes;
+        total.stopped -= sent.stopped;
+    }
+    totals.retain(|(_, sent)| *sent != Default::default());
+    let outside = "the whole run: requests outside an incarnation".to_string();
+    assert_eq!(failed_at(&uncounted), (oracles::SUCCESSIVE_BOUND, outside));
+    let mut unplaced = uncounted.clone();
+    let of = &mut unplaced.degraded.restarts.incarnations[at];
+    of.pages = u16::MAX;
+    let pages = format!("round {}: {:?}, {} pages", u64::MAX, of.volume, u16::MAX);
+    assert_eq!(failed_at(&unplaced), (oracles::SUCCESSIVE_BOUND, pages));
+    assert_eq!(judged(&moved), None);
+}
+
+/// A successive report holds one shard row for each shard of its shape. The successive rules read the rows a report
+/// holds: the isolated-owner report cut to the rows of shards 1 to 3, with the histories of the other shards
+/// removed, passes every one of them, and the dependency-fault judgment fails it behind them by the shard-row rule.
+/// The host rules return that failure ahead of their own rules and of the witnesses.
+#[test]
+fn a_successive_report_cut_to_three_shard_rows_fails_the_shard_row_rule_behind_its_own_rules() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut cut = isolated.clone();
+    cut.shards.truncate(3);
+    cut.evidence.histories.retain(|(shard, _)| shard.get() <= 3);
+    assert_eq!(oracles::successive_verdict(&cut), None);
+    let three = "shard rows [1, 2, 3] of 6 shards".to_string();
+    assert_eq!(failed_at(&cut), (oracles::SHARD_ROWS, three.clone()));
+    let failed = Verdict::Fail(oracles::SHARD_ROWS, three);
+    assert_eq!(hosts::expected(&cut), failed);
+}
+
+/// A successive report's shape is one a run starts on, whose counts are its layout's. The isolated-owner report under
+/// a shape of seven shards with a seventh shard row, which the `small` layout's table does not place, fails the
+/// seeded rule by the shape check.
+#[test]
+fn a_successive_report_of_more_shards_than_its_layout_places_fails_the_seeded_rule() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut seventh = isolated.clone();
+    seventh.config.shape.shards = 7;
+    let last = seventh.shards.last().expect("a shard row").clone();
+    seventh.shards.push(last);
+    let small = "shape: Placing(Small)".to_string();
+    assert_eq!(failed_at(&seventh), (oracles::SUCCESSIVE_SEEDED, small));
+}
+
+/// The isolated-owner report relabeled to the `az` layout, whose first six placements and hosts are `small`'s and
+/// whose counts are not the report's shape's, fails the seeded rule by the shape check.
+#[test]
+fn a_successive_report_relabeled_to_a_layout_of_other_counts_fails_the_seeded_rule() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut relabeled = isolated.clone();
+    relabeled.config.shape.placing = Placing::Az;
+    let az = "shape: Placing(Az)".to_string();
+    assert_eq!(failed_at(&relabeled), (oracles::SUCCESSIVE_SEEDED, az));
+}
+
+/// The returning cell's store outage bounds H5's owner process in its fault span and in its first recovery window,
+/// and its heal is a witness. On the passing report, the window with its heal and recovery counts set to its firing
+/// counts, with 500 more reads of s2's record in the fault span, with those reads in the first recovery window
+/// alone, and logged as ended 40 rounds after it fired with its heal counts each fail the bound, as do the report
+/// with the window open and the report with no window. The window whose first recovery window is not closed passes
+/// the judgment and reads the heal witness unrun.
+#[test]
+fn the_returning_cells_store_outage_bounds_h5s_owner_process_in_both_spans_and_its_heal_is_a_witness()
+ {
+    use super::faults::Close;
+    use crate::storage::store::sim::Counts;
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    let actor = super::restarting::owner_actor(hosts::TAKER);
+    let mut windows = returning.degraded.windows.iter();
+    let at = windows.position(|window| window.reach.holds(actor));
+    let at = at.expect("the window of H5's owner process");
+    let window = &returning.degraded.windows[at];
+    let (fired, at_fire) = (window.fired, window.at_fire.clone());
+    let Close::Healed {
+        round: healed,
+        counts,
+        after: Some(after),
+    } = window.close.clone()
+    else {
+        panic!("a healed window whose first recovery window closed: {window:?}");
+    };
+    let recovery = healed..healed + window.recovery();
+    let closed = |close: Close| {
+        let mut altered = returning.clone();
+        altered.degraded.windows[at].close = close;
+        altered
+    };
+    let healed_with = |counts: &Counts, after: Option<Counts>| Close::Healed {
+        round: healed,
+        counts: counts.clone(),
+        after,
+    };
+    let silent = closed(healed_with(&at_fire, Some(at_fire.clone())));
+    assert_eq!(judged(&silent), Some(oracles::SUCCESSIVE_BOUND));
+    // 500 more reads of s2's record under H5's owner actor at a snapshot.
+    let key = (actor, Key::Shard(Shard::new(SHARD).expect("s2")));
+    let more = |counts: &Counts| {
+        let mut counts = counts.clone();
+        counts.entry(key).or_default().reads += 500;
+        counts
+    };
+    let outside = |rounds: &std::ops::Range<u64>| {
+        let place = format!("rounds {rounds:?}: requests outside an incarnation");
+        (oracles::SUCCESSIVE_BOUND, place)
+    };
+    let during = closed(healed_with(&more(&counts), Some(more(&after))));
+    assert_eq!(failed_at(&during), outside(&(fired..healed)));
+    let recovering = closed(healed_with(&counts, Some(more(&after))));
+    assert_eq!(failed_at(&recovering), outside(&recovery));
+    let ended = closed(Close::Ended {
+        round: fired + 40,
+        counts: counts.clone(),
+    });
+    assert_eq!(judged(&ended), Some(oracles::SUCCESSIVE_BOUND));
+    let unwitnessed = closed(healed_with(&counts, None));
+    assert_eq!(judged(&unwitnessed), None);
+    assert_eq!(
+        hosts::expected(&unwitnessed),
+        Verdict::Unrun(oracles::FAULT_HEALED)
+    );
+    let unwindowed = "the store outage of H5's owner process".to_string();
+    let open = closed(Close::Open);
+    assert_eq!(
+        failed_at(&open),
+        (oracles::SUCCESSIVE_BOUND, unwindowed.clone())
+    );
+    let mut none = returning.clone();
+    none.degraded.windows.remove(at);
+    assert_eq!(failed_at(&none), (oracles::SUCCESSIVE_BOUND, unwindowed));
 }
 
 #[test]
@@ -3165,10 +3763,12 @@ fn stale_effect_is_after_the_fence(report: &Report) {
 type Named<'a> = (&'static str, &'a dyn Fn(&mut Report));
 
 /// The deposed-fenced witness binds each deposed tenure's offer, activations and page histories whole: a read of
-/// coverage page 1, a missing read of page 0, a first activation on another host than the seeded owner's, a third
-/// activation of the shard, a Reservation Conflict, an owner Report over the offer, a page count the shard's last record shortens with the second
-/// page's history gone, and a session between the deposed tenure's and its successor's on page 0 each read
-/// `deposed-fenced` `Unrun`.
+/// coverage page 1, a missing read of page 0, a first activation on another host than the seeded owner's, a first
+/// activation of another tenure than the seeded record's boot tenure, a second activation on another host than the
+/// takeover's, a third activation of the shard, a Reservation Conflict, an owner Report over the offer, a page count
+/// the shard's last record shortens with the second page's history gone, a session between the deposed tenure's and
+/// its successor's on page 0, and a version of the deposed tenure's session and then the successor's fence again
+/// after the successor's fence on page 0 each read `deposed-fenced` `Unrun`.
 #[test]
 fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
     let stale =
@@ -3194,6 +3794,23 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
             .find(|(of, ..)| *of == at)
             .expect("the first activation");
         first.2 = crate::failover::records::Host::new(H5).expect("a host");
+    };
+    // The tenure of the shard's first activation alone, two attempts above the boot tenure of the seeded record.
+    let first_tenure = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = r.evidence.activations.iter_mut();
+        let first = activations
+            .find(|(of, ..)| *of == at)
+            .expect("the first activation");
+        first.1.a += 4;
+    };
+    // The host of the shard's second activation alone: H3's takeover returned its tenure.
+    let successor_elsewhere = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = (r.evidence.activations.iter_mut()).filter(|(of, ..)| *of == at);
+        let second = activations.nth(1).expect("the second activation");
+        assert_eq!(second.2.get(), H3);
+        second.2 = crate::failover::records::Host::new(H5).expect("a host");
     };
     let third = |r: &mut Report| {
         let at = shard(r);
@@ -3225,20 +3842,339 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
         let last = pages[0].len() - 1;
         pages[0].insert(last, own + 1);
     };
+    // Page 0 ends with the deposed tenure's session and the successor's fence again: a history out of order that
+    // holds those two fences alone from the deposed tenure's first version on and ends at the successor's.
+    let recommitted = |r: &mut Report| {
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[0].tenure);
+        let at = shard(r);
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences.find(|(of, _)| *of == at).expect("the shard's pages");
+        let fence = *pages[0].last().expect("the successor's fence");
+        pages[0].extend([own, fence]);
+    };
     let reported = |r: &mut Report| r.degraded.successive.deposed[0].reports.1 += 1;
-    let alterations: [Named<'_>; 8] = [
+    let alterations: [Named<'_>; 11] = [
         ("reported", &reported),
         ("other page", &other_page),
         ("unread", &unread),
         ("elsewhere", &elsewhere),
+        ("first tenure", &first_tenure),
+        ("successor elsewhere", &successor_elsewhere),
         ("third", &third),
         ("conflicted", &conflicted),
         ("shortened", &shortened),
         ("between", &between),
+        ("recommitted", &recommitted),
     ];
     for (name, alter) in alterations {
         assert_eq!(missing(alter), Some(hosts::DEPOSED_FENCED), "{name}");
     }
+}
+
+/// The verdicts of `report` under each of `alterations` that are not `witness` `Unrun`, each with its alteration's
+/// name: a pass, or a failure by a rule judged ahead of the witness.
+fn not_unrun(
+    report: &Report,
+    witness: &'static str,
+    alterations: &[Named<'_>],
+) -> Vec<(&'static str, Verdict)> {
+    let judged = alterations.iter().map(|(name, alter)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        (*name, hosts::expected(&report))
+    });
+    judged
+        .filter(|(_, verdict)| *verdict != Verdict::Unrun(witness))
+        .collect()
+}
+
+/// The shard of `r`'s first deposed tenure, s0.
+fn s0(r: &Report) -> u32 {
+    r.degraded.successive.deposed[0].shard
+}
+
+/// The versions of s0's record.
+fn s0_record(r: &mut Report) -> &mut Vec<crate::failover::records::ShardRecord> {
+    let shard = s0(r);
+    let mut histories = r.evidence.histories.iter_mut();
+    let (_, versions) = histories
+        .find(|(of, _)| of.get() == shard)
+        .expect("s0's record history");
+    versions
+}
+
+/// The takeover that deposed s0's boot tenure.
+fn s0_takeover(r: &mut Report) -> &mut Incarnation {
+    let shard = s0(r);
+    let mut incarnations = r.degraded.restarts.incarnations.iter_mut();
+    let taken = incarnations.find(|of| of.shard == shard && of.takeover);
+    taken.expect("s0's takeover")
+}
+
+/// s0's takeover on its boot host H0, with its store actor, its returned target, the record versions at its attempt
+/// and s0's second activation moved there; with `named`, the record it read names H0 standby.
+fn on_boot_host(r: &mut Report, named: bool) {
+    let h0 = crate::failover::records::Host::new(H0).expect("H0");
+    let taken = s0_takeover(r);
+    (taken.host, taken.actor) = (H0, super::restarting::owner_actor(0));
+    taken.returned.as_mut().expect("the returned target").owner = h0;
+    let (from, to) = (taken.from, taken.to);
+    for version in s0_record(r) {
+        if version.attempts == to {
+            version.owner = h0;
+        }
+        if named && version.attempts == from {
+            version.standby = Some(h0);
+        }
+    }
+    let shard = s0(r);
+    let mut activated = (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+    activated.nth(1).expect("s0's second activation").2 = h0;
+    reread(r, shard);
+    retotal(r);
+}
+
+/// Every version of s0's record at the count its takeover read names the takeover's host owner and no standby.
+fn owner_read(r: &mut Report) {
+    let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
+    let host = crate::failover::records::Host::new(host).expect("the takeover's host");
+    let read = s0_record(r).iter_mut().filter(|of| of.attempts == from);
+    for version in read {
+        (version.owner, version.standby) = (host, None);
+    }
+    reread(r, s0(r));
+}
+
+/// The last version of s0's record at the count its takeover read is of another generation, its spare on the
+/// takeover's host.
+fn other_generation(r: &mut Report) {
+    let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
+    let host = crate::failover::records::Host::new(host).expect("the takeover's host");
+    let read = s0_record(r).iter_mut().rfind(|of| of.attempts == from);
+    let read = read.expect("the record the takeover read");
+    read.generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    let spare = crate::failover::records::VolumeId::new("vol-0f00000000000000f").expect("a volume");
+    read.spare = Some((spare, host));
+    reread(r, s0(r));
+}
+
+/// s0's takeover from the seeded count: it returns the boot tenure's own attempt, with its target, the record's
+/// later versions and its reply one attempt lower and s0's second activation at the boot tenure.
+fn from_the_seeded_count(r: &mut Report) {
+    let (shard, boot) = (s0(r), r.degraded.successive.deposed[0].tenure);
+    for version in s0_record(r).iter_mut().skip(1) {
+        version.attempts -= 1;
+    }
+    let taken = s0_takeover(r);
+    (taken.from, taken.to) = (taken.from - 1, taken.to - 1);
+    let target = taken.returned.as_mut().expect("the returned target");
+    target.attempts -= 1;
+    let Ending::Tenure { tenure, .. } = &mut taken.ending else {
+        panic!("the takeover's tenure");
+    };
+    *tenure = boot;
+    let mut activated = (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+    activated.nth(1).expect("s0's second activation").1 = boot;
+    reread(r, shard);
+}
+
+/// The deposed-fenced witness binds the takeover that deposed a tenure to another host than the boot tenure's, to
+/// the standby the record it read names and to a fence above the deposed tenure's. Each of these reports of the
+/// live cell reads `deposed-fenced` `Unrun`: s0's takeover on its boot host H0, with its store actor, its returned
+/// target, the record versions at its attempt and s0's second activation moved there, while the record it read
+/// names the seeded standby, and while that record names H0 standby; a record at the count the takeover read that
+/// names the takeover's host owner and no standby; a last record at that count of another generation, whose spare
+/// is on the takeover's host; and a takeover from the seeded count, which returns the boot tenure's own attempt,
+/// with the record's later versions one attempt lower and the second activation, the deposed tenure's cause, the
+/// tenure its exit row names and the successor's fence on every page at the boot tenure's session. In each, the
+/// takeover's reply is the altered record ([`reread`]), so the clause that reads the record decides.
+#[test]
+fn a_deposing_takeover_by_the_boot_host_by_an_unnamed_host_or_at_the_deposed_fence_reads_deposed_fenced_unrun()
+ {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    let boot_host = |r: &mut Report| on_boot_host(r, false);
+    let boot_host_named = |r: &mut Report| on_boot_host(r, true);
+    let at_the_deposed_fence = |r: &mut Report| {
+        let (shard, boot) = (s0(r), r.degraded.successive.deposed[0].tenure);
+        let was = super::degraded::fence_of(successor_of(r, shard));
+        from_the_seeded_count(r);
+        let fence = super::degraded::fence_of(boot);
+        r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences
+            .find(|(of, _)| of.get() == shard)
+            .expect("s0's pages");
+        for of in pages.iter_mut().flatten().filter(|of| **of == was) {
+            *of = fence;
+        }
+        // The exit row of the deposed tenure names the successor the report now holds, so the fence comparison
+        // alone decides.
+        let mut rows = r.duties.exits.iter_mut();
+        let row = rows.find(|(at, tenure, ..)| (*at, *tenure) == (shard, boot));
+        let (.., records) = row.expect("s0's exit row");
+        (records.named, records.closed) = (Some((boot.g, boot.a)), (boot.g, boot.a));
+    };
+    let alterations: [Named<'_>; 5] = [
+        ("boot host", &boot_host),
+        ("boot host named standby", &boot_host_named),
+        ("owner read", &owner_read),
+        ("other generation", &other_generation),
+        ("at the deposed fence", &at_the_deposed_fence),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-offered witness of the isolated cell binds the takeover that deposed a tenure as the deposed-fenced
+/// witness does: to another host than the boot tenure's and to the standby the record it read names, under the
+/// generation of the target it returned. Each of these reports of the live isolated cell reads `deposed-offered`
+/// `Unrun`: s0's takeover on its boot host H0, while the record it read names the seeded standby and while that
+/// record names H0 standby; a record at the count the takeover read that names the takeover's host owner and no
+/// standby; a last record at that count of another generation; and a takeover from the seeded count, which
+/// returns the boot tenure's own attempt and so the deposed tenure's fence.
+#[test]
+fn a_deposing_takeover_of_the_isolated_cell_by_the_boot_host_or_by_an_unnamed_host_reads_deposed_offered_unrun()
+ {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let boot_host = |r: &mut Report| on_boot_host(r, false);
+    let boot_host_named = |r: &mut Report| on_boot_host(r, true);
+    let alterations: [Named<'_>; 5] = [
+        ("boot host", &boot_host),
+        ("boot host named standby", &boot_host_named),
+        ("owner read", &owner_read),
+        ("other generation", &other_generation),
+        ("at the deposed fence", &from_the_seeded_count),
+    ];
+    let counted = not_unrun(&isolated, hosts::DEPOSED_OFFERED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-fenced witness requires the one exit each deposed tenure's duties named, `Exit::Deposed`. Each of
+/// these reports of the live cell reads `deposed-fenced` `Unrun`: one with no exit row; one whose row of s1's
+/// deposed tenure is `Rerun(RecordedHolder)`, the exit of a withdrawal through the Report, under another pair's
+/// reservation, which `hosts::unscripted_exit` passes for a superseded tenure; one that holds that row twice; and
+/// one whose row of s1 names its successor's tenure, closed under a later record. The report `stale_view_of` builds
+/// holds the live run's exit rows.
+#[test]
+fn a_deposed_tenure_whose_duties_named_other_than_one_deposed_exit_reads_deposed_fenced_unrun() {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    fn row(r: &mut Report) -> &mut (u32, Tenure, crate::host::Exit, ExitRecords) {
+        let s1 = r.degraded.successive.deposed[1].shard;
+        let mut rows = r.duties.exits.iter_mut();
+        rows.find(|(shard, ..)| *shard == s1)
+            .expect("the exit row of s1's deposed tenure")
+    }
+    let exitless = |r: &mut Report| r.duties.exits.clear();
+    let reran = |r: &mut Report| {
+        let (_, _, exit, records) = row(r);
+        *exit = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
+        records.held_by_other = true;
+    };
+    let twice = |r: &mut Report| {
+        let again = row(r).clone();
+        r.duties.exits.push(again);
+    };
+    let successors = |r: &mut Report| {
+        let next = successor_of(r, r.degraded.successive.deposed[1].shard);
+        let (_, tenure, _, records) = row(r);
+        *tenure = next;
+        let later = (next.g, next.a + 2);
+        (records.named, records.closed) = (Some(later), later);
+    };
+    let alterations: [Named<'_>; 4] = [
+        ("no exit", &exitless),
+        ("rerun", &reran),
+        ("twice", &twice),
+        ("successor's", &successors),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+    // The witness also requires the exit's turn to have named the successor, which fails the last case beside the
+    // tenure of the row's match. The row of s1 under its successor's tenure, its turn naming the successor as the
+    // live row's does: the witness alone reads unreached, by the row's tenure.
+    let mut renamed = stale.clone();
+    let next = successor_of(&renamed, renamed.degraded.successive.deposed[1].shard);
+    row(&mut renamed).1 = next;
+    assert!(unreached(&renamed, hosts::DEPOSED_FENCED));
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    assert_eq!(stale_view_of(&isolated).duties.exits, stale.duties.exits);
+}
+
+/// The deposed-fenced witness judges the deposing takeover by the record its own read returned
+/// (`Incarnation::replied`), which in the live cell is the last version of the shard's record at the count the
+/// takeover read. Each of these reports of the live cell reads `deposed-fenced` `Unrun`, the record's versions as
+/// the run wrote them: s0's takeover with a reply that names its host owner and no standby; with a reply of another
+/// generation; with a reply that differs from that version in its page count alone; and with no reply.
+#[test]
+fn a_deposing_takeover_whose_reply_is_not_the_record_at_the_count_it_read_reads_deposed_fenced_unrun()
+ {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    fn reply(r: &mut Report) -> &mut crate::failover::records::ShardRecord {
+        let reply = s0_takeover(r).replied.as_mut();
+        reply.expect("the reply to the takeover's read")
+    }
+    // The live run's reply is the last version of s0's record at the count the takeover read.
+    let mut live = stale.clone();
+    let replied = s0_takeover(&mut live).replied;
+    assert!(replied.is_some(), "the takeover's reply");
+    reread(&mut live, s0(&stale));
+    assert_eq!(s0_takeover(&mut live).replied, replied);
+    let owner_reply = |r: &mut Report| {
+        let host = crate::failover::records::Host::new(s0_takeover(r).host);
+        let reply = reply(r);
+        (reply.owner, reply.standby) = (host.expect("the takeover's host"), None);
+    };
+    let other_generation = |r: &mut Report| {
+        reply(r).generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    };
+    let other_pages = |r: &mut Report| {
+        let pages = reply(r).pages.checked_add(1);
+        reply(r).pages = pages.expect("a page count");
+    };
+    let unanswered = |r: &mut Report| {
+        let taken = s0_takeover(r);
+        (taken.replied, taken.replied_version) = (None, None);
+    };
+    let alterations: [Named<'_>; 4] = [
+        ("owner reply", &owner_reply),
+        ("reply of another generation", &other_generation),
+        ("reply of another page count", &other_pages),
+        ("no reply", &unanswered),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-fenced witness binds each deposed tenure's exit to its successor: the tenure the shard's record
+/// named in the turn whose duties named the exit (`ExitRecords::named`) is the successor's in the live cell. A row
+/// of s1's deposed tenure that names a tenure later than the successor's, which `hosts::unscripted_exit` passes as
+/// later than the deposed tenure's, reads `deposed-fenced` `Unrun`.
+#[test]
+fn a_deposed_exit_whose_turn_named_another_tenure_than_the_successor_reads_deposed_fenced_unrun() {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    for of in &stale.degraded.successive.deposed {
+        let next = successor_of(&stale, of.shard);
+        let mut rows = (stale.duties.exits.iter())
+            .filter(|(shard, tenure, ..)| (*shard, *tenure) == (of.shard, of.tenure));
+        let (_, _, exit, records) = rows.next().expect("the deposed tenure's exit row");
+        assert_eq!(
+            (exit, records.named),
+            (&crate::host::Exit::Deposed, Some((next.g, next.a))),
+            "shard {}",
+            of.shard
+        );
+    }
+    let later = |r: &mut Report| {
+        let s1 = r.degraded.successive.deposed[1].shard;
+        let next = successor_of(r, s1);
+        let mut rows = r.duties.exits.iter_mut();
+        let row = rows.find(|(shard, ..)| *shard == s1);
+        let (.., records) = row.expect("the exit row of s1's deposed tenure");
+        records.named = Some((next.g, next.a + 2));
+    };
+    let alterations: [Named<'_>; 1] = [("a later tenure named", &later)];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
 }
 
 /// The returning cell's replies are whole versions of the shard's record: the takeover after the restart's bump

@@ -1332,7 +1332,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     let judged = oracles::untouched(&[wrote], &served, 1);
     let write = "an untouched shard's serving duties wrote its records";
     assert_eq!(judged, Verdict::Fail(write, "shard 1 1 writes".into()));
-    // The owner's drop of an ended pair is the duties' one volume-record write, which the rule counts apart.
+    // A drop of ended pairs is the one write of the duties the rule counts apart: a watch that holds one passes.
     let dropped = Watched {
         views: oracles::Views {
             drops: 1,
@@ -1654,6 +1654,25 @@ fn a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share() {
     let idle = fleet.host_use();
     let others = idle.iter().enumerate().filter(|(at, _)| *at != member);
     assert!(others.into_iter().all(|(_, used)| used.peak_bytes == 0));
+}
+
+/// A fleet with no reconciler reads each host's roles from its topology alone and decodes no stored record for them:
+/// a value under a census key that decodes as no census leaves every host's use as it was.
+#[test]
+fn a_fleet_with_no_reconciler_reads_each_hosts_roles_from_its_topology_alone() {
+    let config = Config::dense(1);
+    assert!(!config.scenario.repairs());
+    let fleet = seeded(&config);
+    let used = fleet.host_use();
+    let roles: Vec<u32> = used.iter().map(|used| used.roles).collect();
+    let members = 0..fleet.topology.members.len();
+    let placed: Vec<u32> = members.map(|at| fleet.topology.roles(at)).collect();
+    assert_eq!(roles, placed);
+    let key = Key::Standbys(crate::failover::standbys::Zone(1));
+    let write = Write::Create(b"no census".to_vec());
+    let written = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(fleet.host_use(), used);
 }
 
 #[test]
@@ -2561,8 +2580,8 @@ fn a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep() 
 
 /// The three sweeps that decide the scheduled cases' credit refuse a run that stops before it runs: the catalog's
 /// sweep over roots (`catalog::swept`) and its digest lines (`catalog::digests`) a shape the fleet refuses, and the
-/// drawn cycles' sweep (`cycles::discover`) a shape the cycles refuse. The cases that make runs are the scheduled
-/// tier's ([`the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay`]).
+/// drawn cycles' sweep (`cycles::discover`) a shape the cycles refuse and a list of no configuration. The cases that
+/// make runs are the scheduled tier's ([`the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay`]).
 #[test]
 fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
     use super::catalog::{Entry, digests, swept};
@@ -2584,18 +2603,24 @@ fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
         stopped.starts_with("1 runs failed: root 1: Shape(Objects(2))"),
         "{stopped}"
     );
+    // A sweep over no configuration judged no run, and its closing line would credit none.
+    assert_eq!(
+        cycles::discover(std::iter::empty()),
+        Err("no run to judge".to_owned())
+    );
 }
 
 /// The catalog's credit of one run and the sweeps' refusals of runs that miss it. An entry is met only by its
 /// required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a hostile entry
 /// and a required failure not by a legal pass. An entry of a hostile profile requires the hostile outcome. On copies
 /// of the host loss's report, a hosted scenario's hostile entry is met by the hostile credit beside every witness
-/// alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its rule. A run
-/// is credited only beside an equal replay. Each sweep returns an error for a run that misses its entry's outcome:
-/// the catalog's sweep over roots (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles'
-/// sweep (`cycles::discover`). The cycles' sweep requires credit pass under every profile, refuses a run whose replay
-/// is another report, and sends its first passing run through the boundary controls, which refuse a run with no
-/// boundary sample.
+/// alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its rule, and
+/// not beside a failed verdict of another rule that the credit reads. A run is credited only beside an equal replay.
+/// Each sweep returns an error for a run that misses its entry's outcome: the catalog's sweep over roots
+/// (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles' sweep (`cycles::discover`). The
+/// cycles' sweep requires credit pass under every profile, refuses a run whose replay is another report, and sends
+/// its first passing run through the boundary controls, which refuse a run with no boundary sample; that refusal
+/// keeps the runs that failed ahead of it.
 #[test]
 #[ignore = "the sweeps' credit of nine runs of the six-host and host-loss layouts; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
@@ -2693,6 +2718,28 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
         failing_loss.met(&twice_owned),
         "a failed verdict of its rule"
     );
+    // The credit names the first failed verdict, and the entry reads them all: a second verdict that fails by
+    // another rule leaves the credit as it was and the entry unmet, and the entry's credit of the run names it.
+    let unserved = Verdict::Fail(oracles::UNSERVED, "shard 1".into());
+    let mut second = twice_owned.clone();
+    second.verdicts.retained = unserved.clone();
+    assert_eq!(second.credit(), two_owners);
+    assert!(hosts::expected(&second).passed());
+    assert!(
+        !failing_loss.met(&second),
+        "beside a failed verdict of another rule"
+    );
+    let named = failing_loss.credited(&second, &Ok(second.clone()));
+    assert_eq!(named, Err(unserved.word()));
+    // The one failed verdict the credit does not read is the settle verdict's under a failed prober premise: the
+    // entry is met beside it, and unmet beside the same verdict of a run whose premise held.
+    let mut unsettled = twice_owned.clone();
+    unsettled.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
+    assert!(!failing_loss.met(&unsettled), "beside an unexcused settle");
+    unsettled.recon.premise_failed = true;
+    assert_eq!(unsettled.credit(), two_owners);
+    assert!(hosts::expected(&unsettled).passed());
+    assert!(failing_loss.met(&unsettled), "beside the excused settle");
     let stale = Entry {
         required: Required::Fails(hosts::STALE_HIT),
         ..host_loss.clone()
@@ -2746,6 +2793,14 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     assert_eq!(
         cycles::discover([Config::six(1)].into_iter()),
         Err("the boundary controls need a report with a boundary sample".to_owned())
+    );
+    // A run that stopped ahead of the report the controls refuse stays in the error, behind the controls' text.
+    let mut small = Config::large(1);
+    small.shape.objects = 2;
+    let behind = cycles::discover([small, Config::six(1)].into_iter()).unwrap_err();
+    assert_eq!(
+        behind,
+        "the boundary controls need a report with a boundary sample\n1 runs failed: root 1: Shape(Objects(2))"
     );
     println!("fleet: scheduled sweeps credit-and-refusals root 1: pass");
 }
@@ -2843,6 +2898,17 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
         (catalog.iter()).filter(|entry| entry.required != super::catalog::Required::Pass);
     let unpassed: Vec<&str> = unpassed.map(|entry| entry.name.as_str()).collect();
     assert_eq!(excluded, unpassed);
+    // The sweep's count line counts a run as legal by its entry's required outcome, and the row's judge by the
+    // profile its line names. An entry requires credit pass exactly when its profile is legal, so the two counts
+    // agree.
+    for entry in &catalog {
+        assert_eq!(
+            entry.required == super::catalog::Required::Pass,
+            entry.config.profile == Profile::Legal,
+            "{}",
+            entry.name
+        );
+    }
 }
 
 /// The held-INVALIDATE settle's directed rows on a seeded cell: for each committed page

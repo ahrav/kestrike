@@ -130,11 +130,27 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
     use super::super::super::device::ReportError;
     use super::{GateStep, judge};
     let bounds = super::super::ServingAuthority::fixture().bounds;
-    let cases: [(bool, Option<ReportError>, GateRefusal); 9] = [
+    let cases: [(bool, Option<ReportError>, GateRefusal); 12] = [
         (
             true,
             Some(ReportError::ReservationType(1)),
             GateRefusal::ReservationType,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(6)),
+            GateRefusal::ReservationType,
+        ),
+        // Exclusive Access (2), which the parser never refuses, and a reserved value (7) are no observation.
+        (
+            true,
+            Some(ReportError::ReservationType(2)),
+            GateRefusal::ReportUnreadable,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(7)),
+            GateRefusal::ReportUnreadable,
         ),
         (
             true,
@@ -186,9 +202,7 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
 
 #[test]
 fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/volume/fence.rs");
-    let source = std::fs::read_to_string(path).unwrap();
-    let tokens = crate::oracle::guard_tests::tokens(&source);
+    let tokens = crate::oracle::guard_tests::tokens(include_str!("fence.rs"));
     let declarations = tokens
         .windows(2)
         .enumerate()
