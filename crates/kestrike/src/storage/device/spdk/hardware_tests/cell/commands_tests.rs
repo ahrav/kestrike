@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::commands::{blank, ceased, peer, stated, stopped, unit_env};
+use super::commands::{blank, ceased, custody_exit, custody_held, peer, stated, stopped, unit_env};
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
@@ -244,4 +244,31 @@ fn counting() -> impl FnMut() -> Option<u64> {
         now += 1;
         Some(now)
     }
+}
+
+/// An owner killed between its attach and its open record leaves the custody mark of this boot: each `stop` behind it exits 1, `start`'s admission refuses, and the owner's proven stop clears the mark.
+#[test]
+fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = super::exercise::start_record(&base, 1, "b1", (1, None, None));
+    let name = super::exercise::record_name("start", 1);
+    super::state::publish(dir, &name, start.as_bytes()).unwrap();
+    let exit = super::units::stop_exit(dir, &base, false).unwrap();
+    assert_eq!(
+        exit, 0,
+        "no start left an open record and stop ended no unit"
+    );
+    assert_eq!(custody_exit(exit, dir, Some("b1")), 0);
+    super::measure::custody_begun(dir, "b1", true).unwrap();
+    for run in 0..2 {
+        assert_eq!(custody_exit(exit, dir, Some("b1")), 1, "stop {run}");
+    }
+    let refused = super::measure::marked(dir, "b1").unwrap_err();
+    assert!(refused.contains("reboot the host"), "{refused}");
+    let ended = Ok(((), super::measure::Stopped::Clean));
+    super::measure::custody_ended(dir, "b1", true, ended).unwrap();
+    assert!(!custody_held(dir, Some("b1")));
+    assert_eq!(custody_exit(exit, dir, Some("b1")), 0);
+    assert!(custody_held(dir, None), "an unknown boot holds stop at 1");
 }

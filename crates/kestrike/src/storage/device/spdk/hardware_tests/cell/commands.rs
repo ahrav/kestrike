@@ -11,8 +11,8 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger};
 use super::measure::{
-    Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
-    state_rule, tagged,
+    Device, NODE_POLL, Stopped, admit, bind, clock_us, custody_begun, custody_ended, device,
+    kernel_read, manifest, marked, persisted, release, state_rule, tagged,
 };
 use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -181,6 +181,33 @@ fn refusal(code: &str) -> OpenRecord {
     }
 }
 
+fn boot_id() -> Option<String> {
+    Host::system().instance_and_boot().map(|(_, boot)| boot)
+}
+
+/// `custody_held` reads the measure command's custody mark: true where a mark of `boot` stands, where it cannot be read, or where the boot id is unknown.
+pub(crate) fn custody_held(dir: &Path, boot: Option<&str>) -> bool {
+    boot.is_none_or(|boot| marked(dir, boot).is_err())
+}
+
+/// `stop` exits 1 while the custody mark of this boot stands, on every run of the boot, and otherwise exits `exit`.
+pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>) -> i32 {
+    if custody_held(dir, boot) { 1 } else { exit }
+}
+
+/// The owner removes the custody mark behind a proven stop, on a host with no IOMMU, where `start` wrote it.
+fn custody_cleared(dir: &Path) {
+    if !no_iommu_allowed() {
+        return;
+    }
+    let cleared = boot_id()
+        .ok_or_else(|| "the host's boot id".to_owned())
+        .and_then(|boot| custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))).map(drop));
+    if let Err(error) = cleared {
+        eprintln!("cell: {error}");
+    }
+}
+
 /// The binding the owner attaches: the mappings file's volume of this boot whose serial is the held one, read under the owner lock.
 fn binding_of(dir: &Path, serial: &str) -> Result<crate::bind::NvmeBinding, Refused> {
     let lock = crate::bind::OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
@@ -206,6 +233,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             if let Err(error) = released {
                 eprintln!("cell: {error}");
             }
+            custody_cleared(dir);
             return false;
         }
     };
@@ -214,8 +242,9 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         Ok(arena) => arena,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            if let Err(unfinished) = unbound(env) {
-                eprintln!("cell: {unfinished}");
+            match unbound(env) {
+                Ok(()) => custody_cleared(dir),
+                Err(unfinished) => eprintln!("cell: {unfinished}"),
             }
             return false;
         }
@@ -264,6 +293,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         std::mem::forget(lock);
         return false;
     }
+    custody_cleared(dir);
     drop(lock);
     let freed = binder(base)
         .release(&[])
@@ -361,6 +391,9 @@ fn start_command(var: Var<'_>) -> i32 {
     if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock, clock, base) {
         return failed(&error);
     }
+    if let Err(error) = custody_begun(dir, &boot, no_iommu_allowed()) {
+        return failed(&error);
+    }
     let mut env = unit_env(var, ordinal);
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
@@ -415,7 +448,7 @@ fn stop_command(var: Var<'_>) -> i32 {
         })
     });
     match stopped {
-        Ok(exit) => exit,
+        Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref()),
         Err(error) => failed(&error),
     }
 }
