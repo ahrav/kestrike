@@ -453,6 +453,45 @@ fn a_send_that_ends_part_written_ends_the_remote() {
     assert!(line.as_bytes().starts_with(&rest));
 }
 
+/// The owner answers the session check and then stays connected and silent. The clock passes the span after the first send, so the step ends at the operation's own limit; a send whose second clock reading is past its end writes nothing.
+#[test]
+fn an_operation_on_a_silent_owner_ends_at_its_own_limit() {
+    let span = u64::try_from(LIMIT.as_micros()).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let scratch = Scratch::new();
+    let dirs = ["waited", "expired"].map(|name| scratch.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let [waited, expired] = dirs;
+    std::thread::spawn(move || {
+        let (clock, shift) = shifted();
+        let peer = answering(&waited, Vec::new(), |_| {});
+        let mut remote = Remote::connect(&waited, ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
+        let started = remote.start(0, asked(Op::Fill, 1, 1));
+        shift[0].fetch_add(2 * span, Ordering::Relaxed);
+        let mut ended = Vec::new();
+        remote.step(&mut ended);
+        let later = remote.start(1, asked(Op::Fill, 2, 1));
+        drop(remote);
+        let (clock, shift) = shifted();
+        let unsent = answering(&expired, Vec::new(), |_| {});
+        let mut remote = Remote::connect(&expired, ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
+        shift[1].store(2 * span, Ordering::Relaxed);
+        let past = remote.start(0, asked(Op::Fill, 1, 1));
+        drop(remote);
+        let heard = (peer.join().unwrap(), unsent.join().unwrap());
+        let _ = tell.send((started, ended, later, past, heard));
+    });
+    let (started, ended, later, past, heard) = told.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(
+        (started, later, past),
+        (None, Some(Outcome::Error), Some(Outcome::Error))
+    );
+    assert_eq!(ended, [(0, Outcome::Error)]);
+    assert_eq!((heard.0.len(), heard.1.len()), (2, 1), "{heard:?}");
+}
+
 #[test]
 fn a_connect_to_a_full_backlog_ends_at_its_limit() {
     let scratch = Scratch::new();
