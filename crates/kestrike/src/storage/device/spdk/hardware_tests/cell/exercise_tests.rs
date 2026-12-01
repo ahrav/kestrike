@@ -2106,3 +2106,41 @@ fn each_optional_exercise_variable_is_read_once() {
         assert_eq!(Exercise::read(&var), Err(refused.to_owned()));
     }
 }
+
+#[test]
+fn an_untimed_hit_after_a_timed_first_hit_keeps_both_times() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    cycle.clock.set(10_000_000);
+    let timed = Rc::new(Cell::new(false));
+    let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, |call| {
+        cycle.clock.set(12_250_000);
+        Box::new(Planted {
+            inner: call,
+            plant: move |_: &Request, reply: &mut Reply| {
+                if let Replied::Hit { at_us, .. } = &mut reply.replied {
+                    if timed.get() {
+                        *at_us = None;
+                    }
+                    timed.set(true);
+                }
+            },
+        })
+    });
+    assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
+    let value = result.unwrap();
+    let pattern = pattern();
+    let refilled = (0..KEYS)
+        .filter(|&key| pattern.fate(key) != Fate::Invalidated)
+        .count() as u64;
+    let (first, last) = (refilled + 1, 2 * refilled);
+    assert_eq!(
+        (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64()),
+        (
+            Some(2250 + first),
+            Some((2_750_000 + 1_000 * last) as f64 / 1e6)
+        ),
+        "{value}"
+    );
+}

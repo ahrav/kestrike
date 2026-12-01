@@ -582,7 +582,7 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
-    let (mut first_us, mut last_us, mut untimed) = (None::<u64>, None, false);
+    let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
         (None, Opened::Refused) => None,
@@ -590,7 +590,9 @@ pub(crate) fn check(
     };
     if let Some(call) = call {
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
-            let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
+            let replied = call.call(asked(pattern, Op::Get, key, 0))?.replied;
+            let received = clock();
+            let answer = match replied {
                 Replied::Hit {
                     version,
                     bytes,
@@ -602,13 +604,8 @@ pub(crate) fn check(
                 Replied::Refused | Replied::Error => Answer::Other,
             };
             if let Some(at_us) = timed_hit(&answer, fills[key as usize]) {
-                match at_us {
-                    Some(at_us) => {
-                        first_us = Some(first_us.map_or(at_us, |first| first.min(at_us)))
-                    }
-                    None => untimed = true,
-                }
-                last_us = clock();
+                first_us.get_or_insert(at_us);
+                last_us = received;
             }
             Ok(answer)
         };
@@ -645,7 +642,7 @@ pub(crate) fn check(
         boundary: None,
     };
     let failed = case.verdict()?;
-    let timed = (open.open == Opened::Warm || admitted) && !untimed;
+    let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
     let since = |at: Option<u64>| {
@@ -657,7 +654,7 @@ pub(crate) fn check(
         "open": open.open.word(),
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
-        "first_hit_ms": since(first_us).map(|us| us / 1_000),
+        "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
         "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
     }))
 }
