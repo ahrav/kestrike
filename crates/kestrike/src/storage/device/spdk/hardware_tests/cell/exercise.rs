@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -104,7 +103,8 @@ impl Exercise {
     }
 
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes = std::fs::read(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
+        let bytes =
+            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
         let workload = Workload::parse(&bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
@@ -154,17 +154,35 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
-    let mut last = 0;
+/// `ordinals` returns ordinals from canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order,
+/// and returns `InvalidData` for a directory, symlink, or special file with a canonical name.
+fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    let prefix = format!("cell-{kind}.");
+    let mut ordinals = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix("cell-start."))
+            .and_then(|name| name.strip_prefix(&prefix))
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|&ordinal| name.to_str() == Some(&record_name("start", ordinal)));
-        last = last.max(ordinal.unwrap_or(0));
+            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
+        let Some(ordinal) = ordinal else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is no regular file", record_name(kind, ordinal)),
+            ));
+        }
+        ordinals.push(ordinal);
     }
-    Ok(last)
+    Ok(ordinals)
+}
+
+pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
+    Ok(ordinals(dir, "start")?.into_iter().max().unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,7 +307,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     if open.owner_file {
         return Ok(true);
     }
-    for before in (1..ordinal).rev() {
+    let mut before =
+        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    before.retain(|&before| before < ordinal);
+    before.sort_unstable_by(|a, b| b.cmp(a));
+    for before in before {
         let tenure =
             opening(dir, before, base)?.is_some_and(|(open, _)| open.open != Opened::Refused);
         if tenure {
@@ -306,7 +328,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    mut clock: impl FnMut() -> Option<u64>,
+    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
 ) -> Result<OwnerFile, Cut> {
     let desk = Desk::new(run, cycle, tenure.volume.session());
     let mut server = match Server::bind(dir, desk) {
@@ -325,22 +347,23 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         Some(mut ops) => {
             ops.keep_hits = true;
             let mut ended = Vec::with_capacity(1);
-            let mut turn = |ops: &mut Local<'_, '_, 'a, R>, server: &mut Server| {
+            let mut turn = |ops: &mut Local<'_, '_, 'a, R>,
+                            server: &mut Server,
+                            clock: &mut dyn FnMut() -> Option<u64>| {
                 ops.step(&mut ended);
                 for (_, outcome) in ended.drain(..) {
                     server.ended(outcome, ops.verified.take(), clock());
                 }
             };
             while !requested() {
-                turn(&mut ops, &mut server);
+                turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let (started, mut polls) = (Instant::now(), 0);
-            while ops.in_flight() > 0 && R::PATIENCE.allows(polls, started.elapsed()) {
-                turn(&mut ops, &mut server);
-                polls += 1;
-            }
-            ops.in_flight() == 0
+            let in_flight = |ops: &Local<'_, '_, 'a, R>| ops.in_flight();
+            let drain = |ops: &mut Local<'_, '_, 'a, R>, clock: &mut dyn FnMut() -> Option<u64>| {
+                turn(ops, &mut server, clock);
+            };
+            settled(&mut ops, in_flight, drain, &mut clock, limit_s)
         }
     };
     drop(server);
@@ -349,6 +372,28 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         return Err(Cut::new("an operation stayed in flight"));
     }
     clean_stop(rig, tenure)
+}
+
+/// `settled` returns `true` whenever it observes `in_flight(state) == 0`. The deadline is the first `clock` reading
+/// plus `limit_s` seconds, in microseconds. While work remains, `settled` returns `false` if either required clock
+/// reading is missing, the conversion or addition overflows, or the pre-turn reading reaches or exceeds the deadline.
+pub(crate) fn settled<T>(
+    state: &mut T,
+    in_flight: impl Fn(&T) -> usize,
+    mut turn: impl FnMut(&mut T, &mut dyn FnMut() -> Option<u64>),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
+) -> bool {
+    let limit = (limit_s.checked_mul(1_000_000))
+        .zip(clock())
+        .and_then(|(window, now)| now.checked_add(window));
+    while in_flight(state) > 0 {
+        if !limit.zip(clock()).is_some_and(|(limit, now)| now < limit) {
+            return false;
+        }
+        turn(state, clock);
+    }
+    true
 }
 
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {

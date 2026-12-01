@@ -69,7 +69,7 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-fn regular(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     Mappings::read_bytes(path, FILE_BYTES, |_| true)
 }
 

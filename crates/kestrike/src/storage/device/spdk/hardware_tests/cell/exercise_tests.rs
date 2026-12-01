@@ -1122,7 +1122,7 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         ("made-run-1", 4),
         tenure.unwrap(),
         || true,
-        || Some(0),
+        (|| Some(0), 60),
     );
     match served {
         Err(cut) => assert_eq!(cut.what, "reader"),
@@ -1240,5 +1240,137 @@ fn a_lost_first_fill_or_a_lost_second_version_is_unjudged() {
         assert_eq!(unjudged(&pattern, &ledger), Some(key));
         let (_, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
         assert!(verdict(&result).0, "lost act {lost}: {result:?}");
+    }
+}
+
+/// `loaded` enforces the 1 MiB workload limit even when `base.bytes` is 1 GiB. It also rejects a writerless FIFO.
+#[test]
+fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
+    let scratch = Scratch::new();
+    let text = include_str!("fixtures/workload.json");
+    let padded = |bytes: usize| format!("{text}{}", " ".repeat(bytes - text.len()));
+    let mut exercise = Exercise {
+        base: base(scratch.path()),
+        workload: scratch.path().join("full.json"),
+        seed: SEED,
+        keys: KEYS,
+        event: Event::Plain,
+        peer: None,
+    };
+    exercise.base.bytes = 1 << 30;
+    std::fs::write(&exercise.workload, padded(1 << 20)).unwrap();
+    assert!(exercise.loaded().is_ok());
+    exercise.workload = scratch.path().join("long.json");
+    std::fs::write(&exercise.workload, padded((1 << 20) + 1)).unwrap();
+    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    exercise.workload = scratch.path().join("fifo");
+    super::inputs_tests::fifo(&exercise.workload);
+    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+}
+
+/// With a start ordinal of `u64::MAX`, `clean` skips the refused open at 5 and uses the clean end at 2.
+#[test]
+fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let record = |open| super::owner::OpenRecord {
+        open,
+        reason_code: "Open".to_owned(),
+        generation: Some(3),
+        session: Some((3 << 32) + 2),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+    };
+    cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
+    cycle.publish("end", 2, &end_record(2, Ended::Clean));
+    cycle.publish("open", 5, &open_record(base, 5, &record(Opened::Refused)));
+    cycle.publish("end", 5, &end_record(5, Ended::Failed));
+    let (last, _) = opening(dir, 2, base).unwrap().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (dir, base) = (dir.to_owned(), base.clone());
+    std::thread::spawn(move || sender.send(clean(&dir, u64::MAX, &last, &base)));
+    let waited = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(waited, Ok(Ok(true)));
+}
+
+/// `last_start` rejects a directory, symlink, or FIFO at a `start` record path; `clean` rejects the same file types
+/// at an `open` record path.
+#[test]
+fn a_record_name_of_no_regular_file_is_refused() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let open = |owner_file| Opening {
+        open: Opened::Cold,
+        reason_code: "Open".to_owned(),
+        generation: Some(3),
+        session: Some((3 << 32) + 2),
+        owner_file,
+        run: base.run.clone(),
+        cycle: base.cycle,
+    };
+    assert_eq!(last_start(dir).unwrap(), 0);
+    let made: [&dyn Fn(&Path); 3] = [
+        &|path| std::fs::create_dir(path).unwrap(),
+        &|path| std::os::unix::fs::symlink(dir.join(super::record::IDENTITY), path).unwrap(),
+        &|path| super::inputs_tests::fifo(path),
+    ];
+    for make in made {
+        for kind in ["start", "open"] {
+            let path = dir.join(record_name(kind, 4));
+            make(&path);
+            let refused = match kind {
+                "start" => last_start(dir).map(drop).map_err(|error| error.kind()),
+                _ => clean(dir, 9, &open(false), base)
+                    .map(drop)
+                    .map_err(|_| std::io::ErrorKind::InvalidData),
+            };
+            assert_eq!(refused, Err(std::io::ErrorKind::InvalidData), "{kind}");
+            if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir(&path).unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
+    }
+    assert_eq!(clean(dir, 9, &open(false), base), Ok(false));
+}
+
+/// The owner gives in-flight work up to `limit_s` seconds on the injected clock to settle. An unreadable clock or a
+/// microsecond window exceeding `u64::MAX` makes `settled` return `false` before the first turn.
+#[test]
+fn the_owners_drain_lasts_the_commands_limit_on_the_injected_clock() {
+    use super::exercise::settled;
+    let mut now = 0;
+    let mut second = || {
+        now += 1_000_000;
+        Some(now)
+    };
+    let mut turns = 0;
+    let stuck = settled(&mut turns, |_| 1, |turns, _| *turns += 1, &mut second, 3);
+    assert_eq!((stuck, turns), (false, 2));
+    let mut left = 3;
+    let done = settled(
+        &mut left,
+        |left| *left,
+        |left, _| *left -= 1,
+        &mut second,
+        60,
+    );
+    assert_eq!((done, left), (true, 0));
+    for (clock, limit_s) in [
+        (&mut || None as Option<u64>, 60),
+        (&mut || Some(0), u64::MAX),
+    ] as [(&mut dyn FnMut() -> Option<u64>, u64); 2]
+    {
+        let mut turns = 0;
+        assert!(!settled(
+            &mut turns,
+            |_| 1,
+            |turns, _| *turns += 1,
+            clock,
+            limit_s
+        ));
+        assert_eq!(turns, 0);
     }
 }
