@@ -204,6 +204,8 @@ pub(super) struct Script {
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
+    /// The controller address the last successful namespace lookup named.
+    looked_up_on: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -599,6 +601,9 @@ unsafe impl Native for Scripted {
             );
             let handle = held.then(|| namespace_handle(nsid) + earlier);
             script.looked_up = handle.or(script.looked_up);
+            if handle.is_some() {
+                script.looked_up_on = Some(ctrlr.addr());
+            }
             handle
         });
         handle.map_or(std::ptr::null_mut(), std::ptr::without_provenance_mut)
@@ -623,6 +628,11 @@ unsafe impl Native for Scripted {
         record(Call::NamespaceFacts, ctrlr.addr());
         let (facts, requests) = SCRIPT.with_borrow_mut(|script| {
             script.names_looked_up(ns, "namespace_facts");
+            assert_eq!(
+                Some(ctrlr.addr()),
+                script.looked_up_on,
+                "`namespace_facts` takes the controller of the last successful namespace lookup"
+            );
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             (facts, script.default_requests)
