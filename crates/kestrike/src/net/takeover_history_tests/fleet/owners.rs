@@ -35,7 +35,7 @@ use crate::storage::{EngineBudget, ServingClock};
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
 use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
-use super::super::{Grounds, Pools, ROUND_US, Serving, Source};
+use super::super::{Grounds, Pools, ROUND_US, Serving};
 use super::topology::Member;
 use super::{Cell, Fleet, Live, Stopped, fleet_instance};
 
@@ -476,9 +476,10 @@ where
     }
 }
 
-/// A bring-up in progress in a host scenario: the tenure `tenure` of cell `at` rising since round `since` from
-/// `source`, whose client session the fleet opens once the bring-up reads `Live` (`opened`), and what the host loop
-/// does once the session is active (`then`). A rise whose cell no longer holds its tenure ends with no recovery.
+/// A bring-up in progress in a host scenario: the tenure `tenure` of cell `at` rising since round `since` from the
+/// source it carries (`Fleet::opened`), whose client session the fleet opens once the bring-up reads `Live`
+/// (`opened`), and what the host loop does once the session is active (`then`). A rise whose cell no longer holds
+/// its tenure ends with no recovery.
 pub(super) struct Rise {
     pub(super) at: usize,
     pub(super) tenure: Tenure,
@@ -486,7 +487,6 @@ pub(super) struct Rise {
     pub(super) member: usize,
     /// The round the rise's present phase started: its bring-up, then its client session.
     pub(super) since: u64,
-    pub(super) source: Source,
     pub(super) opened: bool,
     /// The round after the turn in which the bootstrap first read ended ([`Fleet::note_rises`]).
     pub(super) booted_at: Option<u64>,
@@ -638,7 +638,7 @@ impl Fleet<'_> {
         &mut self,
         live: &mut Live<'_>,
         at: usize,
-        (tenure, source): (Option<Tenure>, Source),
+        tenure: Option<Tenure>,
         then: Then,
     ) -> Result<(), Stopped> {
         self.restart_queued(at, tenure);
@@ -654,7 +654,6 @@ impl Fleet<'_> {
             tenure,
             member,
             since: self.round,
-            source,
             opened: false,
             booted_at: None,
             active_at: None,
@@ -732,7 +731,6 @@ impl Fleet<'_> {
                 at,
                 tenure,
                 since,
-                source,
                 opened,
                 booted_at,
                 active_at,
@@ -759,7 +757,7 @@ impl Fleet<'_> {
                 if booted_at.unwrap_or(self.round) - since > wait {
                     return Err(self.stalled(Some(at), "the bootstrap"));
                 }
-                if !self.opened(live, at, source) {
+                if !self.opened(live, at) {
                     self.rises.remove(index);
                     self.restart_risen(at, tenure, false);
                     self.risen(live, at, None, then, self.round)?;
@@ -792,7 +790,9 @@ impl Fleet<'_> {
 
     /// What the host loop does once cell `at`'s bring-up ended: with the tenure whose session opened, its recovery's
     /// sweep and accounting, the recovery's rounds ending at `active`, the round its session became active; with
-    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended.
+    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended. The
+    /// first tenure whose session opens on a replacement volume counts the replacement's cold start
+    /// (`VolumeLog::cold`), ahead of its sweep.
     fn risen(
         &mut self,
         live: &mut Live<'_>,
@@ -805,6 +805,13 @@ impl Fleet<'_> {
         let Some(tenure) = tenure else {
             return Ok(());
         };
+        // The first tenure that serves a replacement volume is its cold start, counted once a replacement: the
+        // fresh activation's tenure, or, where a crash dropped that tenure before it served, the restart's or the
+        // takeover's that followed. The replacement's record names no checkpoint until a tenure of it publishes
+        // one, so that first tenure carries no warm source and attached cold.
+        if std::mem::take(&mut self.cells[at].cold_start_due) {
+            self.volumes.cold.push(self.cells[at].placement.shard.get());
+        }
         // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
         let returned = match then {
             Then::TakeOver {
@@ -858,7 +865,6 @@ impl Fleet<'_> {
                 returned.then_some((member, from))
             }
             Then::Fresh { lost_at } => {
-                self.volumes.cold.push(self.cells[at].placement.shard.get());
                 self.unhold(at);
                 self.recovered(live, at, tenure, active - lost_at, (true, true))?;
                 None

@@ -1697,6 +1697,10 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
             oracles::UNPLANNED,
             "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced",
         ),
+        (
+            oracles::PLANE_HEAL_BOUND,
+            "a zone double took more instance listings or volume listings than one per tick of its loop in the first recovery window after its outage",
+        ),
     ];
     for (rule, text) in texts {
         assert_eq!(rule, text);
@@ -1871,7 +1875,11 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
         let mut relisted = plane.clone();
         let first = relisted.degraded.planes[0].first.as_mut();
         first.expect("a first recovery window").push(listing);
-        assert_eq!(judged(&relisted), Some(oracles::PLANE_HEAL_BOUND));
+        assert_eq!(
+            judged(&relisted),
+            Some(oracles::PLANE_HEAL_BOUND),
+            "{listing:?}"
+        );
     }
     // A store window that healed did so its episode's rounds after it fired.
     let mut early = slow.clone();

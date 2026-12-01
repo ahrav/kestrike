@@ -401,13 +401,16 @@ impl Waits {
     }
 }
 
-/// What a shard's serving duties did on its records over `rounds` fleet rounds: the reads of its volume record, of
-/// its shard record and of any other of its records, the writes of its shard record and coverage pages, and the
-/// writes of its volume record. The duties' one volume-record write is the owner's drop of ended pairs the reclaim
-/// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach. `faulted` counts the rounds of
-/// the interval in which a store outage or latency reaching the duties' actor, or in a run with hosts a store outage
-/// of the duties' holder host, or that window's first recovery window, was in force, and `splits` the windows that
-/// reached them: such a window holds the views back.
+/// What a shard's serving duties did on its records over `rounds` fleet rounds. `volume`, `shard` and `other` hold
+/// the reads of its volume record, of its shard record and of any other of its records. `writes` holds the duties'
+/// writes of its shard record, its volume record, its replacement receipt and its coverage pages, less the drops;
+/// [`untouched`] fails a watch that holds one by [`VIEW_WRITE`]. `drops` holds the volume-record writes that are
+/// drops of ended pairs, classed by the content of each write and not by the job that submits it: an exact write
+/// that names a committed version and writes it with one recorded pair or more removed, each pinning an `Ended`
+/// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
+/// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
+/// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
+/// force, and `splits` the windows that reached them: such a window holds the views back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -5672,8 +5675,8 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// second return. The fleet counted exactly
 /// one rerun (`HostLog::refused_reruns`) for each incarnation that follows a failed record read. The last
 /// incarnation is none such a read ended before `window`'s heal, or in a cell with no store window (`window` is
-/// `None`). A held restart (an unknown or refused bump, `Exit::Held`) is outside the rule: nothing in the fleet but
-/// a cleared stall or the script runs it again.
+/// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
+/// the rule: nothing in the fleet but a cleared stall or the script runs it again.
 fn restart_rerun(
     report: &super::Report,
     window: Option<&super::faults::Window>,
