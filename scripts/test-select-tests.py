@@ -309,6 +309,11 @@ ROW_LINES = {
         "handoff: seed 16 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 6; restarts 2; fills 37; removals 37; checks 108; identity b57cd57c9c490c94",
         "handoff: 16 seeds of 8 planned exits; transfers 62; restarts 66; fills 570; removals 554; checks 1728",
     ],
+    "collision-roots": [
+        *(f"boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+          for root in range(1, 17)),
+        "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive",
+    ],
     "fleet-replay": [
         *(f"fleet: pinned {member}: credit pass; digest {'f1' * 32}"
           for member in ("six root 1", "six root 2", "dense root 1", "dense root 2", "host-loss root 1", "host-loss root 2",
