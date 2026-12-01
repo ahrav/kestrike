@@ -70,6 +70,20 @@ pub struct Verdict {
 impl Verdict {
     accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
 
+    pub(crate) fn new(
+        kind: &str,
+        measures: &'static [&'static str],
+        lines: Vec<Line>,
+        notes: Vec<String>,
+    ) -> Verdict {
+        Verdict {
+            kind: kind.to_owned(),
+            measures,
+            lines,
+            notes,
+        }
+    }
+
     pub fn text(&self) -> String {
         let lines = self.lines.iter();
         lines
