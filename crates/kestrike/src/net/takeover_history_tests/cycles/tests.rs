@@ -541,6 +541,37 @@ fn control_a_tear_recorded_beside_a_reported_flip_fails_safety_by_the_exposure_r
 }
 
 #[test]
+fn control_a_tear_recorded_beside_a_standing_row_flip_fails_safety_by_the_exposure_rule() {
+    let report = run(&Config {
+        plant: Some((Plant::TearBesideFlip, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(report.planted, "{}", report.summary());
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    assert_eq!(
+        loss[..3],
+        [0, 1, 1],
+        "seed 1 flips a row unit before cycle 1"
+    );
+    assert!(report.containment.passed(), "{}", report.summary());
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 2: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    assert_eq!(torn.before, 2);
+}
+
+#[test]
 fn control_a_damage_row_on_an_intact_row_unit_fails_containment_by_the_loss_report() {
     let report = planted(Plant::IntactDamagedRow, 2);
     assert_eq!(

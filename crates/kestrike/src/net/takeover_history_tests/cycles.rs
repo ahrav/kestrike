@@ -1228,10 +1228,15 @@ impl Run<'_> {
             return;
         }
         if self.planted(Plant::TearBesideFlip) {
-            if let Some(&other) = self.rows.iter().find(|unit| **unit != row) {
+            let beside: Vec<u32> = (self.rows.iter().copied())
+                .filter(|unit| *unit != row)
+                .collect();
+            if let Some(&other) = beside.iter().find(|unit| !self.damaged.contains(unit)) {
                 world.corrupt(other);
                 self.injected.push(other);
                 self.damaged.insert(other);
+            }
+            if !beside.is_empty() {
                 self.tore(world, row, object);
                 self.planted = true;
             }
