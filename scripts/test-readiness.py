@@ -3564,6 +3564,7 @@ class Runbooks(unittest.TestCase):
             "A `slot-unreadable`")[0]
         for mark, text in (("it is not `0x8005`", precondition),
                            ("whose root version is unread takes no step M3", precondition),
+                           ("read as `0x8005`, this build's sealed", exits),
                            ("or could not read takes no exit", exits), ("the volume is retained", exits),
                            ("Step M3 does not serve it", unread), ("the volume retained", unread)):
             with self.subTest(mark):

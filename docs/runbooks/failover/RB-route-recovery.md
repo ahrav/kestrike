@@ -118,7 +118,7 @@ attaches the volume raises it. Open RB-blocker at step 1 for the shard the same 
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md). A root of this
 build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic reads `foreign-format` too,
 and an attach that admits the device as sealed reads it again: step M1 holds such an entry, and one whose root
-version is unread, with the request standing and the volume retained, and escalates it; step M3 serves neither.
+version is unread, with any request it raised standing and the volume retained, and escalates it; step M3 serves neither.
 
 An entry that reads `entries.metadata` `slot-unreadable` holds a volume whose root slot could not be read: the
 slot's probe read failed, which shows nothing about what the slot holds. A cold attach ends so at the first slot
