@@ -1,13 +1,16 @@
 //! `relayed` preserves the judge's printed `MEASURE` lines byte for byte.
 
 use std::ffi::OsStr;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 
 use super::inputs::Workload;
 use super::measure_tests::{WORKLOAD, clock, inputs, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::tape::Tape;
-use super::tools::{relayed, taped, tool};
+use super::tools::{Output, relayed, taped, tool, turn};
 
 fn staged(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
@@ -42,6 +45,78 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(gone, "{child}");
     assert_eq!(staged(&scratch), Vec::<String>::new());
     assert!(!scratch.path().join("cell-out").exists());
+}
+
+#[test]
+fn a_burst_far_past_the_budget_leaves_the_stage_within_it() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (go, kept) = (scratch.path().join("go"), scratch.path().join("kept"));
+    let body = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; head -c 1000000 /dev/zero",
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let mut turns = 0;
+    let mut clock = || {
+        turns += 1;
+        if let (Some(stage), false) = (staged(&scratch).first(), kept.exists()) {
+            std::fs::hard_link(scratch.path().join(stage), &kept).unwrap();
+            std::fs::write(&go, "").unwrap();
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(&inputs, &words, ("cell-out", 4096), (&mut clock, 4000));
+    let over = Err("cell-out: printed more than 4096 bytes".to_owned());
+    assert_eq!(ended, over);
+    let written = std::fs::metadata(&kept).unwrap().len();
+    assert!(written <= 4096, "{written}");
+    assert_eq!(staged(&scratch), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
+    let fault = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let ended =
+        |raw: i32| -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(raw))) };
+    let named = ("cell-out", 9);
+    let refused = |text: &str| Err(format!("cell-out: {text}"));
+    assert_eq!(
+        turn(named, Err(fault()), running(), true),
+        refused("its output: PermissionDenied")
+    );
+    for output in [Output::Quiet, Output::Staged] {
+        assert_eq!(
+            turn(named, Ok(output), Err(fault()), true),
+            refused("its wait: PermissionDenied")
+        );
+    }
+    for waited in [running(), ended(0), Err(fault())] {
+        let over = refused("printed more than 9 bytes");
+        assert_eq!(turn(named, Ok(Output::Over), waited, false), over);
+    }
+    assert_eq!(
+        turn(named, Ok(Output::Quiet), ended(3 << 8), true),
+        Ok(Some(3))
+    );
+    assert_eq!(
+        turn(named, Ok(Output::Quiet), ended(libc::SIGKILL), true),
+        refused("ended by a signal")
+    );
+    assert_eq!(turn(named, Ok(Output::Staged), ended(0), true), Ok(None));
+    assert_eq!(turn(named, Ok(Output::Quiet), running(), true), Ok(None));
+    for output in [Output::Quiet, Output::Staged] {
+        assert_eq!(
+            turn(named, Ok(output), ended(0), false),
+            refused("ended at or past the limit")
+        );
+        assert_eq!(
+            turn(named, Ok(output), running(), false),
+            refused("unfinished at the limit")
+        );
+    }
 }
 
 #[test]

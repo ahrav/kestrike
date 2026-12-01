@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, PipeReader, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -17,6 +18,7 @@ use super::tape::Tape;
 pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
 const POLL: Duration = Duration::from_millis(5);
+const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 const TAPE_LINE: usize = 4096;
 
@@ -40,6 +42,82 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// `Staged` means the stage received the entire block. `Over` means the block exceeded the remaining byte budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Output {
+    Quiet,
+    Staged,
+    Over,
+}
+
+/// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout. It calls an interrupted `poll` again.
+fn readable(pipe: &PipeReader) -> io::Result<bool> {
+    let mut polled = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `pipe` holds its descriptor open across it.
+        let ready = unsafe { libc::poll(&mut polled, 1, POLL.as_millis() as libc::c_int) };
+        match (ready, io::Error::last_os_error()) {
+            (-1, error) if error.kind() == io::ErrorKind::Interrupted => {}
+            (-1, error) => return Err(error),
+            (ready, _) => return Ok(ready > 0),
+        }
+    }
+}
+
+/// `drained` moves one block of the child's output from `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. At the pipe's end, it sleeps for `POLL` and returns `Quiet`.
+fn drained(pipe: &mut PipeReader, stage: &mut File, left: &mut u64) -> io::Result<Output> {
+    if !readable(pipe)? {
+        return Ok(Output::Quiet);
+    }
+    let mut block = vec![0; BLOCK];
+    let read = loop {
+        match pipe.read(&mut block) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => break read?,
+        }
+    };
+    match read {
+        0 => {
+            std::thread::sleep(POLL);
+            Ok(Output::Quiet)
+        }
+        read if read as u64 > *left => Ok(Output::Over),
+        read => {
+            stage.write_all(&block[..read])?;
+            *left -= read as u64;
+            Ok(Output::Staged)
+        }
+    }
+}
+
+fn over(name: &str, budget: u64) -> String {
+    format!("{name}: printed more than {budget} bytes")
+}
+
+/// `turn` gives output errors precedence over wait errors, and both take precedence over `timely`. While `timely` holds, `Staged` requests another turn even after the child exits. A `Quiet` turn returns the child's exit code, reports signal termination, or requests another turn if the child is still running.
+pub(crate) fn turn(
+    (name, budget): (&str, u64),
+    output: io::Result<Output>,
+    waited: io::Result<Option<ExitStatus>>,
+    timely: bool,
+) -> Result<Option<i32>, String> {
+    match (output, waited) {
+        (Ok(Output::Over), _) => Err(over(name, budget)),
+        (Err(error), _) => Err(format!("{name}: its output: {:?}", error.kind())),
+        (_, Err(error)) => Err(format!("{name}: its wait: {:?}", error.kind())),
+        (Ok(Output::Staged), Ok(_)) | (Ok(Output::Quiet), Ok(None)) if timely => Ok(None),
+        (Ok(Output::Quiet), Ok(Some(status))) if timely => {
+            (status.code().map(Some)).ok_or_else(|| format!("{name}: ended by a signal"))
+        }
+        (Ok(_), Ok(Some(_))) => Err(format!("{name}: ended at or past the limit")),
+        (Ok(_), Ok(None)) => Err(format!("{name}: unfinished at the limit")),
+    }
+}
+
 /// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
 pub(crate) fn tool(
     inputs: &Inputs,
@@ -52,7 +130,6 @@ pub(crate) fn tool(
         return Err(format!("{name}: the limit passed ahead of its start"));
     }
     let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
-    let over = || format!("{name}: printed more than {budget} bytes");
     let staged = inputs.state.join(format!(
         ".{name}.{}.{}.out",
         std::process::id(),
@@ -65,7 +142,7 @@ pub(crate) fn tool(
         .mode(0o600)
         .open(&staged)
         .map_err(failed)?;
-    let ended = stage.try_clone().map_err(failed).and_then(|out| {
+    let ended = io::pipe().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(&inputs.tools)
             .arg(&inputs.top)
@@ -76,28 +153,20 @@ pub(crate) fn tool(
         drop(quiet);
         let mut child =
             spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
-        loop {
-            let within = (stage.metadata()).is_ok_and(|meta| meta.len() <= budget);
-            match child.try_wait() {
-                Ok(Some(status)) if within && clock().is_some_and(|now| now < limit_us) => {
-                    return status
-                        .code()
-                        .ok_or_else(|| format!("{name}: ended by a signal"));
-                }
-                Ok(Some(_)) if within => return Err(format!("{name}: ended at or past the limit")),
-                Ok(None) if within && clock().is_some_and(|now| now < limit_us) => {
-                    std::thread::sleep(POLL)
-                }
-                waited => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(match within {
-                        true => format!("{name}: unfinished at the limit ({waited:?})"),
-                        false => over(),
-                    });
-                }
+        let mut left = budget;
+        let seen = loop {
+            let waited = child.try_wait();
+            let output = drained(&mut pipe, &mut stage, &mut left);
+            let timely = clock().is_some_and(|now| now < limit_us);
+            if let Some(seen) = turn((name, budget), output, waited, timely).transpose() {
+                break seen;
             }
+        };
+        if seen.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
+        seen
     });
     let read = ended.and_then(|code| {
         let mut bytes = Vec::new();
@@ -107,7 +176,7 @@ pub(crate) fn tool(
             .read_to_end(&mut bytes)
             .map_err(failed)?;
         if bytes.len() as u64 > budget {
-            return Err(over());
+            return Err(over(name, budget));
         }
         let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
         Ok((code, text))

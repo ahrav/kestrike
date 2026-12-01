@@ -646,6 +646,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         format!("echo '{line}'; echo 'MEASURE {{'"),
         format!("echo '{line} x'"),
         format!("echo '{line}'; echo '{line}'"),
+        format!("echo '{line}'; head -c 65536 /dev/zero"),
     ] {
         stand_in(&inputs, &body);
         let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
