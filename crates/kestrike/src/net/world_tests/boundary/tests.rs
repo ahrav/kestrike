@@ -197,15 +197,6 @@ fn collision_turn(counts: &[u64]) -> Option<usize> {
     (rise > 0 && counts[rise..].iter().all(|&count| count == 1)).then_some(rise)
 }
 
-/// Whether the GET client's read of a key nothing was published under met
-/// a fingerprint collision: the owner's false-positive count rose once from
-/// zero to one and stayed there ([`collision_turn`]), and the read ended
-/// `Missing` with no byte.
-fn collided(ran: &Ran) -> bool {
-    collision_turn(&false_positives(ran)).is_some()
-        && ran.get == Some((Some(Outcome::Missing), true))
-}
-
 /// Each error begins with `{label}: `.
 fn collision_run(root: u64, plan: Option<super::super::Plan>, label: &str) -> Result<Ran, String> {
     let (profile, own, goal) = named("boundary-collision", root)
@@ -310,19 +301,15 @@ pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
 /// witness.
 #[test]
 fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
-    let ran = run("boundary-collision");
-    assert!(collided(&ran), "{:?}", ran.get);
+    let label = format!("root {ROOT}");
+    let ran = collision_run(ROOT, None, &label).unwrap();
+    assert_eq!(witnessed(&ran, ROOT), Ok(()));
     assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
-    let published = upload_code(UploadOutcome::Published);
-    let collected = turn(&ran, ActionKind::PutOutcome, |outcome| outcome == published);
-    let issued = turn(&ran, ActionKind::Get, |outcome| outcome > 0);
-    assert!(collected < issued, "the read follows the publication");
-    let apart = run_as("boundary-collision", collision_plan(false));
-    assert_eq!(apart.report.end, End::Done);
-    assert_eq!(apart.get, Some((Some(Outcome::Missing), true)));
+    let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
+    let refused = witnessed(&apart, ROOT).unwrap_err();
     assert!(
-        !collided(&apart),
-        "a run with no collision fails the witness"
+        refused.starts_with(&format!("root {ROOT}: no collision formed")),
+        "{refused}"
     );
 }
 
@@ -334,19 +321,6 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
     for counts in [&[0, 0, 0, 1, 0, 1][..], &[0, 1, 2], &[1, 1], &[0, 0], &[]] {
         assert_eq!(collision_turn(counts), None, "{counts:?}");
     }
-}
-
-#[test]
-fn the_collision_witness_refuses_a_run_with_the_keys_apart() {
-    let label = format!("root {ROOT}");
-    let ran = collision_run(ROOT, None, &label).unwrap();
-    assert_eq!(witnessed(&ran, ROOT), Ok(()));
-    let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
-    let refused = witnessed(&apart, ROOT).unwrap_err();
-    assert!(
-        refused.starts_with(&format!("root {ROOT}: no collision formed")),
-        "{refused}"
-    );
 }
 
 fn fills_reuse_the_hole(extents: &super::super::Extents) -> Result<(), String> {
