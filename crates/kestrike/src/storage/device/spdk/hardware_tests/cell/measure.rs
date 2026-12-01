@@ -789,8 +789,16 @@ pub(crate) struct Checked {
     limit_us: u64,
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
-    let mut inputs = Inputs::read(var)?;
+/// `located` canonicalizes the deepest prefix for which `symlink_metadata` succeeds and appends the remaining components as written.
+fn located(path: &Path) -> io::Result<PathBuf> {
+    let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
+    let standing = standing.unwrap_or(Path::new("/"));
+    let below = path.strip_prefix(standing).unwrap_or(Path::new(""));
+    Ok(fs::canonicalize(standing)?.join(below))
+}
+
+/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
+fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
@@ -802,6 +810,27 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         "mappings",
         "bind.lock",
     ];
+    let below = entry.strip_prefix(state).ok();
+    let first = below.and_then(|below| below.components().next());
+    (first.and_then(|first| first.as_os_str().to_str())).is_some_and(|name| {
+        let name = name.strip_suffix(".tmp").unwrap_or(name);
+        own.contains(&name) || name.split('.').next() == Some(crate::soak::STORE_DIR)
+    })
+}
+
+/// `collides` reports a collision if either the named entry or its resolved path lies in an owned subtree, even when a symlink crosses the subtree boundary.
+fn collides(state: &Path, path: &Path) -> io::Result<bool> {
+    let target = located(path)?;
+    let entry = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => located(parent)?.join(name),
+        _ => target.clone(),
+    };
+    Ok(owned(state, &entry) || owned(state, &target))
+}
+
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+    let mut inputs = Inputs::read(var)?;
+    let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),
         ("WORKLOAD", Some(&inputs.workload)),
@@ -810,12 +839,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         ("TARGETS", inputs.targets.as_ref()),
     ];
     for (name, path) in given {
-        let owned = path.is_some_and(|path| {
-            path.parent() == Some(inputs.state.as_path())
-                && (path.file_name().and_then(|name| name.to_str()))
-                    .is_some_and(|name| own.contains(&name))
-        });
-        if owned {
+        if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }

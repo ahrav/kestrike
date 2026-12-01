@@ -940,3 +940,61 @@ fn a_stop_mark_is_removed_only_between_two_boot_ids_of_the_written_form() {
     assert!(!marker.exists());
     assert_eq!(marked(dir, "the boot behind a reboot"), Ok(()));
 }
+
+#[test]
+fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir_all(state.join("soak-store.removed")).unwrap();
+    std::fs::create_dir(state.join("soak-store")).unwrap();
+    let link = scratch.path().join("link");
+    symlink(&state, &link).unwrap();
+    let whole = super::measure_tests::variables(&state);
+    let refusal = |name: &str, path: &Path| {
+        let mut changed = whole.clone();
+        let path = path.to_str().unwrap().to_owned();
+        changed.insert(format!("KESTRIKE_CELL_{name}"), path);
+        if name == "TARGETS" {
+            changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+        }
+        checked(&|name| changed.get(name).cloned()).err()
+    };
+    let beside = state.join("workload.json");
+    std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
+    assert_eq!(refusal("WORKLOAD", &beside), None);
+    let outside = scratch.path().join("targets.json");
+    std::fs::write(&outside, "{}").unwrap();
+    assert_eq!(refusal("TARGETS", &outside), None);
+
+    let spelled = [
+        state.join("cell-tape"),
+        state.join("../state/cell-record"),
+        link.join("cell-samples"),
+        state.join("cell-samples.tmp"),
+        state.join("cell-unstopped.tmp"),
+        state.join("soak-store/00000001"),
+        state.join("soak-store.removed/00000001"),
+    ];
+    for spelling in &spelled {
+        let placed = std::fs::canonicalize(spelling.parent().unwrap()).unwrap();
+        let placed = placed.join(spelling.file_name().unwrap());
+        for (name, bytes) in [
+            ("WORKLOAD", super::measure_tests::WORKLOAD),
+            ("TARGETS", "{}"),
+        ] {
+            std::fs::write(&placed, bytes).unwrap();
+            let named = Some(format!("KESTRIKE_CELL_{name}"));
+            assert_eq!(refusal(name, spelling), named, "{}", spelling.display());
+            assert_eq!(std::fs::read_to_string(&placed).unwrap(), bytes);
+        }
+        std::fs::remove_file(&placed).unwrap();
+    }
+    let record = state.join("cell-record");
+    std::fs::write(&record, super::measure_tests::WORKLOAD).unwrap();
+    let aside = scratch.path().join("workload.json");
+    symlink(&record, &aside).unwrap();
+    let through = refusal("WORKLOAD", &aside);
+    assert_eq!(through.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    let kept = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(kept, super::measure_tests::WORKLOAD);
+}
