@@ -1212,6 +1212,24 @@ fn an_anchor_to_another_volume_clears_the_earlier_volume_s_judgments_and_keeps_t
             "the accepted shard record stays"
         );
         assert!(after.named_since == named_since);
+        let token = token(&scene);
+        let named = ShardRecord {
+            active: other(),
+            ..shard_at(token, token.generation.get(), token.epoch.get() / 2)
+        };
+        assert_eq!(observe_view(&mut scene, Some(named), None), None);
+        assert_eq!(
+            view_bits(&scene),
+            0,
+            "a shard read alone that names the new volume at the tenure finds no judgment to stand on"
+        );
+        let answered = volume_record("vol-0f", VolumeState::Active);
+        assert_eq!(observe_view(&mut scene, Some(named), Some(answered)), None);
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "the judgment follows the first observation whose volume read answers"
+        );
     });
     scene(&PRINCIPALS, |mut scene| {
         install_view(&mut scene);
