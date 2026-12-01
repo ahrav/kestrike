@@ -65,6 +65,10 @@ impl<'a> Sim<'a> {
         }
     }
 
+    pub(crate) fn sessions(&self) -> u32 {
+        self.attempts
+    }
+
     pub(crate) fn control(&self) -> Option<&SimControl> {
         self.control.as_ref()
     }

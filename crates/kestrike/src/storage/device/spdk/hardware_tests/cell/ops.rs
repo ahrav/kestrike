@@ -7,8 +7,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Registration, Storage,
-    VerifiedReadInfo, WorkBudget, WritableFill,
+    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError,
+    Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -479,6 +479,14 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     }
 }
 
+pub(super) fn settled(journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
+    match (journal, metadata) {
+        (false, _) => None,
+        (true, MetadataOutcome::Open) => Some(Outcome::Acked),
+        (true, _) => Some(Outcome::Error),
+    }
+}
+
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn prepare(&mut self, request: Request) {
         self.prepared = None;
@@ -529,9 +537,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        if self.volume.journal_settled() {
+        let journal = self.volume.journal_settled();
+        if let Some(outcome) = settled(journal, self.volume.metadata_outcome()) {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
-            ended.extend(self.settling.drain(..).map(|id| (id, Outcome::Acked)));
+            ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
         }
     }
 }

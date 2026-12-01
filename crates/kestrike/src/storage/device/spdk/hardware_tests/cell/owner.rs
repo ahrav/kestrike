@@ -563,9 +563,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    attach: &mut dyn FnMut() -> Result<(), Refused>,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
-    attach()?;
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let opened = waited::<R, _>(|| {
@@ -597,9 +595,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    (entries, attach): (usize, &mut dyn FnMut() -> Result<(), Refused>),
+    entries: usize,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
-    attach()?;
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
@@ -629,16 +626,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     }
 }
 
-fn loadable(
-    shape: &Shape,
-    layout: Layout,
-    file: &OwnerFile,
-    authority: &ServingAuthority,
-) -> Result<WarmSource, &'static str> {
+fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<(), &'static str> {
     let named = file.captured.named;
-    if file.session >= authority.session().get() {
-        return Err("Session");
-    }
     if shape.guard().ok().flatten().is_none() {
         return Err("Guard");
     }
@@ -651,9 +640,20 @@ fn loadable(
     if u64::from(named.capture) != layout.units {
         return Err("Layout");
     }
+    Ok(())
+}
+
+fn sourced(
+    layout: Layout,
+    file: &OwnerFile,
+    authority: &ServingAuthority,
+) -> Result<WarmSource, &'static str> {
+    if file.session >= authority.session().get() {
+        return Err("Session");
+    }
     let record = ShardRecord {
         generation: authority.session().generation(),
-        checkpoint: Some(named),
+        checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
         ..crate::storage::store_tests::record()
@@ -714,45 +714,63 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if cap != shape.bytes {
             return Err(Refused::new(format!("shape capacity {cap}")));
         }
-        let mut authority = rig.authority()?;
         let note = |record: &mut OpenRecord, authority: &ServingAuthority| {
             record.session = Some(authority.session().get());
             record.generation = Some(authority.session().generation().get());
         };
-        note(&mut record, &authority);
-        let mut load = None;
+        let mut placing = None;
         if let Some(found) = &standing {
-            let source = (found.as_ref().map_err(|code| *code))
-                .and_then(|file| Ok((loadable(shape, layout, file, &authority)?, file)));
-            match source {
-                Ok((source, file)) => load = Some((source, file.captured.entries)),
+            let fits = (found.as_ref().map_err(|code| *code))
+                .and_then(|file| placed(shape, layout, file).map(|()| file));
+            match fits {
+                Ok(file) => placing = Some(file),
                 Err(code) => {
                     record.fallback = true;
                     record.reason_code = code.to_owned();
                 }
             }
         }
-        let mut storage = storages.slot(&storages.first, (shape, load.is_some()))?;
-        if let Some((source, entries)) = load {
-            let loading = warmed(authority, source);
-            match warm(rig, storage, loading, (entries, &mut attach))? {
-                Ok(volume) => {
-                    record.open = Opened::Warm;
-                    record.reason_code = label(&MetadataOutcome::Open);
-                    return Ok(Tenure::new(Marks::new(dir), layout, volume));
+        let mut drawn = None;
+        if let Some(file) = placing {
+            let storage = storages.slot(&storages.first, (shape, true))?;
+            attach()?;
+            let authority = rig.authority()?;
+            note(&mut record, &authority);
+            match sourced(layout, file, &authority) {
+                Ok(source) => {
+                    let loading = warmed(authority, source);
+                    match warm(rig, storage, loading, file.captured.entries)? {
+                        Ok(volume) => {
+                            record.open = Opened::Warm;
+                            record.reason_code = label(&MetadataOutcome::Open);
+                            return Ok(Tenure::new(Marks::new(dir), layout, volume));
+                        }
+                        Err(code) => record.reason_code = code,
+                    }
                 }
-                Err(code) => record.reason_code = code,
+                Err(code) => {
+                    record.reason_code = code.to_owned();
+                    drawn = Some(authority);
+                }
             }
             record.fallback = true;
-            authority = rig.authority()?;
-            note(&mut record, &authority);
-            storage = storages.slot(&storages.fallback, (shape, false))?;
         }
+        let cell = match placing {
+            Some(_) => &storages.fallback,
+            None => &storages.first,
+        };
+        let storage = storages.slot(cell, (shape, false))?;
         let mut marks = Marks::new(dir);
         if !marks.retire() {
             return Err(Refused::new("owner-file"));
         }
-        let volume = cold(rig, storage, authority, &mut attach)?;
+        attach()?;
+        let authority = match drawn {
+            Some(authority) => authority,
+            None => rig.authority()?,
+        };
+        note(&mut record, &authority);
+        let volume = cold(rig, storage, authority)?;
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
@@ -826,10 +844,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
-        if unit > 0 {
-            // A refusal ends the unit writes.
-            admit()?;
-        }
+        // A refusal ends the unit writes.
+        admit()?;
         volume
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
