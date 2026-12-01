@@ -156,10 +156,6 @@ fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
-fn attribute(path: &Path) -> Option<String> {
-    attribute_within(path, ATTRIBUTE_BYTES)
-}
-
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -744,9 +740,18 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
-fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<String> {
+pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
+    let entry = node_entry(sys, rdev);
+    let read = |name: &str| shown_attribute(sys, &entry.join(name));
+    let sectors = read("size").and_then(|sectors| sectors.parse::<u64>().ok());
+    shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+        && read("nsid") == Some(expected.nsid().to_string())
+        && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+}
+
+fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
-    if whole.is_some_and(|expected| !controller.same_namespace(expected)) {
+    if !controller.same_namespace(whole) {
         return None;
     }
     let file = OpenOptions::new()
@@ -758,13 +763,9 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<St
     let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
     let named = (host.sys().join("block")).join(controller.namespace());
     if !meta.file_type().is_block_device()
-        || attribute(&named.join("dev")) != Some(number)
-        || attribute(&node_serial(host.sys(), meta.rdev())).as_deref() != Some(serial)
+        || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
+        || !same_node(host.sys(), meta.rdev(), serial, whole)
     {
-        return None;
-    }
-    let number = attribute(&node_entry(host.sys(), meta.rdev()).join("nsid"));
-    if whole.is_some_and(|expected| number != Some(expected.nsid().to_string())) {
         return None;
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
@@ -779,10 +780,10 @@ pub(crate) fn release(
     binder: &Binder,
     limit_us: u64,
 ) -> Released {
-    binder.release(serial, whole)?;
+    let admitted = binder.release(serial, whole)?;
     let mut now = clock_us;
     let read = awaited(
-        || kernel_read(binder.host(), serial, whole),
+        || kernel_read(binder.host(), serial, &admitted),
         &mut now,
         limit_us,
         || std::thread::sleep(NODE_POLL),

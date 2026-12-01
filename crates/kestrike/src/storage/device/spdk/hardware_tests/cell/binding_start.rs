@@ -287,15 +287,20 @@ impl Binder {
         }
     }
 
-    pub(crate) fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<(), String> {
+    pub(crate) fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        admitted_volume(&lock, (&instance, &boot), serial, whole)
+        let admitted = admitted_volume(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         drop(lock);
-        (self.product().release(&[])).map_err(|error| format!("release: {error}"))
+        (self.product().release(&[])).map_err(|error| format!("release: {error}"))?;
+        Ok(admitted)
     }
 }
 

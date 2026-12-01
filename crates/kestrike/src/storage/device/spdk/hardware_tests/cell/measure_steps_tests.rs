@@ -1509,3 +1509,35 @@ fn a_stale_record_is_removed_by_the_named_controllers_driver_and_serial_alone() 
     let unrelated = step(Some("nvme"), &other).unwrap();
     assert_eq!(unrelated.0, Binding::Refuse);
 }
+
+#[test]
+fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
+    use super::binding::Check;
+    use super::measure::same_node;
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let (expected, _) = Record::sample().standing(Check::Current).unwrap();
+    let rdev = libc::makedev(259, 3);
+    let entry = node_entry(&sys, rdev);
+    std::fs::create_dir_all(entry.join("device")).unwrap();
+    let serial = expected.serial().to_owned();
+    let sectors = expected.capacity() / 512;
+    let write = |name: &str, text: String| std::fs::write(entry.join(name), text).unwrap();
+    let whole = |write: &dyn Fn(&str, String)| {
+        write("device/serial", format!("{serial:<20}\n"));
+        write("nsid", format!("{}\n", expected.nsid()));
+        write("size", format!("{sectors}\n"));
+    };
+    whole(&write);
+    assert!(same_node(&sys, rdev, &serial, &expected));
+    write("nsid", format!("{}\n", expected.nsid() + 1));
+    assert!(!same_node(&sys, rdev, &serial, &expected));
+    whole(&write);
+    write("size", format!("{}\n", sectors + 8));
+    assert!(!same_node(&sys, rdev, &serial, &expected));
+    whole(&write);
+    assert!(!same_node(&sys, rdev, "vol0123456789abcdef1", &expected));
+    assert!(!same_node(&sys, libc::makedev(259, 4), &serial, &expected));
+    std::fs::remove_file(entry.join("nsid")).unwrap();
+    assert!(!same_node(&sys, rdev, &serial, &expected));
+}
