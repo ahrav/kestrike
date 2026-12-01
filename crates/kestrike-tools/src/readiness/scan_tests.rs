@@ -5,6 +5,7 @@ use super::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks,
 use crate::json::{Object, Value};
 use crate::python;
 use crate::readiness::documents_support::{self, admitted, spanned, text, text_of};
+use crate::readiness::unspanned;
 
 fn set(anchors: &[&str]) -> BTreeSet<String> {
     anchors.iter().map(|&anchor| anchor.to_owned()).collect()
@@ -437,11 +438,11 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
     }
     assert_eq!(
         documents_support::head("commit"),
-        "f6da591884b36061e8624e3df2a96bd5a705e45a"
+        "7d0cc764d4393fd7e70696d5e23f4c13f0d0d487"
     );
     assert_eq!(
         documents_support::head("script"),
-        "0f4e4e2dcf4a6c76ed28e76002f44b675472f26b"
+        "a9686c051b7a151b5ec3d2b864545f089ac57f5c"
     );
     assert_eq!(documents_support::head("python"), "3.9.25");
 }
@@ -472,6 +473,30 @@ fn each_document_gives_the_recorded_marks_and_visible_lines() {
         assert_eq!(
             text_of(counted.get("sha256")),
             Some(python::hexdigest(lines.as_bytes()).as_str()),
+            "{path}"
+        );
+        let rest = unspanned(shown.iter().copied());
+        let unread: Vec<Value> = shown
+            .iter()
+            .filter(|(line, _)| matches!(rest.get(line), Some(None)))
+            .map(|&(line, _)| number(line))
+            .collect();
+        let entries = shown
+            .iter()
+            .map(|(line, _)| match rest.get(line) {
+                Some(Some(entry)) => entry.as_ref(),
+                Some(None) => "",
+                None => panic!("{path}: line {line} has an entry"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let Some(Value::Object(read)) = entry.get("unspanned") else {
+            panic!("{path} records its unspanned entries");
+        };
+        assert_eq!(Some(&Value::Array(unread)), read.get("none"), "{path}");
+        assert_eq!(
+            text_of(read.get("sha256")),
+            Some(python::hexdigest(entries.as_bytes()).as_str()),
             "{path}"
         );
         held += 1;

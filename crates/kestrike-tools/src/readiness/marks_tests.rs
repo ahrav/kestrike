@@ -1,6 +1,9 @@
 use std::sync::LazyLock;
 
-use super::{CLOSED, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned};
+use super::{
+    ADDRESS, CLOSED, FOOTNOTE, UNSHOWN, bare, inset, outside, spans, tagged, unled, unlinked,
+    unspanned,
+};
 use crate::classes;
 use crate::json::{Object, Value};
 use crate::readiness::documents_support::{self, object, spanned, text, text_of};
@@ -20,7 +23,37 @@ fn used(used: &str, input: &str) -> Value {
         "unlinked" => text(&unlinked(input)),
         "unled" => text(&unled(input)),
         "spans" => spanned(input, spans(input)),
-        "unspanned" => text(&unspanned(input)),
+        "outside" => Value::Array(outside(input).into_iter().map(text).collect()),
+        "unspanned" => Value::Array(
+            unspanned(crate::readiness::visible(input))
+                .into_iter()
+                .map(|(at, rest)| {
+                    let rest = rest.map_or(Value::Null, |rest| text(&rest));
+                    Value::Array(vec![Value::Integer(at.into()), rest])
+                })
+                .collect(),
+        ),
+        "address" => Value::Bool(ADDRESS.is_match(input)),
+        "footnote" => Value::Bool(FOOTNOTE.is_match(input)),
+        "address_folds" => Value::Array(
+            input
+                .char_indices()
+                .map(|(at, shown)| {
+                    let read = ('\0'..=char::MAX).filter(|&other| {
+                        let mut changed = input.to_owned();
+                        changed.replace_range(
+                            at..at + shown.len_utf8(),
+                            other.encode_utf8(&mut [0; 4]),
+                        );
+                        ADDRESS.is_match(&changed)
+                    });
+                    Value::Array(
+                        read.map(|other| Value::Integer(u64::from(u32::from(other)).into()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        ),
         "tagged" => Value::Bool(tagged(input)),
         "bare" => Value::Bool(bare(input)),
         "inset" => Value::Bool(inset(input)),
@@ -64,7 +97,17 @@ fn each_shared_pattern_has_ten_rows_or_more() {
         panic!("the table holds rows");
     };
     for pattern in [
-        "UNSHOWN", "LINKED", "SPAN", "ANCHORED", "LED", "TAGGED", "BARE", "CLOSED",
+        "UNSHOWN",
+        "LINKED",
+        "SPAN",
+        "ANCHORED",
+        "LED",
+        "TAGGED",
+        "BARE",
+        "CLOSED",
+        "UNSPANNED",
+        "ADDRESS",
+        "FOOTNOTE",
     ] {
         let count = rows
             .iter()
@@ -77,7 +120,7 @@ fn each_shared_pattern_has_ten_rows_or_more() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 40);
+    assert_eq!(documents_support::pairs_hold(&rows), 69);
 }
 
 #[test]
