@@ -8,7 +8,7 @@ use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
 use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn};
-use super::measure::{Device, Standing, advanced, as_admitted};
+use super::measure::{Device, Standing, advanced, as_admitted, held_to};
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
     Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
@@ -595,4 +595,37 @@ fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
         ..admitted
     };
     assert_eq!(as_admitted(&unresolved, held), refusal);
+}
+
+/// A bind that follows the removal of a stale record publishes a record of this boot, whose address may differ from the stale one. The release behind that refused bind admits the published record by its serial, where a comparison with the stale record refuses it.
+#[test]
+fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let pair = mappings.pair();
+    let _host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let (published, _) = mappings.standing(Check::Current).unwrap();
+    let stale = moved(&published, "0000:00:1e.0");
+    let serial = published.serial();
+
+    assert_eq!(held_to(Binding::Reuse, Some(&stale)), Some(&stale));
+    assert_eq!(held_to(Binding::Reuse, None), None);
+    for step in [Binding::Bind, Binding::RemoveThenBind, Binding::Refuse] {
+        assert_eq!(held_to(step, Some(&stale)), None, "{step:?}");
+    }
+    let admitted = |whole| admitted_volume(&lock, pair, serial, whole);
+    let refusal = Err(Refused::new("mappings-volume"));
+    assert_eq!(admitted(Some(&stale)), refusal);
+    assert_eq!(admitted(held_to(Binding::Reuse, Some(&stale))), refusal);
+    let behind_removal = held_to(Binding::RemoveThenBind, Some(&stale));
+    assert_eq!(admitted(behind_removal), Ok(published.clone()));
+
+    let source = include_str!("measure.rs");
+    assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref());"));
+    assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
 }

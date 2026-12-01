@@ -605,6 +605,14 @@ pub(crate) fn timely(
     Err((why, standing_of(device.step)))
 }
 
+/// A release behind a refused bind must match `held_to`'s result: `bound` for `Binding::Reuse`, `None` for every other step.
+pub(crate) fn held_to(step: Binding, bound: Option<&Recorded>) -> Option<&Recorded> {
+    match step {
+        Binding::Reuse => bound,
+        Binding::Bind | Binding::RemoveThenBind | Binding::Refuse => None,
+    }
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -1222,7 +1230,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: handed_back(standing, || {
-            release(&device.serial, device.bound.as_ref(), &binder, limit_us)
+            let whole = held_to(device.step, device.bound.as_ref());
+            release(&device.serial, whole, &binder, limit_us)
         }),
         teardown: None,
         unstopped: false,
