@@ -1345,6 +1345,25 @@
           ]
         },
         {
+          "id": "torn-row-units",
+          "kind": "campaign",
+          "tests": [
+            "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11"
+          ],
+          "member": "^cycles: (seed [0-9]+) cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; publish-aligned conservation inconclusive \\[no checkpoint or frontier publication follows a quiescent boundary\\]; plateau inconclusive \\[no accepted plateau band\\]; identity [0-9a-f]{16}$",
+          "members": [
+            "seed 1",
+            "seed 8",
+            "seed 11"
+          ],
+          "witnesses": [
+            "^cycles: torn: seed 1 tore one row unit before cycle 1; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: seed 8 tore one row unit before cycle 2; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: seed 11 tore one row unit before cycle 4; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation$"
+          ]
+        },
+        {
           "id": "fleet-roots",
           "kind": "campaign",
           "tests": [

@@ -252,6 +252,16 @@ ROW_LINES = {
         "cycles: discovery: 16 seeds of 32 cycles, unpowered; every run passed its four verdicts and its quiescent conservation, "
         "and no run is a confirmation",
     ],
+    "torn-row-units": [
+        *(f"cycles: seed {seed} cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
+          f"publish-aligned conservation inconclusive [no checkpoint or frontier publication follows a quiescent boundary]; "
+          f"plateau inconclusive [no accepted plateau band]; identity {identity}"
+          for seed, identity in ((1, "a7cf6b64d59c1df4"), (8, "6b7ea9e9db09ab55"), (11, "cda07ef286b40c31"))),
+        *(f"cycles: torn: seed {seed} tore one row unit before cycle {cycle}; every later recovery counted 1 failed unit and "
+          "exposed none of its 41 entries"
+          for seed, cycle in ((1, 1), (8, 2), (11, 4))),
+        "cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+    ],
     "publishing-cycles": [
         "publishing: seed 1 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 5ab696ba1ee89fca",
         "publishing: seed 2 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 378c0418eced25bb",
