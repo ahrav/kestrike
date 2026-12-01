@@ -17,6 +17,7 @@ use super::{
     Buffer, BufferArena, Classification, CommandToken, DeviceRange, DeviceStatus, Disk, Operation,
     PoolKind, QuiesceStatus, RefusalReason, SECTOR, SubmitRefusal,
 };
+use crate::storage::IO_UNIT;
 use crate::storage::seeded::SplitMix64;
 
 const CAPACITY: u64 = 1 << 20;
@@ -116,6 +117,17 @@ struct Write {
     ordinal: u64,
     range: DeviceRange,
     bytes: Vec<u8>,
+    moved: usize,
+    flipped: bool,
+}
+
+impl Write {
+    fn moved_bytes(&self) -> Vec<u8> {
+        let mask = if self.flipped { DAMAGE_XOR } else { 0 };
+        (self.bytes[..self.moved].iter())
+            .map(|byte| byte ^ mask)
+            .collect()
+    }
 }
 
 const OLD: u64 = 0;
@@ -266,8 +278,24 @@ impl<'a> Run<'a> {
             token: token(raw),
             ordinal,
             range,
+            moved: bytes.len(),
+            flipped: false,
             bytes,
         });
+    }
+
+    fn script(&mut self, raw: u64, fault: Fault) {
+        let write = (self.writes.iter_mut())
+            .find(|write| write.token == token(raw))
+            .unwrap();
+        let scripted = match fault {
+            Fault::TornWrite { sectors } => sectors as usize * SECTOR,
+            Fault::Short { units } => units as usize * IO_UNIT,
+            _ => write.bytes.len(),
+        };
+        write.moved = scripted.min(write.bytes.len());
+        write.flipped = fault == Fault::CorruptSuccess;
+        self.control.fault(token(raw), fault);
     }
 
     fn pick(&mut self) {
@@ -297,13 +325,16 @@ impl<'a> Run<'a> {
 
     fn executed(&self) -> Vec<(CommandToken, usize)> {
         assert_eq!(self.control.evicted(), 0, "the event ring holds the run");
-        let ours = |token: &CommandToken| self.writes.iter().any(|write| write.token == *token);
         let mut executed = Vec::new();
         for event in self.control.events() {
             if let Event::Executed { token, len, .. } = event
-                && ours(&token)
+                && let Some(write) = self.writes.iter().find(|write| write.token == token)
             {
-                executed.push((token, len));
+                assert_eq!(
+                    len, write.moved,
+                    "{token:?} moves the bytes its script names"
+                );
+                executed.push((token, write.moved));
             }
         }
         executed
@@ -348,7 +379,7 @@ impl<'a> Run<'a> {
                 .find(|write| write.token == token)
                 .unwrap();
             let start = write.range.start() as usize;
-            image[start..start + len].copy_from_slice(&write.bytes[..len]);
+            image[start..start + len].copy_from_slice(&write.moved_bytes());
         }
         image
     }
@@ -367,7 +398,7 @@ impl<'a> Run<'a> {
                 .unwrap();
             let start = write.range.start() as usize;
             let old = image[start..start + len].to_vec();
-            image[start..start + len].copy_from_slice(&write.bytes[..len]);
+            image[start..start + len].copy_from_slice(&write.moved_bytes());
             if !durable.contains(&token) {
                 journaled.push((write, old));
             }
@@ -735,7 +766,7 @@ fn a_failed_or_torn_write_on_a_reporting_device_is_delivered_as_today() {
     run.write(2, block(2));
     run.control
         .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
-    run.control.fault(token(2), Fault::TornWrite { sectors: 4 });
+    run.script(2, Fault::TornWrite { sectors: 4 });
     run.control.post(token(1));
     run.control.post(token(2));
     run.pick();
@@ -752,7 +783,7 @@ fn a_failed_or_torn_write_on_a_reporting_device_is_delivered_as_today() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
         run.write(2, block(2));
-        run.control.fault(token(2), Fault::TornWrite { sectors: 4 });
+        run.script(2, Fault::TornWrite { sectors: 4 });
         run.control.post(token(2));
         let outcome = run.cut(seed);
         assert!(
@@ -1848,7 +1879,7 @@ fn a_cut_changes_only_the_moved_prefix_of_a_short_write() {
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
         run.write(1, block(1));
-        run.control.fault(token(1), Fault::Short { units: 1 });
+        run.script(1, Fault::Short { units: 1 });
         run.control.post(token(1));
         let cut = run.cut(seed).cut;
         assert!(
@@ -2307,7 +2338,7 @@ fn a_corrupt_success_is_journaled_and_waits_for_its_step() {
         REPORTED.journal_bytes,
     );
     run.write(1, block(0));
-    run.control.fault(token(1), Fault::CorruptSuccess);
+    run.script(1, Fault::CorruptSuccess);
     run.control.post(token(1));
     assert!(run.control.device(0, LEN as usize) == flipped);
     run.pick();
@@ -2325,10 +2356,10 @@ fn a_corrupt_success_is_journaled_and_waits_for_its_step() {
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, kind, 1000, REPORTED.journal_bytes);
             run.write(1, block(0));
-            run.control.fault(token(1), Fault::CorruptSuccess);
+            run.script(1, Fault::CorruptSuccess);
             run.control.post(token(1));
-            let cut = run.control.cut(seed);
-            let media = run.control.device(0, CAPACITY as usize);
+            let outcome = run.cut(seed);
+            let (cut, media) = (outcome.cut, outcome.media);
             assert!(media[LEN as usize..] == seeded[LEN as usize..]);
             for (index, sector) in media[..LEN as usize].chunks(SECTOR).enumerate() {
                 let bytes = index * SECTOR..(index + 1) * SECTOR;
