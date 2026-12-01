@@ -39,14 +39,17 @@ use crate::failover::records::Reach;
 #[derive(Debug)]
 pub struct SingleReach<'d> {
     own: Pair,
+    reach: Reach,
     stated: PhantomData<&'d ()>,
 }
 
 impl SingleReach<'_> {
-    /// A driver under the device modules calls `stated` with its own pair while exactly one host reaches its device.
-    pub(super) fn stated(own: Pair) -> Self {
+    /// A driver under the device modules calls `stated` with its own pair and the [`reach_of`] of its attach record's
+    /// kind and PCI identity while exactly one host reaches its device.
+    pub(super) fn stated(own: Pair, reach: Reach) -> Self {
         Self {
             own,
+            reach,
             stated: PhantomData,
         }
     }
@@ -56,10 +59,15 @@ impl SingleReach<'_> {
         self.own
     }
 
+    /// The reach [`reach_of`] maps the stating driver's attached kind and PCI identity to.
+    pub(crate) fn reach(&self) -> Reach {
+        self.reach
+    }
+
     /// Gate tests use `assumed()` for driver doubles. The second doctest above guards its test-only visibility.
     #[cfg(test)]
-    pub fn assumed(own: Pair) -> Self {
-        Self::stated(own)
+    pub fn assumed(own: Pair, reach: Reach) -> Self {
+        Self::stated(own, reach)
     }
 }
 

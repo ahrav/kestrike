@@ -959,6 +959,7 @@ pub(crate) fn single_exit(
         | C::Attach(_)
         | C::Ready(_)
         | C::Statement(_)
+        | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
         | C::Confirm(_)

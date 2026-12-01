@@ -1491,8 +1491,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
-        (single && self.device.is_some() && self.ready())
-            .then(|| crate::storage::SingleReach::stated(self.own))
+        (single && self.device.is_some() && self.ready()).then(|| {
+            let pci = self.acceptance.identity().pci;
+            crate::storage::SingleReach::stated(self.own, reach_of(self.acceptance.kind(), pci))
+        })
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that

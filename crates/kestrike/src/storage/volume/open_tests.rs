@@ -122,7 +122,10 @@ fn gate_refusal_not_holder() {
     let _gated = super::super::single_reach_gate_tests::gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(super::super::gate_fixture::foreign());
+    control.state_single_reach(
+        super::super::gate_fixture::foreign(),
+        crate::failover::records::Reach::Instance,
+    );
     let mut volume = attach(&storage, &arena, disk);
     ticks(&mut volume, &control, 8);
     let refused = MetadataOutcome::Unfenced(GateRefusal::NotHolder);
@@ -351,6 +354,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Driver", "a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump"),
     ("SingleReachCheck::Ready", "single_reach_check_ready_on_a_failed_ready_wait"),
     ("SingleReachCheck::Statement", "each_pair_of_reach_and_statement_ends_with_the_sequences_code"),
+    ("SingleReachCheck::Mapped", "a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump"),
     ("SingleReachCheck::Bump", "single_reach_check_bump_on_a_moved_record"),
     ("SingleReachCheck::Mint", "single_reach_check_mint_when_the_statement_ends_after_the_bump"),
     ("SingleReachCheck::Confirm", "single_reach_check_confirm_on_an_unavailable_store"),

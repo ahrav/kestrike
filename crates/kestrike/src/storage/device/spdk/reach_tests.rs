@@ -440,7 +440,16 @@ fn restart_over_native<'l>(
     use crate::failover::single_reach::tests::{instance, restart_for};
     use crate::host::fencer::{Fencer, Release};
     let gate = crate::host::HostGate::qualified();
-    let mut fencer = Fencer::single_reach(&gate, connect, arena);
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &crate::bind::NvmeBinding {
+            kind: DeviceKind::Nvme,
+            ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
+        },
+        connect,
+        arena,
+    )
+    .expect("nvme is recorded as single-reach");
     let holder = crate::failover::restart::tests::restart().holder;
     let run = restart_for(holder, instance())
         .run(
@@ -461,7 +470,7 @@ fn restart_over_native<'l>(
 #[test]
 fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_read_follows_it() {
     use crate::failover::single_reach::tests::{instance, restart_store, single};
-    let bdf = "0000:5d:1f.0";
+    let bdf = "0000:5d:1f.4";
     let setup = recorded_attach(1, Live::Recorded, bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
     let store = restart_store(single(
@@ -507,7 +516,7 @@ fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_re
 #[test]
 fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     use crate::failover::single_reach::tests::{instance, restart_store, single};
-    let bdf = "0000:5d:1f.1";
+    let bdf = "0000:5d:1f.5";
     let owner = recorded_attach(1, Live::Recorded, bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());

@@ -130,7 +130,7 @@ coded!(MetadataOutcome:
 coded!(SingleReachCheck:
     Records(error), Deposed, Reach(reach), Fresh, Restart, Volume(trigger), AttachPending, Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
-    Ready(failed), Statement(statement), Bump(error), Mint, Confirm(error), Superseded, Named, Coverage(refused);
+    Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Superseded, Named, Coverage(refused);
     wraps Attach
 );
 coded!(LoadRefusal:

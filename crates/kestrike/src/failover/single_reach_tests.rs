@@ -57,6 +57,7 @@ pub(crate) struct Script {
     pub(crate) log: RefCell<Vec<&'static str>>,
     pub(crate) built: Statement,
     pub(crate) statement: Cell<Statement>,
+    pub(crate) mapped: Reach,
     pub(crate) own: Pair,
     pub(crate) stop: Option<&'static str>,
     pub(crate) gone_after_ready: bool,
@@ -69,6 +70,7 @@ impl Script {
             log: RefCell::default(),
             built: Statement::SingleReach,
             statement: Cell::new(Statement::SingleReach),
+            mapped: instance(),
             own,
             stop: None,
             gone_after_ready: false,
@@ -112,7 +114,7 @@ impl Device for Script {
         }
     }
 
-    fn ready(&mut self, own: Pair) -> Result<Statement, Failed> {
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
         if !self.call("ready") {
             return Err(Failed(None));
         }
@@ -123,7 +125,8 @@ impl Device for Script {
         if self.gone_after_ready {
             self.statement.set(Statement::Neither);
         }
-        Ok(stated)
+        let mapped = (stated == Statement::SingleReach).then_some(self.mapped);
+        Ok((stated, mapped))
     }
 
     fn mint(&self, _: &Session, own: Pair) -> Option<Fenced> {
@@ -239,6 +242,12 @@ fn restart_script() -> Script {
 
 fn fresh_script() -> Script {
     Script::new(fresh_fixture::own())
+}
+
+impl Script {
+    pub(crate) fn mapping(self, mapped: Reach) -> Self {
+        Self { mapped, ..self }
+    }
 }
 
 pub(crate) fn fenced_under(store: &Shared, session: &Session) -> bool {
@@ -406,7 +415,7 @@ fn restart_crash_table(reach: Reach) {
     for row in rows {
         let store = restart_store(single(restart_fixture::shard_record(n), reach));
         let seeded = page_fence(&store, 1);
-        let mut script = restart_script();
+        let mut script = restart_script().mapping(reach);
         let sequence = restart_for(holder, reach);
         let sample = restart_fixture::sample();
         let first = match row {
@@ -473,7 +482,7 @@ fn restart_crash_table(reach: Reach) {
             "{row:?}: a mint call only behind the acknowledged bump"
         );
         let read = shard_now(&store);
-        let mut rerun = restart_script();
+        let mut rerun = restart_script().mapping(reach);
         let (restarted, _) = sequence
             .run(&mut client(&store), &sample, &mut rerun)
             .expect("the rerun reaches FB");
@@ -543,7 +552,7 @@ fn fresh_stop<L: LocalRecords>(
     for _ in 0..passes {
         store.schedule(Arm::Pass);
     }
-    let mut script = fresh_script();
+    let mut script = fresh_script().mapping(reach);
     match row {
         FreshCrash::Enroll(arm) | FreshCrash::Bump(arm) => store.schedule(arm),
         FreshCrash::Confirm => store.schedule(Arm::Unavailable),
@@ -609,14 +618,22 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
     let (target, fenced) = match after {
         0 => {
             let (activated, _) = fresh_for(reach)
-                .run(&mut client(store), local, &mut fresh_script())
+                .run(
+                    &mut client(store),
+                    local,
+                    &mut fresh_script().mapping(reach),
+                )
                 .expect("the fresh sequence runs again");
             let fenced = fenced_under(store, activated.session());
             (activated.session().target(), fenced)
         }
         _ => {
             let (restarted, _) = restart_for(holder, reach)
-                .run(&mut client(store), &*local, &mut fresh_script())
+                .run(
+                    &mut client(store),
+                    &*local,
+                    &mut fresh_script().mapping(reach),
+                )
                 .expect("the restart runs at E = 1");
             let fenced = fenced_under(store, restarted.session());
             (restarted.session().target(), fenced)
@@ -1043,6 +1060,74 @@ fn single_reach_check_bump_on_a_moved_record() {
 }
 
 #[test]
+fn a_same_value_write_behind_the_read_refuses_each_sequence_s_bump_on_its_version() {
+    let record = single(restart_fixture::shard_record(3), instance());
+    let store = restart_store(record);
+    let writer = store.clone();
+    let mut script = restart_script().on("ready", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+    });
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Bump(StoreError::Refused(Refusal::Condition))
+    );
+    assert_eq!(script.calls(), ["start", "ready"], "no mint");
+    assert_eq!(
+        shard_now(&store),
+        record,
+        "the restart's bump did not commit"
+    );
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let store = fresh_store(record);
+    let writer = store.clone();
+    let mut local = Locals::default();
+    let mut script = fresh_script();
+    let refused = fresh_for(instance())
+        .run(
+            &mut client(&store),
+            &mut local,
+            &mut Moved(&mut script, writer),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Bump(StoreError::Refused(Refusal::Condition))
+    );
+    assert!(script.calls().is_empty(), "no connect");
+    assert_eq!(shard_now(&store), record, "the fresh bump did not commit");
+}
+
+/// `Moved::built` advances the shard record's version while preserving its value.
+struct Moved<'s>(&'s mut Script, Shared);
+
+impl Device for Moved<'_> {
+    fn built(&self) -> Statement {
+        let mut other = client(&self.1);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+        self.0.built()
+    }
+
+    fn start(&mut self) -> Result<(), Start> {
+        self.0.start()
+    }
+
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
+        self.0.ready(own)
+    }
+
+    fn mint(&self, session: &Session, own: Pair) -> Option<Fenced> {
+        self.0.mint(session, own)
+    }
+}
+
+#[test]
 fn single_reach_check_mint_when_the_statement_ends_after_the_bump() {
     let store = restart_store(single(restart_fixture::shard_record(3), instance()));
     let mut script = restart_script();
@@ -1271,6 +1356,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Attach(SpdkAttachError::Config), "reruns"),
         (SingleReachCheck::Ready(Failed(None)), "reruns"),
         (SingleReachCheck::Statement(Statement::Limits), "reruns"),
+        (SingleReachCheck::Mapped(Reach::Attached), "reruns"),
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
@@ -1306,6 +1392,93 @@ fn a_driver_that_states_single_reach_for_another_pair_refuses_before_the_bump() 
     );
     assert_eq!(shard_now(&store), record, "no bump");
     assert_eq!(script.calls(), ["start", "ready"]);
+}
+
+/// Each pair lists the recorded `Reach` first and the device-mapped `Reach` second.
+fn crossed() -> [(Reach, Reach); 2] {
+    let attached = reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061));
+    [(instance(), attached), (attached, instance())]
+}
+
+#[test]
+fn a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump() {
+    for (recorded, mapped) in crossed() {
+        let record = single(restart_fixture::shard_record(3), recorded);
+        let store = restart_store(record);
+        let version = shard_version(&store);
+        let mut script = restart_script().mapping(mapped);
+        let refused = restart_for(restart_holder(), recorded)
+            .run(&mut client(&store), &restart_fixture::sample(), &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            refused.check,
+            SingleReachCheck::Mapped(mapped),
+            "{recorded:?}"
+        );
+        assert_eq!(refused.recovery, Some(Target::of(&record)), "{recorded:?}");
+        assert_eq!(shard_now(&store), record, "{recorded:?}: E unchanged");
+        assert_eq!(shard_version(&store), version, "{recorded:?}: no bump");
+        assert_eq!(script.calls(), ["start", "ready"], "{recorded:?}: no mint");
+    }
+}
+
+#[test]
+fn a_fresh_sequence_over_a_device_that_maps_another_single_reach_refuses_behind_its_bump() {
+    for (recorded, mapped) in crossed() {
+        let record = single(fresh_fixture::shard_record(0), recorded);
+        let store = fresh_store(record);
+        let mut script = fresh_script().mapping(mapped);
+        let refused = fresh_for(recorded)
+            .run(&mut client(&store), &mut Locals::default(), &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            refused.check,
+            SingleReachCheck::Mapped(mapped),
+            "{recorded:?}"
+        );
+        let bumped = shard_now(&store);
+        assert_eq!(
+            bumped.attempts, 1,
+            "{recorded:?}: the refusal stands behind the bump"
+        );
+        assert_eq!(refused.recovery, Some(Target::of(&bumped)), "{recorded:?}");
+        assert_eq!(script.calls(), ["start", "ready"], "{recorded:?}: no mint");
+    }
+}
+
+#[test]
+fn each_sequence_returns_the_label_of_its_last_shard_read() {
+    use crate::failover::records::{FormatId, LabelState};
+    let pending = Label {
+        state: LabelState::Pending,
+        id: FormatId::new([7; crate::failover::records::LABEL_ID]),
+    };
+    let labelled = |record| ShardRecord {
+        label: Some(pending),
+        ..record
+    };
+    let store = restart_store(labelled(single(
+        restart_fixture::shard_record(3),
+        instance(),
+    )));
+    let (_, label) = restarted(&store, &mut restart_script()).expect("the restart reaches FB");
+    assert_eq!(label, Some(pending), "the restart's label");
+    assert_eq!(
+        shard_now(&store).label,
+        Some(pending),
+        "the bump keeps the label"
+    );
+    let store = fresh_store(labelled(single(fresh_fixture::shard_record(0), instance())));
+    let (_, label) =
+        activated(&store, &mut Locals::default(), &mut fresh_script()).expect("activates");
+    assert_eq!(label, Some(pending), "the fresh sequence's label");
+    assert_eq!(
+        shard_now(&store).label,
+        Some(pending),
+        "the confirm keeps the label"
+    );
 }
 
 #[test]

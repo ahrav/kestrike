@@ -1,16 +1,19 @@
 //! The single-reach restart and fresh sequences bring the owner to the fencing boundary (FB) on a device that one
 //! host alone reaches.
 //!
-//! - MintAfterBump (I3): each sequence mints its fencing value from the driver's live statement after its own bump is
+//! - MintAfterBump: each sequence mints its fencing value from the driver's live statement after its own bump is
 //!   acknowledged. Session creation requires that acknowledgment
 //!   (`tests::negative_control_a_restart_that_mints_from_its_first_read_with_no_bump`).
-//! - BoundTenure (I5): the acknowledged bump records the holder's instance and the caller's execution incarnation in
+//! - BoundTenure: the acknowledged bump records the holder's instance and the caller's execution incarnation in
 //!   the write that raises `E` (`tests::a_single_reach_restart_mints_behind_its_bound_bump_and_fences_every_page`).
-//! - ReachAgrees: each sequence ends with `SingleReachCheck::Statement` when the driver's statement differs from
-//!   `Statement::SingleReach`. The restart reads the statement after its ready wait and before its bump; the fresh
-//!   sequence reads the seam's build before its bump and the live statement at `E = 1`
-//!   (`tests::each_pair_of_reach_and_statement_ends_with_the_sequences_code`).
-//! - FenceBeforeFill (I2): each sequence returns success only after every coverage page holds a fence of its session
+//! - ReachAgrees: each sequence ends with `SingleReachCheck::Statement` when the seam's build or the driver's
+//!   statement differs from `Statement::SingleReach`, and with `SingleReachCheck::Mapped` when the reach the stating
+//!   driver maps to differs from the shard record's reach. The restart reads the seam's build before its connect and
+//!   the statement after its ready wait and before its bump; the fresh sequence reads the seam's build before its
+//!   bump and the live statement at `E = 1`
+//!   (`tests::each_pair_of_reach_and_statement_ends_with_the_sequences_code`,
+//!   `tests::a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump`).
+//! - FenceBeforeFill: each sequence returns success only after every coverage page holds a fence of its session
 //!   (`tests::the_restart_crash_table_reaches_fb_again_from_the_e_it_reads`).
 //! - EndsWithItsCode: a refusal ends the incarnation with its code; the next start runs the fresh sequence at `E = 0`
 //!   and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is
@@ -68,7 +71,7 @@ pub trait Device {
 
     fn start(&mut self) -> Result<(), Start>;
 
-    fn ready(&mut self, own: Pair) -> Result<Statement, Failed>;
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed>;
 
     fn mint(&self, session: &Session, own: Pair) -> Option<Fenced>;
 }
@@ -93,6 +96,7 @@ pub enum SingleReachCheck {
     Attach(SpdkAttachError),
     Ready(Failed),
     Statement(Statement),
+    Mapped(Reach),
     Bump(StoreError),
     Mint,
     Confirm(StoreError),
@@ -158,7 +162,7 @@ impl Restart<'_> {
         }
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
-        connect(device, own).map_err(refuse)?;
+        connect(device, own, record.reach).map_err(refuse)?;
         let binding = binding(&self.holder, self.execution);
         let (session, committed) = bump(client, &shard, binding, read)?;
         let target = session.target();
@@ -246,7 +250,7 @@ fn pending(shard: &ShardRecord, volume: &VolumeRecord) -> bool {
     shard.attempts == 0 && volume.next == 0 && volume.events.is_empty()
 }
 
-fn connect(device: &mut impl Device, own: Pair) -> Result<(), SingleReachCheck> {
+fn connect(device: &mut impl Device, own: Pair, reach: Reach) -> Result<(), SingleReachCheck> {
     let built = device.built();
     if built != Statement::SingleReach {
         return Err(SingleReachCheck::Statement(built));
@@ -255,12 +259,14 @@ fn connect(device: &mut impl Device, own: Pair) -> Result<(), SingleReachCheck> 
     let ready = device.ready(own);
     #[cfg(test)]
     let ready = match tests::planted(tests::Plant::AcceptsUnready) {
-        true => ready.or(Ok(Statement::SingleReach)),
+        true => ready.or(Ok((Statement::SingleReach, Some(reach)))),
         false => ready,
     };
     match ready.map_err(SingleReachCheck::Ready)? {
-        Statement::SingleReach => Ok(()),
-        statement => Err(SingleReachCheck::Statement(statement)),
+        (Statement::SingleReach, Some(mapped)) if mapped == reach => Ok(()),
+        (Statement::SingleReach, Some(mapped)) => Err(SingleReachCheck::Mapped(mapped)),
+        (Statement::SingleReach, None) => Err(SingleReachCheck::Statement(Statement::Neither)),
+        (statement, _) => Err(SingleReachCheck::Statement(statement)),
     }
 }
 
@@ -369,7 +375,7 @@ impl Fresh {
         }
         #[cfg(test)]
         if tests::planted(tests::Plant::ConnectBeforeBump) {
-            let _ = connect(device, own);
+            let _ = connect(device, own, shard.value().reach);
         }
         let binding = binding(&self.holder, self.execution);
         let (session, committed) = bump(client, shard, binding, read)?;
@@ -378,7 +384,7 @@ impl Fresh {
             check,
             recovery: Some(own_target),
         };
-        connect(device, own).map_err(refuse)?;
+        connect(device, own, shard.value().reach).map_err(refuse)?;
         let fenced = device
             .mint(&session, own)
             .ok_or(refuse(SingleReachCheck::Mint))?;

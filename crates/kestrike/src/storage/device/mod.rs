@@ -146,6 +146,7 @@ mod torn_write;
 
 #[cfg(test)]
 pub(crate) use acceptance::assume_supplies;
+pub(crate) use acceptance::mechanism;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,

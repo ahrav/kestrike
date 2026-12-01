@@ -43,16 +43,19 @@
 //! the reading falls below the previous reading or exceeds the deadline. A step waits inside one call, so a timeout
 //! requires the clock to advance past the deadline across reads.
 
+use crate::bind::NvmeBinding;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh;
 use crate::failover::identity::Exhid;
+use crate::failover::records::Reach;
 use crate::failover::restart::{self, Driver, Failed};
-use crate::failover::single_reach::{self, Start, Statement};
+use crate::failover::single_reach::{self, SingleReachCheck, Start, Statement};
 use crate::failover::takeover;
 use crate::host::HostGate;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 use crate::storage::device::connect::ConnectError;
 pub use crate::storage::device::connect::Connected;
+use crate::storage::device::{Mechanism, Supply, mechanism};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReservationCommand, ReservationLimits,
@@ -181,14 +184,33 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
 
     /// The single-reach fencer runs `connect` at the sequence's first device call. Its ready wait requires the
     /// connected driver's single-reach statement for the connected pair.
-    pub fn single_reach(_gate: &HostGate, connect: C, arena: &'a BufferArena<P>) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Construction succeeds when `mechanism(mapped.kind, Supply::Ownership)` is `Some(Mechanism::SingleReach)`. Before
+    /// running `connect`, `single_reach` returns `SingleReachCheck::Statement(Statement::Limits)` on
+    /// `Some(Mechanism::NvmeReservations)` and `SingleReachCheck::Statement(Statement::Neither)` on each remaining
+    /// result.
+    pub fn single_reach(
+        _gate: &HostGate,
+        mapped: &NvmeBinding,
+        connect: C,
+        arena: &'a BufferArena<P>,
+    ) -> Result<Self, SingleReachCheck> {
+        match mechanism(mapped.kind, Supply::Ownership) {
+            Some(Mechanism::SingleReach) => {}
+            Some(Mechanism::NvmeReservations) => {
+                return Err(SingleReachCheck::Statement(Statement::Limits));
+            }
+            _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
+        }
+        Ok(Self {
             arena,
             mode: Mode::SingleReach,
             last: None,
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
-        }
+        })
     }
 
     /// The arena the fencer's table is built over: the one whose memory the connected driver registered.
@@ -559,9 +581,12 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer
     }
 }
 
-fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> Statement {
-    let single = pair == own && disk.single_reach().is_some_and(|reach| reach.own() == pair);
-    Statement::of(disk.reservation_limits().is_some(), single)
+fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> (Statement, Option<Reach>) {
+    let stated = disk
+        .single_reach()
+        .filter(|reach| pair == own && reach.own() == pair);
+    let statement = Statement::of(disk.reservation_limits().is_some(), stated.is_some());
+    (statement, stated.map(|reach| reach.reach()))
 }
 
 impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
@@ -580,14 +605,14 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
 
     /// In `Mode::SingleReach`, `Statement::SingleReach` moves a `Connected` fencer to `Stated`, and any other
     /// statement returns a `Stated` fencer to `Connected`, where `mint` returns `None`.
-    fn ready(&mut self, own: Pair) -> Result<Statement, Failed> {
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
         let stated = match &self.state {
             State::Connected { disk, pair } | State::Stated { disk, pair } => {
                 statement(disk, *pair, own)
             }
             _ => return Err(Failed(None)),
         };
-        let admitted = stated == Statement::SingleReach && matches!(self.mode, Mode::SingleReach);
+        let admitted = stated.0 == Statement::SingleReach && matches!(self.mode, Mode::SingleReach);
         self.state = match std::mem::replace(&mut self.state, State::Unconnected(None)) {
             State::Connected { disk, pair } if admitted => State::Stated { disk, pair },
             State::Stated { disk, pair } if !admitted => State::Connected { disk, pair },

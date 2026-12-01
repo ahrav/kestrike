@@ -633,8 +633,14 @@ struct Core {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     Unstated,
-    Withheld(crate::failover::evidence::Pair),
-    Admitted(crate::failover::evidence::Pair),
+    Withheld(
+        crate::failover::evidence::Pair,
+        crate::failover::records::Reach,
+    ),
+    Admitted(
+        crate::failover::evidence::Pair,
+        crate::failover::records::Reach,
+    ),
 }
 
 /// The disk half, owned by the code under test, with the attach facts it reports.
@@ -1086,7 +1092,7 @@ impl Core {
         let model = |reason| (SubmitRefusal { reason, code: None }, Origin::Model);
         let refused = if self.gone {
             Some(model(RefusalReason::DeviceGone))
-        } else if matches!(self.reach, Reach::Withheld(_)) {
+        } else if matches!(self.reach, Reach::Withheld(..)) {
             Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
             self.gone = scripted.reason == RefusalReason::DeviceGone;
@@ -1489,16 +1495,16 @@ unsafe impl Disk for SimDisk {
     fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
-        if let Reach::Withheld(own) = core.reach {
-            core.reach = Reach::Admitted(own);
+        if let Reach::Withheld(own, reach) = core.reach {
+            core.reach = Reach::Admitted(own, reach);
         }
     }
 
     fn single_reach(&self) -> Option<super::SingleReach<'_>> {
         let core = self.0.borrow();
         match core.reach {
-            Reach::Withheld(own) | Reach::Admitted(own) if !core.gone => {
-                Some(super::SingleReach::stated(own))
+            Reach::Withheld(own, reach) | Reach::Admitted(own, reach) if !core.gone => {
+                Some(super::SingleReach::stated(own, reach))
             }
             _ => None,
         }
@@ -2099,8 +2105,12 @@ impl SimControl {
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes
     /// a scripted refusal.
-    pub(crate) fn state_single_reach(&self, own: crate::failover::evidence::Pair) {
-        self.0.borrow_mut().reach = Reach::Withheld(own);
+    pub(crate) fn state_single_reach(
+        &self,
+        own: crate::failover::evidence::Pair,
+        reach: crate::failover::records::Reach,
+    ) {
+        self.0.borrow_mut().reach = Reach::Withheld(own, reach);
     }
 
     /// # Panics

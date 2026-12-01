@@ -4,6 +4,7 @@ use super::fencer::{Fencer, Release};
 use super::recover::{Reached, Recovery, Role, Sources, Tenure, recover, survey};
 use super::recover_tests::{inputs, role_pair};
 use super::{Exit, HostGate, Rerun};
+use crate::bind::DeviceKind;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::poll::Holder;
@@ -21,14 +22,20 @@ use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
 
+/// The mapped device of the mappings fixture, recorded as `kind`.
+fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
+    let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    crate::bind::NvmeBinding { kind, ..nvme }
+}
+
 fn disk_over(
     store: &Media,
-    stated: bool,
+    stated: Option<crate::failover::records::Reach>,
     own: crate::failover::evidence::Pair,
 ) -> (SimDisk, SimControl) {
     let (disk, control) = sim_attached(config_for(7), Rc::clone(store), facts(BUFFER));
-    if stated {
-        control.state_single_reach(own);
+    if let Some(reach) = stated {
+        control.state_single_reach(own, reach);
     }
     (disk, control)
 }
@@ -51,11 +58,17 @@ fn recovered<'a>(
     let holder: Holder = *inputs().holder();
     let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
     let own = role_pair(role, store);
-    let (disk, control) = disk_over(device, stated, own);
+    let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let log = fresh_tests::Log::default();
     let mut local = local_for(role, store, &log);
     let gate = HostGate::qualified();
-    let fencer = Fencer::single_reach(&gate, move || Ok((disk, own)), arena);
+    let fencer = Fencer::single_reach(
+        &gate,
+        &mapped(DeviceKind::Nvme),
+        move || Ok((disk, own)),
+        arena,
+    )
+    .expect("nvme is recorded as single-reach");
     let recovery = recover(
         &gate,
         (role, Reached::of(&record, execution_bytes())),
@@ -185,7 +198,7 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
     let own = crate::failover::restart::tests::own();
-    let (disk, control) = disk_over(&device, true, own);
+    let (disk, control) = disk_over(&device, Some(instance()), own);
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
     let gate = HostGate::qualified();
@@ -235,13 +248,15 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     let gate = HostGate::qualified();
     let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> = Fencer::single_reach(
         &gate,
+        &mapped(DeviceKind::Nvme),
         || {
             Err(crate::storage::device::connect::ConnectError::Attach(
                 crate::storage::SpdkAttachError::Config,
             ))
         },
         &arena,
-    );
+    )
+    .expect("nvme is recorded as single-reach");
     let refused = super::inputs::single_restart(&inputs(), &[], (instance(), execution_bytes()))
         .run(
             &mut client(&store),
@@ -304,7 +319,7 @@ fn a_single_reach_restart_over_a_reserving_fencer_refuses_its_statement_before_t
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
     let own = crate::failover::restart::tests::own();
-    let (disk, control) = disk_over(&device, true, own);
+    let (disk, control) = disk_over(&device, Some(instance()), own);
     let gate = HostGate::qualified();
     let clock = ZeroClock;
     let mut fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
@@ -323,6 +338,46 @@ fn a_single_reach_restart_over_a_reserving_fencer_refuses_its_statement_before_t
     assert_eq!(shard_now(&store), record, "no bump");
     assert!(matches!(fencer.release(), Release::Unconnected));
     assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bump_or_device_command()
+ {
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let own = crate::failover::restart::tests::own();
+    let (disk, control) = disk_over(&device, Some(instance()), own);
+    let connected = Rc::new(std::cell::Cell::new(false));
+    let called = Rc::clone(&connected);
+    let gate = HostGate::qualified();
+    let built = Fencer::single_reach(
+        &gate,
+        &mapped(DeviceKind::Ebs),
+        move || {
+            called.set(true);
+            Ok((disk, own))
+        },
+        &arena,
+    );
+    let refused = built.map(drop).unwrap_err();
+    assert_eq!(
+        refused,
+        SingleReachCheck::Statement(crate::failover::single_reach::Statement::Limits)
+    );
+    assert!(!connected.get(), "the connect never runs");
+    assert_eq!(shard_now(&store), record, "no bound bump");
+    assert_eq!(medium(&control), 0, "no device command");
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
+            &gate,
+            &mapped(kind),
+            || unreachable!("the constructor runs no connect"),
+            &arena,
+        );
+        assert!(built.is_ok(), "{kind:?} is recorded as single-reach");
+    }
 }
 
 #[test]
