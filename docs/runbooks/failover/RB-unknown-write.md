@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump is handed to [RB-retirement](RB-retirement.md); or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -158,6 +158,17 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   (`check` `enroll-write`) leaves the shard record at `E = 0`; read the volume record (`volume#<volume id>`) for
   this host's enrollment, and the host runs its fresh acquisition again. Its confirm and fence follow the bump
   and end in a same-host restart: step 4 applies.
+
+  For a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`): no sequence of such a
+  shard requests a flip (`single_exit` in `host/recover.rs`), so open RB-retirement on none of its refusals. An
+  unknown bump of its restart (`check` `bump`, `next` `hold`) holds as a restart's bump does: compare the record
+  as above. An unknown first bump of its fresh acquisition (`check` `bump`, `next` `stop`) ends the incarnation
+  `Rerun::Unactivated` (`host/exit.rs`) with no request, and the record of step 2 decides. While it holds
+  `E = 0`, the next incarnation runs the fresh acquisition again, and its bump commits only at the version it
+  read. Once it names this host owner at `E = 1`, the bump committed: go to step 4's first branch. An unknown
+  enrollment write (`check` `enroll-write`, `next` `stop`) leaves the shard record at `E = 0`, as above. An
+  unknown confirm or coverage write of the fresh acquisition (`check` `confirm` or `coverage`, `next` `restart`)
+  followed its acknowledged bump: read the record's owner as for a coverage fence above.
 - **Expected invariant:** whatever the record shows, no session exists from the unknown write; a session comes
   only from an acknowledged bump of the host's next restart.
 - **Timeout:** none.

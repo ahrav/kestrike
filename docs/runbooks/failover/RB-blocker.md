@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -145,6 +145,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `recorded-holder`, kind `lineage` | `hold` | [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused) |
   | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold) |
   | any | `flip` | [RB-retirement](RB-retirement.md) |
+  | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
   | `records`, `fresh`, `local` | `stop` | [Record read failed](#a-record-read-failed-or-a-host-local-refusal) |
@@ -938,7 +939,10 @@ observer classes; host probes are one class, so the detector does not take such 
 `Check::Records`, `Check::Fresh` and an unreadable host-local record end the process `Rerun::Records`; the other
 host-local refusals (`Local::Absent`, `Invalid`, `Binding`, `Unenrolled`, `Altered`, `Ended`) park it. None asks
 for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). A store outage is the usual cause of the first group: follow
-[RB-store-degraded](RB-store-degraded.md). `Local::Ended` on a planned transfer's target is the transfer to an
+[RB-store-degraded](RB-store-degraded.md). `Check::Reach` ends the process `Rerun::Records` too and reads
+`records` with no store label: the restart or the fresh acquisition of a shared record read a shard record of
+single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads its role and the record's
+reach again. `Local::Ended` on a planned transfer's target is the transfer to an
 ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
 and `owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
 `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry.
@@ -958,6 +962,37 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   `Deposed` on a newer fence of an activated session, and ends `Rerun::Unactivated` otherwise.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
+
+Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
+`{escalation_owner}` with the entries.
+
+## A single-reach sequence that refused
+
+A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) recovers through the
+single-reach restart at `E > 0` and the single-reach fresh acquisition at `E = 0`. Neither issues a reservation
+command or requests a flip, so no refusal of one reads `next` `flip` and none opens
+[RB-retirement](RB-retirement.md). A refusal ends in one of five ways (`single_exit` in `host/recover.rs`):
+
+- `deposed` and `superseded` end the process `Deposed`: a later tenure exists, and there is nothing to do.
+- `records`, `fresh`, `restart` and an unreadable host-local record (`local`) end it `Rerun::Records`, and the
+  next incarnation reads its role from the record. `records` with a store label is a failed record read; a store
+  outage is the usual cause: follow [RB-store-degraded](RB-store-degraded.md). `records` with no store label is
+  a shard record of another reach than the sequence was started for.
+- A park (`entries.ended` `refused`, `next` `stop`): `volume` for a volume-record trigger, `exhausted`,
+  `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
+  refusal marker, `named` at `E > 0`, and a coverage refusal of the classes that
+  [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No rerun follows a park and no retirement
+  request stands behind it: escalate to `{escalation_owner}` with the entry and the shard record.
+- Every other refusal of the restart holds with the volume retained (`next` `hold`).
+  Step 3 routes it by its check: `driver` and `ready` to
+  [RB-hold-device](RB-hold-device.md#a-device-hold), a check with a store label to
+  [the store hold](#a-restart-held-on-a-store-error) or [RB-unknown-write](RB-unknown-write.md), and `coverage`
+  to [a coverage fencing refusal](#a-coverage-fencing-refusal).
+- Every other refusal of the fresh acquisition ends the incarnation `Rerun::Unactivated`. `next` reads `stop`
+  where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
+  `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes
+  once the reconciler records the first attach. `next` reads `restart` where the bump committed, and the next
+  incarnation runs the same-host restart at `E = 1`.
 
 Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
 `{escalation_owner}` with the entries.

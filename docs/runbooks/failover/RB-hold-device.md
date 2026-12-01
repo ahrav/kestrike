@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -60,7 +60,12 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs with the
   own pair account for every listed one, so the Report is no observation (`Check::Unobserved`): the table
   counts one above the bound with this host's own pair holding
-  ([a full registrant table](#a-full-registrant-table)). For an entry reached through the blocker: a check
+  ([a full registrant table](#a-full-registrant-table)). Beside a shard record of single reach
+  (`Reach::Instance` or `Reach::Attached`) the restart issues no reservation command, and two labels name more:
+  `driver` also names an attach refusal outside `restart::Driver`, a driver that states reservation limits or
+  no single reach, and a device whose mapped reach differs from the record's; `ready` also names a fence the
+  device seam did not mint behind the bump (`single_reach_check` in `failover/report/recovery.rs`). For an
+  entry reached through the blocker: a check
   `recorded-holder` of kind `lineage` is the arm's refusal or a full table; go
   to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the nine above, such as `bump` with a
   store label or `coverage`, names no device step: the planner prints this blocker for every held entry but a
@@ -110,7 +115,11 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** `unobserved` recurs on every rerun: a registration above the bound stands beside this host's
   holding pair, and every takeover refuses at its Report #1 while it does; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Another check recurs on every rerun, or a
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` recurs on every rerun beside a shard
+  record of single reach: read the record's reach and the device the holding host's mappings name before
+  suspecting the device. A statement or mapped-reach refusal recurs until the mapping or the record changes,
+  and a provider case repairs neither: escalate to `{escalation_owner}` with the entry and the record's reach.
+  Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
   ([step V3](#step-v3-open-the-provider-case)).
