@@ -19,6 +19,7 @@ use super::durable::{LSN_LIMIT, NO_RECORD, UNSTAGED, position, reusable};
 use super::suffix::*;
 use super::{JournalHold, JournalWords, PARKED_EPOCH};
 use crate::failover::records::{Layout, Suffix};
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 use crate::storage::seeded::SplitMix64;
@@ -1567,4 +1568,132 @@ fn the_backlog_counts_blocks_not_yet_durable_and_ages_from_the_oldest() {
         backlog(0, Some(0)),
         "every block durable"
     );
+}
+
+fn sealed_log(reserved: u64) -> SuffixLog {
+    sealed_under(LIMITS, reserved)
+}
+
+fn sealed_under(limits: SuffixLimits, reserved: u64) -> SuffixLog {
+    let mut log = SuffixLog::default();
+    log.seals(BlockWrite::Sealed);
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: reserved,
+    };
+    let identity = (Crc32c::detect(), shard());
+    assert!(log.open(identity, (limits, &layout(8)), suffix, 0));
+    log
+}
+
+#[test]
+fn a_sealed_log_keeps_its_verdict_across_a_close_and_a_retry_encodes_the_same_bytes() {
+    let mut log = sealed_log(4);
+    log.append(0, &insert(0, 0)).unwrap();
+    log.seal_cut();
+    let (lsn, first) = take(&mut log).expect("the sealed block");
+    let expected = block(lsn);
+    let verifies = |write, unit: &[u8]| {
+        super::delta::verifies(Crc32c::detect(), write, expected, SESSION, unit)
+    };
+    assert!(verifies(BlockWrite::Sealed, &first[..]));
+    assert!(!verifies(BlockWrite::Atomic, &first[..]));
+    log.failed(lsn);
+    log.close();
+    log.seals(BlockWrite::Atomic);
+    assert_eq!(log.block_write(), BlockWrite::Sealed);
+    let (again, retry) = take(&mut log).expect("the block stays queued");
+    assert_eq!(again, lsn);
+    assert!(retry == first, "the retry encodes the same bytes");
+    log.written(lsn);
+    log.seals(BlockWrite::Atomic);
+    assert_eq!(log.block_write(), BlockWrite::Sealed);
+}
+
+#[test]
+fn a_record_that_fills_one_atomic_block_spans_two_sealed_blocks_and_is_admitted_by_the_reserved_end()
+ {
+    let bodies = |extents: usize| {
+        let record = Record::Insert(wide(0, 0, extents));
+        let len = record.body().unwrap().1.len();
+        let mut atomic = opened((LIMITS, 8), (0, 1), 0);
+        let mut sealed = sealed_log(1);
+        (len, atomic.append(0, &record), sealed.append(0, &record))
+    };
+    let admitted: Vec<_> = (460..=490).map(bodies).collect();
+    let fits = |len: usize, room: usize| len <= room - 26;
+    for (len, atomic, sealed) in &admitted {
+        assert_eq!(atomic.is_ok(), fits(*len, 3980), "{len}: {atomic:?}");
+        assert_eq!(sealed.is_ok(), fits(*len, 3868), "{len}: {sealed:?}");
+    }
+    let split = |ok: bool, sealed_ok: bool| {
+        (admitted.iter())
+            .any(|(_, atomic, sealed)| atomic.is_ok() == ok && sealed.is_ok() == sealed_ok)
+    };
+    assert!(
+        split(true, true) && split(true, false) && split(false, false),
+        "{admitted:?}"
+    );
+    let mut wide_sealed = sealed_log(2);
+    let (len, _, refused) = admitted.iter().find(|row| row.2.is_err()).unwrap();
+    assert_eq!(*refused, Err(SuffixRefusal::Reserved), "{len}");
+    let record = Record::Insert(wide(0, 0, 480));
+    wide_sealed.append(0, &record).unwrap();
+    wide_sealed.seal_cut();
+    assert_eq!(wide_sealed.head(), 2, "the record spans two sealed blocks");
+}
+
+#[test]
+fn a_record_one_atomic_block_holds_is_refused_body_by_a_sealed_log_whose_queue_holds_one_block() {
+    let limits = SuffixLimits {
+        queue_blocks: 1,
+        ..LIMITS
+    };
+    let record = Record::Insert(wide(0, 0, 472));
+    assert_eq!(record.body().unwrap().1.len(), 3848);
+    let mut atomic = opened((limits, 8), (0, 2), 0);
+    assert_eq!(atomic.append(0, &record), Ok(position(0, 0)));
+    let mut sealed = sealed_under(limits, 2);
+    refused(&mut sealed, 0, &record, SuffixRefusal::Body);
+    let mut behind = sealed_under(LIMITS, 4);
+    behind.append(0, &insert(0, 0)).unwrap();
+    behind.seal_cut();
+    assert_eq!(behind.append(0, &record), Ok(position(2, 0)));
+}
+
+#[test]
+fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one_block_queue_refuses_only_the_sealed_log()
+ {
+    let records: Vec<_> = (0..41).map(|slot| insert(slot, 2 * slot as u64)).collect();
+    assert_eq!(records[0].body().unwrap().1.len(), 80);
+    let roomy = SuffixLimits {
+        queue_blocks: 2,
+        ..LIMITS
+    };
+    let mut atomic = opened((roomy, 8), (0, 4), 0);
+    let mut sealed = sealed_under(roomy, 4);
+    for record in &records {
+        atomic.append(0, record).unwrap();
+        sealed.append(0, record).unwrap();
+    }
+    assert_eq!(atomic.seal_cut(), 1, "41 records fill one atomic block");
+    assert_eq!(
+        sealed.seal_cut(),
+        2,
+        "the 41st record opens a second sealed block"
+    );
+    let tight = SuffixLimits {
+        queue_blocks: 1,
+        ..LIMITS
+    };
+    let mut atomic = opened((tight, 8), (0, 4), 0);
+    let mut sealed = sealed_under(tight, 4);
+    for record in &records[..40] {
+        atomic.append(0, record).unwrap();
+        sealed.append(0, record).unwrap();
+    }
+    assert_eq!(atomic.append(0, &records[40]), Ok(position(0, 0)));
+    refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
 }

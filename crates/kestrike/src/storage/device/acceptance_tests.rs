@@ -1068,3 +1068,22 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
         }
     }
 }
+
+#[test]
+fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_alone() {
+    use crate::failover::rollout::{Family, FormatSet};
+    let below = facts(NVME_CD01);
+    for kind in KINDS {
+        let record = record(kind, &below, true);
+        let sealed = record.block_write() == BlockWrite::Sealed;
+        assert!(
+            !(sealed && (attaches_kind(kind) || !record.unsupplied())),
+            "{kind} attaches under the sealed verdict, so this build originates a sealed root"
+        );
+    }
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    assert_eq!(versions.reads, (atomic, sealed));
+    assert_eq!(versions.writes, (atomic, atomic));
+}

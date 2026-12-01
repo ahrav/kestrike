@@ -225,6 +225,8 @@ pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
 #[cfg(test)]
+mod warm_encoding_tests;
+#[cfg(test)]
 mod warm_helper_panic_tests;
 #[cfg(test)]
 mod warm_intact_unit_tests;

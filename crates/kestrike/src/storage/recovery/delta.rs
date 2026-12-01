@@ -623,6 +623,38 @@ pub fn open<'a>(
     parts_of(&unit[start..start + SECTORED_ROOM], parts)
 }
 
+/// `verifies` accepts `bytes` when they hold exactly one unit, the record header matches `expected` under `write` for
+/// session `reader`, and the chunk crc matches; under `BlockWrite::Sealed` the sector stamps also match
+/// `expected.write()`.
+pub fn verifies(
+    crc: Crc32c,
+    write: BlockWrite,
+    expected: Block,
+    reader: u64,
+    bytes: &[u8],
+) -> bool {
+    let (config, layout) = layout();
+    if bytes.len() != UNIT_LEN {
+        return false;
+    }
+    let identity = match write {
+        BlockWrite::Atomic => expected.identity(),
+        BlockWrite::Sealed => expected.sectored(),
+    };
+    let header = ExpectedHeader {
+        identity,
+        reader,
+        position: ExtentPosition::FIRST,
+        len_units: 1,
+        lengths: Some((0, layout.body_len())),
+    };
+    let Ok(verified) = verify_header(crc, &config, bytes, &header) else {
+        return false;
+    };
+    let chunk = crc.checksum(&bytes[layout.header_bytes()..]) == verified.chunk_crc(0);
+    chunk && (write == BlockWrite::Atomic || sector::stamped(bytes, expected.write()))
+}
+
 fn parts_of<'a>(payload: &'a [u8], mut parts: Decoded<'a>) -> Result<Decoded<'a>, BlockHole> {
     let total = usize::from(u16_at(payload, 8));
     parts.clear();

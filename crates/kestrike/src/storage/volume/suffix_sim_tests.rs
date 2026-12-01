@@ -280,6 +280,12 @@ fn suffix_store(own: Suffix) -> Shared {
     restart_tests::store(shard, volume)
 }
 
+fn atomic(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    let verdict = super::super::super::device::BlockWrite::Atomic;
+    storage.set_block_write(verdict);
+    storage
+}
+
 /// REFUSE-BEFORE-ACK on the fill and removal paths: a fill whose record the suffix refuses at its reserved end
 /// returns `History`, which followers see as object pressure, and publishes nothing, moves no membership word and
 /// leaves the log as it was; a removal the suffix refuses returns `History` and the entry still serves; an
@@ -868,7 +874,7 @@ fn named_store() -> (Shared, PossiblyNamed) {
 /// reservation's write leaves the log closed, and a later call opens it.
 #[test]
 fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
         limits: LIMITS,
@@ -1300,7 +1306,7 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
 /// `start + J`.
 #[test]
 fn suffix_step_clamps_its_extension_to_the_capacity_and_certifies_up_to_the_handoff() {
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
@@ -1632,7 +1638,7 @@ fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 #[test]
 fn a_publish_at_the_reserved_end_is_followed_by_a_continuation_of_the_suffix() {
     use super::super::super::checkpoint::tests::published_over;
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
@@ -1735,7 +1741,7 @@ fn a_publish_at_the_tenure_bound_is_followed_by_no_continuation() {
     use super::super::super::checkpoint::suffix_start;
     use super::super::super::checkpoint::tests::published_over;
     use super::super::super::recovery::suffix::SuffixRefusal;
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
@@ -2049,7 +2055,7 @@ fn a_delta_block_the_device_refuses_counts_in_the_share_window_once_for_each_tak
 /// handoff signal, and a later step extends both.
 #[test]
 fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committed_end() {
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
@@ -2138,7 +2144,7 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
 /// sampled, and its step returns the clear signal.
 #[test]
 fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
@@ -2205,7 +2211,7 @@ fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
     use super::super::super::checkpoint::tests::published_over;
     use super::super::super::checkpoint::{WriteRefused, confirm, settled_floor};
     use super::super::super::store::StoreError;
-    let storage = storage(1);
+    let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());

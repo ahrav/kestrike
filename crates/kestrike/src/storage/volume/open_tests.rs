@@ -339,6 +339,10 @@ const ROWS: &[(&str, &str)] = &[
     ("LoadRefusal::StaleWrite", "a_torn_unit_loses_only_its_entries_and_raises_the_stale_write_alarm"),
     ("LoadRefusal::Unreadable", "a_failed_read_loses_its_entries_and_raises_the_unreadable_alarm"),
     ("LoadRefusal::Unrestorable", "an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit"),
+    (
+        "LoadRefusal::OtherEncoding",
+        "a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_holds_with_nothing_written",
+    ),
     ("OpenReason::OwnerLock", "a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_command"),
     ("SingleReachCheck::Records", "single_reach_check_records_reruns_on_an_unread_record"),
     ("SingleReachCheck::Deposed", "single_reach_check_deposed_on_another_owner"),

@@ -18,3 +18,6 @@ e2323f3e00ab22628c054021d9ebb26a6b041f37b173a1fa178080c123c91d04  src/storage/re
 c270e7ffd5a7b157a20eb9ed6ea5cc70f521f56e8ff3d338ccc1f544eb02f9bf  src/storage/record/fixtures/v2-empty.rec
 d4fcd2f2de9737c3b4f1e6a4f6f2340bbec43a81c15b3f573e685e60bebe9cc1  src/storage/recovery/fixtures/checkpoint-1.slot
 d35f14b0da34edf6f185fbb75f9b8148135ec0fb4d155817ec40264bd6e13f35  src/storage/recovery/fixtures/delta-1.blocks
+7ad745d730465713c13eb5c1a7b38380eac70d0e29f9471b1ee08bf9c1c97a3b  src/storage/recovery/fixtures/root-sealed-1.block
+82779813c5e53e600b12b915253bf71320084d78b10df4599e4bf04ddb3dab72  src/storage/recovery/fixtures/checkpoint-sealed-1.slot
+71a533a0196aac9b6170cbbd41458c548337415061c8d2af0605e7f926086f7b  src/storage/recovery/fixtures/delta-sealed-1.blocks

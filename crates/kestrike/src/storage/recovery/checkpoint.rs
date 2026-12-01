@@ -126,6 +126,7 @@ impl Checkpoint {
     }
 }
 
+/// A sealed row: the first 88 bytes of the atomic row, whose last word `put_row` writes as zero.
 const SECTORED_ROW: usize = ROW_LEN - 8;
 
 const fn row_stride(write: BlockWrite) -> usize {
@@ -551,6 +552,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             } else {
                 let mut row = [0; ROW_LEN];
                 put_row(&mut row, &member, index as u16, *extent);
+                debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
                 unit[at..at + stride].copy_from_slice(&row[..stride]);
             }
             filled += 1;
@@ -587,6 +589,7 @@ thread_local! {
     /// A planted defect: a unit's seal leaves the payload past what the fill wrote as the buffer held it, so a kept
     /// buffer carries an earlier encode's bytes into the unit.
     pub(crate) static STALE_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ROW_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn zeroed() -> Result<Box<[u8; UNIT_LEN]>, EncodeRefusal> {
@@ -614,6 +617,10 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
 fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
     let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
     let count = member.extents.len() as u16;
+    #[cfg(test)]
+    let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
+    #[cfg(not(test))]
+    let tail = 0;
     let words = [
         f0,
         f1,
@@ -626,7 +633,7 @@ fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
         expiry | (u64::from(index) << 48),
         u64::from(count),
         extent,
-        0,
+        tail,
     ];
     for (at, word) in words.into_iter().enumerate() {
         row[8 * at..8 * at + 8].copy_from_slice(&word.to_le_bytes());

@@ -412,10 +412,19 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
 
     let entries = single(13, 3);
     let (plain, tagged) = (
-        slot(6, &entries, BlockWrite::Atomic),
-        slot(6, &entries, SEALED),
+        slot(5, &entries, BlockWrite::Atomic),
+        slot(5, &entries, SEALED),
     );
-    let mut fed = Fed::of_sectored(2, 6);
+    let (mut own, mut own_sealed) = (Fed::new(2, 4), Fed::of_sectored(2, 5));
+    for at in 0..2 {
+        own.land(at, &plain[at][..]);
+        own_sealed.land(at, &tagged[at][..]);
+    }
+    for slot in [own.finish(), own_sealed.finish()] {
+        assert_eq!(slot.damage, None, "each image loads under its own reader");
+        assert_eq!(slot.load(), GuardedLoad::Warm(entries.clone()));
+    }
+    let mut fed = Fed::of_sectored(2, 5);
     let mut other = Fed::new(2, 4);
     for at in 0..2 {
         fed.land(at, &plain[at][..]);
@@ -435,6 +444,14 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
 }
 
 fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, Vec<Hole>) {
+    let (live, report) = replay_report(write, block);
+    (live, report.tails, report.damage)
+}
+
+fn replay_report(
+    write: BlockWrite,
+    block: &[u8],
+) -> (Vec<CaptureEntry>, super::delta_replay::SuffixReport) {
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout as Prefix, Suffix};
     let prefix = Prefix {
         units: FIRST_SLOT_UNIT + (1 << 20),
@@ -460,7 +477,45 @@ fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, V
         },
     )
     .unwrap();
-    (live, report.tails, report.damage)
+    (live, report)
+}
+
+fn crossed(write: BlockWrite, block: &[u8]) -> Vec<u64> {
+    replay_report(write, block).1.other
+}
+
+#[test]
+fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_crc_stamps_and_lsn_hold()
+ {
+    let records = inserts(5, 2);
+    let plain = packed(9, &records)[0].to_vec();
+    let tagged = packed_sectored(9, &records)[0].to_vec();
+    assert_eq!(crossed(SEALED, &plain), [9]);
+    assert_eq!(crossed(BlockWrite::Atomic, &tagged), [9]);
+    let none = Vec::<u64>::new();
+    let (_, _, torn) = delta_images();
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    assert_eq!(crossed(BlockWrite::Atomic, &torn), none, "stamps");
+    let flipped = |block: &[u8]| {
+        let mut block = block.to_vec();
+        block[HEADER + 100] ^= 1;
+        block
+    };
+    assert_eq!(crossed(SEALED, &flipped(&plain)), none, "atomic chunk");
+    let flipped_tagged = flipped(&tagged);
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &flipped_tagged),
+        none,
+        "sealed chunk"
+    );
+    let earlier = packed(8, &records)[0].to_vec();
+    assert_eq!(crossed(SEALED, &earlier), none, "atomic lsn");
+    let earlier_tagged = packed_sectored(8, &records)[0].to_vec();
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &earlier_tagged),
+        none,
+        "sealed lsn"
+    );
 }
 
 fn inserted(records: &[Record]) -> Vec<CaptureEntry> {
@@ -543,4 +598,526 @@ fn the_sealed_opener_reads_a_block_of_another_framing_as_the_atomic_opener_does(
         open_sectored(crc, LAYOUT, &sealed, Role::Root, 0),
         Ok((FORMAT, 9, 0))
     );
+}
+
+fn headed(head: &[u8], rest: &[u8]) -> Vec<u8> {
+    let mut bytes = rest.to_vec();
+    bytes[..SECTOR].copy_from_slice(&head[..SECTOR]);
+    bytes
+}
+
+fn headed_root() -> (Root, Vec<u8>) {
+    const OLD: u64 = u64::MAX - 1;
+    let donor = |high: u32| Root {
+        history: u64::from(high) << 32 | 1,
+        incarnation: 1,
+        ..reset(OLD)
+    };
+    let rest = root_block(
+        SEALED,
+        &Root {
+            history: 1,
+            incarnation: 1,
+            ..reset(OLD + 1)
+        },
+    );
+    let landing = |high: u32| headed(&root_block(SEALED, &donor(high)), &rest);
+    let target = computed(&landing(0));
+    let high = forced(|high| stored(&root_block(SEALED, &donor(high))), target);
+    let torn = landing(high);
+    assert_eq!(stored(&torn), computed(&torn), "the mix keeps the crc");
+    assert_eq!(tags(&torn), [(OLD + 1, 0); 7]);
+    (donor(0), torn)
+}
+
+fn headed_block() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let rest = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
+    let head = packed_sectored(9, &inserts(5, 2))[0].to_vec();
+    let landing = |high: u32| headed(&head, &rest(high));
+    let high = forced(|high| chunk(&landing(high)).1, chunk(&head).0);
+    let torn = landing(high);
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    assert_eq!(tags(&torn), [(SESSION, 1); 7]);
+    (head, rest(high), torn)
+}
+
+fn headed_unit() -> (Vec<u8>, Vec<u8>) {
+    let rest = |high: u32| {
+        let mut entries = single(13, 2);
+        entries[6].version = u64::from(high) << 32 | 2;
+        slot(5, &entries, SEALED)[1].to_vec()
+    };
+    let new = slot(6, &single(13, 3), SEALED);
+    let landing = |high: u32| headed(&new[1][..], &rest(high));
+    let high = forced(|high| chunk(&landing(high)).1, chunk(&new[1][..]).0);
+    let torn = landing(high);
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    let tag = tags(&torn)[0];
+    assert_eq!(tags(&torn), [tag; 7]);
+    assert_ne!(tag, tags(&new[1][..])[0]);
+    (new[0].to_vec(), torn)
+}
+
+fn unit_damage(first: &[u8], unit: &[u8]) -> Option<UnitDamage> {
+    unit_load(first, unit).0
+}
+
+fn unit_load(first: &[u8], unit: &[u8]) -> (Option<UnitDamage>, GuardedLoad) {
+    let mut fed = Fed::of_sectored(2, 6);
+    fed.land(0, first);
+    fed.land(1, unit);
+    let slot = fed.finish();
+    (slot.damage.clone().map(|damage| damage.first), slot.load())
+}
+
+#[test]
+fn a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row()
+{
+    let (_, root) = headed_root();
+    assert_eq!(read_root(SEALED, &root), Err(Undecodable::Invalid));
+    assert_eq!(
+        read_block(SEALED, 9, &headed_block().2),
+        Err(BlockHole::Chunk)
+    );
+    let (first, unit) = headed_unit();
+    assert_eq!(
+        unit_damage(&first, &unit),
+        Some(UnitDamage::Chunk { unit: 1 })
+    );
+}
+
+#[test]
+fn a_reader_that_skips_the_sector_identity_reads_each_landing_under_its_header_donor() {
+    let _planted = super::sealed_tests::skips_identity();
+    let (donor, root) = headed_root();
+    assert_eq!(read_root(SEALED, &root), Ok((FORMAT, donor)));
+    let (head, rest, torn) = headed_block();
+    let parts = read_block(SEALED, 9, &torn).expect("the landing reads whole");
+    assert_ne!(parts, read_block(SEALED, 9, &head).unwrap());
+    assert_ne!(parts, read_block(SEALED, 1, &rest).unwrap());
+    let (first, unit) = headed_unit();
+    let (damage, load) = unit_load(&first, &unit);
+    assert_eq!(damage, None);
+    let GuardedLoad::Warm(entries) = load else {
+        panic!("the landing loads warm: {load:?}");
+    };
+    assert_eq!(entries.len(), 13);
+    assert_ne!(entries, single(13, 3));
+}
+
+const FIXTURE_ROOT: &[u8] = include_bytes!("fixtures/root-sealed-1.block");
+const FIXTURE_SLOT: &[u8] = include_bytes!("fixtures/checkpoint-sealed-1.slot");
+const FIXTURE_DELTA: &[u8] = include_bytes!("fixtures/delta-sealed-1.blocks");
+const FIXTURE_LSN: u64 = 0x0000_0000_0000_0021;
+const FIXTURE_CAPTURE: u32 = 5;
+
+fn fixture_root() -> Root {
+    Root {
+        sequence: 0x0A0B_0C0D_0E0F_1011,
+        ..reset(0x0000_0005_0000_0006)
+    }
+}
+
+fn fixture_entries() -> Vec<CaptureEntry> {
+    let mut entries = single(UNIT_ENTRIES as usize + 2, 0x0203_0405_0607_0831);
+    entries[1].version = 0x0203_0405_0607_0832;
+    entries
+}
+
+fn fixture_records() -> Vec<Record> {
+    let mut records = inserts(0x0102_0304_0506_0721, 0x0102_0304_0506_0722);
+    records.push(Record::Insert(wide(7, 4096, 600)));
+    records
+}
+
+fn flat(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.iter().copied()).collect()
+}
+
+#[test]
+fn the_sealed_encoders_reproduce_the_committed_root_slot_and_delta_blocks() {
+    assert!(root_block(SEALED, &fixture_root()) == FIXTURE_ROOT);
+    assert!(flat(&slot(FIXTURE_CAPTURE, &fixture_entries(), SEALED)) == FIXTURE_SLOT);
+    assert!(flat(&packed_sectored(FIXTURE_LSN, &fixture_records())) == FIXTURE_DELTA);
+}
+
+#[test]
+fn a_warm_probe_of_the_committed_sealed_root_decodes_its_format_and_root() {
+    let probed = probe(
+        Crc32c::detect(),
+        &area(SEALED),
+        FIXTURE_ROOT,
+        Slot::A,
+        false,
+    );
+    assert!(
+        matches!(probed, Probe::Decoded(Ok((format, ref root))) if format == FORMAT && *root == fixture_root()),
+        "{probed:?}"
+    );
+}
+
+#[test]
+fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_values() {
+    const WRITER: u64 = 0x0000_0003_0000_0004;
+    let literal = |slot: u64, version: u64, extents: std::ops::Range<u64>| {
+        let mut key = [0; 32];
+        key[0] = slot as u8;
+        CaptureEntry {
+            key,
+            allocation: slot << 32 | 2,
+            session: WRITER,
+            version,
+            deadline_ns: 0,
+            lifetime_ms: 0,
+            tail: 0,
+            extents: extents.map(|start| 0x0100_0000_0000 | start).collect(),
+        }
+    };
+    assert_eq!(FIXTURE_ROOT.len(), UNIT_LEN);
+    assert_eq!(FIXTURE_ROOT[8..10], [0x05, 0x80]);
+    assert_eq!(
+        tags(FIXTURE_ROOT),
+        [(0x0000_0005_0000_0006, 0x0A0B_0C0D_0E0F_1011); 7]
+    );
+    let root = Root {
+        generation: 0x0000_0005_0000_0006,
+        sequence: 0x0A0B_0C0D_0E0F_1011,
+        history: 0x0000_0005_0000_0006,
+        incarnation: 0x0000_0005_0000_0006,
+        journal: 0..0,
+        clock: [
+            1, 1, 64, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9, 61, 0, 0, 0, 0, 0,
+        ],
+        feed: [
+            254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 1, 0,
+            0, 0,
+        ],
+    };
+    assert_eq!(
+        read_root(SEALED, FIXTURE_ROOT),
+        Ok((FormatId([7; 16]), root))
+    );
+
+    assert_eq!(FIXTURE_SLOT.len(), 3 * UNIT_LEN);
+    let mut fed = Fed::of_sectored(3, 5);
+    let units = FIXTURE_SLOT.as_chunks::<UNIT_LEN>().0;
+    let unit_tags = [
+        (WRITER, 0x0000_0005_0000_0000),
+        (WRITER, 0x0000_0005_0000_0001),
+        (WRITER, 0x0000_0005_0000_0002),
+    ];
+    for (at, (unit, tag)) in units.iter().zip(unit_tags).enumerate() {
+        assert_eq!(unit[16..24], *b"IMGCKCS1");
+        assert_eq!(tags(unit), [tag; 7]);
+        fed.land(at, unit);
+    }
+    let loaded = fed.finish();
+    assert_eq!(loaded.damage, None);
+    let entries = (0..43)
+        .map(|slot| {
+            let version = match slot {
+                1 => 0x0203_0405_0607_0832,
+                _ => 0x0203_0405_0607_0831,
+            };
+            literal(slot, version, 8 * slot..8 * slot + 1)
+        })
+        .collect();
+    assert_eq!(loaded.load(), GuardedLoad::Warm(entries));
+
+    assert_eq!(FIXTURE_DELTA.len(), 2 * UNIT_LEN);
+    let mut assembler = super::delta::Assembler::default();
+    let mut records = Vec::new();
+    let blocks = FIXTURE_DELTA.as_chunks::<UNIT_LEN>().0;
+    for (unit, lsn) in blocks.iter().zip([0x21, 0x22]) {
+        assert_eq!(unit[16..24], *b"IMGCKDS1");
+        assert_eq!(tags(unit), [(WRITER, lsn); 7]);
+        let expected = super::delta::Block {
+            shard: crate::net::ownership::Shard::new(7).unwrap(),
+            session: WRITER,
+            lsn,
+        };
+        let mut bytes = unit.to_vec();
+        let crc = Crc32c::detect();
+        let parts = open(crc, SEALED, expected, WRITER, &mut bytes, Vec::new()).unwrap();
+        assembler.admit(&parts).unwrap();
+        for part in parts {
+            if let Some(body) = assembler.feed(part).unwrap() {
+                records.push(Record::decode(part.0.kind, &body).unwrap());
+            }
+        }
+    }
+    let versions = [0x0102_0304_0506_0721, 2, 2, 2, 0x0102_0304_0506_0722];
+    let mut inserted: Vec<Record> = (0..5)
+        .map(|slot| {
+            Record::Insert(literal(
+                slot,
+                versions[slot as usize],
+                8 * slot..8 * slot + 1,
+            ))
+        })
+        .collect();
+    inserted.push(Record::Insert(literal(7, 1, 4096..4696)));
+    assert_eq!(records, inserted);
+}
+
+#[test]
+fn a_sealed_unit_with_a_nonzero_byte_behind_its_last_row_reads_unit_content_and_adds_no_row() {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    use super::checkpoint_tests::SESSION as CAPTURED;
+    let entries = single(UNIT_ENTRIES as usize + 1, 3);
+    let mut units = slot(5, &entries, SEALED);
+    assert_eq!(units.len(), 3, "unit 0, a full unit and a unit of one row");
+    let read = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::of_sectored(3, 5);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let slot = fed.finish();
+        (slot.damage.clone().map(|damage| damage.first), slot.load())
+    };
+    assert_eq!(read(&units), (None, GuardedLoad::Warm(entries.clone())));
+    let behind = HEADER + 8 + 88;
+    assert!(behind + 8 <= SECTOR, "the byte lies in sector 0");
+    assert_eq!(units[2][behind..behind + 8], [0; 8]);
+    units[2][behind + 7] = 1;
+    let identity = RecordIdentity {
+        key: units[2][16..48].try_into().unwrap(),
+        allocation: 5 << 32 | 2,
+        session: CAPTURED,
+        version: 5,
+    };
+    let (_, layout) = super::checkpoint::layout();
+    let crc = Crc32c::detect();
+    encode_header(
+        crc,
+        &layout,
+        &identity,
+        ExtentPosition::FIRST,
+        &mut units[2][..],
+    )
+    .unwrap();
+    assert_eq!(chunk(&units[2][..]).0, chunk(&units[2][..]).1);
+    let kept = entries[..UNIT_ENTRIES as usize].to_vec();
+    assert_eq!(
+        read(&units),
+        (
+            Some(UnitDamage::Content { unit: 2 }),
+            GuardedLoad::Warm(kept)
+        )
+    );
+}
+
+#[test]
+fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_reads_unit_content() {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    use super::checkpoint_tests::SESSION as CAPTURED;
+    const STRIDE: usize = 88;
+    let entries = single(UNIT_ENTRIES as usize + 1, 3);
+    let units = slot(5, &entries, SEALED);
+    assert_eq!(units.len(), 3, "unit 0, a full unit and a unit of one row");
+    let read = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::of_sectored(3, 5);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let slot = fed.finish();
+        (
+            slot.damage
+                .clone()
+                .map(|damage| (damage.first, damage.failed)),
+            slot.load(),
+        )
+    };
+    assert_eq!(read(&units), (None, GuardedLoad::Warm(entries.clone())));
+    let logical = |at: usize| {
+        let mut unit = units[at].clone();
+        gather(&mut unit);
+        unit
+    };
+    let resealed = |mut unit: Box<[u8; UNIT_LEN]>| {
+        spread(&mut unit);
+        let sequence = 5 << 32 | 1;
+        let id = WriteId {
+            session: CAPTURED,
+            sequence,
+        };
+        stamp(&mut unit[..], id);
+        let identity = RecordIdentity {
+            key: unit[16..48].try_into().unwrap(),
+            allocation: sequence,
+            session: CAPTURED,
+            version: 5,
+        };
+        let (_, layout) = super::checkpoint::layout();
+        let first = ExtentPosition::FIRST;
+        encode_header(Crc32c::detect(), &layout, &identity, first, &mut unit[..]).unwrap();
+        assert_eq!(chunk(&unit[..]).0, chunk(&unit[..]).1);
+        let mut edited = units.clone();
+        edited[1] = unit;
+        read(&edited)
+    };
+    assert_eq!(
+        resealed(logical(1)),
+        (None, GuardedLoad::Warm(entries.clone())),
+        "the control reseals unit 1 unchanged"
+    );
+    let content = UnitDamage::Content { unit: 1 };
+    let damaged = (
+        Some((content, vec![1])),
+        GuardedLoad::Warm(entries[UNIT_ENTRIES as usize..].to_vec()),
+    );
+
+    let mut empty = logical(1);
+    empty[HEADER..].fill(0);
+    assert_eq!(resealed(empty), damaged, "a count of zero");
+
+    let mut over = logical(1);
+    let rows = UNIT_ENTRIES as usize;
+    let next = HEADER + 8 + rows * STRIDE;
+    assert_eq!(over[next..next + STRIDE], [0; STRIDE]);
+    let row = logical(2)[HEADER + 8..HEADER + 8 + STRIDE].to_vec();
+    assert!(row.iter().any(|&byte| byte != 0));
+    over[next..next + STRIDE].copy_from_slice(&row);
+    over[HEADER..HEADER + 4].copy_from_slice(&(rows as u32 + 1).to_le_bytes());
+    assert_eq!(resealed(over), damaged, "a count of 42");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn a_row_with_a_nonzero_last_word_stops_the_sealed_encode_and_reads_unit_content_under_the_atomic_reader()
+ {
+    use super::checkpoint::ROW_TAIL;
+    struct Armed;
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            ROW_TAIL.set(false);
+        }
+    }
+    let entries = single(13, 3);
+    let mut fed = Fed::new(2, 4);
+    for (at, unit) in slot(5, &entries, BlockWrite::Atomic).iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    assert_eq!(fed.finish().load(), GuardedLoad::Warm(entries.clone()));
+    ROW_TAIL.set(true);
+    let _armed = Armed;
+    let sealed = std::panic::catch_unwind(|| slot(5, &entries, SEALED));
+    let message = *sealed
+        .expect_err("the sealed encode stops at the dropped word")
+        .downcast::<&str>()
+        .expect("the assertion formats its message");
+    assert!(message.contains("row[stride..]"), "{message}");
+    let units = slot(5, &entries, BlockWrite::Atomic);
+    assert_eq!(units.len(), 2);
+    let mut fed = Fed::new(2, 4);
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    let slot = fed.finish();
+    let damage = slot
+        .damage
+        .clone()
+        .expect("the unit fails its content check");
+    assert_eq!(
+        (damage.first, damage.failed),
+        (UnitDamage::Content { unit: 1 }, vec![1])
+    );
+    assert_eq!(slot.load(), GuardedLoad::Warm(vec![]));
+}
+
+#[test]
+fn a_slice_that_is_no_whole_unit_never_reads_as_stamped() {
+    let id = WriteId {
+        session: 9,
+        sequence: 3,
+    };
+    let mut unit = vec![0; UNIT_LEN];
+    stamp(&mut unit, id);
+    assert!(stamped(&unit, id));
+    for len in [0, SECTOR, UNIT_LEN - 1, UNIT_LEN - SECTOR] {
+        assert!(!stamped(&unit[..len], id), "{len}");
+    }
+    let mut longer = unit.clone();
+    longer.extend_from_slice(&unit[SECTOR..2 * SECTOR]);
+    assert!(!stamped(&longer, id));
+}
+
+#[test]
+fn a_whole_root_of_the_sealed_version_under_a_longer_unit_reads_foreign_through_both_openers() {
+    use super::block::{Role, open, open_sectored};
+    let crc = Crc32c::detect();
+    let wide = Layout {
+        unit: 8192,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    let mut block = vec![0; 8192];
+    encode(crc, wide, FORMAT, &reset(9), Slot::A, &mut block);
+    assert_eq!(open(crc, wide, &block, Role::Root, 0), Ok((FORMAT, 9, 0)));
+    block[8..10].copy_from_slice(&0x8005u16.to_le_bytes());
+    super::sealed_tests::reseal(&mut block);
+    let foreign = Err(Undecodable::Foreign { version: 0x8005 });
+    assert_eq!(open(crc, wide, &block, Role::Root, 0), foreign);
+    assert_eq!(open_sectored(crc, wide, &block, Role::Root, 0), foreign);
+}
+
+#[test]
+fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_every_length() {
+    use super::block::{HEAD, MAGIC, Role, SECTORED, open_sectored};
+    let crc = Crc32c::detect();
+    let mut lead = MAGIC.to_vec();
+    lead.extend_from_slice(&SECTORED.to_le_bytes());
+    lead.resize(HEAD, 0);
+    let magic = Layout {
+        unit: 8,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    assert_eq!(
+        open_sectored(crc, magic, &MAGIC, Role::Root, 0),
+        Err(Undecodable::Invalid)
+    );
+    for len in 0..HEAD {
+        let layout = Layout {
+            unit: len as u32,
+            metadata_units: LAYOUT.metadata_units,
+        };
+        assert_eq!(
+            open_sectored(crc, layout, &lead[..len], Role::Root, 0),
+            Err(Undecodable::Invalid),
+            "a {len}-byte slice under a unit of {len}"
+        );
+    }
+    let mut root = vec![0; 4096];
+    encode(crc, LAYOUT, FORMAT, &reset(9), Slot::A, &mut root);
+    root[8..10].copy_from_slice(&SECTORED.to_le_bytes());
+    for unit in [512, 8192] {
+        let other = Layout { unit, ..LAYOUT };
+        assert_eq!(
+            open_sectored(crc, other, &root, Role::Root, 0),
+            Err(Undecodable::Invalid),
+            "a 4096-byte block under a unit of {unit}"
+        );
+    }
+}
+
+#[test]
+fn the_sealed_encoder_refuses_a_block_of_another_length_before_it_writes_a_byte() {
+    use super::block::{Header, Role, seal_sectored};
+    let crc = Crc32c::detect();
+    let wide = Layout {
+        unit: 8192,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    let header = Header {
+        role: Role::Root,
+        format: FORMAT,
+        generation: 9,
+        sequence: 1,
+        index: 0,
+    };
+    let mut block = vec![0xA5; 8192];
+    let sealed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        seal_sectored(crc, wide, header, &mut block)
+    }));
+    sealed.expect_err("an 8,192-byte block is refused");
+    assert!(block.iter().all(|&byte| byte == 0xA5));
 }

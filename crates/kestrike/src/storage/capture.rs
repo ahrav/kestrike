@@ -561,6 +561,11 @@ impl<P: Platform> Storage<P> {
         self.live_pool()?.journal_words().block_write()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_block_write(&self, write: super::device::BlockWrite) {
+        self.pool().journal_words().set_block_write(write);
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///
