@@ -405,12 +405,18 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// `pass_gate` admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The driver then opens its medium gate, the bootstrap probes slot A, and the readiness word becomes `Loading`. On rejection, the driver keeps its medium gate shut. With debug assertions enabled, `pass_gate` panics at the crossing; otherwise, `pass_gate` records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
+    /// If `fenced.own()` and a held serving token differ in `exhid` or `key`, `pass_gate` ends the attach with `Unfenced(NotHolder)` before attempting the crossing. The driver admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The bootstrap then probes slot A, and the readiness word becomes `Loading`. If the machine rejects the crossing, the driver keeps its medium gate shut: `pass_gate` panics with debug assertions enabled; otherwise, it records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
     fn pass_gate(&mut self, fenced: Fenced) {
         debug_assert!(
             self.metadata.fenced.is_none() && matches!(self.metadata.phase, Phase::Gate { .. }),
             "the gate passes once, from its own phase"
         );
+        if let Some(token) = self.serving_token()
+            && (token.exhid, token.key) != (fenced.own().exhid, fenced.own().key)
+        {
+            self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
+            return;
+        }
         let crossed = self.authority.machine.cross_boundary(&fenced);
         debug_assert!(
             matches!(

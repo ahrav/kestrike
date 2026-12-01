@@ -174,6 +174,131 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
     }
 }
 
+fn pending_under_a_token_of(
+    held: crate::failover::evidence::Pair,
+    pending: crate::failover::evidence::Pair,
+) -> ServingAuthority {
+    let mut authority = ServingAuthority::fixture_pair_under(
+        super::gate_fixture::limits(),
+        crate::storage::next_session(),
+        held,
+    );
+    authority.pending_fence = Some(Fenced::assumed_for(pending));
+    authority
+}
+
+#[test]
+fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_reservation_arm() {
+    let own = super::gate_fixture::own();
+    let foreign = super::gate_fixture::foreign();
+    let others = [
+        crate::failover::evidence::Pair {
+            key: foreign.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: foreign.exhid,
+            ..own
+        },
+    ];
+    for held in others {
+        let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+        let (mut volume, control, registry) = super::gate_fixture::attach_reserving(
+            &storage,
+            &arena,
+            pending_under_a_token_of(held, own),
+        );
+        assert!(volume.table.reservation_limits().is_some());
+        assert!(volume.table.single_reach().is_none());
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::NotHolder),
+            "token {held:?}"
+        );
+        assert!(volume.metadata.fenced.is_none(), "token {held:?}");
+        assert!(
+            registry.borrow().admissions.is_empty(),
+            "token {held:?}: the refused gate admits nothing"
+        );
+        assert!(registry.borrow().log.is_empty(), "token {held:?}");
+        assert_eq!(medium(&control), 0, "token {held:?}");
+    }
+}
+
+#[test]
+fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ungated_branch() {
+    let own = super::gate_fixture::own();
+    let foreign = super::gate_fixture::foreign();
+    let others = [
+        crate::failover::evidence::Pair {
+            key: foreign.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: foreign.exhid,
+            ..own
+        },
+    ];
+    for held in others {
+        assert!(UNGATED.get(), "the test-only ungated pass is set");
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, control) = device_with(7, BUFFER);
+        let mut volume = attach_with(&storage, &arena, disk, pending_under_a_token_of(held, own));
+        assert!(volume.table.reservation_limits().is_none());
+        assert!(volume.table.single_reach().is_none());
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::NotHolder),
+            "token {held:?}"
+        );
+        assert!(volume.metadata.fenced.is_none(), "token {held:?}");
+        assert_eq!(control.admissions(), 0, "token {held:?}");
+        assert_eq!(medium(&control), 0, "token {held:?}");
+    }
+}
+
+#[test]
+fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_unsupported() {
+    use super::metadata::Phase;
+    let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+    let (mut volume, control, registry) =
+        super::gate_fixture::attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    registry.borrow_mut().budget = Some(2);
+    ticks(&mut volume, &control, 32);
+    assert!(
+        matches!(
+            volume.metadata.phase,
+            Phase::Gate {
+                step: super::GateStep::Report,
+                pending: Some(_),
+            }
+        ),
+        "the Register and the Acquire completed and the Report is outstanding: {:?}",
+        registry.borrow().log
+    );
+    assert!(volume.table.single_reach().is_none());
+    control.state_single_reach(super::gate_fixture::own());
+    registry.borrow_mut().budget = None;
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+    );
+    assert!(volume.metadata.fenced.is_none());
+    assert!(
+        registry.borrow().admissions.is_empty(),
+        "the refused gate admits nothing"
+    );
+    assert_eq!(
+        registry.borrow().log,
+        super::gate_fixture::gate_log(),
+        "the gate issued its three commands and no other"
+    );
+    assert_eq!(medium(&control), 0);
+}
+
 fn both_statements_refuse_unsupported(authority: ServingAuthority) {
     let (arena, storage) = (super::gate_fixture::arena(), plain(2));
     let (disk, control) = single_reach();
