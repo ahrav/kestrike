@@ -87,11 +87,21 @@ impl Opening {
 pub(crate) enum Answer {
     Hit {
         version: u64,
-        bytes: Vec<u8>,
+        intact: bool,
         at_us: u64,
     },
     Miss,
     Other,
+}
+
+impl Answer {
+    pub(crate) fn hit(pattern: &Pattern, key: u64, version: u64, bytes: &[u8], at_us: u64) -> Self {
+        Self::Hit {
+            version,
+            intact: bytes == pattern.content(key, version),
+            at_us,
+        }
+    }
 }
 
 /// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` pairs the other cell's open record with its ledger under `successor`.
@@ -172,9 +182,11 @@ struct Judged<'j> {
 }
 
 impl Case<'_> {
-    fn hits(&self) -> impl Iterator<Item = (u64, u64, &[u8])> {
+    fn hits(&self) -> impl Iterator<Item = (u64, u64, bool)> {
         (self.answers.iter().enumerate()).filter_map(|(key, answer)| match answer {
-            Answer::Hit { version, bytes, .. } => Some((key as u64, *version, bytes.as_slice())),
+            Answer::Hit {
+                version, intact, ..
+            } => Some((key as u64, *version, *intact)),
             _ => None,
         })
     }
@@ -235,7 +247,7 @@ impl Case<'_> {
 impl Judged<'_> {
     fn rule_1(&self) -> bool {
         let case = self.case;
-        case.hits().all(|(key, version, bytes)| {
+        case.hits().all(|(key, version, intact)| {
             let own = &self.own[key as usize];
             let fills = || own.iter().filter(|line| line.op == Op::Fill);
             let last = fills().next_back().map_or(0, |line| line.version);
@@ -245,7 +257,7 @@ impl Judged<'_> {
                 version,
             };
             let issued = fills().any(|line| line.version == version) || self.next == Some(lost);
-            issued && version >= last && bytes == case.pattern.content(key, version)
+            issued && version >= last && intact
         })
     }
 

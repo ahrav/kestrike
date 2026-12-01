@@ -61,11 +61,7 @@ fn opening(open: Opened, session: u64) -> Opening {
 }
 
 fn hit(pattern: &Pattern, key: u64, version: u64) -> Answer {
-    Answer::Hit {
-        version,
-        bytes: pattern.content(key, version),
-        at_us: 0,
-    }
+    Answer::hit(pattern, key, version, &pattern.content(key, version), 0)
 }
 
 fn misses() -> Vec<Answer> {
@@ -193,10 +189,9 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     };
     let mut answers: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
     assert_eq!(plain.verdict(&answers), None);
-    let Answer::Hit { bytes, .. } = &mut answers[skipped as usize] else {
-        unreachable!()
-    };
-    bytes[0] ^= 1;
+    let mut flipped = pattern.content(skipped, 1);
+    flipped[0] ^= 1;
+    answers[skipped as usize] = Answer::hit(&pattern, skipped, 1, &flipped, 0);
     assert_eq!(plain.verdict(&answers), Some("1"));
     let judged_key = (0..KEYS).find(|&key| key != skipped).unwrap() as usize;
     let held = std::mem::replace(&mut answers[judged_key], Answer::Other);
@@ -219,11 +214,9 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     };
     assert_eq!(back.verdict(&[]), None);
     assert_eq!(back.verdict(&[hit(&pattern, 0, 1)]), Some("5"));
-    let mut torn = hit(&pattern, 0, 1);
-    let Answer::Hit { bytes, .. } = &mut torn else {
-        unreachable!()
-    };
-    bytes[0] ^= 1;
+    let mut flipped = pattern.content(0, 1);
+    flipped[0] ^= 1;
+    let torn = Answer::hit(&pattern, 0, 1, &flipped, 0);
     assert_eq!(back.verdict(&[torn]), Some("1"), "rule 1 comes first");
     let stale = Opening {
         reason_code: "Stale".to_owned(),
