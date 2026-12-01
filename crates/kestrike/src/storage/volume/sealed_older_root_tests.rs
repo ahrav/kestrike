@@ -1,7 +1,7 @@
 //! For above-cap units of 32,768 or [`WIDER_READ`] bytes, a sealed cold attach checks the crc32c over the full recorded length, including padding. If the only root is in slot A and its crc32c verifies, the cold attach refuses with zero writes. After a one-byte change, the cold attach treats the root as torn and checks the remaining candidates.
 
 use super::super::device::BlockWrite;
-use super::super::device::sim::media;
+use super::super::device::sim::{Media, media};
 use super::super::recovery::sealed_tests::reseal;
 use super::super::recovery::{MetadataOutcome, Slot, WIDER_READ};
 use super::super::volume_fixture::OneBlock;
@@ -78,9 +78,9 @@ fn the_older_root_with_one_byte_changed_is_torn_and_the_cold_decision_goes_on() 
                     (
                         MetadataOutcome::Unformatted,
                         0,
-                        decided_on(&pieces(unit, 0))
+                        [&decided_on(&pieces(unit, 0))[..], &[u64::from(unit)]].concat()
                     ),
-                    "{case}: torn, with no root in any other slot"
+                    "{case}: torn, with no root in any other slot or at byte {unit}"
                 );
                 let (outcome, requested, writes, _) = cold_then_format(&planted(0, &root));
                 assert_eq!(
@@ -158,18 +158,20 @@ fn a_recorded_unit_off_the_area_unit_or_above_the_wider_read_is_judged_on_the_by
 }
 
 /// The payload units of the small volume: with the 16-unit metadata prefix the device holds 196,608 bytes.
-const SMALL: usize = 32;
+pub(super) const SMALL: usize = 32;
+
+pub(super) fn on_small(block: &[u8], at: usize) -> Media {
+    let capacity = (SMALL + 16) * 4096;
+    let store = media(capacity as u64);
+    let end = (at + block.len()).min(capacity);
+    store.borrow_mut()[at..end].copy_from_slice(&block[..end - at]);
+    store
+}
 
 #[test]
 fn a_piece_past_the_usable_device_is_a_read_that_comes_short_and_writes_nothing() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let capacity = (SMALL as u64 + 16) * 4096;
-    let on_small = |block: &[u8], at: usize| {
-        let store = media(capacity);
-        let end = (at + block.len()).min(capacity as usize);
-        store.borrow_mut()[at..end].copy_from_slice(&block[..end - at]);
-        store
-    };
     for other_version in [true, false] {
         let case = format!("another version {other_version}");
         let store = on_small(&older_root(WIDER_READ, other_version, Slot::A), 0);
