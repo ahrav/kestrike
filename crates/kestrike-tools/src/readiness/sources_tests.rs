@@ -9,9 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Decoding, STEPS, Sections, Seen, Steps, action_with, anchored, anchored_source, bound_sources,
+    Decoding, Sections, Seen, Steps, action_with, anchored, anchored_source, bound_sources,
     check_action, check_sections, read_limited, sections_with, source_text,
 };
+use crate::environ::remove;
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Integer, Object, Value};
@@ -20,6 +21,7 @@ use crate::measurement_frame::{Sources, repository_path};
 use crate::paths::tests::Scratch;
 use crate::readiness::README;
 use crate::readiness::documents_support;
+use crate::readiness::documents_support::text as text_value;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("sources_recorded.json");
@@ -93,10 +95,20 @@ pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleSta
     }
 }
 
-fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
-    tracked_tree::sources(root)
+/// `sourced` removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the `Sources` environment,
+/// because the frame refuses to start Python where the host sets either of them.
+fn sourced(root: &Path, tools: &ModuleStandIns, python: OsString) -> Sources {
+    let mut environ = tracked_tree::environ();
+    for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
+        remove(&mut environ, name);
+    }
+    Sources::new(root.to_path_buf(), root.to_path_buf(), environ)
         .with_cargo(tools.cargo.clone())
-        .with_python(tools.python.clone())
+        .with_python(python)
+}
+
+fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
+    sourced(root, tools, tools.python.clone())
 }
 
 struct Row {
@@ -117,14 +129,14 @@ const KEYS: [&str; 11] = [
     "name", "use", "case", "tree", "files", "seam", "args", "pair", "result", "differs", "reads",
 ];
 
-fn object(value: Option<&'static Value>, what: &str) -> &'static Object {
+fn object<'v>(value: Option<&'v Value>, what: &str) -> &'v Object {
     match value {
         Some(Value::Object(object)) => object,
         other => panic!("{what} is an object, not {other:?}"),
     }
 }
 
-fn word(value: Option<&'static Value>, what: &str) -> &'static str {
+fn word<'v>(value: Option<&'v Value>, what: &str) -> &'v str {
     documents_support::text_of(value).unwrap_or_else(|| panic!("{what} is a text"))
 }
 
@@ -340,7 +352,8 @@ impl Seam {
             }),
             versions: match held("reads") {
                 Some(Value::Array(versions)) => versions.iter().map(bytes_of).collect(),
-                _ => Vec::new(),
+                None => Vec::new(),
+                Some(other) => panic!("a seam's reads are a list, not {other:?}"),
             },
             source: held("source").map(|source| root.join(word(Some(source), "a source"))),
             looks: held("looks").map(|looks| word(Some(looks), "a look")),
@@ -387,20 +400,20 @@ impl Seam {
 }
 
 /// `evaluated` calls the row's function over the tree at `root` and returns its value as the values
-/// file writes it, with the count of reads of the seam's source. For `anchored_source` and
-/// `check_action`, a row with a seam calls the private form under the seam's steps.
+/// file writes it, with the count of reads of the seam's source. For `anchored_source`,
+/// `check_action` and `check_sections`, a row with a seam calls the private form under the seam's
+/// steps.
 fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Refusal>, usize) {
     let seam = Seam::new(row.seam, root);
     let (read, locate) = (
         |file, at: &Path, what: &Text, limit| seam.read(file, at, what, limit),
         |root: &Path, path: &Text| seam.locate(root, path),
     );
-    let steps = Steps {
+    let steps = &Steps {
         limit: seam.limit,
         read: &read,
         locate: &locate,
     };
-    let steps = if row.seam.is_some() { &steps } else { &STEPS };
     let Value::Object(args) = rooted(&Value::Object(row.args.clone()), root) else {
         unreachable!("a rooted object is an object");
     };
@@ -415,10 +428,13 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
                     let Value::Array(pair) = pair else {
                         panic!("an anchor is a pair");
                     };
+                    let [path, symbol] = pair.as_slice() else {
+                        panic!("an anchor is a pair, not {pair:?}");
+                    };
                     let data = if row.seam.is_some() {
-                        anchored(&owner, kind, &pair[0], &pair[1], &mut seen, sources, steps)
+                        anchored(&owner, kind, path, symbol, &mut seen, sources, steps)
                     } else {
-                        anchored_source(&owner, kind, &pair[0], &pair[1], &mut seen, sources)
+                        anchored_source(&owner, kind, path, symbol, &mut seen, sources)
                     }?;
                     Ok(Value::String(Text::from(crate::python::hexdigest(&data))))
                 })
@@ -427,11 +443,14 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
         }
         "check_action" => {
             let name = Text::from(word(Some(member(row.args, "name")), row.name));
-            let verified = matches!(member(&args, "verified"), Value::Bool(true));
+            let verified = match member(&args, "verified") {
+                Value::Bool(verified) => *verified,
+                other => panic!("{}: verified is a boolean, not {other:?}", row.name),
+            };
             items(&args, "actions")
                 .iter()
                 .map(|action| {
-                    let action = object_of(action);
+                    let action = object(Some(action), "an action");
                     let found = if row.seam.is_some() {
                         action_with(&name, action, verified, &mut seen, sources, steps)
                     } else {
@@ -458,8 +477,10 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
                 .map_or(readme, |found| readme_of(Some(found)));
             check_sections(member(&args, "sections"), found_readme, &mut seen, sources).map(
                 |found| {
-                    let cited: BTreeSet<String> =
-                        items(&args, "cited").iter().map(word_owned).collect();
+                    let cited: BTreeSet<String> = items(&args, "cited")
+                        .iter()
+                        .map(|anchor| word(Some(anchor), "a cited anchor").to_owned())
+                        .collect();
                     bound_value(bound_sources(&cited, readme, &found))
                 },
             )
@@ -467,19 +488,6 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
         other => panic!("no tree row uses {other}"),
     };
     (result, seam.reads.get())
-}
-
-fn object_of(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an action is an object, not {other:?}"),
-    }
-}
-
-fn word_owned(value: &Value) -> String {
-    documents_support::text_of(Some(value))
-        .expect("a cited anchor is a text")
-        .to_owned()
 }
 
 fn decoding(row: &Row) -> Value {
@@ -571,10 +579,6 @@ fn case_rows(case: &str, count: usize) {
     checked(&held);
 }
 
-fn text_value(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
 /// The control uses separate logs to identify which Python executable `Sources` starts.
 #[test]
 fn the_stand_ins_start_where_the_sources_name_the_commands() {
@@ -613,9 +617,11 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     fs::create_dir(&other).expect("the other stand-in's directory is made");
     let other_log = other.join("starts.log");
     python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere = tracked_tree::sources(&planted.root)
-        .with_cargo(planted.tools.cargo.clone())
-        .with_python(other.join("python").into_os_string());
+    let mut elsewhere = sourced(
+        &planted.root,
+        &planted.tools,
+        other.join("python").into_os_string(),
+    );
     let (path, symbol) = &python_anchor;
     anchored_source(
         &owner,
@@ -633,7 +639,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 205);
+    assert_eq!(rows.len(), 223);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
     checked(&rows.iter().collect::<Vec<_>>());
 }
@@ -683,7 +689,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 121);
+    assert_eq!(paired, 134);
 }
 
 const SITES: [(&str, &str); 16] = [
@@ -815,6 +821,47 @@ fn an_action_source_over_the_input_limit_is_refused_before_its_read() {
         "an_action_source_over_the_input_limit_is_refused_before_its_read",
         2,
     );
+}
+
+/// The public `anchored_source` reads a source of exactly `INPUT_LIMIT` bytes and refuses one of
+/// `INPUT_LIMIT + 1` bytes. Each call uses a fresh `Seen` to test the default limit independently.
+#[test]
+fn the_public_anchor_holds_a_source_to_the_input_limit() {
+    let planted = base_planted();
+    let (path, symbol) = (
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
+    );
+    let head = b"pub fn text() {}\n";
+    let limit = usize::try_from(super::INPUT_LIMIT).expect("the limit fits a usize");
+    let owner = Text::from("runbook demo");
+    let file = planted.root.join("crates/x/src/store.rs");
+    for size in [limit, limit + 1] {
+        let mut data = head.to_vec();
+        data.resize(size, b'\n');
+        fs::write(&file, &data).expect("the source is written");
+        let got = anchored_source(
+            &owner,
+            "action",
+            &path,
+            &symbol,
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        );
+        if size == limit {
+            assert_eq!(got.expect("a source at the limit is read").len(), limit);
+        } else {
+            let refusal = got.expect_err("a source over the limit is refused");
+            assert_eq!(refusal.kind(), Kind::Refused);
+            assert!(
+                refusal
+                    .sentence()
+                    .to_string()
+                    .ends_with(&format!("exceeds {limit} bytes")),
+                "{refusal:?}"
+            );
+        }
+    }
 }
 
 #[test]

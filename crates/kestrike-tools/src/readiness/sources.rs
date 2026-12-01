@@ -37,7 +37,9 @@ pub enum Decoding {
 /// Where `path` does not end in `.py`, the bytes decode where they are UTF-8.
 ///
 /// For a `.py` path, `source_text` skips a leading UTF-8 byte-order mark and reads a coding name as
-/// the tokenizer does. The tokenizer's rule reads a name as UTF-8 where its first twelve
+/// the tokenizer does: from the first line, or from the second where the first holds only spaces, tabs
+/// and form feeds before a `#`, a carriage return, a line feed or its end. A line read for the name
+/// that is no UTF-8 gives [`Decoding::Undecodable`]. The tokenizer's rule reads a name as UTF-8 where its first twelve
 /// characters, lower-cased with each `_` as `-`, are `utf-8` or start with `utf-8-`. The lookup rule
 /// reads it as UTF-8 where the name, lower-cased, with each run of `-` and `_` as one `_` and such runs
 /// cut at both ends, is `utf_8`, `utf8`, `u8`, `utf`, `cp65001`, `utf8_ucs2` or `utf8_ucs4`, or is one
@@ -156,13 +158,15 @@ const STEPS: Steps<'static> = Steps {
 /// `anchored_source` returns the bytes of the source at `path` in which the anchor `symbol` resolves
 /// as production code, for the anchor of kind `kind` (`action` or `source`) that `owner` holds.
 ///
-/// `anchored_source` returns cached bytes for a `(path, symbol)` hit in `seen`. On a hit of the path
-/// alone, it reuses the target and bytes from the path's first read. On a miss, [`repository_path`]
+/// `anchored_source` returns cached bytes for a `(path, symbol)` hit in `seen`. Where the path and
+/// the symbol are texts, a hit of the path alone reuses the target and bytes from the path's first
+/// read; a non-text `symbol` bypasses both caches. On a miss, [`repository_path`]
 /// resolves a [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
 /// `anchored_source` checks the file size before reading once through the descriptor. For an
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, [`resolve`]
-/// uses the supplied bytes and target, and reads parent module files to place a Rust source. The
-/// caller gives `sources` an absolute, resolved root, which [`repository_path`] requires.
+/// uses the supplied bytes and target, and reads parent module files to place a Rust source. Judging
+/// an anchor can start Git, Cargo, the lister and the Python command of `sources` on the conditions
+/// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which [`repository_path`] requires.
 ///
 /// # Errors
 ///
@@ -222,19 +226,17 @@ fn anchored(
     )?;
     let shown = python::str_of(path);
     if let Some(why) = why {
-        need_index(false, || {
-            text!(
-                owner,
-                " is STALE: its ",
-                kind,
-                " anchor ",
-                &shown,
-                " ",
-                python::repr(symbol),
-                " does not resolve as production code: ",
-                why
-            )
-        })?;
+        return Err(refused(text!(
+            owner,
+            " is STALE: its ",
+            kind,
+            " anchor ",
+            &shown,
+            " ",
+            python::repr(symbol),
+            " does not resolve as production code: ",
+            why
+        )));
     }
     let tail = match source_text(&shown, &data) {
         Decoding::Decodes => None,
@@ -277,8 +279,9 @@ fn first_read(
         return unread();
     };
     let below = target.strip_prefix(root).ok();
+    let spelled = named.to_os();
     need_index(
-        below.is_some_and(|below| Text::from_os(below.as_os_str()) == *named),
+        below.is_some_and(|below| spelled.as_deref() == Some(below.as_os_str())),
         || {
             text!(
                 owner,
@@ -312,10 +315,11 @@ fn first_read(
 ///
 /// `check_action` returns [`Refusal::refused`] under the runbook index for the first matching
 /// condition: a `sha256` that is neither null nor a [`digest`]; each refusal of [`anchored_source`]
-/// under the owner `runbook <name>` and the kind `action`; a verified entry's action with a null
-/// `sha256`, or a DRAFT entry's action with a non-null `sha256`. `check_action` returns
-/// [`Refusal::fault`] if `action` lacks `path`, `symbol` or `sha256`, and propagates each fault of
-/// [`anchored_source`].
+/// under the owner `runbook <name>` and the kind `action`, preserving any read refusal's message;
+/// a verified entry's action with a null `sha256`, or a DRAFT entry's action with a non-null
+/// `sha256`. `check_action` returns [`Refusal::fault`] if `action` lacks `path`, `symbol` or
+/// `sha256`, and propagates each fault of [`anchored_source`]. `sources` needs the root that
+/// [`anchored_source`] requires and can start its children on the same conditions.
 pub fn check_action(
     name: &Text,
     action: &Object,
@@ -394,12 +398,6 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
     let Value::Array(items) = sections else {
         return None;
     };
-    let keyed = |object: &Object, keys: &[&str]| {
-        object.len() == keys.len()
-            && object
-                .iter()
-                .all(|(key, _)| keys.iter().any(|name| key == name))
-    };
     items
         .iter()
         .map(|section| {
@@ -414,14 +412,14 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
             let pairs: Option<Vec<_>> = anchored
                 .iter()
                 .map(|source| match source {
-                    Value::Object(source) if keyed(source, &SOURCE_KEYS) => {
+                    Value::Object(source) if source.len() == SOURCE_KEYS.len() => {
                         Some((source.get("path")?, source.get("symbol")?))
                     }
                     _ => None,
                 })
                 .collect();
             let pairs = pairs.filter(|pairs| !pairs.is_empty())?;
-            keyed(section, &SECTION_KEYS).then_some((anchor, pairs))
+            (section.len() == SECTION_KEYS.len()).then_some((anchor, pairs))
         })
         .collect()
 }
@@ -430,9 +428,12 @@ fn refused(message: Text) -> Refusal {
     Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
 }
 
-fn texts<'t>(items: impl IntoIterator<Item = &'t Text>) -> String {
+fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
     python::repr(&Value::Array(
-        items.into_iter().cloned().map(Value::String).collect(),
+        items
+            .into_iter()
+            .map(|item| Value::String(text!(item)))
+            .collect(),
     ))
 }
 
@@ -442,7 +443,9 @@ fn texts<'t>(items: impl IntoIterator<Item = &'t Text>) -> String {
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
 /// with the anchors `seen` of this check. Each README line that [`source_citations`] finds citing a
 /// production source lies in a listed section that anchors that file. A README that [`sectioned`]
-/// rejects is one span, so each listed section counts as the whole README.
+/// rejects is one span, so each listed section counts as the whole README. `sources` needs the root
+/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_citations`] can
+/// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
 ///
 /// # Errors
 ///
@@ -450,7 +453,7 @@ fn texts<'t>(items: impl IntoIterator<Item = &'t Text>) -> String {
 /// condition: `sections` is no list of sections of the keys `anchor` and `sources` with a text anchor
 /// and a nonempty list of `{path, symbol}` sources; two sections share an anchor; the list is
 /// nonempty and the README absent; a nonempty anchor names no span of a README in form; each refusal
-/// of [`anchored_source`], section by section; the README cites a Rust source that the module tree
+/// of [`anchored_source`], section by section, preserving any read refusal's message; the README cites a Rust source that the module tree
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
 /// section cites; a citing line that no listed section of that file holds. It propagates each fault
@@ -475,9 +478,9 @@ fn sections_with(
     let Some(listed) = listed(sections) else {
         return Err(refused(text!(
             "the sections are no list of ",
-            texts(&SECTION_KEYS.map(Text::from)),
+            texts(SECTION_KEYS),
             " with ",
-            texts(&SOURCE_KEYS.map(Text::from)),
+            texts(SOURCE_KEYS),
             " sources"
         )));
     };
@@ -527,7 +530,9 @@ fn sections_with(
         let owner = text!(README, " section ", anchor.repr());
         for &(path, symbol) in pairs {
             let data = anchored(&owner, "source", path, symbol, seen, sources, steps)?;
-            digests.insert(python::str_of(path), Text::from(python::hexdigest(&data)));
+            digests
+                .entry(python::str_of(path))
+                .or_insert_with(|| Text::from(python::hexdigest(&data)));
         }
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
@@ -538,17 +543,14 @@ fn sections_with(
     for (path, held) in citations.found.values() {
         cited.entry(path.clone()).or_default().extend(held);
     }
-    let (mut covered, mut declared) = (
-        BTreeMap::<Text, Vec<std::ops::Range<usize>>>::new(),
-        BTreeMap::<Text, Vec<Declaration>>::new(),
-    );
+    let mut declared = BTreeMap::<Text, Vec<Declaration>>::new();
     for (anchor, pairs) in &listed {
         let span = span_of(anchor);
         for &(path, symbol) in pairs {
             let shown = python::str_of(path);
             let held = cited.get(&shown);
             need_index(
-                held.is_some_and(|held| held.iter().any(|line| span.contains(line))),
+                held.is_some_and(|held| held.range(span.clone()).next().is_some()),
                 || {
                     text!(
                         "the sections list anchors ",
@@ -561,7 +563,6 @@ fn sections_with(
                     )
                 },
             )?;
-            covered.entry(shown.clone()).or_default().push(span.clone());
             declared.entry(shown).or_default().push((
                 (*anchor).clone(),
                 span.start,
@@ -573,10 +574,14 @@ fn sections_with(
     let mut loose: Vec<Text> = cited
         .iter()
         .flat_map(|(path, held)| {
-            let spans = covered.get(path);
+            let spans = declared.get(path);
             held.iter()
                 .filter(move |line| {
-                    spans.is_none_or(|spans| !spans.iter().any(|s| s.contains(line)))
+                    spans.is_none_or(|spans| {
+                        !spans
+                            .iter()
+                            .any(|(_, first, last, _)| (first..last).contains(line))
+                    })
                 })
                 .map(move |line| text!(path, " (line ", line + 1, ")"))
         })
@@ -618,13 +623,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " links the source files ",
-            texts(
-                &citations
-                    .links
-                    .iter()
-                    .map(|item| Text::from(item.as_str()))
-                    .collect::<Vec<_>>()
-            ),
+            texts(&citations.links),
             ", which git does not track: a local link to a `.rs` or `.py` file names a file of the ",
             "revision by its path from the README's directory"
         )
@@ -642,13 +641,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " cites ",
-            texts(
-                &citations
-                    .shared
-                    .iter()
-                    .map(|item| Text::from(item.as_str()))
-                    .collect::<Vec<_>>()
-            ),
+            texts(&citations.shared),
             ", each of which names more than one production source: the README cites a source by ",
             "a path that names one file"
         )
@@ -659,7 +652,8 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
 /// `cited` its runbook links, from the README text `readme` and the `sources_of` that
 /// [`check_sections`] returned. Each source with a cited line in a linked span gives its path, the
 /// sorted pairs of section anchor and symbol whose span holds such a line, and its digest, in path
-/// order. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`] rejects
+/// order. `readme` is the text [`check_sections`] read to build `sources_of`, since the lines and
+/// spans `sources_of` holds are that text's. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`] rejects
 /// `readme`. With no anchor or no README, the list is empty.
 pub fn bound_sources(
     cited: &BTreeSet<String>,
