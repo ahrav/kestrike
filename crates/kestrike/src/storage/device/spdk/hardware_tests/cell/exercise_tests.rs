@@ -950,7 +950,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     let unwrapped = USAGE.replace('\n', " ");
     for sentence in [
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
-        "or where no start of the cycle left an open record and no unit of the cycle was live",
+        "or no start of the cycle left an open record and stop ended no unit now",
+        "Every command exits 2 for this text, a refused input or a state directory of another identity",
+        "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
@@ -964,6 +966,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "LIMIT_S",
         "WC_MANIFEST",
         "WORKLOAD",
+        "ORDINAL",
     ] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name} ")), "{name}");
     }
