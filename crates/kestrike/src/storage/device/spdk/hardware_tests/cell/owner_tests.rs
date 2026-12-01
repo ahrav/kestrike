@@ -185,6 +185,10 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
 }
 
 impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
+    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+        self.sim.records()
+    }
+
     fn arena(&self) -> &'a BufferArena<TestPlatform> {
         self.sim.arena()
     }
@@ -3391,4 +3395,53 @@ fn an_open_refused_by_its_attach_hook_reads_the_flag_of_the_hooks_cut() {
     clean_stop(&mut rig, tenure).unwrap();
     assert_eq!(refused(&mut rig, true), (true, true), "a warm attach");
     assert_eq!(refused(&mut rig, false), (true, false));
+}
+
+/// Over a device that states single reach, the owner's cold open enrolls the label through the soak store, reaches
+/// `Live` behind a shard-record read, and its fills are acknowledged.
+#[test]
+fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fills() {
+    use crate::failover::records::{LabelState, Reach};
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(crate::bind::NvmeBinding {
+        kind: crate::bind::DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    let pair = crate::storage::gate_fixture::own();
+    let lock = &mut setup.lock;
+    rig.reach = Some(super::sim::SingleReach {
+        draw: Box::new(move || crate::soak::tenancy(lock, pair)),
+        pair,
+        reach: Reach::Instance,
+        records: None,
+    });
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(
+        (first.open, first.reason_code.as_str()),
+        (Opened::Cold, "Open")
+    );
+    let records = rig.records().expect("the tenure's store handle");
+    assert!(records.sent_at().is_some(), "a read opened the window");
+    let label = records.enrolled().and_then(|read| read.value().label);
+    assert_eq!(
+        label.map(|label| label.state),
+        Some(LabelState::Committed),
+        "the open committed the label ahead of Live"
+    );
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    assert!(
+        acked.iter().all(|&outcome| outcome == Outcome::Acked),
+        "{acked:?}"
+    );
 }

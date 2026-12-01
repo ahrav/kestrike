@@ -432,10 +432,51 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 /// bound volume take increasing sessions across processes and across soak runs.
 #[cfg(test)]
 pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingAuthority {
-    crate::storage::ServingAuthority::fixture_limits_under(
-        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-        tenure_session(lock),
-    )
+    tenancy(lock, crate::storage::gate_fixture::own()).authority
+}
+
+#[cfg(test)]
+pub(crate) struct Tenancy {
+    pub(crate) authority: crate::storage::ServingAuthority,
+    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
+}
+
+#[cfg(test)]
+const TENANCY_WINDOW_US: u64 = 10_000_000;
+#[cfg(test)]
+const TENANCY_PERIOD_US: u64 = 1_000_000;
+
+#[cfg(test)]
+pub(crate) fn tenancy(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Tenancy {
+    let nvme = lock
+        .mappings()
+        .unwrap()
+        .nvme
+        .expect("the mappings record a volume");
+    let Opened {
+        session,
+        client,
+        read,
+    } = open(lock, &nvme).unwrap();
+    if read.value().reach == Reach::Shared {
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
+        return Tenancy {
+            authority,
+            records: None,
+        };
+    }
+    let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
+    records.enroll(Some(read));
+    let bounds =
+        crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)
+            .expect("a window above the period and the deadline");
+    let clock = Box::new(crate::storage::BootClock::default());
+    let authority = super::bound::tenure(bounds, session, own, clock, Some(&records));
+    Tenancy {
+        authority,
+        records: Some(records),
+    }
 }
 
 /// The fixture authority of [`tenure_authority`] whose machine serves the pair of the state directory's local

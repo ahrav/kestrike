@@ -186,7 +186,9 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     assert_eq!(recover_store(state), Ok(()));
     let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
         let drawn = authorities(lock, count).into_iter();
-        drawn.map(|draw| draw.unwrap().session().get()).collect()
+        drawn
+            .map(|draw| draw.unwrap().authority.session().get())
+            .collect()
     };
     let ahead = sessions(&mut lock, 6);
     assert!(ahead.windows(2).all(|pair| pair[0] < pair[1]), "{ahead:?}");

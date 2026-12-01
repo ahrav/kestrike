@@ -28,7 +28,10 @@ fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
-pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Value, Refused> {
+pub(crate) fn io_shape(
+    storage: &Storage<TestPlatform>,
+    reservation_commands: u32,
+) -> Result<serde_json::Value, Refused> {
     Ok(serde_json::json!({
         "table_depth": DEPTH,
         "queue_depth_requested": CONFIG.queue_depth,
@@ -36,7 +39,7 @@ pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Va
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
-        "reservation_commands": limits()?.commands(),
+        "reservation_commands": reservation_commands,
         "buffer_bytes": BUFFER_BYTES,
     }))
 }
@@ -58,7 +61,7 @@ pub(crate) fn no_iommu_allowed() -> bool {
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
     let drawn = authorities(lock, 1).pop_front()?.ok()?;
-    Some(drawn.session().get())
+    Some(drawn.authority.session().get())
 }
 
 pub(crate) fn bound(state: &Path, binding: &Recorded) -> Result<(OwnerLock, Environment), Refused> {
@@ -113,15 +116,22 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
 pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
-) -> VecDeque<Result<ServingAuthority, Refused>> {
+) -> VecDeque<Result<crate::soak::Tenancy, Refused>> {
     (0..count)
         .map(|_| {
-            catch_unwind(AssertUnwindSafe(|| {
-                crate::soak::tenure_authority(&mut lock.0)
-            }))
-            .map_err(|_| Refused::new("store"))
+            let pair = pair()?;
+            catch_unwind(AssertUnwindSafe(|| crate::soak::tenancy(&mut lock.0, pair)))
+                .map_err(|_| Refused::new("store"))
         })
         .collect()
+}
+
+fn pair() -> Result<crate::failover::evidence::Pair, Refused> {
+    Ok(crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).map_err(|_| Refused::new("pair"))?,
+        key: crate::failover::identity::Key::decode((1 << 32) | 1)
+            .map_err(|_| Refused::new("pair"))?,
+    })
 }
 
 /// Ends the environment, then releases the arena.
@@ -147,7 +157,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
+    pub(crate) authorities: VecDeque<Result<crate::soak::Tenancy, Refused>>,
+    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
@@ -192,12 +203,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = limits()?;
-        let pair = crate::failover::evidence::Pair {
-            exhid: crate::failover::identity::Exhid::new([1; 16])
-                .map_err(|_| Refused::new("pair"))?,
-            key: crate::failover::identity::Key::decode((1 << 32) | 1)
-                .map_err(|_| Refused::new("pair"))?,
-        };
+        let pair = pair()?;
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
@@ -273,6 +279,11 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if let Some(records) = &mut self.records
+            && let Err(failure) = crate::soak::read_step(volume, records)
+        {
+            noted("read-step", &failure);
+        }
         let _ = volume.poll_storage(0, out);
     }
 
@@ -299,7 +310,13 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
-        (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
+        let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        self.records = drawn.records;
+        Ok(drawn.authority)
+    }
+
+    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+        self.records.as_mut()
     }
 
     fn try_attach<'s>(
@@ -308,7 +325,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start()?;
-        self.io = io_shape(storage).ok();
+        let reserved = disk
+            .reservation_limits()
+            .map_or(0, |limits| limits.commands());
+        self.io = io_shape(storage, reserved).ok();
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
         let mut budget = EngineBudget::new(1 << 28);
         match Volume::attach(

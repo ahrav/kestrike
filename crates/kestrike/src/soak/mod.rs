@@ -33,6 +33,7 @@ mod acceptance;
 mod acceptance_tests;
 mod bound;
 mod monitor;
+mod open;
 
 use monitor::{Publication, Read};
 #[cfg(test)]
@@ -50,10 +51,12 @@ mod writer_tests;
 
 pub use acceptance::{Judged, device_acceptance, exit_status};
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
+#[cfg(test)]
+pub(crate) use open::{begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
-pub(crate) use store::{recorded_tenure_authority, tenure_authority};
+pub(crate) use store::{Tenancy, recorded_tenure_authority, tenancy, tenure_authority};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -61,17 +64,13 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::entropy::{nonce_from, os_entropy};
-use crate::failover::records::{Label, LabelState};
-use crate::failover::report::StoreClass;
 use crate::host::renewal::Renewal;
 use crate::sim::action::ActionKind as Action;
 use crate::sim::choice::{Candidate, Chooser, Domain, Site};
-use crate::storage::store::StoreError;
 use crate::storage::{
-    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, FormatId,
-    InvalidateError, LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason,
-    Platform, QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
+    LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
+    QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
     RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
     WritableFill,
 };
@@ -896,7 +895,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     #[cfg(test)]
-    pub(crate) fn format_id(&self) -> Option<FormatId> {
+    pub(crate) fn format_id(&self) -> Option<crate::storage::FormatId> {
         self.volume.format_id()
     }
 
@@ -915,11 +914,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         let outcome = match self.volume.metadata_outcome() {
-            MetadataOutcome::Unformatted => match records {
-                Some(records) if self.enrolled => self.labeled_format(records),
-                None if self.enrolled => None,
-                _ => self.format_from(os_entropy),
-            },
+            MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
+            MetadataOutcome::Unformatted => self.format(records),
             // The soak subscribes to its storage's own feed from its first position once the RESET path's load completes.
             MetadataOutcome::Open
                 if self.volume.readiness() == crate::storage::Readiness::Loaded =>
@@ -935,70 +931,22 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    fn format_from(
-        &mut self,
-        fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
-    ) -> Option<MetadataOutcome> {
-        let formatted = self.volume.format_from(fill);
-        self.formatted |= formatted.is_ok();
-        formatted.err()
-    }
-
-    fn labeled_format(&mut self, records: &mut Renewal<'_>) -> Option<MetadataOutcome> {
-        let id = match nonce_from(os_entropy) {
-            Ok(id) => FormatId(id),
-            Err(error) => return self.format_from(|_| Err(error)),
-        };
-        let target = self.volume.tenure().target();
-        if let Err(error) = records.write_label(target, id, LabelState::Pending) {
-            self.fail(SoakFailure::Records {
-                class: StoreClass::from(&error),
-            });
-            return None;
+    fn format(&mut self, records: Option<&mut Renewal<'_>>) -> Option<MetadataOutcome> {
+        match open::format(&mut self.volume, records) {
+            Ok(()) => self.formatted = true,
+            Err(SoakFailure::Metadata { outcome }) => return Some(outcome),
+            Err(failure) => self.fail(failure),
         }
-        self.format_from(|bytes| {
-            *bytes = id.0;
-            Ok(())
-        })
+        None
     }
 
     fn replay(&mut self, records: Option<&mut Renewal<'_>>) {
-        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
-            if !self.volume.record_window_open() {
-                return;
-            }
-            let committed = match records {
-                Some(records) => self.committed(records),
-                None => !self.enrolled,
-            };
-            if !committed {
-                return;
-            }
+        if records.is_none() && self.enrolled {
+            return;
         }
-        let feed = self.volume.storage().feed_contract();
-        let _ = self.volume.begin_replay(feed, 0);
-    }
-
-    fn committed(&mut self, records: &mut Renewal<'_>) -> bool {
-        let pending = records
-            .enrolled()
-            .and_then(|read| read.value().label)
-            .filter(|label| label.state == LabelState::Pending);
-        let Some(Label { id, .. }) = pending else {
-            return true;
-        };
-        if self.volume.format_id() != Some(id) {
-            self.fail(SoakFailure::Label);
-            return false;
+        if let Err(failure) = open::begin_replay(&mut self.volume, records) {
+            self.fail(failure);
         }
-        let target = self.volume.tenure().target();
-        let written = records.write_label(target, id, LabelState::Committed);
-        if let Err(error) = &written {
-            self.fail(SoakFailure::Records {
-                class: StoreClass::from(error),
-            });
-        }
-        written.is_ok()
     }
 
     fn renew(&mut self, records: &mut Renewal<'_>) {
@@ -1006,18 +954,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if PLANT_UNRENEWED.get() {
             return;
         }
-        if !records.due(&mut self.volume, 0) {
-            return;
-        }
-        let read = records.read(&mut self.volume, 0);
-        if let Some(cause) = self.volume.authority_withdrawal() {
-            self.fail(SoakFailure::Withdrawn { cause });
-        } else if let Err(error) = read
-            && error != StoreError::Unavailable
-        {
-            self.fail(SoakFailure::Records {
-                class: StoreClass::from(&error),
-            });
+        if let Err(failure) = open::read_step(&mut self.volume, records) {
+            self.fail(failure);
         }
     }
 

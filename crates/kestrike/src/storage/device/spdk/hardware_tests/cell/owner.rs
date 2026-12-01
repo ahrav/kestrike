@@ -311,6 +311,8 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
+    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>>;
+
     /// Attaches `storage`'s volume over a fresh driver under `authority`. A refused attach stops that driver before it returns.
     fn try_attach<'s>(
         &mut self,
@@ -525,12 +527,15 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
     }
 }
 
-fn live<D: crate::storage::Disk>(volume: &mut RigVolume<'_, '_, D>) -> bool {
-    let feed = volume.storage().feed;
-    match volume.begin_replay(feed, 0) {
-        Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
-        Ok(Readiness::Live) => true,
-        _ => false,
+fn live<'a, R: CellRig<'a>>(rig: &mut R, volume: &mut RigVolume<'_, 'a, R::Disk>) -> bool {
+    if crate::soak::begin_replay(volume, rig.records()) != Ok(true) {
+        return false;
+    }
+    match volume.readiness() {
+        Readiness::Replaying if crate::soak::window_open(volume) => {
+            volume.complete_replay() == Ok(Readiness::Live)
+        }
+        readiness => readiness == Readiness::Live,
     }
 }
 
@@ -546,9 +551,12 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     let mut out = Vec::with_capacity(EVENTS);
     let opened = waited::<R, _>(|| {
         if volume.metadata_outcome() == MetadataOutcome::Unformatted
-            && let Err(outcome) = volume.format()
+            && let Err(failure) = crate::soak::format(&mut volume, rig.records())
         {
-            return Some(Err(label(&outcome)));
+            return Some(Err(match failure {
+                crate::soak::SoakFailure::Metadata { outcome } => label(&outcome),
+                failure => format!("{failure:?}"),
+            }));
         }
         if volume.metadata_outcome() == MetadataOutcome::Bootstrapping {
             idle(rig, &mut volume, &mut out);
@@ -560,7 +568,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         }
     });
     let refusal = match opened {
-        Some(Ok(())) if live(&mut volume) => return Ok(volume),
+        Some(Ok(())) if live(rig, &mut volume) => return Ok(volume),
         Some(Ok(())) => "Replay".to_owned(),
         Some(Err(code)) => code,
         None => "Bootstrapping".to_owned(),
@@ -594,7 +602,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         "Damage".to_owned()
     } else if warm.installed != entries as u64 {
         "Installed".to_owned()
-    } else if !live(&mut volume) {
+    } else if !live(rig, &mut volume) {
         "Replay".to_owned()
     } else {
         return Ok(Ok(volume));

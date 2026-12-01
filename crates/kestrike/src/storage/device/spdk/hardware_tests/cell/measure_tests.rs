@@ -1070,7 +1070,7 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 #[test]
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage).unwrap();
+    let io = io_shape(&storage, 2).unwrap();
     let expected = serde_json::json!({
         "table_depth": 8,
         "queue_depth_requested": 10,
@@ -1129,7 +1129,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
     let ran = whole(&scratch);
     let long = "\u{e9}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, 2).ok(),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
@@ -1154,7 +1154,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
         );
     }
     let judged = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, 2).ok(),
         ..provenance()
     };
     let judge = || Err(long.clone());
@@ -1180,7 +1180,7 @@ fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
     for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
         let long = one.repeat(40_000);
         let noted = Provenance {
-            io: io_shape(&storage).ok(),
+            io: io_shape(&storage, 2).ok(),
             limit_reached: true,
             unstopped: true,
             teardown: Some(long.clone()),

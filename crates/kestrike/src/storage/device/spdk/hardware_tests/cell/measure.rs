@@ -762,6 +762,7 @@ fn driven<T>(
         arena: &arena,
         registration: None,
         authorities,
+        records: None,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
         unstopped: false,

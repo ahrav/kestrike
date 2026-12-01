@@ -8,6 +8,10 @@
 //!     kestrike-soak
 //! ```
 //!
+//! A run whose mappings record `nvme` or `hdd` may omit `KESTRIKE_N_RESV` and
+//! `KESTRIKE_T_PA`; a run whose mappings record `ebs`, or record no kind,
+//! exits 2 without them before it opens the receipt.
+//!
 //! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a

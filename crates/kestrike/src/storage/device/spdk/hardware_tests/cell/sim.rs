@@ -41,6 +41,14 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
+    pub(crate) reach: Option<SingleReach<'a>>,
+}
+
+pub(crate) struct SingleReach<'a> {
+    pub(crate) draw: Box<dyn FnMut() -> crate::soak::Tenancy + 'a>,
+    pub(crate) pair: crate::failover::evidence::Pair,
+    pub(crate) reach: crate::failover::records::Reach,
+    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
 }
 
 impl<'a> Sim<'a> {
@@ -64,6 +72,7 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+            reach: None,
         }
     }
 
@@ -84,6 +93,9 @@ impl<'a> Sim<'a> {
         };
         let facts = facts_for(capacity, BUFFER_BYTES);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        if let Some(reach) = &self.reach {
+            control.state_single_reach(reach.pair, reach.reach);
+        }
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
@@ -116,6 +128,9 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if let Some(records) = self.records() {
+            let _ = crate::soak::read_step(volume, records);
+        }
         step(
             volume,
             self.control.as_ref().expect("an attached disk"),
@@ -152,11 +167,20 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if self.store_refuses {
             return Err(Refused::new("store"));
         }
+        if let Some(reach) = &mut self.reach {
+            let drawn = (reach.draw)();
+            reach.records = drawn.records;
+            return Ok(drawn.authority);
+        }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
             self.generation,
             self.attempts,
         )))
+    }
+
+    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+        self.reach.as_mut().and_then(|reach| reach.records.as_mut())
     }
 
     fn try_attach<'s>(
