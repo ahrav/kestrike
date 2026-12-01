@@ -274,6 +274,22 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
 }
 
 #[test]
+fn the_version_of_a_file_holds_its_change_time() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let seen = fs::metadata(&path).expect("the mappings file's metadata reads");
+    assert_ne!(
+        seen.ctime(),
+        0,
+        "the file's change time is behind the Epoch"
+    );
+    let held = version(&seen);
+    assert_eq!((held.3, held.4), (seen.ctime(), seen.ctime_nsec()));
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+#[test]
 fn a_failed_close_of_the_mappings_file_takes_the_place_of_its_read() {
     let scratch = scratch();
     let path = scratch.join("mappings");
@@ -303,13 +319,14 @@ struct Chunks(Vec<Vec<u8>>);
 
 /// `Passes` advances to the next byte sequence on each seek to offset 0.
 /// Both metadata checks read `file`, a regular file.
-/// When `error` is set, the read after a sequence's last byte fails with that error number.
+/// With `error = Some((pass, errno))`, the first read past the end of `passes[pass]` fails with
+/// `errno`.
 struct Passes {
     file: fs::File,
     passes: Vec<Vec<u8>>,
     pass: usize,
     at: usize,
-    error: Option<i32>,
+    error: Option<(usize, i32)>,
 }
 
 impl io::Read for Passes {
@@ -319,7 +336,9 @@ impl io::Read for Passes {
             .get(self.pass)
             .map_or(&[][..], |bytes| &bytes[self.at..]);
         let length = rest.len().min(buffer.len());
-        if let (0, Some(error)) = (length, self.error) {
+        if let (0, Some((pass, error))) = (length, self.error)
+            && pass == self.pass
+        {
             return Err(io::Error::from_raw_os_error(error));
         }
         buffer[..length].copy_from_slice(&rest[..length]);
@@ -341,7 +360,11 @@ fn read_passes(path: &Path, passes: &[&[u8]]) -> Result<Vec<u8>, String> {
     read_source(path, passes, None)
 }
 
-fn read_source(path: &Path, passes: &[&[u8]], error: Option<i32>) -> Result<Vec<u8>, String> {
+fn read_source(
+    path: &Path,
+    passes: &[&[u8]],
+    error: Option<(usize, i32)>,
+) -> Result<Vec<u8>, String> {
     let mut source = Passes {
         file: fs::File::open(path).expect("the mappings file opens"),
         passes: passes.iter().map(|bytes| bytes.to_vec()).collect(),
@@ -393,7 +416,8 @@ fn two_reads_that_differ_under_equal_metadata_are_refused() {
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
-/// `contents` propagates `EIO` even after reading a complete eligible record.
+/// `contents` propagates `EIO` from either pass even after that pass has supplied a complete
+/// eligible record.
 #[test]
 fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
     let scratch = scratch();
@@ -401,10 +425,13 @@ fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
     fs::write(&path, EBS).expect("the mappings file is written");
     assert!(record(EBS).is_ok(), "the bytes are an eligible record");
     assert_eq!(read_source(&path, &[EBS, EBS], None), Ok(EBS.to_vec()));
-    assert_eq!(
-        read_source(&path, &[EBS, EBS], Some(libc::EIO)),
-        Err("[Errno 5] Input/output error".to_owned())
-    );
+    for (pass, read) in [(0, "first"), (1, "second")] {
+        assert_eq!(
+            read_source(&path, &[EBS, EBS], Some((pass, libc::EIO))),
+            Err("[Errno 5] Input/output error".to_owned()),
+            "the {read} read fails behind the record's last byte"
+        );
+    }
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
@@ -613,6 +640,8 @@ fn a_refusal_past_the_cap_by_pair_lines_states_the_counts_of_the_lines() {
 }
 
 /// The refusal displays `0xff` as U+FFFD in either `nvme.kind` or `nvme.pci`.
+/// Appending `0xff` to `nvme.kind` or `nvme.pci` changes the decoded key, so the refusal reports
+/// `[]` for the corresponding field.
 #[test]
 fn a_byte_outside_utf_8_on_a_kind_or_pair_line_is_refused() {
     let kind = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=e\xffbs\nnvme.pci=1d0f:8061\n";
@@ -624,6 +653,18 @@ fn a_byte_outside_utf_8_on_a_kind_or_pair_line_is_refused() {
     assert_eq!(
         refusal(pair),
         "the mappings record kind ['ebs'] on ['1d0f:8061\u{fffd}'], which is no EBS volume"
+    );
+    let kind = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind\xff=ebs\nnvme.pci=1d0f:8061\n";
+    assert_eq!(
+        refusal(kind),
+        "the mappings record kind [] on ['1d0f:8061'], which is no EBS volume",
+        "the byte in the kind line's key"
+    );
+    let pair = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci\xff=1d0f:8061\n";
+    assert_eq!(
+        refusal(pair),
+        "the mappings record kind ['ebs'] on [], which is no EBS volume",
+        "the byte in the pair line's key"
     );
 }
 
