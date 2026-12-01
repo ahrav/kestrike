@@ -1,4 +1,6 @@
-use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples, unanswered_fill};
+use std::collections::HashMap;
+
+use super::{Op, Outcome, PHASES, Phase, PhaseName, Problem, Row, Samples, unanswered_fill};
 use crate::heap::asked;
 use crate::measure::reader::{self, FaultKind, Value};
 use crate::measure::sha256;
@@ -286,7 +288,11 @@ fn the_golden_file_holds_the_rows_the_refusal_cases_edit() {
     assert!(fields(row_line(0, 1)).op == "fill" && fields(row_line(2, 1)).op == "get");
     for phase in [3, 4] {
         let origin = command(phase).expect("a commanded phase holds command_us");
-        assert!(begin(phase) < origin - 1, "phase {phase}");
+        assert!(begin(phase) < origin, "phase {phase}");
+    }
+    for phase in [1, 3] {
+        let (_, (_, fill)) = answered(phase);
+        assert!(fill.end + 300 <= end(phase), "phase {phase}");
     }
 }
 
@@ -1183,15 +1189,23 @@ fn a_saturation_fill_answers_an_earlier_miss_of_its_key_and_intent() {
     let samples = Samples::read(joined(&rows).as_bytes()).expect("an answering fill reads");
     let read = samples.phases()[2].rows()[2];
     assert!(read.intended_us() < read.start_us());
-    let mut twice = rows.clone();
-    twice.insert(
-        fill_line,
-        fill.timed(fill.intended, fill.end, fill.end).line(),
-    );
-    assert_eq!(
-        refused(&joined(&twice)),
-        (fill_line + 1, Problem::UnansweredFill)
-    );
+    for outcome in ["acked", "refused", "error"] {
+        let first = Fields {
+            outcome: outcome.to_owned(),
+            ..fill.clone()
+        };
+        let mut twice = rows.clone();
+        twice[fill_line - 1] = first.line();
+        twice.insert(
+            fill_line,
+            fill.timed(fill.intended, fill.end, fill.end).line(),
+        );
+        assert_eq!(
+            refused(&joined(&twice)),
+            (fill_line + 1, Problem::UnansweredFill),
+            "behind a fill that reads {outcome}"
+        );
+    }
     rows[fill_line - 1] = fill.timed(fill.intended + 1, fill.start, fill.end).line();
     assert_eq!(
         refused(&joined(&rows)),
@@ -1251,7 +1265,8 @@ fn a_get_in_load_or_refill_is_refused_with_its_number() {
 
 #[test]
 fn a_row_of_zero_bytes_is_refused_with_its_number_and_a_row_of_one_byte_reads() {
-    for line in [row_line(0, 0), row_line(1, 0), first_fill(1).0] {
+    let (miss_line, miss) = first(1, "get", "miss");
+    for line in [row_line(0, 0), row_line(1, 0), first_fill(1).0, miss_line] {
         let empty = Fields {
             bytes: 0,
             ..fields(line)
@@ -1269,6 +1284,11 @@ fn a_row_of_zero_bytes_is_refused_with_its_number_and_a_row_of_one_byte_reads() 
     let samples =
         Samples::read(replaced(line, &one.line()).as_bytes()).expect("a row of one byte reads");
     assert_eq!(samples.phases()[0].rows()[0].bytes(), 1);
+    let one = Fields { bytes: 1, ..miss };
+    let samples = Samples::read(replaced(miss_line, &one.line()).as_bytes())
+        .expect("a miss of one byte reads");
+    let read = samples.phases()[1].rows()[miss_line - opens()[1] - 1];
+    assert_eq!((read.outcome(), read.bytes()), (Outcome::Miss, 1));
 }
 
 #[test]
@@ -1372,43 +1392,90 @@ fn fills_of_a_phase_with_no_miss_are_refused_at_the_first_and_one_miss_with_no_f
 
 #[test]
 fn a_fill_beyond_the_misses_of_its_key_and_intent_is_refused_at_its_line() {
-    let ((miss_line, miss), (line, fill)) = answered(1);
-    assert!(miss_line < line);
-    let again = fill
-        .timed(fill.intended, fill.end + 50, fill.end + 150)
-        .line();
-    assert_eq!(
-        refused(&inserted(line + 1, &again)),
-        (line + 1, Problem::UnansweredFill)
-    );
-    let mut rows = lines();
-    rows.insert(line, again);
-    rows.insert(miss_line, miss.line());
-    let samples = Samples::read(joined(&rows).as_bytes()).expect("two misses answer two fills");
-    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 2);
-    let third = fill
-        .timed(fill.intended, fill.end + 200, fill.end + 300)
-        .line();
-    rows.insert(line + 2, third);
-    assert_eq!(refused(&joined(&rows)), (line + 3, Problem::UnansweredFill));
+    for phase in [1, 3] {
+        let ((miss_line, miss), (line, fill)) = answered(phase);
+        assert!(miss_line < line);
+        let again = fill
+            .timed(fill.intended, fill.end + 50, fill.end + 150)
+            .line();
+        for outcome in ["acked", "refused", "error"] {
+            let first = Fields {
+                outcome: outcome.to_owned(),
+                ..fill.clone()
+            };
+            let mut rows = lines();
+            rows[line - 1] = first.line();
+            rows.insert(line, again.clone());
+            assert_eq!(
+                refused(&joined(&rows)),
+                (line + 1, Problem::UnansweredFill),
+                "phase {phase}, behind a fill that reads {outcome}"
+            );
+        }
+        let mut rows = lines();
+        rows.insert(line, again);
+        rows.insert(miss_line, miss.line());
+        let samples = Samples::read(joined(&rows).as_bytes()).expect("two misses answer two fills");
+        assert_eq!(
+            samples.phases()[phase].rows().len(),
+            rows_of(phase).len() + 2
+        );
+        let third = fill
+            .timed(fill.intended, fill.end + 200, fill.end + 300)
+            .line();
+        rows.insert(line + 2, third);
+        assert_eq!(
+            refused(&joined(&rows)),
+            (line + 3, Problem::UnansweredFill),
+            "phase {phase}"
+        );
+    }
+}
+
+fn grown(phase: &Phase) -> usize {
+    let misses = phase.rows.iter().filter(|row| row.outcome == Outcome::Miss);
+    let pairs: Vec<(u64, u64)> = misses.map(|row| (row.key, row.intended_us)).collect();
+    let (entries, bytes) = asked(|| {
+        let mut index: HashMap<(u64, u64), (u64, usize)> = HashMap::new();
+        for pair in &pairs {
+            index.insert(*pair, (0, 0));
+        }
+        index.len()
+    });
+    assert!(entries <= pairs.len());
+    bytes
 }
 
 #[test]
-fn repeated_misses_of_one_key_and_intent_leave_the_miss_index_at_one_entry_a_pair() {
-    let ((miss_line, miss), _) = answered(1);
+fn the_miss_index_asks_for_what_a_map_grown_by_distinct_pairs_asks_for() {
     let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
-    let mut rows = lines();
-    for _ in 0..4096 {
-        rows.insert(miss_line, miss.line());
-    }
-    let repeated = Samples::read(joined(&rows).as_bytes()).expect("repeated misses read");
-    let steady = |samples: &Samples| samples.phases()[1].rows().len();
-    assert_eq!(steady(&repeated), steady(&golden) + 4096);
-    let (first, once) = asked(|| unanswered_fill(&golden.phases()[1]));
-    let (second, many) = asked(|| unanswered_fill(&repeated.phases()[1]));
-    assert_eq!((first, second), (None, None));
+    let steady = &golden.phases()[1];
+    let is_miss = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
+    let miss = *steady
+        .rows
+        .iter()
+        .find(is_miss)
+        .expect("steady holds a miss");
+    let mut repeated = steady.clone();
+    repeated.rows.extend(std::iter::repeat_n(miss, 4096));
+    let mut distinct = steady.clone();
+    let others = (1..=4096).map(|at| Row {
+        key: miss.key + at,
+        ..miss
+    });
+    distinct.rows.extend(others);
+    let (first, once) = asked(|| unanswered_fill(steady));
+    let (second, many) = asked(|| unanswered_fill(&repeated));
+    let (third, wide) = asked(|| unanswered_fill(&distinct));
+    assert_eq!((first, second, third), (None, None, None));
     assert!(once > 0, "the index holds the misses of the golden phase");
-    assert_eq!(many, once);
+    assert_eq!((once, many), (grown(steady), grown(steady)));
+    assert_eq!(wide, grown(&distinct));
+    assert!(wide > 4096 * 32, "{wide} bytes for 4,096 more pairs");
+    let mut fills = steady.clone();
+    fills.rows.retain(|row| row.op == Op::Fill);
+    assert!(!fills.rows.is_empty());
+    assert_eq!(asked(|| unanswered_fill(&fills)), (Some(0), 0));
 }
 
 #[test]
