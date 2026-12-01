@@ -1044,7 +1044,7 @@ pub fn real() {}
         # The match reads the package's name, and Cargo refuses a manifest whose package gives none, as it refuses
         # one in which two `[[bin]]` tables give one name.
         manifest = '[package]\n{}autobins = false\n\n[[bin]]\nname = "{}"\n'
-        for package, name, expected in (
+        for package, name, expected, *untracked in (
                 ('name = "x"\n', "tool", {"src/bin/tool.rs": None}),
                 ('name = "x"\n', "tool", {"src/bin/tool.rs": no("src/bin/tool.rs"),
                                           "src/bin/tool/main.rs": no("src/bin/tool/main.rs", "src/bin/tool.rs")}),
@@ -1058,16 +1058,29 @@ pub fn real() {}
                 ("name = 7\n", "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
                 ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool', {"src/bin/tool.rs": no("src/bin/tool.rs")}),
                 ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool"\npath = "src/other.rs',
-                 {"src/bin/tool.rs": no("src/bin/tool.rs")})):
-            with self.subTest(package=package, name=name, files=sorted(expected)), \
+                 {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                # Only a file git tracks is a root. Where git tracks one of the files a name matches and the other
+                # is on disk alone, the tracked file is the root and the file on disk is none: the last item of
+                # each row names the file written after the tree is tracked.
+                ('name = "x"\n', "tool", {"src/bin/tool.rs": None,
+                                          "src/bin/tool/main.rs": no("src/bin/tool/main.rs", "src/bin/tool.rs")},
+                 "src/bin/tool/main.rs"),
+                ('name = "x"\n', "x", {"src/bin/x.rs": None, "src/main.rs": no("src/main.rs")}, "src/main.rs"),
+                ('name = "x"\n', "x", {"src/main.rs": None, "src/bin/x.rs": no("src/bin/x.rs")}, "src/bin/x.rs")):
+            with self.subTest(package=package, name=name, files=sorted(expected), untracked=untracked), \
                     tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
-                for path in expected:
-                    (root / path).parent.mkdir(parents=True, exist_ok=True)
-                    (root / path).write_text("pub fn real() {}\n")
+
+                def write(paths):
+                    for path in paths:
+                        (root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).write_text("pub fn real() {}\n")
+
+                write(path for path in expected if path not in untracked)
                 (root / "Cargo.toml").write_text(manifest.format(package, name))
                 with mock.patch.object(mf, "ROOT", root):
                     tracked_tree(root)
+                    write(untracked)
                     found = {path: mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
                              for path in expected}
                 self.assertEqual(found, expected)

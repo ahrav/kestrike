@@ -68,7 +68,10 @@ so the last rule above is wider than Cargo's. A module file that a file of its o
 "name"]` attribute on a `mod` line is placed by that line, the attribute written directly or under a `cfg_attr` whose
 predicate is true or false in every build without `test`. Only files git tracks declare a module or make a crate root,
 so a file above or beside the target that is not yet staged places nothing, and the check needs a git checkout; a
-tracked symbolic link declares nothing either, since the file it leads to is outside the revision. Outside this check's
+tracked symbolic link declares nothing either, since the file it leads to is outside the revision. The target itself is
+judged as it is found on disk, tracked or not: its own bytes are read, and it is a default root by its place beside a
+tracked manifest, while of the files a binary's name matches the tracked ones alone are counted, so one that is on disk
+alone is no root. Outside this check's
 sight: a module file declared with a `#[path]` attribute that names a directory or stands under a `cfg_attr` whose
 predicate another option decides, a file that a `mod` line names beside such an attribute or beside one that holds
 without `test` with a value that is no string literal, a `mod.rs` that a `#[path]` attribute names, or a file declared
@@ -769,8 +772,8 @@ def parent_gates(target, below=()):
             library, auto, named, inferred = roots(crate) or (False, False, (), ())
             if library if inner == "src/lib.rs" else inner in named or not inner.startswith("src/bin/.") and (
                     auto or any(
-                        inner in places and sum(Path(place).name in names((crate / place).parent)
-                                                for place in places) == 1 for places in inferred)):
+                        [place for place in places if Path(place).name in names((crate / place).parent)] == [inner]
+                        for places in inferred)):
                 return False
     name, directory = (folder.name, folder.parent) if target.name == "mod.rs" else (target.stem, folder)
     line, gates = re.compile(rf"(pub(\([^)]*\))? )?mod (r#)?{re.escape(name)}"), []

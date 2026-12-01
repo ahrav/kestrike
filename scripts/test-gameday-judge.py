@@ -1252,21 +1252,22 @@ class Refusals(Judging):
         # from finding a repository above the scratch directory, which may stand in the clone's build tree. Git reads
         # the user's and the system's configuration from no file here: the planted home holds a hook that refuses
         # every commit and a signing rule with no signer, and the scratch commits pass.
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as top, mock.patch.dict(
+        with tempfile.TemporaryDirectory(dir=SCRATCH, prefix=os.fsdecode(b"\xff")) as top, mock.patch.dict(
                 os.environ, {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
                              "GIT_CEILING_DIRECTORIES": top, "HOME": str(Path(top, "home")),
                              "XDG_CONFIG_HOME": str(Path(top, "home", ".config")),
                              "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, clear=True):
-            # The clone's name holds a byte that is no UTF-8, which Git prints as it is and a path keeps.
+            # The case's directory and the clone's name each hold a byte that is no UTF-8, which Git prints as it
+            # is and a path keeps; the planted configuration names its hooks under that directory in the path's bytes.
             clone, linked, plain = Path(top, os.fsdecode(b"clone\xff")), Path(top, "linked"), Path(top, "plain")
             apart, beside = Path(top, "apart"), Path(top, "beside")
             plain.mkdir()
             Path(top, "home", "hooks").mkdir(parents=True)
             Path(top, "home", "hooks", "pre-commit").write_text("#!/bin/sh\nexit 1\n")
             Path(top, "home", "hooks", "pre-commit").chmod(0o755)
-            Path(top, "home", ".gitconfig").write_text(
-                f"[core]\n\thooksPath = {Path(top, 'home', 'hooks')}\n[commit]\n\tgpgsign = true\n"
-                "[gpg]\n\tprogram = false\n")
+            Path(top, "home", ".gitconfig").write_bytes(
+                b"[core]\n\thooksPath = " + os.fsencode(Path(top, "home", "hooks"))
+                + b"\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n")
             for made, extra, worktree in ((clone, (), linked),
                                           (apart, (f"--separate-git-dir={Path(top, 'apart.git')}",), beside)):
                 for command in (("init", "--quiet", *extra, str(made)),
