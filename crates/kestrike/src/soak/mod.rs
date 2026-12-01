@@ -28,6 +28,9 @@
 //! The soak stands in for the invalidation feed: it gives a feed position only to an
 //! invalidation that returned `Ok` and advances coverage to it.
 
+mod acceptance;
+#[cfg(test)]
+mod acceptance_tests;
 mod bound;
 mod monitor;
 
@@ -43,7 +46,8 @@ mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
-pub use bound::{BoundConfig, SMOKE_BOUND, soak_bound};
+pub use acceptance::{Judged, device_acceptance, exit_status};
+pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
