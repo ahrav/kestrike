@@ -22,6 +22,7 @@ use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
 use crate::bind::fixture::Live;
+use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::TestPlatform;
 
 const BOOT: &str = "boot-a";
@@ -1576,43 +1577,134 @@ fn a_record_name_of_no_regular_file_is_refused() {
     assert_eq!(clean(dir, 9, &open(false), base), Ok(false));
 }
 
-/// The owner gives in-flight work up to `limit_s` seconds on the injected clock to settle. An unreadable clock or a
-/// microsecond window exceeding `u64::MAX` makes `settled` return `false` before the first turn.
-#[test]
-fn the_owners_drain_lasts_the_commands_limit_on_the_injected_clock() {
-    use super::exercise::settled;
-    let mut now = 0;
-    let mut second = || {
-        now += 1_000_000;
-        Some(now)
-    };
-    let mut turns = 0;
-    let stuck = settled(&mut turns, |_| 1, |turns, _| *turns += 1, &mut second, 3);
-    assert_eq!((stuck, turns), (false, 2));
-    let mut left = 3;
-    let done = settled(
-        &mut left,
-        |left| *left,
-        |left, _| *left -= 1,
-        &mut second,
-        60,
-    );
-    assert_eq!((done, left), (true, 0));
-    for (clock, limit_s) in [
-        (&mut || None as Option<u64>, 60),
-        (&mut || Some(0), u64::MAX),
-    ] as [(&mut dyn FnMut() -> Option<u64>, u64); 2]
-    {
-        let mut turns = 0;
-        assert!(!settled(
-            &mut turns,
-            |_| 1,
-            |turns, _| *turns += 1,
-            clock,
-            limit_s
-        ));
-        assert_eq!(turns, 0);
+fn one_fill(dir: &Path, key: u64) -> impl FnMut() -> bool {
+    use std::io::Write;
+    let (path, base) = (dir.join(super::channel::SOCKET), base(dir));
+    let mut client = None;
+    move || {
+        if client.is_some() {
+            return true;
+        }
+        let request = Request {
+            op: Op::Fill,
+            key,
+            version: 1,
+            class: pattern().class(key),
+        };
+        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let line = request_line(7, &base.run, base.cycle, request);
+        stream.write_all(line.as_bytes()).unwrap();
+        client = Some(stream);
+        false
     }
+}
+
+#[test]
+fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let served = super::exercise::serve(
+        &mut rig,
+        dir,
+        (&shape, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        one_fill(dir, key),
+        (|| Some(0), 60),
+    );
+    assert!(served.is_ok(), "{:?}", served.err().map(|cut| cut.what));
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert_eq!(record.open, Opened::Warm);
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    assert_eq!(read(&mut ops, key, pattern().class(key)).0, Outcome::Hit);
+    drop(ops);
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
+}
+
+#[test]
+fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape) = (scratch.path(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    rig.control().unwrap().set_halted(true);
+    rig.control().unwrap().set_quiesce(QuiesceMode::Unproven);
+    let quarter = 60 * 250_000;
+    let readings = Rc::new(Cell::new(0u64));
+    let (counted, asked) = (Rc::clone(&readings), Rc::new(Cell::new(false)));
+    let stopping = Rc::clone(&asked);
+    let mut client = one_fill(dir, key_of(Fate::Once));
+    let clock = move || {
+        if !stopping.get() {
+            return Some(0);
+        }
+        counted.set(counted.get() + 1);
+        Some(match counted.get() {
+            1 => 0,
+            2 | 3 => quarter - 1,
+            4 => quarter,
+            _ => 4 * quarter,
+        })
+    };
+    let requested = move || {
+        let stop = client();
+        asked.set(stop);
+        stop
+    };
+    let served = super::exercise::serve(
+        &mut rig,
+        dir,
+        (&shape, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        requested,
+        (clock, 60),
+    );
+    let cut = served.err().unwrap();
+    assert_eq!(
+        (cut.what.as_str(), cut.unproven),
+        ("an operation stayed in flight; stop close", true)
+    );
+    assert_eq!(readings.get(), 4);
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+}
+
+#[test]
+fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_its_stop() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape) = (scratch.path(), shape());
+    let other = Scratch::new();
+    std::fs::write(dir.join(super::channel::SOCKET), "").unwrap();
+    rig.stop_refuses = true;
+    for (socket_dir, what) in [
+        (dir, "socket AlreadyExists; stop stop-driver"),
+        (
+            other.path(),
+            "the socket's directory is not the tenure's; stop stop-driver",
+        ),
+    ] {
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let served = super::exercise::serve(
+            &mut rig,
+            socket_dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            || true,
+            (|| Some(0), 60),
+        );
+        let cut = served.err().unwrap();
+        assert_eq!((cut.what.as_str(), cut.unproven), (what, false));
+    }
+    assert!(dir.join(super::channel::SOCKET).is_file());
 }
 
 fn read(ops: &mut impl Ops, key: u64, class: usize) -> (Outcome, usize) {

@@ -362,6 +362,12 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     Ok(false)
 }
 
+/// The drain budget is one quarter of the command limit.
+pub(crate) const DRAIN_US_PER_LIMIT_S: u64 = 250_000;
+
+/// When `requested()` returns true, `serve` stops accepting requests and drains operations already in flight within
+/// the drain budget measured by `clock`. A drain that ends with nothing in flight makes the clean stop; every other
+/// exit cuts the tenure behind `stop`'s outcome.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -371,6 +377,10 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     mut requested: impl FnMut() -> bool,
     (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
 ) -> Result<OwnerFile, Cut> {
+    if dir != tenure.dir {
+        let cut = Cut::new("the socket's directory is not the tenure's");
+        return Err(cut.behind(stop(rig, tenure)));
+    }
     let desk = Desk::new(run, cycle, tenure.volume.session());
     let mut server = match Server::bind(dir, desk) {
         Ok(server) => server,
@@ -390,20 +400,33 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             let mut turn = |ops: &mut Local<'_, '_, 'a, R>,
                             server: &mut Server,
                             clock: &mut dyn FnMut() -> Option<u64>| {
-                ops.step(&mut ended);
+                ops.poll();
+                let at_us = clock();
+                ops.settle(&mut ended);
                 for (_, outcome) in ended.drain(..) {
-                    server.ended(outcome, ops.verified.take(), clock());
+                    server.ended(outcome, ops.verified.take(), at_us);
                 }
             };
             while !requested() {
                 turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let in_flight = |ops: &Local<'_, '_, 'a, R>| ops.in_flight();
-            let drain = |ops: &mut Local<'_, '_, 'a, R>, clock: &mut dyn FnMut() -> Option<u64>| {
-                turn(ops, &mut server, clock);
-            };
-            settled(&mut ops, in_flight, drain, &mut clock, limit_s)
+            let window = limit_s.checked_mul(DRAIN_US_PER_LIMIT_S);
+            let deadline = window
+                .zip(clock())
+                .and_then(|(window, now)| now.checked_add(window));
+            loop {
+                if ops.in_flight() == 0 {
+                    break true;
+                }
+                if !deadline
+                    .zip(clock())
+                    .is_some_and(|(deadline, now)| now < deadline)
+                {
+                    break false;
+                }
+                turn(&mut ops, &mut server, &mut clock);
+            }
         }
     };
     drop(server);
@@ -413,29 +436,6 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     }
     clean_stop(rig, tenure, &mut || Ok(()))
 }
-
-/// `settled` returns `true` whenever it observes `in_flight(state) == 0`. The deadline is the first `clock` reading
-/// plus `limit_s` seconds, in microseconds. While work remains, `settled` returns `false` if either required clock
-/// reading is missing, the conversion or addition overflows, or the pre-turn reading reaches or exceeds the deadline.
-pub(crate) fn settled<T>(
-    state: &mut T,
-    in_flight: impl Fn(&T) -> usize,
-    mut turn: impl FnMut(&mut T, &mut dyn FnMut() -> Option<u64>),
-    clock: &mut dyn FnMut() -> Option<u64>,
-    limit_s: u64,
-) -> bool {
-    let limit = (limit_s.checked_mul(1_000_000))
-        .zip(clock())
-        .and_then(|(window, now)| now.checked_add(window));
-    while in_flight(state) > 0 {
-        if !limit.zip(clock()).is_some_and(|(limit, now)| now < limit) {
-            return false;
-        }
-        turn(state, clock);
-    }
-    true
-}
-
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     Request {
         op,
