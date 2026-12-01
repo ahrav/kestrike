@@ -59,6 +59,7 @@ pub(super) struct Cache {
     preimages: VecDeque<u8>,
     taken: u64,
     durable: u64,
+    covered: u64,
     step: Option<Step>,
 }
 
@@ -70,6 +71,7 @@ impl Cache {
             preimages: VecDeque::with_capacity(setting.journal_bytes),
             taken: 0,
             durable: 0,
+            covered: 0,
             step: None,
         }
     }
@@ -84,6 +86,10 @@ impl Cache {
 
     pub(super) fn is_durable(&self, number: u64) -> bool {
         number < self.durable
+    }
+
+    pub(super) fn is_covered(&self, number: u64) -> bool {
+        number < self.covered
     }
 
     pub(super) fn write_back_for(&mut self, len: usize) -> Option<CommandToken> {
@@ -114,10 +120,11 @@ impl Cache {
         let Some(step) = self.step else {
             return false;
         };
-        if now.saturating_sub(step.began) < self.setting.cost {
+        if now < step.began.saturating_add(self.setting.cost) {
             return false;
         }
         self.step = None;
+        self.covered = self.covered.max(step.covers);
         self.durable = self.durable.max(step.covers);
         while let Some(&(number, oldest)) = self.journal.front() {
             if number >= self.durable {
@@ -135,7 +142,10 @@ impl Cache {
     }
 
     pub(super) fn begin_step(&mut self, now: u64) -> bool {
-        if self.setting.delivery == Delivery::Hidden || self.step.is_some() || self.is_empty() {
+        if self.setting.delivery == Delivery::Hidden
+            || self.step.is_some()
+            || self.covered >= self.taken
+        {
             return false;
         }
         self.step = Some(Step {
@@ -143,6 +153,16 @@ impl Cache {
             covers: self.taken,
         });
         true
+    }
+
+    pub(super) fn write_back_all(&mut self) -> Vec<CommandToken> {
+        self.step = None;
+        self.durable = self.taken;
+        self.preimages.clear();
+        self.journal
+            .drain(..)
+            .map(|(_, write)| write.token)
+            .collect()
     }
 
     pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>)> {

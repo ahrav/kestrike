@@ -6,13 +6,13 @@ use super::super::test_platform::TestPlatform;
 use super::identify::TransferLimits;
 use super::identify_fixture::{EBS, Fields, facts_sized};
 use super::sim::{
-    CacheSetting, Cut, Delivery, Event, Fault, Mode, REPORTED, Report, SCRIPT, SimConfig,
-    SimControl, SimDisk, Stage, StatusForm, media, sim_attached,
+    CacheSetting, Cut, Delivery, Event, Fault, Mode, QuiesceMode, REPORTED, Report, SCRIPT,
+    SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim_attached,
 };
-use super::sim_tests::{LEN, TWO_MIB, arena, pick, submit, token};
+use super::sim_tests::{LEN, TWO_MIB, arena, block, pick, submit, token};
 use super::{
-    Buffer, BufferArena, Classification, CommandToken, DeviceRange, DeviceStatus, Operation,
-    PoolKind, RefusalReason, SECTOR,
+    Buffer, BufferArena, Classification, CommandToken, DeviceRange, DeviceStatus, Disk, Operation,
+    PoolKind, QuiesceStatus, RefusalReason, SECTOR,
 };
 
 const CAPACITY: u64 = 1 << 20;
@@ -99,12 +99,8 @@ fn seeded() -> Vec<u8> {
 
 fn pattern(raw: u64) -> Vec<u8> {
     (0..LEN as usize)
-        .map(|at| (at as u64 * 7 + raw * 31) as u8 ^ 0xA5)
+        .map(|at| (at as u64 * 7 + raw * 31 + (at / SECTOR) as u64 * 101) as u8 ^ 0xA5)
         .collect()
-}
-
-fn block(index: u64) -> DeviceRange {
-    DeviceRange::new(index * u64::from(LEN), LEN).unwrap()
 }
 
 struct Write {
@@ -117,6 +113,7 @@ struct Outcome {
     cut: Cut,
     waiting: [usize; 3],
     journaled: [usize; 3],
+    mixed: usize,
     media: Vec<u8>,
 }
 
@@ -134,6 +131,7 @@ struct Run<'a> {
     buffers: Vec<Buffer<'a>>,
     writes: Vec<Write>,
     delivered: Vec<CommandToken>,
+    statuses: Vec<Classification>,
     early: Vec<CommandToken>,
 }
 
@@ -153,14 +151,13 @@ impl<'a> Run<'a> {
             buffers: Vec::new(),
             writes: Vec::new(),
             delivered: Vec::new(),
+            statuses: Vec::new(),
             early: Vec::new(),
         }
     }
 
     fn write(&mut self, raw: u64, range: DeviceRange) {
-        let buffer = (self.arena.acquire(PoolKind::ReceiveWrite))
-            .or_else(|_| self.arena.acquire(PoolKind::ReadResponse))
-            .unwrap();
+        let buffer = self.arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let bytes = pattern(raw)[..range.byte_len() as usize].to_vec();
         let memory = buffer.range(range.byte_len()).unwrap();
         self.control.write_host(memory.offset(), &bytes);
@@ -174,10 +171,15 @@ impl<'a> Run<'a> {
     }
 
     fn pick(&mut self) {
-        let durable = self.durable();
+        let covered = self.coverage(false);
         for completion in pick(&mut self.disk, 16).0 {
-            let success = completion.status.classify(LEN) == Classification::Success;
-            if success && !durable.contains(&completion.token) {
+            let len = (self.writes.iter())
+                .find(|write| write.token == completion.token)
+                .map_or(LEN, |write| write.range.byte_len());
+            let class = completion.status.classify(len);
+            self.statuses.push(class);
+            let success = class == Classification::Success;
+            if success && !covered.contains(&completion.token) {
                 self.early.push(completion.token);
             }
             self.delivered.push(completion.token);
@@ -208,6 +210,10 @@ impl<'a> Run<'a> {
     }
 
     fn durable(&self) -> HashSet<CommandToken> {
+        self.coverage(true)
+    }
+
+    fn coverage(&self, written_back: bool) -> HashSet<CommandToken> {
         if matches!(self.kind, Kind::Bare | Kind::Qualified) {
             return self
                 .executed()
@@ -224,7 +230,7 @@ impl<'a> Run<'a> {
                 }
                 Event::FlushBegan => step = Some(executed.clone()),
                 Event::Flushed => durable.extend(step.take().expect("a step ends after it began")),
-                Event::WrittenBack(token) => {
+                Event::WrittenBack(token) if written_back => {
                     durable.insert(token);
                 }
                 _ => {}
@@ -249,6 +255,7 @@ impl<'a> Run<'a> {
 
     fn cut(&mut self, seed: u64) -> Outcome {
         let durable = self.durable();
+        let damaged = self.control.damaged();
         let before = self.control.device(0, CAPACITY as usize);
         assert!(
             before == self.image(),
@@ -285,6 +292,31 @@ impl<'a> Run<'a> {
             !self.writes.iter().any(overlaps)
         };
         let seeded = seeded();
+        let known: HashSet<&[u8]> = (self.writes.iter())
+            .flat_map(|write| write.bytes.chunks(SECTOR))
+            .chain(seeded.chunks(SECTOR))
+            .collect();
+        for write in &exposed {
+            let start = write.range.start() as usize;
+            for (index, sector) in after[start..start + write.bytes.len()]
+                .chunks(SECTOR)
+                .enumerate()
+            {
+                let at = start + index * SECTOR;
+                let history = sector == &seeded[at..at + SECTOR]
+                    || (self.writes.iter()).any(|other| {
+                        let first = other.range.start() as usize;
+                        (first..first + other.bytes.len()).contains(&at)
+                            && sector == &other.bytes[at - first..][..SECTOR]
+                    });
+                assert!(
+                    history || !known.contains(sector),
+                    "sector {at} holds bytes of another place\n{}",
+                    self.control.describe()
+                );
+            }
+        }
+        let mut mixed = 0;
         let executed: Vec<CommandToken> = (self.executed().into_iter())
             .map(|(token, _)| token)
             .collect();
@@ -295,6 +327,7 @@ impl<'a> Run<'a> {
                 false => &mut waiting,
             };
             let start = write.range.start() as usize;
+            let mut classes = [false; 3];
             for (index, sector) in after[start..start + write.bytes.len()]
                 .chunks(SECTOR)
                 .enumerate()
@@ -308,8 +341,17 @@ impl<'a> Run<'a> {
                     2
                 };
                 counts[class] += 1;
+                classes[class] = true;
+            }
+            if classes.iter().filter(|&&seen| seen).count() > 1 {
+                mixed += 1;
             }
         }
+        assert_eq!(
+            self.control.damaged(),
+            damaged,
+            "the cut attributes no damage"
+        );
         let refused = submit(
             &mut self.disk,
             Operation::Write,
@@ -324,10 +366,16 @@ impl<'a> Run<'a> {
             "the cut drops every command and completion"
         );
         assert_eq!(cut.report, self.report());
+        assert_eq!(
+            self.disk.quiesce(),
+            QuiesceStatus::Stopped,
+            "a cut device proves its stop"
+        );
         Outcome {
             cut,
             waiting,
             journaled,
+            mixed,
             media: after,
         }
     }
@@ -372,6 +420,13 @@ fn states(arena: &BufferArena<TestPlatform>, kind: Kind, seed: u64) -> Outcome {
         "{}",
         run.control.describe()
     );
+    assert!(
+        run.statuses
+            .iter()
+            .all(|class| *class == Classification::Success),
+        "{:?}",
+        run.statuses
+    );
     if kind == Kind::Reporting {
         run.assert_gate();
     }
@@ -382,12 +437,17 @@ fn states(arena: &BufferArena<TestPlatform>, kind: Kind, seed: u64) -> Outcome {
 fn a_cut_over_writes_in_each_state_changes_only_sectors_of_writes_no_flush_covered() {
     let arena = arena();
     for kind in [Kind::Bare, Kind::Reporting, Kind::Early, Kind::Hiding] {
-        let (mut waiting, mut journaled) = ([0; 3], [0; 3]);
+        let (mut waiting, mut journaled, mut mixed) = ([0; 3], [0; 3], 0);
         for seed in 0..SEEDS {
             let outcome = states(&arena, kind, seed);
             sum(&mut waiting, outcome.waiting);
             sum(&mut journaled, outcome.journaled);
+            mixed += outcome.mixed;
         }
+        assert!(
+            mixed > 0,
+            "{kind:?}: one write ends in sectors of more than one kind"
+        );
         assert!(
             waiting.iter().all(|&count| count > 0),
             "{kind:?}: waiting writes end old, new and garbage: {waiting:?}"
@@ -422,9 +482,9 @@ fn a_write_that_executes_while_a_step_runs_waits_for_the_next_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
     run.write(1, block(0));
-    run.write(2, block(1));
+    run.write(2, block(0));
     run.control.post(token(1));
-    run.control.advance_to(5);
+    run.control.advance_to(2);
     run.control.post(token(2));
     assert_eq!(
         run.control.next_due(),
@@ -564,6 +624,12 @@ fn a_full_journal_writes_back_its_oldest_write_which_keeps_its_bytes() {
         assert!(run.control.events().contains(&Event::WrittenBack(token(1))));
         assert_eq!(run.durable(), HashSet::from([token(1)]), "{kind:?}");
         if kind == Kind::Reporting {
+            assert!(
+                run.delivered.is_empty(),
+                "a written-back write waits for its step"
+            );
+            run.control.advance_to(1000);
+            run.pick();
             assert_eq!(run.delivered, tokens(&[1]));
             run.assert_gate();
         }
@@ -652,4 +718,174 @@ fn a_device_whose_facts_report_a_cache_refuses_to_hide_it() {
 fn a_device_whose_facts_report_no_cache_refuses_to_show_one() {
     let (_disk, control) = device(Kind::Bare, 0, REPORTED.journal_bytes);
     control.set_cache(REPORTED);
+}
+
+#[test]
+fn a_step_of_positive_cost_ends_when_the_clock_passes_it() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.advance_to(5);
+    assert_eq!(
+        run.control.deliverable(),
+        1,
+        "the step ended at 5 with no turn"
+    );
+    run.pick();
+    run.assert_gate();
+    assert!(run.cut(3).cut.sectors.is_empty());
+}
+
+#[test]
+fn a_device_that_refuses_submits_still_flushes_the_writes_it_accepted() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.set_gone();
+    run.control.tick(0);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_reset_stop_writes_back_the_journal_and_a_landing_stays_as_it_landed() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(run.control.events().contains(&Event::WrittenBack(token(1))));
+    assert!(run.cut(3).cut.sectors.is_empty());
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(2, block(1));
+    run.control
+        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+    run.control.execute(token(2));
+    let landed = run.control.device(0, CAPACITY as usize);
+    let cut = run.control.cut(4);
+    assert!(cut.sectors.is_empty(), "{cut:?}");
+    assert!(run.control.device(0, CAPACITY as usize) == landed);
+}
+
+#[test]
+fn a_short_write_on_a_reporting_device_is_delivered_as_today() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+    run.write(1, block(1));
+    run.control.fault(token(1), Fault::Short { units: 1 });
+    run.control.post(token(1));
+    let (done, _) = pick(&mut run.disk, 4);
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        done[0].status.classify(LEN),
+        Classification::Short { transferred: 4096 }
+    );
+}
+
+#[test]
+fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    submit(&mut run.disk, Operation::Read, 2, block(0), &read).unwrap();
+    run.control.post(token(2));
+    let offset = read.range(LEN).unwrap().offset();
+    assert!(run.control.host(offset, LEN as usize) == pattern(1));
+    run.cut(1);
+}
+
+#[test]
+#[should_panic(expected = "a cache setting with commands or uncovered writes on the device")]
+fn a_cache_setting_waits_for_an_idle_device() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.set_cache(CacheSetting {
+        delivery: Delivery::Hidden,
+        ..REPORTED
+    });
+}
+
+#[test]
+fn a_cut_keeps_attributed_damage_and_gates_a_misdirected_success() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.write(2, block(1));
+    run.control.post(token(1));
+    run.control
+        .fault(token(2), Fault::MisdirectedWrite { target: 0 });
+    run.control.post(token(2));
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "a misdirected success waits for its step"
+    );
+    let damaged = run.control.device(0, LEN as usize);
+    assert!(
+        damaged == pattern(2),
+        "the target holds the misdirected bytes"
+    );
+    let cut = run.control.cut(11);
+    assert!(
+        cut.sectors.iter().all(|&at| at >= u64::from(LEN)),
+        "the cut leaves the damaged target as it stands: {cut:?}"
+    );
+    assert!(run.control.device(0, LEN as usize) == damaged);
+}
+
+#[test]
+fn a_newer_uncovered_write_over_a_covered_one_never_restores_the_seed() {
+    let arena = arena();
+    let seeded = seeded();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.write(2, block(0));
+        run.control.post(token(1));
+        run.control.advance_to(10);
+        run.control.post(token(2));
+        assert_eq!(run.durable(), HashSet::from([token(1)]));
+        let media = run.cut(seed).media;
+        for (index, sector) in media[..LEN as usize].chunks(SECTOR).enumerate() {
+            assert!(
+                sector != &seeded[index * SECTOR..][..SECTOR],
+                "seed {seed}: sector {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_accepted_selection_and_each_tick_run_a_turn() {
+    let arena = arena();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.write(2, block(1));
+    run.control.execute_tick(1);
+    assert!(run.control.events().contains(&Event::FlushBegan));
+    run.control.select(Stage::Post, 0).unwrap();
+    run.control.select(Stage::Post, 0).unwrap();
+    run.control.select(Stage::Admit, 0).unwrap();
+    run.control.select(Stage::Admit, 0).unwrap();
+    run.control.tick(0);
+    run.pick();
+    assert_eq!(run.delivered.len(), 2, "{}", run.control.describe());
+    run.assert_gate();
 }

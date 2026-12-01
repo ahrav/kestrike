@@ -741,13 +741,7 @@ impl Landing {
 fn written_len(fault: Option<Fault>, len: u32) -> usize {
     let full = len as usize;
     match fault {
-        None
-        | Some(
-            Fault::CorruptSuccess
-            | Fault::DropCompletion
-            | Fault::Omit(_)
-            | Fault::UnqualifiedLanding { .. },
-        ) => full,
+        None | Some(Fault::CorruptSuccess | Fault::DropCompletion | Fault::Omit(_)) => full,
         Some(Fault::Short { units }) => (units as usize * UNIT).min(full),
         Some(Fault::TornWrite { sectors } | Fault::PartialReadFailure { sectors }) => {
             (sectors as usize * SECTOR).min(full)
@@ -756,7 +750,8 @@ fn written_len(fault: Option<Fault>, len: u32) -> usize {
             Fault::Status(_)
             | Fault::DropCommand
             | Fault::MisdirectedRead { .. }
-            | Fault::MisdirectedWrite { .. },
+            | Fault::MisdirectedWrite { .. }
+            | Fault::UnqualifiedLanding { .. },
         ) => 0,
     }
 }
@@ -1042,10 +1037,7 @@ impl Core {
         }
         if command.op == Operation::Write
             && fault.breaks_whole_landing(command.device.byte_len())
-            && self
-                .profile
-                .as_ref()
-                .is_some_and(|profile| profile.qualifies(command.device))
+            && self.qualified(command.device)
         {
             return Err(ScriptReason::Qualified(command.token));
         }
@@ -1331,9 +1323,6 @@ impl Core {
     }
 
     fn take_write(&mut self, at: usize, len: usize) -> Option<u64> {
-        if len == 0 {
-            return None;
-        }
         while let Some(token) = self.cache.as_mut()?.write_back_for(len) {
             self.log(Event::WrittenBack(token));
         }
@@ -1369,20 +1358,18 @@ impl Core {
     }
 
     fn open(&self, posted: &Posted) -> bool {
-        let durable = |number| (self.cache.as_ref()).is_none_or(|cache| cache.is_durable(number));
-        posted.eligible && posted.awaits_cover.is_none_or(durable)
+        let covered = |number| (self.cache.as_ref()).is_none_or(|cache| cache.is_covered(number));
+        posted.eligible && posted.awaits_cover.is_none_or(covered)
     }
 
     fn turn<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
         let now = self.now;
-        let running = !self.halted && !self.gone;
-        if running && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
         }
         let result = act(self);
         let now = self.now;
-        let running = !self.halted && !self.gone;
-        if running && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
+        if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
             self.log(Event::FlushBegan);
         }
         result
@@ -1430,7 +1417,15 @@ impl Core {
                 .map(|write| media[write.start..write.start + write.len].to_vec())
                 .collect()
         };
-        let mut settled = BTreeSet::new();
+        let mut settled: BTreeSet<usize> = (self.damage.iter())
+            .flat_map(|damage| {
+                let first = usize::try_from(damage.start).unwrap() / SECTOR;
+                let end = usize::try_from(damage.start + damage.len)
+                    .unwrap()
+                    .div_ceil(SECTOR);
+                (first..end).map(|sector| sector * SECTOR)
+            })
+            .collect();
         for write in &caught {
             self.cut_write(write, write_seed(seed, write.ordinal), &mut settled);
         }
@@ -1450,6 +1445,7 @@ impl Core {
         sectors.sort_unstable();
         sectors.dedup();
         self.drop_all();
+        self.quiesce = QuiesceMode::Reset;
         self.log(Event::Cut { seed });
         Cut { sectors, report }
     }
@@ -1639,8 +1635,7 @@ impl Core {
         true
     }
 
-    fn apply(&mut self, stage: Stage, index: usize) -> Result<Selected, ScriptRefusal> {
-        let entry = self.selected(stage, index)?;
+    fn apply(&mut self, stage: Stage, entry: Entry) -> Selected {
         let effect = match stage {
             Stage::Execute if self.execute(entry.at).is_some() => Effect::Executed,
             Stage::Post if self.post(entry.at, false) => Effect::Posted,
@@ -1653,10 +1648,10 @@ impl Core {
                 Effect::Admitted
             }
         };
-        Ok(Selected {
+        Selected {
             token: entry.token,
             effect,
-        })
+        }
     }
 
     /// Picks up to `max` commands of `stage`'s ready set in seeded order over the pending store's order, and executes each, also posting it for `Stage::Post`.
@@ -1778,6 +1773,10 @@ unsafe impl Disk for SimDisk {
             }
             QuiesceMode::Reset => {
                 core.drop_all();
+                let written = core.cache.as_mut().map(Cache::write_back_all);
+                for token in written.into_iter().flatten() {
+                    core.log(Event::WrittenBack(token));
+                }
                 core.log(Event::Stopped);
                 QuiesceStatus::Stopped
             }
@@ -2036,8 +2035,8 @@ impl SimControl {
     /// `Selection` when `index` names no ready entry.
     pub(crate) fn select(&self, stage: Stage, index: usize) -> Result<Selected, ScriptRefusal> {
         let mut core = self.0.borrow_mut();
-        core.selected(stage, index)?;
-        core.turn(|core| core.apply(stage, index))
+        let entry = core.selected(stage, index)?;
+        Ok(core.turn(|core| core.apply(stage, entry)))
     }
 
     /// Moves `token`'s bytes now without posting its completion.
@@ -2142,6 +2141,10 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         assert!(now >= core.now, "the device clock moves only forward");
         core.now = now;
+        let timed = (core.cache.as_ref()).is_some_and(|cache| cache.setting().cost > 0);
+        if timed && !core.halted && (core.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
+            core.log(Event::Flushed);
+        }
     }
 
     /// The earliest time after the device clock at which a pending command's gray delay ends, for a turn controller to schedule; `None` when no delay ends later.
