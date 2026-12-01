@@ -91,11 +91,10 @@ fn open_on(path: &Path, os: &str, arch: &str) -> io::Result<File> {
 /// `limit` bytes. `file` attempts the open only if `path` resolves to a regular file during the
 /// metadata check, and `open_regular` checks the type of the opened file again. If the opened
 /// file reports a length above `limit`, `file` returns `Err` before reading. `file` then reads at
-/// most `limit.saturating_add(1)` bytes and returns `Err` if the byte count exceeds `limit`, for
-/// a file that grows after reporting its length.
+/// most one byte more than the reported length and returns `Err` if that byte arrives, for a file
+/// that grows after reporting its length.
 pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let longer = || io::Error::other(format!("the file is longer than {limit} bytes"));
-    let mut bytes = Vec::new();
     let read = fs::metadata(path)
         .and_then(|meta| regular(meta, "the path names no regular file"))
         .and_then(|()| open_regular(path))
@@ -104,14 +103,23 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             if length > limit {
                 return Err(longer());
             }
-            bytes = reserved(length).map_err(|_| longer())??;
-            let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-            match length as u64 > limit {
-                true => Err(longer()),
-                false => Ok(()),
-            }
+            let bytes = reserved(length).map_err(|_| longer())??;
+            filled(file, bytes, length)
         });
-    read.map(|()| bytes).map_err(|error| error.to_string())
+    read.map_err(|error| error.to_string())
+}
+
+/// `filled` reads up to one extra byte to detect growth past the reported `length`.
+fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+    let read = source
+        .take(length.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    match read as u64 > length {
+        true => Err(io::Error::other(
+            "the file grew past the length it reported",
+        )),
+        false => Ok(bytes),
+    }
 }
 
 fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {

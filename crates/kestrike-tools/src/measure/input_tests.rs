@@ -1,4 +1,30 @@
-use super::{supported, target};
+use super::{filled, reserved, supported, target};
+use crate::heap::asked;
+
+/// `asked` measures the allocator requests during `filled`; `reserved` runs before the
+/// measurement.
+#[test]
+fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation() {
+    let mut refusals = Vec::new();
+    for length in [3_usize, 31, 1 << 16] {
+        let source = vec![7_u8; length + 2];
+        let reported = length as u64;
+        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let (grown, bytes_asked) = asked(|| filled(&source[..], bytes, reported));
+        let refused = grown.expect_err("the source grew").to_string();
+        assert_eq!(refused, "the file grew past the length it reported");
+        refusals.push(bytes_asked);
+        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let (whole, bytes_asked) = asked(|| filled(&source[..length], bytes, reported));
+        assert_eq!(whole.expect("the source reads"), source[..length]);
+        assert_eq!(bytes_asked, 0, "a source of {length} bytes");
+        let bytes = reserved(reported).expect("fits").expect("reserved");
+        let shrunk = filled(&source[..length - 1], bytes, reported);
+        assert_eq!(shrunk.expect("the source reads").len(), length - 1);
+    }
+    assert!(refusals[0] < 1024, "{refusals:?}");
+    assert_eq!(refusals, [refusals[0]; 3]);
+}
 
 #[test]
 fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
