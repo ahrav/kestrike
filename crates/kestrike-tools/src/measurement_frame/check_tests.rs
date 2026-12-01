@@ -9,8 +9,9 @@ use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::frame_support::{
     POPULATION, POPULATION_BYTES, Tree, anchors, at_path, expected, integer, name, next_version,
-    producer_at, qualification, records, refused, rows, scored, searched, text_value, written,
+    producer_at, qualification, records, refused, rows, searched, text_value, written,
 };
+use crate::measurement_frame::measure_support::scored;
 use crate::measurement_frame::records::{Record, RecordKind, Records, canonical, pin};
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::test_support::{items, members};

@@ -19,8 +19,8 @@ use super::records_support::{build, committed, object};
 use super::sources_support::{Replayed, replayed};
 use super::test_support::{items, members};
 use super::tracked_tree::{environ, tracked_tree};
+use super::vocabulary::FIXED;
 pub(super) use super::vocabulary::string as text_value;
-use super::vocabulary::{FAMILY, FIXED, READERS};
 use crate::environ::remove;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, Kind, MANIFEST, Refusal, read_document};
@@ -152,10 +152,6 @@ pub(crate) fn at_path<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut Obj
     })
 }
 
-pub(crate) fn float(value: f64) -> Value {
-    Value::Float(value)
-}
-
 pub(crate) fn integer(value: u64) -> Value {
     Value::Integer(Integer::from(value))
 }
@@ -175,50 +171,6 @@ pub(crate) fn producer_at(path: &str, symbol: &str) -> impl Fn(&mut Value) {
         at_path(frame, &["fields", "held_capacity", "sources"])
             .insert("hardware", Value::Object(source));
     }
-}
-
-/// `scored` increments the statistics version, sets `familywise_alpha.status` and `power.status` to
-/// `accepted`, `horizon.blocks` to 12, `drift_band` to 0.1 and `comparison_strata` to `strata`. In
-/// the policy it increments the version, sets `smallest_effect` to 10.0 for each `FAMILY` member
-/// outside `READERS`, `f.percentile` to 0.99, `readiness.fill_band` to 0.1,
-/// `readiness.fill_window_s` to 1, `foreground_reservation` to 0.5 and `campaign_authority` to
-/// approver `owner`, `budget_usd` 100 and `host_hours` 10, then passes the policy record to the
-/// callback if `policy` is `Some`.
-pub(crate) fn scored(policy: Option<&dyn Fn(&mut Value)>, strata: &[&str]) -> (Records, Value) {
-    let revise_statistics = |statistics: &mut Value| {
-        next_version(statistics);
-        for name in ["familywise_alpha", "power"] {
-            at_path(statistics, &[name]).insert("status", text_value("accepted"));
-        }
-        at_path(statistics, &["horizon"]).insert("blocks", integer(12));
-        let record = object(statistics);
-        record.insert("drift_band", float(0.1));
-        record.insert(
-            "comparison_strata",
-            Value::Array(strata.iter().map(|stratum| text_value(stratum)).collect()),
-        );
-    };
-    let revise_policy = |document: &mut Value| {
-        next_version(document);
-        for name in FAMILY.iter().filter(|name| !READERS.contains(name)) {
-            at_path(document, &["outcomes", name]).insert("smallest_effect", float(10.0));
-        }
-        at_path(document, &["f"]).insert("percentile", float(0.99));
-        let readiness = at_path(document, &["readiness"]);
-        readiness.insert("fill_band", float(0.1));
-        readiness.insert("fill_window_s", integer(1));
-        let record = object(document);
-        record.insert("foreground_reservation", float(0.5));
-        let mut authority = Object::new();
-        authority.insert("approver", text_value("owner"));
-        authority.insert("budget_usd", integer(100));
-        authority.insert("host_hours", integer(10));
-        record.insert("campaign_authority", Value::Object(authority));
-        if let Some(policy) = policy {
-            policy(document);
-        }
-    };
-    build(None, Some(&revise_statistics), Some(&revise_policy), true)
 }
 
 /// `Tree` keeps the repository at `root`, below the scratch directory that also holds the replaying
