@@ -1336,23 +1336,7 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
     );
     assert_eq!(
         order,
-        [
-            Call::ControllerData,
-            Call::Pci,
-            Call::ActiveNamespace,
-            Call::Namespace,
-            Call::NamespaceData,
-            Call::NamespaceFacts,
-            Call::GetFeature,
-            Call::Admin,
-            Call::ControllerData,
-            Call::ActiveNamespace,
-            Call::Namespace,
-            Call::NamespaceData,
-            Call::NamespaceFacts,
-            Call::AllocQpair,
-            Call::RegisterTimeout,
-        ],
+        EBS_ATTACH[2..],
         "the baseline's native call order of an ebs attach"
     );
     stop(disk, registration);

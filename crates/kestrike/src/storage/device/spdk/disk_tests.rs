@@ -167,8 +167,9 @@ pub(super) struct Script {
     pub(super) lookups: Vec<u32>,
     /// The previous ID each `next_active_namespace` call named, in call order.
     pub(super) cursors: Vec<u32>,
-    /// The handle address the last successful namespace lookup answered; `None` before the first one.
-    looked_up: Option<usize>,
+    /// `looked_up` records the returned handle address and the input controller address, in that order, for the last
+    /// successful namespace lookup.
+    looked_up: Option<(usize, usize)>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -204,8 +205,6 @@ pub(super) struct Script {
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
-    /// The controller address the last successful namespace lookup named.
-    looked_up_on: Option<usize>,
     /// The controller address the last successful connect answered.
     pub(super) connected_ctrlr: Option<usize>,
     /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
@@ -272,7 +271,7 @@ impl Script {
     fn names_looked_up(&self, ns: *mut sys::spdk_nvme_ns, accessor: &str) {
         assert_eq!(
             Some(ns.addr()),
-            self.looked_up,
+            self.looked_up.map(|(handle, _)| handle),
             "`{accessor}` takes the handle of the last successful namespace lookup"
         );
     }
@@ -621,9 +620,8 @@ unsafe impl Native for Scripted {
                 "a lookup's position fits 32 bits"
             );
             let handle = held.then(|| namespace_handle(nsid) + earlier);
-            script.looked_up = handle.or(script.looked_up);
-            if handle.is_some() {
-                script.looked_up_on = Some(ctrlr.addr());
+            if let Some(handle) = handle {
+                script.looked_up = Some((handle, ctrlr.addr()));
             }
             handle
         });
@@ -651,7 +649,7 @@ unsafe impl Native for Scripted {
             script.names_looked_up(ns, "namespace_facts");
             assert_eq!(
                 Some(ctrlr.addr()),
-                script.looked_up_on,
+                script.looked_up.map(|(_, ctrlr)| ctrlr),
                 "`namespace_facts` takes the controller of the last successful namespace lookup"
             );
             let facts = script.facts.expect("scripted namespace facts");
@@ -2017,5 +2015,46 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
             );
             assert_eq!(count(Call::Poll), 0, "{case:?}");
         }
+    }
+}
+
+#[test]
+fn the_double_answers_a_distinct_handle_for_every_namespace_id_and_lookup_position() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| script.namespace_count = u32::MAX);
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let mut handles = std::collections::BTreeSet::new();
+    let mut lookups = 0;
+    for nsid in [1, 2, 3, 4096, 4097, 1 << 20, u32::MAX] {
+        for _ in 0..4097 {
+            // SAFETY: `Scripted::namespace` treats the dangling controller handle as opaque.
+            handles.insert(unsafe { Scripted::namespace(ctrlr, nsid) }.addr());
+            lookups += 1;
+        }
+    }
+    assert_eq!(handles.len(), lookups);
+    assert!(!handles.contains(&0));
+}
+
+#[test]
+#[should_panic(
+    expected = "`namespace_facts` takes the controller of the last successful namespace lookup"
+)]
+fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_count = 1;
+    });
+    let opts = sys::spdk_nvme_ctrlr_opts::default();
+    let trid = sys::spdk_nvme_transport_id::default();
+    let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
+    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted` treats each handle as opaque.
+    unsafe {
+        let ctrlr = Scripted::connect(&trid, &opts);
+        let other = Scripted::connect(&trid, &opts);
+        assert!(!ctrlr.is_null() && !other.is_null() && ctrlr != other);
+        let ns = Scripted::namespace(ctrlr, 1);
+        Scripted::namespace_facts(other, ns, &mut defaults);
     }
 }

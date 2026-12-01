@@ -1,6 +1,5 @@
 //! Namespace change notices that an attach's admin polls serve, over the scripted native double.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -98,6 +97,17 @@ fn names_the_connected_controller(wanted: &[Call]) -> bool {
     })
 }
 
+fn count(log: &[Call], wanted: Call) -> usize {
+    log.iter().filter(|&&call| call == wanted).count()
+}
+
+fn admin_answers(log: &[Call], answers: &[(usize, Answer)]) -> Vec<Answer> {
+    (answers.iter())
+        .filter(|&&(at, _)| log[at] == Call::Admin)
+        .map(|&(_, answer)| answer)
+        .collect()
+}
+
 #[test]
 fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
@@ -145,14 +155,13 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
         match (kind, attached) {
             (DeviceKind::Ebs, Ok(disk)) => {
                 let log = calls();
-                let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
                 assert_eq!(
                     (
-                        count(Call::GetFeature),
-                        count(Call::Admin),
-                        count(Call::ControllerData),
-                        count(Call::Namespace),
-                        count(Call::NamespaceFacts)
+                        count(&log, Call::GetFeature),
+                        count(&log, Call::Admin),
+                        count(&log, Call::ControllerData),
+                        count(&log, Call::Namespace),
+                        count(&log, Call::NamespaceFacts)
                     ),
                     (1, 1, 2, 2, 2),
                     "{kind} {entry}: {log:?}"
@@ -173,12 +182,11 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             }
             (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
                 let log = calls();
-                let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
                 assert_eq!(
                     (
-                        count(Call::GetFeature),
-                        count(Call::Admin),
-                        count(Call::ControllerData)
+                        count(&log, Call::GetFeature),
+                        count(&log, Call::Admin),
+                        count(&log, Call::ControllerData)
                     ),
                     (0, 0, 1),
                     "{kind} {entry}: {log:?}"
@@ -282,10 +290,7 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
         .filter(|&(&call, _)| call == Call::NamespaceData)
         .map(|(_, &handle)| handle)
         .collect();
-    let polled = (answers.iter())
-        .filter(|&&(at, _)| log[at] == Call::Admin)
-        .map(|&(_, answer)| answer)
-        .collect();
+    let polled = admin_answers(&log, &answers);
     Accepted {
         facts,
         record,
@@ -481,11 +486,8 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             names_the_connected_controller(&[Call::Detach]),
             admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
             log.last() == Some(&Call::Detach),
-            log.iter().filter(|&&call| call == Call::Detach).count() == 1,
-            log.iter()
-                .filter(|&&call| call == Call::NamespaceFacts)
-                .count()
-                == facts_reads,
+            count(&log, Call::Detach) == 1,
+            count(&log, Call::NamespaceFacts) == facts_reads,
             !log.contains(&Call::AllocQpair),
             notices.served == 1 && notices.list_reads == 0,
             free(&setup, &bdf),
@@ -665,12 +667,8 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         let refused = attach_with(&setup, &mut registration, config).err();
         let (log, notices, answers) =
             SCRIPT.with_borrow(|script| (calls(), script.notices, script.answers.clone()));
-        let polled: Vec<Answer> = (answers.iter())
-            .filter(|&&(at, _)| log[at] == Call::Admin)
-            .map(|&(_, answer)| answer)
-            .collect();
+        let polled = admin_answers(&log, &answers);
         let polls: Vec<Answer> = polls.iter().map(|&rc| Answer::Rc(rc)).collect();
-        let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
         let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
         let second_read: &[Call] = if reread {
@@ -689,14 +687,14 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
         assert_eq!(polled, polls, "{name}: {log:?}");
         assert_eq!(
-            count(Call::ControllerData),
+            count(&log, Call::ControllerData),
             1 + usize::from(reread),
             "{name}: {log:?}"
         );
         assert_eq!(behind_last, reread, "{name}: {log:?}");
         assert!(!log.contains(&Call::AllocQpair), "{name}");
         assert_eq!(log.last(), Some(&Call::Detach), "{name}");
-        assert_eq!(count(Call::Detach), 1, "{name}: {log:?}");
+        assert_eq!(count(&log, Call::Detach), 1, "{name}: {log:?}");
         assert!(names_the_connected_controller(&[Call::Detach]), "{name}");
         assert_eq!(
             SCRIPT.with_borrow(|script| script.noticed_in.clone()),
@@ -800,41 +798,6 @@ fn the_spdk_connect_options_with_no_host_identifier_zero_both_identifier_fields(
             assert_eq!(opts.opts_size, size_of_val(&opts));
         },
     );
-}
-
-#[test]
-fn the_double_answers_a_distinct_handle_for_every_namespace_id_and_lookup_position() {
-    SCRIPT.take();
-    script_controller(SERIAL, 9);
-    SCRIPT.with_borrow_mut(|script| script.list_namespaces(&[1, 2], 2));
-    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
-    // SAFETY: `Scripted::namespace` treats the dangling controller handle as opaque.
-    let lookup = |nsid| unsafe { Scripted::namespace(ctrlr, nsid) }.addr();
-    let mut handles: Vec<usize> = (0..4097).map(|_| lookup(1)).collect();
-    handles.push(lookup(2));
-    let distinct: HashSet<usize> = handles.iter().copied().collect();
-    assert_eq!(distinct.len(), handles.len());
-    assert!(!distinct.contains(&0));
-}
-
-#[test]
-#[should_panic(
-    expected = "`namespace_facts` takes the controller of the last successful namespace lookup"
-)]
-fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named() {
-    SCRIPT.take();
-    script_controller(SERIAL, 9);
-    let opts = sys::spdk_nvme_ctrlr_opts::default();
-    let trid = sys::spdk_nvme_transport_id::default();
-    let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
-    // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted` treats each handle as opaque.
-    unsafe {
-        let ctrlr = Scripted::connect(&trid, &opts);
-        let other = Scripted::connect(&trid, &opts);
-        assert!(!ctrlr.is_null() && !other.is_null() && ctrlr != other);
-        let ns = Scripted::namespace(ctrlr, 1);
-        Scripted::namespace_facts(other, ns, &mut defaults);
-    }
 }
 
 #[test]
