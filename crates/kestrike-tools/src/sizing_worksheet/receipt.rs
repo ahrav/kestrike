@@ -30,17 +30,18 @@ static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
 static NULL: Value = Value::Null;
 
 /// `check_values` requires `values` to be an object whose members each name an input of kind
-/// `measured` in `inputs` and hold a list of entries. Each entry is an object of the [`ENTRY_KEYS`]
-/// with a quantile name of [`QUANTILES`], a text cell, a [`positive`] value, from 1 to 2⁶⁴ − 1
-/// samples and from 0 to that many censored samples, and each quantile occurs at most once per input.
-/// It checks each member's kind and entries before the next member, and every entry's types before
-/// quantile uniqueness.
+/// `measured` in `inputs` and hold a list of entries. Each entry is an object of exactly the keys
+/// `statistic`, `cell`, `value`, `samples`, `censored` and `evidence`, with a quantile name of
+/// [`QUANTILES`], a string cell (the empty string included), a [`positive`] value, from 1 to
+/// 2⁶⁴ − 1 samples and from 0 to that many censored samples, and each quantile occurs at most once
+/// per input. It checks each member's kind and entries before the next member, and every entry's
+/// types before quantile uniqueness.
 ///
 /// # Errors
 ///
 /// `check_values` returns the refusal `malformed inputs file: <sentence>` of the first failed test. It
 /// returns a fault where a member names an input whose value is no object, or where an entry with
-/// exactly the [`ENTRY_KEYS`] holds a `statistic` of type array or object.
+/// exactly those six keys holds a `statistic` of type array or object.
 pub fn check_values(inputs: &Object, values: &Value) -> Result<(), Refusal> {
     let Value::Object(values) = values else {
         return Err(malformed_inputs(&Text::from("its values are no object")));
@@ -84,15 +85,14 @@ fn one_per_quantile(name: &Text, entries: &Value) -> Result<bool, Refusal> {
     let Value::Array(entries) = entries else {
         return Ok(false);
     };
-    let mut quantiles = Vec::with_capacity(entries.len());
+    let mut quantiles = BTreeSet::new();
     for entry in entries {
         match quantile(name, entry)? {
-            Some(quantile) => quantiles.push(quantile),
+            Some(quantile) => quantiles.insert(quantile),
             None => return Ok(false),
-        }
+        };
     }
-    let distinct: BTreeSet<&Text> = quantiles.iter().copied().collect();
-    Ok(distinct.len() == quantiles.len())
+    Ok(quantiles.len() == entries.len())
 }
 
 fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refusal> {
@@ -133,12 +133,10 @@ fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refus
 /// `label` that is null or a text; hosts that are objects; a sizing hand-off with a list of cells; a
 /// list of text reasons; a ranking with a list of text `withheld` reasons; and a text campaign. A text
 /// here holds at least one code point.
+#[must_use]
 pub fn receipt_shape(receipt: &Object) -> bool {
     matches!(receipt.get("cells"), Some(Value::Object(cells)) if cells.iter().all(|(_, cell)| cell_shape(cell)))
-        && matches!(receipt.get("columns"), Some(Value::Object(columns))
-            if columns.len() == EVIDENCE.len()
-                && EVIDENCE.iter().all(|kind| columns.get(kind).is_some())
-                && columns.iter().all(|(_, column)| column_shape(column)))
+        && matches!(receipt.get("columns"), Some(Value::Object(columns)) if columns_shape(columns))
         && matches!(receipt.get("hosts"), Some(Value::Object(hosts))
             if hosts.iter().all(|(_, host)| matches!(host, Value::Object(_))))
         && matches!(receipt.get("sizing"), Some(Value::Object(sizing))
@@ -146,6 +144,12 @@ pub fn receipt_shape(receipt: &Object) -> bool {
         && texts(receipt.get("reasons"))
         && matches!(receipt.get("ranking"), Some(Value::Object(ranking)) if texts(ranking.get("withheld")))
         && receipt.get("campaign").is_some_and(is_text)
+}
+
+fn columns_shape(columns: &Object) -> bool {
+    columns.len() == EVIDENCE.len()
+        && EVIDENCE.iter().all(|kind| columns.get(kind).is_some())
+        && columns.iter().all(|(_, column)| column_shape(column))
 }
 
 fn texts(value: Option<&Value>) -> bool {
@@ -177,9 +181,10 @@ fn column_shape(column: &Value) -> bool {
 /// and returns its bytes only where their SHA-256 equals the reference's `sha256`; the JSON parse of
 /// those bytes; the receipt's `envelope` against [`ENVELOPE`]; its `records` against [`pin`] of each
 /// [`RecordKind`] of `records`; its `judge_sha256` and `manifest_sha256` against `frame_judge_sha256`
-/// and `manifest_sha256`; an object `comparison`; [`receipt_shape`]; and each of its `reasons` among
-/// the ranking's `withheld` reasons. Members compare by [`equal`], so `1`, `1.0` and `true` are equal,
-/// and an absent member compares as null.
+/// and `manifest_sha256`, each the lowercase hexadecimal SHA-256 the caller holds for the measurement
+/// frame's judge and the manifest; an object `comparison`; [`receipt_shape`]; and each of its
+/// `reasons` among the ranking's `withheld` reasons. Members compare by [`equal`], so `1`, `1.0` and
+/// `true` are equal, and an absent member compares as null.
 ///
 /// # Errors
 ///
@@ -232,13 +237,22 @@ pub fn receipt_problem(
             "the receipt's cells, columns, hosts, sizing hand-off, reasons or campaign are off their shape",
         )));
     }
-    let withheld = match member("ranking") {
-        Value::Object(ranking) => listed(ranking.get("withheld")),
-        _ => Vec::new(),
+    let (Some(Value::Array(reasons)), Value::Object(ranking)) =
+        (receipt.get("reasons"), member("ranking"))
+    else {
+        unreachable!("receipt_shape holds the reasons as a list and the ranking as an object");
     };
-    let unwithheld: Vec<&Text> = listed(receipt.get("reasons"))
+    let (Some(reasons), Some(Value::Array(withheld))) = (strings(reasons), ranking.get("withheld"))
+    else {
+        unreachable!("receipt_shape holds the reasons as texts and the withheld reasons as a list");
+    };
+    let unwithheld: Vec<&Text> = reasons
         .into_iter()
-        .filter(|reason| !withheld.contains(reason))
+        .filter(|reason| {
+            !withheld
+                .iter()
+                .any(|held| matches!(held, Value::String(held) if held == *reason))
+        })
         .collect();
     if !unwithheld.is_empty() {
         return Ok(Err(text!(
@@ -253,19 +267,16 @@ fn envelope_problem() -> Text {
     text!("the receipt's format envelope is not ", repr(&ENVELOPE))
 }
 
-/// `listed` returns an array's text items in order, and an empty vector for a missing or non-array
-/// value.
-fn listed(value: Option<&Value>) -> Vec<&Text> {
-    match value {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(text) => Some(text),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+/// `strings` returns the texts of `items` in order where each item is a text of at least one code
+/// point, and `None` where any item is another value.
+fn strings(items: &[Value]) -> Option<Vec<&Text>> {
+    items
+        .iter()
+        .map(|item| match item {
+            Value::String(text) if !text.is_empty() => Some(text),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `calibration_problem` returns why calibration fails for a receipt from [`receipt_problem`] under
@@ -273,8 +284,8 @@ fn listed(value: Option<&Value>) -> Vec<&Text> {
 /// order: the calibration is an object with a list of text reasons and an object of terms; the list
 /// is empty; the band is not null; and each term, in the code point order of its name, has a drift
 /// range under [`term_drift`]. A term is drifted where its range starts above the band and spanned
-/// where its range ends above it and starts at or below it. The sentence lists the drifted terms if
-/// any exist, and otherwise the spanned terms.
+/// where its range ends above the band and does not start above it. The sentence lists the drifted
+/// terms if any exist, and otherwise the spanned terms. [`repr`] formats the names.
 ///
 /// A range end is above the band by [`less`], which orders a double against an integer band by the
 /// integer's exact value, counts `true` as 1 and `false` as 0, and holds no double above a NaN band.
@@ -284,6 +295,7 @@ fn listed(value: Option<&Value>) -> Vec<&Text> {
 /// `calibration_problem` returns a fault where the receipt's `comparison` is no object, where
 /// `statistics` is no object or lacks `drift_band`, and where a range end meets a band that [`less`]
 /// orders against no double: a text, an array or an object.
+#[must_use = "a calibration fails only where the caller acts on the returned sentence"]
 pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Option<Text>, Refusal> {
     let Some(Value::Object(comparison)) = receipt.get("comparison") else {
         return Err(Refusal::fault(Text::from(
@@ -293,11 +305,11 @@ pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Optio
     let (reasons, terms) = match comparison.get("calibration") {
         Some(Value::Object(calibration)) => {
             match (calibration.get("reasons"), calibration.get("terms")) {
-                (Some(Value::Array(reasons)), Some(Value::Object(terms)))
-                    if reasons.iter().all(is_text) =>
+                (Some(Value::Array(reasons)), Some(Value::Object(terms))) => match strings(reasons)
                 {
-                    (listed(calibration.get("reasons")), terms)
-                }
+                    Some(reasons) => (reasons, terms),
+                    None => return Ok(Some(shapeless())),
+                },
                 _ => return Ok(Some(shapeless())),
             }
         }

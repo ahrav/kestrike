@@ -165,21 +165,21 @@ fn edited(base: &Value, ops: Option<&Value>) -> Value {
         for step in steps {
             node = child(node, step);
         }
-        match (*verb == "set", node) {
-            (true, Value::Object(object)) => {
+        match (verb.to_string().as_str(), node) {
+            ("set", Value::Object(object)) => {
                 let key = key_of(object, last);
                 object.insert(key, op[2].clone());
             }
-            (false, Value::Object(object)) => {
+            ("delete", Value::Object(object)) => {
                 let key = key_of(object, last);
                 object.remove(key.to_str().expect("a key of scalar values"));
             }
-            (true, Value::Array(items)) if index(last) == items.len() => items.push(op[2].clone()),
-            (true, Value::Array(items)) => items[index(last)] = op[2].clone(),
-            (false, Value::Array(items)) => {
+            ("set", Value::Array(items)) if index(last) == items.len() => items.push(op[2].clone()),
+            ("set", Value::Array(items)) => items[index(last)] = op[2].clone(),
+            ("delete", Value::Array(items)) => {
                 items.remove(index(last));
             }
-            (_, other) => panic!("a container, not {other:?}"),
+            (verb, other) => panic!("a set or a delete in a container, not {verb} in {other:?}"),
         }
     }
     document
@@ -244,8 +244,22 @@ fn base(key: &str) -> &'static Value {
 /// `arrangement` joins the inputs a row's function reads into one value, so two rows compare member
 /// by member.
 fn arrangement(row: &Object) -> Value {
+    let function = text(member(row, "function")).to_string();
+    let read: &[&str] = match function.as_str() {
+        "check_values" => &["inputs", "values"],
+        "receipt_problem" => &["reference", "receipt", "encoding", "bytes", "records"],
+        "calibration_problem" => &["receipt", "statistics"],
+        "receipt_shape" => &["receipt"],
+        other => panic!("a recorded function, not {other}"),
+    };
+    for (part, _) in object(member(row, "edit")).iter() {
+        assert!(
+            read.iter().any(|known| *part == *known),
+            "{function} reads no edit part {part:?}"
+        );
+    }
     let mut parts = Object::new();
-    match text(member(row, "function")).to_string().as_str() {
+    match function.as_str() {
         "check_values" => {
             let inputs = Value::Object(inputs().clone());
             parts.insert("inputs", edited(&inputs, edit(row, "inputs")));
@@ -266,10 +280,15 @@ fn arrangement(row: &Object) -> Value {
                 ]),
             };
             parts.insert("receipt", receipt);
+            let texts = object(member(&RECORDED, "records"));
             let mut records = Object::new();
             for kind in KINDS {
-                let ops = edit(row, "records").and_then(|records| object(records).get(kind));
-                records.insert(kind, edited(&record(kind), ops));
+                let written =
+                    match edit(row, "records").and_then(|records| object(records).get(kind)) {
+                        Some(ops) => edited(&record(kind), Some(ops)),
+                        None => member(texts, kind).clone(),
+                    };
+                records.insert(kind, written);
             }
             parts.insert("records", Value::Object(records));
         }
@@ -280,8 +299,9 @@ fn arrangement(row: &Object) -> Value {
                 edited(&record("statistics"), edit(row, "statistics")),
             );
         }
-        "receipt_shape" => return edited(base("receipt"), edit(row, "receipt")),
-        other => panic!("a recorded function, not {other}"),
+        _ => {
+            parts.insert("receipt", edited(base("receipt"), edit(row, "receipt")));
+        }
     }
     Value::Object(parts)
 }
@@ -331,32 +351,35 @@ fn unhex(digits: &Text) -> Vec<u8> {
         .collect()
 }
 
-fn receipt_bytes(row: &Object) -> Vec<u8> {
-    if let Some(bytes) = edit(row, "bytes") {
-        return unhex(text(bytes));
-    }
-    let line = json::line(&edited(base("receipt"), edit(row, "receipt"))) + "\n";
-    match edit(row, "encoding").map(|encoding| text(encoding).to_string()) {
-        None => line.into_bytes(),
-        Some(encoding) if encoding == "utf-16" => utf16(&line),
-        Some(other) => panic!("a recorded encoding, not {other}"),
+fn receipt_bytes(receipt: &Value) -> Vec<u8> {
+    let (encoding, document) = match receipt {
+        Value::String(bytes) => return unhex(bytes),
+        Value::Array(pair) => (text(&pair[0]).to_string(), &pair[1]),
+        other => panic!("a receipt's bytes or encoding and document, not {other:?}"),
+    };
+    let line = json::line(document) + "\n";
+    match encoding.as_str() {
+        "utf-8" => line.into_bytes(),
+        "utf-16" => utf16(&line),
+        other => panic!("a recorded encoding, not {other}"),
     }
 }
 
-fn run_receipt_problem(row: &Object) -> Value {
+fn run_receipt_problem(row: &Object, frame_judge_sha256: &Text, manifest_sha256: &Text) -> Value {
+    let parts = arrangement(row);
+    let parts = object(&parts);
     let scratch = Scratch::new("sizing-receipt");
     let records = scratch.0.join("records");
     fs::create_dir(&records).expect("the records directory is made");
-    let edits = edit(row, "records").map(object);
-    for kind in KINDS {
-        let written = match edits.and_then(|edits| edits.get(kind)) {
-            Some(ops) => json::line(&edited(&record(kind), Some(ops))) + "\n",
-            None => text(member(object(member(&RECORDED, "records")), kind)).to_string(),
+    for (kind, written) in object(member(parts, "records")).iter() {
+        let written = match written {
+            Value::String(recorded) => recorded.to_string(),
+            edited => json::line(edited) + "\n",
         };
         fs::write(records.join(format!("{kind}.json")), written).expect("a record is written");
     }
     let (held, _) = load(&records).expect("the recorded records load");
-    let data = receipt_bytes(row);
+    let data = receipt_bytes(member(parts, "receipt"));
     let sha256 = Text::from(hexdigest(&data).as_str());
     let script = object(member(row, "script"));
     assert_eq!(
@@ -367,17 +390,8 @@ fn run_receipt_problem(row: &Object) -> Value {
     );
     fs::write(scratch.0.join("receipt.json"), &data).expect("the receipt is written");
     let directory = Text::from(scratch.0.to_str().expect("a scratch path of scalar values"));
-    let reference = placed(
-        &edited(base("reference"), edit(row, "reference")),
-        &directory,
-        &sha256,
-    );
-    match receipt_problem(
-        &reference,
-        &held,
-        recorded("frame_judge_sha256"),
-        text(base("manifest_sha256")),
-    ) {
+    let reference = placed(member(parts, "reference"), &directory, &sha256);
+    match receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256) {
         Ok(Ok(receipt)) => outcome("receipt", string(&canonical(&Value::Object(receipt)))),
         Ok(Err(problem)) => outcome(
             "problem",
@@ -388,41 +402,49 @@ fn run_receipt_problem(row: &Object) -> Value {
 }
 
 fn run(row: &Object) -> Value {
-    let receipt = || match edited(base("receipt"), edit(row, "receipt")) {
+    let parts = arrangement(row);
+    let parts = object(&parts);
+    let receipt = || match member(parts, "receipt") {
         Value::Object(receipt) => receipt,
         other => panic!("a receipt that is an object, not {other:?}"),
     };
     match text(member(row, "function")).to_string().as_str() {
         "check_values" => {
-            let Value::Object(inputs) =
-                edited(&Value::Object(inputs().clone()), edit(row, "inputs"))
-            else {
-                panic!("inputs that are an object");
-            };
-            match check_values(&inputs, &edited(base("values"), edit(row, "values"))) {
+            let inputs = object(member(parts, "inputs"));
+            match check_values(inputs, member(parts, "values")) {
                 Ok(()) => outcome("passed", Value::Bool(true)),
                 Err(refusal) => refused(&refusal),
             }
         }
-        "receipt_problem" => run_receipt_problem(row),
+        "receipt_problem" => run_receipt_problem(
+            row,
+            recorded("frame_judge_sha256"),
+            text(base("manifest_sha256")),
+        ),
         "calibration_problem" => {
-            let statistics = edited(&record("statistics"), edit(row, "statistics"));
-            match calibration_problem(&receipt(), &statistics) {
+            match calibration_problem(receipt(), member(parts, "statistics")) {
                 Ok(problem) => outcome("problem", problem.map_or(Value::Null, Value::String)),
                 Err(refusal) => refused(&refusal),
             }
         }
-        "receipt_shape" => outcome("shape", Value::Bool(receipt_shape(&receipt()))),
+        "receipt_shape" => outcome("shape", Value::Bool(receipt_shape(receipt()))),
         other => panic!("a recorded function, not {other}"),
     }
 }
 
-fn expected(row: &Object) -> Value {
-    if let Some(library) = row.get("library") {
-        return library.clone();
-    }
+fn script_outcome(row: &Object) -> Object {
     let mut script = object(member(row, "script")).clone();
     script.remove("bytes_sha256");
+    script
+}
+
+fn expected(row: &Object) -> Value {
+    if let Some(library) = row.get("library") {
+        let mut library = object(library).clone();
+        library.remove("difference");
+        return Value::Object(library);
+    }
+    let script = script_outcome(row);
     assert!(
         script.get("raised").is_none(),
         "{:?} names the library's fault",
@@ -535,6 +557,8 @@ fn each_row_that_fails_differs_from_its_control_in_one_member() {
     }
 }
 
+/// Each listed `line` labels a row whose control passes, so a single member reaches each refusal,
+/// sentence, fault and failing part of the shape that the line labels.
 #[test]
 fn each_line_of_each_function_fires_beside_a_passing_control() {
     let lines: [(&str, &[u32]); 4] = [
@@ -553,7 +577,7 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
         ),
     ];
     let all = rows();
-    let alone = |function: &str, line: u32| {
+    let covered = |function: &str, line: u32| {
         all.iter().any(|row| {
             *text(member(row, "function")) == function
                 && row.get("line").is_some_and(|at| index(at) == line as usize)
@@ -568,27 +592,71 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
     };
     for (function, lines) in lines {
         for line in lines {
-            assert!(alone(function, *line), "{function} line {line}");
+            assert!(covered(function, *line), "{function} line {line}");
         }
     }
 }
 
-/// A row's `library` outcome differs from its `script` outcome without `bytes_sha256`, and holds
-/// `fault` exactly where the script raises.
+/// A row's `library` outcome differs from its `script` outcome and holds `fault` exactly where the
+/// script raises. Any other difference requires its marker in `library.problem`, and where
+/// `script.problem` is a text, both sentences match through the marker.
 #[test]
 fn each_library_outcome_is_a_difference_from_the_script() {
     for row in rows() {
         let Some(library) = row.get("library") else {
             continue;
         };
-        let mut script = object(member(row, "script")).clone();
-        script.remove("bytes_sha256");
+        let library = object(library);
+        let script = script_outcome(row);
         let case = member(row, "case");
-        assert_ne!(*library, Value::Object(script.clone()), "{case:?}");
+        assert_ne!(expected(row), Value::Object(script.clone()), "{case:?}");
         assert_eq!(
-            object(library).get("fault").is_some(),
+            library.get("fault").is_some(),
             script.get("raised").is_some(),
             "{case:?}"
         );
+        let cut = match text(member(library, "difference")).to_string().as_str() {
+            "fault" => continue,
+            "parse" => " is not JSON: ",
+            "read" => " is unreadable: ",
+            "repr" => "calibration terms ['",
+            other => panic!("{case:?} names a stated difference, not {other}"),
+        };
+        let head = |sentence: &Text| {
+            let sentence = sentence.to_string();
+            let at = sentence.find(cut)?;
+            Some(sentence[..at + cut.len()].to_owned())
+        };
+        let held = head(text(member(library, "problem")));
+        assert!(held.is_some(), "{case:?} holds {cut:?}");
+        if let Some(Value::String(sentence)) = script.get("problem") {
+            assert_eq!(head(sentence), held, "{case:?} differs behind {cut:?}");
+        }
     }
+}
+
+/// `receipt_problem` compares the receipt's `judge_sha256` and `manifest_sha256` with the digests its
+/// caller passes: the committed receipt passes under the recorded pair and gives the recorded sentence
+/// of another judge or manifest where either argument alone is another digest.
+#[test]
+fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
+    let all = rows();
+    let find = |case: &str| {
+        *all.iter()
+            .find(|row| *text(member(row, "case")) == case)
+            .unwrap_or_else(|| panic!("a row {case}"))
+    };
+    let committed = find("the committed receipt");
+    let other = expected(find("a judge digest of another judge"));
+    let (judge, manifest) = (
+        recorded("frame_judge_sha256"),
+        text(base("manifest_sha256")),
+    );
+    let zeros = Text::from("0".repeat(64).as_str());
+    assert_eq!(
+        run_receipt_problem(committed, judge, manifest),
+        expected(committed)
+    );
+    assert_eq!(run_receipt_problem(committed, &zeros, manifest), other);
+    assert_eq!(run_receipt_problem(committed, judge, &zeros), other);
 }
