@@ -104,9 +104,13 @@ const SCENARIO_KEYS: [&str; 6] = [
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or
 /// at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
 ///
+/// `worksheet` and the frame record nest at most [`json::MAX_DEPTH`](crate::json::MAX_DEPTH)
+/// levels, the JSON reader's limit, which a worksheet from [`load`] keeps: a fault's sentence writes
+/// an offending array or object by [`repr`], which recurses once for each level of its nesting.
+///
 /// # Errors
 ///
-/// A broken rule returns the refusal [`malformed`] makes from its sentence, and [`repr`] writes each
+/// A broken rule returns the refusal `malformed` makes from its sentence, and [`repr`] writes each
 /// list in that sentence. `check` returns a fault for an array or an object where a rule looks the
 /// value up in a set or a table: a row's `resource`, a member of a row's or a scenario's
 /// `assumptions`, a scenario's `class` or `quantile`, a member of a step's `rows`, a step's `ratio`
