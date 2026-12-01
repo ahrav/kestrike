@@ -1522,8 +1522,9 @@ impl Core {
         };
         let mut settled = BTreeSet::new();
         for write in &caught {
+            let seed = write_seed(seed, write.ordinal);
             // SAFETY: each waiting write in `caught` stays pending throughout its `cut_write` call.
-            unsafe { self.cut_write(write, write_seed(seed, write.ordinal), &mut settled) };
+            unsafe { self.cut_write(write, seed, &mut settled) };
         }
         let guard = self.store.borrow();
         let media: &[u8] = &guard;
