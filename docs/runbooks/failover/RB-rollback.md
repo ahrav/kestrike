@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's comparison fails and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` requests; `{approver}` approves. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (an abandon by RB-wave step 7, which step 2's `busy` deviation and step 3 reach); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes. |
-| Verification | `gate.state` reads `done` with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
+| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
 | Evidence | The artifact digests, both format sets, the gate's documents, in `{evidence_store}`. |
@@ -59,7 +59,7 @@ generations only rise across it.
   that host's report shows its build, the gate halts `digest` for a build whose format set the release lacks, and
   `incompatible` for a build that fails `rollout::compatible` against the target in either direction
   (`Gate::advance`, `Gate::halt_input`), so no restart is admitted on the missing comparison. Where no host of
-  the color owns a shard the gate gives no `stale` hold: the wave reads `done` ahead of it (`Gate::advance`). Where
+  the color owns a shard the gate gives no `stale` hold: the wave reads `Done` ahead of it (`Gate::advance`). Where
   that color is also the last of the release's color order the gate gives no halt either: it latches none for a
   finished wave with no unreleased action (`Gate::latch`), so a later report of a build whose format set the
   release lacks, or of one that fails `rollout::compatible`, halts nothing. The gate restarts no host there and
@@ -102,17 +102,18 @@ generations only rise across it.
 - **Expected invariant:** the command's decision reads `Refused` with `digest` or `incompatible` and the rollback
   admits nothing, or it reads `Accepted` and the tick that took the command runs the wave (`Gate::tick`,
   `Gate::advance`
-  in `failover/rollout/gate.rs`), so that `gate.state` reads one of five states. `admitting`: the tick admitted a
-  restart or the retry of a resumed action. `verifying`: an action is unreleased, a restart of this release lacks
-  full evidence, or the next candidate waits out a cap, the spacing, the canary or a busy host. `held` with its
+  in `failover/rollout/gate.rs`), so that `gate.state` reads one of five states, each under its variant name and
+  its reason as a label, as [RB-wave](RB-wave.md) step 3 states. `Admitting`: the tick admitted a
+  restart or the retry of a resumed action. `Verifying`: an action is unreleased, a restart of this release lacks
+  full evidence, or the next candidate waits out a cap, the spacing, the canary or a busy host. `Held` with its
   reason: a zone hold input stands, a zone host's build is unknown (`stale`), a resumed action waits for its
-  retry, a candidate's refusal does not wait, or, on a later tick, the authorization has expired. `halted` with
+  retry, a candidate's refusal does not wait, or, on a later tick, the authorization has expired. `Halted` with
   its reason: a halt input stands; the tick latches again after it takes the command, so a rollback that cleared a
-  halt reads `halted` in the same tick while an input stands. `done`: every host of the color holds full evidence
+  halt reads `Halted` in the same tick while an input stands. `Done`: every host of the color holds full evidence
   of this release for each shard it owns, which holds at once where no host of the color owns a shard
   (`Gate::color_done`), there ahead of the `stale` hold (step 1's deviation).
 - **Timeout:** two ticks.
-- **Deviation:** `Accepted` with `held` or `halted`: the gate admits no restart while the hold or the halt
+- **Deviation:** `Accepted` with `Held` or `Halted`: the gate admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A hold on a zone
   input clears by itself, and the wave then admits restarts with no further command, so watch an accepted rollback
   from this tick on. Do not send it again to move the state: a rollback sent again can clear whatever halt is

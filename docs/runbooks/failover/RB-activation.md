@@ -3,23 +3,23 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate ships, or the gate stays closed. |
-| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate. Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
-| Entry conditions | A change that opens one of the gates is proposed. |
-| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
+| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
+| Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
+| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 8, the decision to open the gate) |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 9, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
 | Verification | A record of each step's evidence, signed by both persons. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A proposed gate-opening change. No alarm links this procedure. |
-| Evidence | The record of steps 1 to 8, in `{evidence_store}`. |
+| Entry points | A proposed gate-opening change, or a proposed caller of an ungated pairing write outside the zone loop's actuation, an operator's retire command among them. No alarm links this procedure. |
+| Evidence | The record of steps 1 to 9, in `{evidence_store}`. |
 
 Each step is a blocking check: the code does not enforce its condition, so the gate opens only once a person has
-confirmed it. Steps 1 to 7 are READ-ONLY: they read configuration and code and change nothing.
+confirmed it. Steps 1 to 8 are READ-ONLY: they read configuration and code and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
 `host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
@@ -222,10 +222,61 @@ and approvals.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the transport's stated bound, or the request's expiry field and the check that reads it.
 
-### Step 8: Decide
+### Step 8: A retirement proves that its volume is its shard's
+
+- **Effect:** READ-ONLY
+- **Precondition:** the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or
+  `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
+  each pairs a volume with a shard on its caller's word, so two changes do: the one that opens the standby gate,
+  under which the zone loop's actuation calls the first three, and one that gives any of the four a caller
+  outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller, and so
+  is a path of the service or a command that creates a shard. On this tree, outside the tests, the actuation is
+  the one caller of the first three, and `create_shard` has none.
+- **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
+  `Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`), and each caller of
+  `create_shard` that the change adds.
+- **Action:** confirm that the proof of the pairing that #2588 asks for has landed: `retire` and `retire_spare`
+  refuse, before their first write, a volume that the store's records do not show to be the given shard's. On
+  this tree neither does: `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
+  acts on as separate inputs, and the caller supplies a volume the shard owns, since the volume record names no
+  shard (the doc of `Reconciler`). `retire` reads the volume record and the record of the shard it is given, and
+  no other shard's. For a volume short of retired it refuses `Named` where that record names the volume active
+  or spare, and writes the volume's retired state where that record names it in no role. `retire_spare` writes
+  the same state in that case (its third case). So a call that carries a shard whose record does not name the
+  volume retires it, also where another shard's record names it active: the test
+  `retire_judges_only_the_shard_it_is_given` holds `retire` to that outcome. A retired record stays retired
+  (RETIRED-IS-FINAL). `Reconciler::add_spare` takes its volume on the same word of its caller, and the flip
+  activates the spare that `add_spare` named, so the proof covers those two as well: they name and activate no
+  volume that the records show under another shard. `Reconciler::create_shard` takes the active volume of the
+  shard record it creates on its caller's word as well, and reads no volume record: its caller runs it under the
+  shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it, and it
+  relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME). Where the change gives it a
+  caller, confirm in the change that the caller names active only a volume that its own flow provisioned.
+  `provision` and `record_attach`, the other two writes that take no gate, write a volume's own record and name
+  no shard. No runbook act drives `add_spare` or `create_shard`. Three runbook acts drive `retire` for an
+  operator, and each reads `TBD - BLOCKS EXECUTION`:
+  [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names the same
+  issue, [RB-retirement step 6](RB-retirement.md#step-6-exit-b-declare-the-loss) and
+  [RB-orphan-cleanup step 4](RB-orphan-cleanup.md#step-4-retire-a-volume-left-provisioning).
+- **Expected invariant:** in the change's tree `retire` and `retire_spare` each refuse a volume under a shard
+  that the records do not pair it with, and write nothing; `add_spare` and the flip refuse a volume that the
+  records show under another shard; a test that fails without its refusal holds each of those four refusals; no
+  test holds a retirement under another shard as its expected outcome; and a caller of `create_shard` that the
+  change adds names active only a volume that its own flow provisioned.
+- **Timeout:** none.
+- **Deviation:** `retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard,
+  or a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, and no
+  caller of an ungated pairing write outside the zone loop's actuation ships.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the commit of the proof, the names of the tests that hold the refusals, what became of
+  `retire_judges_only_the_shard_it_is_given`, and for a caller of `create_shard` the lines that provision the
+  volume it names.
+
+### Step 9: Decide
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** steps 1 to 7 hold with evidence.
+- **Precondition:** steps 1 to 8 hold with evidence.
 - **Target proof:** the change's commit.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` signs the record.
 - **Expected invariant:** the record names both persons and the commit.
