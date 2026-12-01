@@ -278,11 +278,10 @@ fn the_version_of_a_file_holds_its_change_time() {
     let scratch = scratch();
     let path = scratch.join("mappings");
     fs::write(&path, EBS).expect("the mappings file is written");
-    let writer = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .write(true)
         .open(&path)
-        .expect("the mappings file opens for writing");
-    writer
+        .expect("the mappings file opens for writing")
         .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
         .expect("the mappings file's modification time is set");
     let seen = fs::metadata(&path).expect("the mappings file's metadata reads");
