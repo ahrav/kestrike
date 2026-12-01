@@ -114,7 +114,7 @@ pub(crate) fn run(
             answers.push_back((flight.intended_us, fill));
         }
         let unfilled = bounds.filling && op == Op::Fill && outcome != Outcome::Acked;
-        Ok(unfilled.then(|| Cut::new(format!("fill {}", outcome.word()))))
+        Ok::<_, Cut>(unfilled.then(|| Cut::new(format!("fill {}", outcome.word()))))
     };
     let startable = |next: usize| {
         row_at(mode, rows, next).is_some_and(|row| match mode {
@@ -137,7 +137,7 @@ pub(crate) fn run(
         }
         let (mut started, mut served) = (0, false);
         while flights.len() < slots && started < slots {
-            if answers.is_empty() && !startable(next) {
+            if !left(at, next, &answers) {
                 break;
             }
             at = now()?;

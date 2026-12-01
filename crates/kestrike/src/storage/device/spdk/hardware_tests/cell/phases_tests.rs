@@ -198,6 +198,8 @@ struct Watch {
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
+    attached: bool,
+    sim_stops: u32,
     log: Vec<u64>,
 }
 
@@ -207,6 +209,7 @@ struct Faults {
     refused_stop: Option<u32>,
     refused_attach: Option<usize>,
     jump: Option<(u64, u64)>,
+    budget: Option<usize>,
 }
 
 fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch {
@@ -215,12 +218,14 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         refused_stop,
         refused_attach,
         jump,
+        budget,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
     (rig.refused_stop, rig.refused_attach) = (refused_stop, refused_attach);
+    rig.sim.budget = budget.unwrap_or(rig.sim.budget);
     let mut log = Vec::new();
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
         let reading = log.len() as u64 + 1;
@@ -237,6 +242,8 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         starts: rig.starts,
         stops: rig.stops,
         attached_at: rig.attached_at,
+        attached: rig.sim.attached(),
+        sim_stops: rig.sim.stops,
         log,
     }
 }
@@ -1161,7 +1168,7 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     let ceiling = crate::storage::geometry::OBJECT_LIMIT as usize;
     let mut plan = plan();
     plan.shape.classes[1].body = ceiling + 1 - plan.shape.classes[1].metadata;
-    assert!(plan.shape.prefix().is_ok() && plan.shape.storage().is_err());
+    assert!(plan.shape.prefix().is_err());
     let scratch = Scratch::new();
     state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
@@ -1228,7 +1235,15 @@ fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
         failed_reading: Some(reading_of(&whole, command_us)),
         ..Faults::default()
     };
-    for (plan, faults, named) in [(late, Faults::default(), "limit"), (plan(), clock, "clock")] {
+    let equal = Plan {
+        limit_us: command_us,
+        ..plan()
+    };
+    for (plan, faults, named) in [
+        (late, Faults::default(), "limit"),
+        (equal, Faults::default(), "limit"),
+        (plan(), clock, "clock"),
+    ] {
         let cut = watched(&plan, TAPE, &Scratch::new(), faults);
         assert_eq!(cut.ran.cut.as_deref(), Some(named));
         assert_eq!(
@@ -1242,9 +1257,10 @@ fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
         let (_, _, begun) = form(cut.ran.samples.text());
         assert_eq!(names(&begun), names(&phases[..4]));
         let last = cut.ran.opens.last().unwrap();
+        let stopped = last.cut.as_ref().map(|cut| cut.what.as_str());
         assert_eq!(
-            (last.open, last.reason_code.as_str()),
-            (Opened::Refused, named)
+            (last.open, last.reason_code.as_str(), stopped),
+            (Opened::Refused, "attach", Some(named))
         );
         assert_eq!(cut.ran.opens.len(), whole.ran.opens.len());
     }
@@ -1285,4 +1301,114 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
     let both = unwritten(Cut::new("limit"), Err(rows));
     assert_eq!(both.what, "limit; samples: no memory for the rows");
     assert_eq!(unwritten(Cut::new("limit"), Ok(())).what, "limit");
+}
+
+#[test]
+fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit_start_no_attach() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let text = whole.ran.samples.text();
+    let (_, _, phases) = form(text);
+    let restart = &phases[3];
+    assert_eq!(
+        whole.attached_at.len(),
+        4,
+        "a warm attempt and its cold fallback"
+    );
+    assert_eq!(restart.command_us, Some(whole.attached_at[1]));
+
+    let late = Plan {
+        limit_us: whole.attached_at[2],
+        ..plan()
+    };
+    let cut = watched(&late, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut.ran.cut.as_deref(), Some("limit"));
+    assert_eq!(cut.attached_at, whole.attached_at[..2]);
+    assert_eq!(cut.starts, cut.stops);
+    let (_, _, begun) = form(cut.ran.samples.text());
+    let last = begun.last().unwrap();
+    assert_eq!(
+        (last.name.as_str(), last.command_us, last.end_us),
+        ("restart", restart.command_us, None)
+    );
+
+    let opening = format!("{{\"phase\":\"restart\",\"begin_us\":{}", restart.begin_us);
+    let before = text.find(&opening).unwrap();
+    let line = text[before..].find('\n').unwrap() + 1;
+    let short = Plan {
+        samples_limit: (before + line - 1) as u64,
+        ..plan()
+    };
+    let cut = watched(&short, TAPE, &Scratch::new(), Faults::default());
+    let named = format!("samples: the file would pass {} bytes", before + line - 1);
+    assert_eq!(cut.ran.cut, Some(named));
+    assert_eq!(cut.attached_at, whole.attached_at[..1]);
+    assert_eq!(cut.ran.samples.text(), &text[..before]);
+    assert_eq!(cut.starts, cut.stops);
+
+    let exact = Plan {
+        samples_limit: (before + line) as u64,
+        ..plan()
+    };
+    let cut = watched(&exact, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut.attached_at[..2], whole.attached_at[..2]);
+    assert_eq!(cut.ran.samples.text(), &text[..before + line]);
+}
+
+#[test]
+fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_that_refusal() {
+    let plan = planned(200_000);
+    let run = |budget: usize| {
+        let engine = Faults {
+            budget: Some(budget),
+            ..Faults::default()
+        };
+        watched(&plan, WARM_TAPE, &Scratch::new(), engine)
+    };
+    let (mut short, mut whole) = (0usize, 1usize << 28);
+    let fits = run(whole);
+    assert_eq!(fits.ran.cut, None);
+    while whole - short > 1 {
+        let middle = short + (whole - short) / 2;
+        match run(middle).ran.cut {
+            None => whole = middle,
+            Some(_) => short = middle,
+        }
+    }
+    let cut = run(short);
+    let text = cut.ran.samples.text();
+    assert_eq!(
+        cut.ran.cut.as_deref(),
+        Some("open refused Envelope"),
+        "{text}"
+    );
+    let opens: Vec<_> = (cut.ran.opens.iter())
+        .map(|open| {
+            (
+                open.open,
+                open.reason_code.as_str(),
+                open.owner_file,
+                open.fallback,
+            )
+        })
+        .collect();
+    assert_eq!(
+        opens,
+        [
+            (Opened::Cold, "Open", false, false),
+            (Opened::Refused, "Envelope", true, false),
+        ]
+    );
+    let (_, _, phases) = form(text);
+    assert_eq!(names(&phases), ["load", "steady", "saturation", "restart"]);
+    let restart = &phases[3];
+    assert!(restart.command_us.is_some() && restart.end_us.is_none());
+    assert!(restart.rows.is_empty(), "{text}");
+    assert!(phases[..3].iter().all(|phase| phase.end_us.is_some()));
+    assert!(!cut.attached && cut.starts == cut.stops);
+    assert_eq!(fits.sim_stops, fits.stops);
+    assert_eq!(
+        cut.sim_stops,
+        cut.stops + 1,
+        "the rig stops the refused attach's driver"
+    );
 }

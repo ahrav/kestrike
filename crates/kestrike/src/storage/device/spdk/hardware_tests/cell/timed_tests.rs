@@ -798,3 +798,16 @@ fn a_replay_whose_rows_left_are_due_at_or_past_its_end_ends_at_its_last_operatio
     let (ended, again, _) = ran(&rows, replay, tight, &[0]);
     assert_eq!((ended, again), (Ok(()), samples));
 }
+
+#[test]
+fn a_cycle_whose_last_outcome_reaches_its_end_takes_no_reading_behind_it() {
+    let cycle = Mode::Cycle { until_us: 1_035 };
+    let tight = Bounds {
+        cut_us: 1_045,
+        ..bounds(2)
+    };
+    let (ended, samples, _) = inline_ended(&[7], cycle, tight);
+    assert_eq!(ended, Ok(1_040));
+    assert_eq!(samples.len(), 1);
+    assert_eq!((samples[0].start_us, samples[0].end_us), (1_030, 1_040));
+}
