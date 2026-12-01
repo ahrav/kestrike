@@ -21,7 +21,17 @@ fn names_behind(text: &str, entries: &[Entry], keywords: &[&str]) -> Vec<String>
     names
 }
 
-fn outer<'t>(text: &'t str, entries: &[Entry], siblings: &[usize]) -> Vec<&'t str> {
+const NESTING_MAX: usize = 64;
+
+fn outer<'t>(
+    text: &'t str,
+    entries: &[Entry],
+    siblings: &[usize],
+    depth: usize,
+) -> Result<Vec<&'t str>, ()> {
+    if depth > NESTING_MAX {
+        return Err(());
+    }
     let word = |index: usize| match entries[index].kind() {
         Kind::Ident { .. } | Kind::Punct => text[entries[index].range()].trim_start_matches("r#"),
         _ => "",
@@ -43,24 +53,29 @@ fn outer<'t>(text: &'t str, entries: &[Entry], siblings: &[usize]) -> Vec<&'t st
                 .filter(|&inside| entries[inside].group() == Some(group))
                 .collect();
             match inner.iter().any(|&inside| word(inside) == ",") {
-                true => Vec::new(),
-                false => outer(text, entries, &inner),
+                true => Ok(Vec::new()),
+                false => outer(text, entries, &inner, depth + 1),
             }
         }
         _ => {
             let named = |index: &&usize| {
                 matches!(entries[**index].kind(), Kind::Ident { .. }) || word(**index) == "::"
             };
-            rest.iter()
+            Ok(rest
+                .iter()
                 .take_while(named)
                 .map(|&index| word(index))
-                .collect()
+                .collect())
         }
     }
 }
 
 /// `sealed` holds the names of the types the sealed files declare. A name the file declares itself
-/// as a struct, enum, union or trait is its own type; an alias of a sealed name counts as that name.
+/// as a struct, enum, union or trait is its own type.
+///
+/// `outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type` pins four forms that return
+/// `Ok`: an alias declared behind its use, a file that nests a declaration of the sealed name, a
+/// braced const argument ahead of the implementing type, and a source file of another suffix.
 pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
@@ -69,6 +84,7 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
         Kind::Ident { .. } | Kind::Punct => text[entry.range()].trim_start_matches("r#"),
         _ => "",
     };
+    let deep = |line: usize| format!("line {line}: a type nests deeper than {NESTING_MAX} groups");
     let own = names_behind(text, entries, &["struct", "enum", "union", "trait"]);
     let mut names: Vec<&str> = sealed.iter().map(String::as_str).collect();
     names.retain(|name| !own.iter().any(|own| own == name));
@@ -82,7 +98,8 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
                 let value: Vec<usize> = equals
                     .map(|equals| (equals + 1..end.unwrap_or(at)).filter(own).collect())
                     .unwrap_or_default();
-                let path = outer(text, entries, &value);
+                let path =
+                    outer(text, entries, &value, 0).map_err(|()| deep(entries[at].line()))?;
                 let through = path.contains(&"measure");
                 let named = path.last().is_some_and(|name| {
                     names.contains(name) || through && sealed.iter().any(|sealed| sealed == *name)
@@ -145,7 +162,7 @@ pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
             });
             header.drain(..closed.map_or(header.len(), |closed| closed + 1));
         }
-        let path = outer(text, entries, &header);
+        let path = outer(text, entries, &header, 0).map_err(|()| deep(entry.line()))?;
         let qualified = path.contains(&"measure");
         let named = path.last().filter(|name| {
             names.contains(name) || qualified && sealed.iter().any(|sealed| sealed == *name)

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -25,7 +25,9 @@ rehearsal records the action digests, a change of `failover/restart.rs` reads th
 An alarm confers no authority. `loss::decide` reads only volume health and returns `Decision::Provision` only for
 an active volume EC2 reports lost with no other impaired or lost volume in the zone (`failover/loss.rs`); an
 impaired volume reads `Decision::Retain`. A device hold is host evidence, which no replacement decision reads:
-host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME).
+host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME). A shard whose record states single reach
+(`Reach::Instance` or `Reach::Attached`) is retained by the decision for every evidence, given no standby need
+and refused by the flip with `SingleReach`.
 
 ## A device hold
 
@@ -68,9 +70,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step
   is named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `unloadable` or `fault` routes by RB-blocker step 3. An
-  `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges
-  the holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that
+  `entries.withdrawal`. A label `unsupported`, `slot-unreadable`, `unloadable` or `fault` routes by RB-blocker
+  step 3. An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart
+  judges the holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that
   restart's check through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go
   on to step D2.
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the

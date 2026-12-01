@@ -1262,7 +1262,7 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the latest turn passed to the agent: its shard, volume, process id and phase.
+    /// Each process status the latest turn passed to the agent: its shard, volume, run and phase.
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -3669,7 +3669,7 @@ impl<'c> Fleet<'c> {
     /// - a standby wait, for each shard the host waits on as standby and does not hold, on a volume no other process
     ///   of the host publishes ([`Cell::waiting`](super::Cell) names the waiting process and its target): the status
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
-    ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
+    ///   host), its report entry included, with this process's run, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
     ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
     ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host

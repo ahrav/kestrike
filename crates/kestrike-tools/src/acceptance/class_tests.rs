@@ -13,40 +13,15 @@ use crate::acceptance::{check_class, check_source};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::RecordKind;
+use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::numbers_support::word;
+use crate::measurement_frame::test_support::{items as list, members as object};
 use crate::text::Text;
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("{key} is absent from {value:?}")),
-        other => panic!("{other:?} is no object"),
-    }
-}
-
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
-    }
-}
-
-fn list(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("{other:?} is no array"),
-    }
-}
-
-fn text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("{other:?} is no text"),
-    }
-}
-
-fn word(value: &Value) -> &str {
-    text(value).to_str().expect("a recorded word is UTF-8")
+    object(value)
+        .get(key)
+        .unwrap_or_else(|| panic!("{key} is absent from {value:?}"))
 }
 
 fn rows() -> &'static [Value] {
@@ -431,6 +406,30 @@ fn a_fault_names_the_member_and_its_holder() {
             "judge_class/citation-number",
             "the class judgment reads a citation as a text: 1",
         ),
+        (
+            "judge_class/citation-array",
+            "the class judgment reads a citation as a text: an array",
+        ),
+        (
+            "judge_class/no-members-absent-budget-row",
+            "the class judgment reads member 'warm-takeover' of the policy's budgets, which is no \
+             object or holds no such member",
+        ),
+        (
+            "judge_class/absent-comparison-identities",
+            "the class judgment reads member 'comparisons' of the identities, which is no object or \
+             holds no such member",
+        ),
+        (
+            "member_row/f-absent-budget",
+            "the class judgment reads member 'budget_ms' of the policy's f, which is no object or \
+             holds no such member",
+        ),
+        (
+            "member_row/h-absent-frame-gate",
+            "the class judgment reads member 'hit_gate' of the frame, which is no object or holds no \
+             such member",
+        ),
     ] {
         let refusal = read(row_named(row)).expect_err(row);
         assert_eq!(refusal.kind(), Kind::Fault, "{row}");
@@ -492,6 +491,40 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
             "judge_class/sizing-scenario-classless",
             "judge_class/sizing-no-scenarios",
         ),
+        (
+            "judge_class/restart-own-row-failed",
+            "judge_class/same-host-restart",
+        ),
+        (
+            "judge_class/restart-identity-text",
+            "judge_class/same-host-restart",
+        ),
+        (
+            "judge_class/process-kill-package-failed",
+            "judge_class/process-kill",
+        ),
+        (
+            "judge_class/cold-no-evidence",
+            "judge_class/cold-no-members",
+        ),
+        (
+            "judge_class/unpreserved-retention-failed",
+            "judge_class/unpreserved",
+        ),
+        (
+            "judge_class/package-failed-unpreserved",
+            "judge_class/package-failed",
+        ),
+        (
+            "judge_class/cr-no-members-empty-frame",
+            "judge_class/cr-no-members",
+        ),
+        ("member_row/zero-budget", "member_row/rto"),
+        ("judge_class/other-revision", "judge_class/host-loss"),
+        (
+            "judge_class/cr-other-revision",
+            "judge_class/controller-reset",
+        ),
     ] {
         let held = object(row_named(row)).get("control").map(word);
         assert_eq!(held, Some(control), "{row}");
@@ -535,6 +568,24 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
             .collect::<Vec<_>>(),
         [Text::from("origin_demand")]
     );
+    let unrun = recorded_outcome(row_named("judge_class/cold-no-evidence")).expect("an object");
+    assert_eq!(word(field(unrun, "verdict")), "unrun");
+    let handoff = field(
+        field(&world(&[]).ctx.document, "qualification"),
+        "preservation",
+    )
+    .clone();
+    for row in [
+        "judge_class/unpreserved-retention-failed",
+        "judge_class/package-failed-unpreserved",
+    ] {
+        let found = outcome(row_named(row)).expect("an object");
+        let structural = field(field(field(&found, "columns"), "retention"), "structural");
+        assert_eq!(word(field(structural, "verdict")), "fail", "{row}");
+        let reasons = list(field(structural, "reasons"));
+        assert!(reasons == [field(&handoff, "handoff").clone()], "{row}");
+        assert_eq!(word(field(&found, "verdict")), "fail", "{row}");
+    }
 }
 
 fn count(value: &Value, sentence: &Text) -> usize {
@@ -559,7 +610,7 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
                    successor's recovery";
     let cold = "actual volume loss starts cold; its retention of S is no claim and certifies no \
                 host-loss recovery";
-    let table: [(&str, &str, Text); 19] = [
+    let table: [(&str, &str, Text); 23] = [
         (
             "quantitative_gaps/class-list",
             "quantitative_gaps/lifted",
@@ -644,7 +695,27 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
         (
             "judge_class/retains-unpreserved",
             "judge_class/no-retains-unpreserved",
-            handoff,
+            handoff.clone(),
+        ),
+        (
+            "judge_class/retained-only-unpreserved",
+            "judge_class/no-retains-unpreserved",
+            handoff.clone(),
+        ),
+        (
+            "judge_class/retains-outside-retention",
+            "judge_class/no-retains-unpreserved",
+            handoff.clone(),
+        ),
+        (
+            "judge_class/unpreserved-gap-class-list",
+            "judge_class/unpreserved",
+            Text::from(class_list),
+        ),
+        (
+            "member_row/f-no-budget-no-percentile",
+            "member_row/f-no-budget",
+            Text::from(percentile),
         ),
         (
             "judge_class/gap-class-list",

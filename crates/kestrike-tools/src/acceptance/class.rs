@@ -6,8 +6,10 @@
 //!
 //! The functions read only decoded values. A missing member or a value of the wrong kind gives a
 //! refusal of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault), and a called reader's refusal
-//! passes through. A quantitative member, a package that a citation reads, and a frame class that
-//! a citation, a member row or the budget row reads, must each be a text, or the read faults.
+//! passes through. A quantitative member, the package a package citation reads and the frame class
+//! a comparison citation reads must each be a text, or the read faults. A `null` frame class gives
+//! each member row `unscored`, and a frame class that is not truthy gives a `null` budget row; a
+//! member row faults on any other frame class that is no text, and the budget row on a truthy one.
 
 use super::record::{is, word};
 use super::{
@@ -20,9 +22,10 @@ use crate::measurement_frame::{
 };
 use crate::python::{equal, iterated, str_of, truthy};
 use crate::text::{Text, text};
+use std::borrow::Cow;
 
-/// The quantitative members whose rows add the preservation handoff to their column's reasons while
-/// the manifest's preservation is unqualified.
+/// A row of any `RETAINS` member adds the preservation handoff once to its column's quantitative
+/// reasons where the manifest's preservation is unqualified and the class is warm.
 pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
 
 /// The judged evidence of one acceptance run. `packages` holds each package entry under its
@@ -94,8 +97,18 @@ fn key_text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
             "the class judgment reads ",
             what,
             " as a text: ",
-            str_of(other)
+            written(other)
         ))),
+    }
+}
+
+/// `written` names an array or an object by its kind alone, so a fault's sentence stays one line
+/// whatever the value's size and nesting, and writes any other value as [`str_of`] does.
+fn written(value: &Value) -> Text {
+    match value {
+        Value::Array(_) => Text::from("an array"),
+        Value::Object(_) => Text::from("an object"),
+        scalar => str_of(scalar),
     }
 }
 
@@ -132,6 +145,11 @@ pub fn quantitative_gaps(ctx: &Context) -> Result<Vec<Text>, Refusal> {
 /// `null` budget of a member other than [`H`], then those of [`inputs`]. The row of [`H`] adds its
 /// source, ceilings, boundary, qualification digest and hit-gate identity, and that of [`F`] its
 /// boundary and percentile.
+///
+/// The hit-gate identity is `null` where `entry` is absent or not truthy. Otherwise it is the first
+/// of the entry's `receipt` and the receipt's `hit_gate` that is not truthy, `null` where absent
+/// and else the value itself, such as `false`, `0` or an empty object; where both are truthy it is
+/// an object of the gate's `verdict` and its `receipt_sha256`, `null` where absent.
 pub fn member_row(
     member: &Text,
     class: &Object,
@@ -314,7 +332,13 @@ fn verdict_of(judged: &Value) -> &Value {
 /// `comparisons`, where an identity that is no object reads `null`, and `preserved` is whether the
 /// manifest's preservation is qualified. The object holds `frame`, `cold`, `package`, `meaning`,
 /// `columns`, `budgets`, `sizing` and `verdict`, in that order, and `verdict` is [`combine`] of
-/// each column part's verdict other than `not claimed` and `none`.
+/// each column part's verdict other than `not claimed` and `none`. `budgets` holds under `row` the
+/// policy's budget row of the frame class, `null` where the frame class is not truthy, and under
+/// `sha256` the row's [`canonical`] digest where the row is truthy and the row itself otherwise.
+///
+/// The caller checks `record` and each of its citations against the same `ctx` with the record's
+/// checks before the call: `judge_class` reads a citation by its source's judge alone and returns
+/// an object for a record those checks refuse.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_class(
     name: &Text,
@@ -374,14 +398,12 @@ pub fn judge_class(
         }
         for (kind, by_column) in cites.iter() {
             let by_column = judgment_object(by_column, "a kind's citations")?;
-            let listed = match by_column.get(column) {
-                None => Vec::new(),
-                Some(listed) => iterated(listed)
-                    .ok_or_else(|| no_list("a column's citations"))?
-                    .into_owned(),
+            let listed: Cow<[Value]> = match by_column.get(column) {
+                None => Cow::Borrowed(&[]),
+                Some(listed) => iterated(listed).ok_or_else(|| no_list("a column's citations"))?,
             };
             let mut cited = Vec::new();
-            for cite in &listed {
+            for cite in listed.iter() {
                 cited.push(citation(cite, &judging)?);
             }
             let entry = if cited.is_empty() {
@@ -450,10 +472,10 @@ pub fn judge_class(
         part.insert("verdict", verdict);
         part.insert("members", Value::Object(members));
         part.insert("reasons", Value::Array(reasons));
-        let mut judged = Object::new();
-        judged.insert("structural", Value::Object(structural));
-        judged.insert("quantitative", Value::Object(part));
-        columns.insert(column, Value::Object(judged));
+        let mut parts = Object::new();
+        parts.insert("structural", Value::Object(structural));
+        parts.insert("quantitative", Value::Object(part));
+        columns.insert(column, Value::Object(parts));
     }
     out.insert("columns", Value::Object(columns));
     let row = if truthy(frame_class) {
