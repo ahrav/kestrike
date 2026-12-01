@@ -294,19 +294,14 @@ fn held_with_nothing_written(seen: &Seen, refusal: LoadRefusal, case: &str) {
 }
 
 #[test]
-fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_the_next_attach_opens_cold() {
+fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_holds_with_nothing_written() {
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let seen = recovered(area, Tail::Other);
-        assert_eq!(
-            seen.warm,
-            MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding),
-            "{area:?}: {seen:?}"
-        );
-        assert_eq!(seen.found, 0, "{area:?}: the refused load installs nothing");
+        held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &format!("{area:?}"));
         assert_eq!(
             seen.forced_cold,
             MetadataOutcome::Open,
-            "{area:?}: {seen:?}"
+            "{area:?}: the control, a cold attach the test forces, opens: {seen:?}"
         );
     }
 }
