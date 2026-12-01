@@ -915,6 +915,10 @@ fn whole(output: &str, job: &str, key: &str, value: u128) -> String {
 }
 
 fn sampled(output: &str, job: &str, side: &str, samples: u128) -> String {
+    latency(output, job, side, "N", samples)
+}
+
+fn latency(output: &str, job: &str, side: &str, key: &str, value: u128) -> String {
     let at = output
         .find(&format!("\"jobname\" : \"{job}\""))
         .expect("the job stands");
@@ -926,13 +930,16 @@ fn sampled(output: &str, job: &str, side: &str, samples: u128) -> String {
         .find("\"lat_ns\" : {")
         .expect("the latency stands")
         + side_at;
-    let start = output[latency..]
-        .find("\"N\" : ")
-        .expect("the count stands")
-        + latency
-        + 6;
-    let end = start + output[start..].find(['\n', ',']).expect("the count ends");
-    format!("{}{samples}{}", &output[..start], &output[end..])
+    let member = format!("\"{key}\" : ");
+    let start =
+        output[latency..].find(&member).expect("the member stands") + latency + member.len();
+    let end = start + output[start..].find(['\n', ',']).expect("the member ends");
+    format!("{}{value}{}", &output[..start], &output[end..])
+}
+
+fn synced(output: &str, job: &str, syncs: u128) -> String {
+    let counted = member(output, job, "sync", "total_ios", syncs);
+    sampled(&counted, job, "sync", syncs)
 }
 
 fn moved(output: &str, job: &str, side: &str, requests: u128, bytes: u128) -> String {
@@ -957,6 +964,7 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
         assert_eq!(refused(&above), over, "{job} with one request more");
         let raised = whole(&above, job, "job_runtime", 4003);
         let raised = member(&raised, job, side, "runtime", 4004);
+        let raised = latency(&raised, job, side, "max", 2_100_000_000);
         assert_eq!(refused(&raised), over, "{job} with both runtimes doubled");
         let late = member(&within, job, side, "runtime", 1985);
         let judged = judge(&made(), late.as_bytes());
@@ -1308,7 +1316,11 @@ fn a_rated_section_may_pass_its_rate_by_one_request_of_its_largest_block_and_no_
     assert_eq!(rate.as_deref(), Some("6144"));
     let large = option_of(&workload, "read-large", "rate_iops");
     assert_eq!(large.as_deref(), Some("1"));
-    let paced = output_of(&workload);
+    let mut paced = output_of(&workload);
+    for (job, side) in [("read", "read"), ("read-large", "read"), ("write", "write")] {
+        paced = whole(&paced, job, "job_runtime", 1000);
+        paced = member(&paced, job, side, "runtime", 1001);
+    }
     let paced = moved(&paced, "read-large", "read", 2, 16_384);
     let paced = moved(&paced, "write", "write", 2, 12_288);
     let paced = moved(&paced, "read-rate", "read", 1001, 1001 * 8192);
@@ -1322,13 +1334,13 @@ fn a_rated_section_may_pass_its_rate_by_one_request_of_its_largest_block_and_no_
     assert!(both.is_ok(), "a slack of two largest blocks: {both:?}");
     assert_eq!(
         judged(3, 24_576),
-        Err(Refusal::OverRate("read", 24551, 6144, "bytes"))
+        Err(Refusal::OverRate("read", 24576, 6144, "bytes"))
     );
     let two = moved(&paced, "read", "read", 2, 12_288);
     let three = moved(&two, "read-large", "read", 3, 24_576);
     assert_eq!(
         judge(&workload, three.as_bytes()),
-        Err(Refusal::OverRate("read-large", 2, 1, "requests"))
+        Err(Refusal::OverRate("read-large", 3, 1, "requests"))
     );
 }
 
@@ -1601,17 +1613,17 @@ fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_four_notices() {
 fn a_flushed_write_job_whose_syncs_are_neither_its_writes_nor_one_fewer_is_refused() {
     let workload = flushed_mixed();
     for (job, writes, syncs) in [("write", 3u128, 2u128), ("write-rate", 966, 965)] {
-        let stands = member(FLUSHED, job, "sync", "total_ios", syncs);
+        let stands = synced(FLUSHED, job, syncs);
         assert_eq!(stands, FLUSHED, "{job}: the run's count");
         let stands = member(FLUSHED, job, "write", "total_ios", writes);
         assert_eq!(stands, FLUSHED, "{job}: the run's writes");
         for held in [writes, writes - 1] {
-            let output = member(FLUSHED, job, "sync", "total_ios", held);
+            let output = synced(FLUSHED, job, held);
             let judged = judge(&workload, output.as_bytes());
             assert!(judged.is_ok(), "{job} with {held} syncs: {judged:?}");
         }
         for other in [writes - 2, writes + 1] {
-            let output = member(FLUSHED, job, "sync", "total_ios", other);
+            let output = synced(FLUSHED, job, other);
             assert_eq!(
                 judge(&workload, output.as_bytes()),
                 Err(Refusal::Sync(job)),
@@ -1704,10 +1716,10 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
     let verdict = judge(&workload, RESTARTED.as_bytes()).expect("the run is judged");
     assert_eq!(verdict.lines().len(), 7);
     let stands = moved(RESTARTED, "write-rate", "write", 8759, 3_210_854_400);
-    let stands = member(&stands, "write-rate", "sync", "total_ios", 8760);
+    let stands = synced(&stands, "write-rate", 8760);
     assert_eq!(stands, RESTARTED, "the run began its pass again twice");
     for (syncs, held) in [(8757, false), (8758, true), (8761, true), (8762, false)] {
-        let output = member(RESTARTED, "write-rate", "sync", "total_ios", syncs);
+        let output = synced(RESTARTED, "write-rate", syncs);
         let judged = judge(&workload, output.as_bytes());
         match held {
             true => assert!(judged.is_ok(), "{syncs} syncs: {judged:?}"),
@@ -1726,7 +1738,7 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
             (high, true),
             (high + 1, false),
         ] {
-            let output = member(&edge, "write-rate", "sync", "total_ios", syncs);
+            let output = synced(&edge, "write-rate", syncs);
             let judged = judge(&workload, output.as_bytes());
             match held {
                 true => assert!(judged.is_ok(), "{bytes} bytes, {syncs} syncs: {judged:?}"),
@@ -1743,14 +1755,14 @@ fn a_flushed_split_whose_passes_end_at_the_span_gains_no_sync_at_a_restart() {
         ("\"saturation_s\": 1", "\"saturation_s\": 9"),
     ]);
     let mut output = output_of(&workload);
-    output = member(&output, "write", "sync", "total_ios", 2);
+    output = synced(&output, "write", 2);
     for (job, side) in [("read-rate", "read"), ("write-rate", "write")] {
         output = whole(&output, job, "job_runtime", 9002);
         output = member(&output, job, side, "runtime", 9003);
     }
     output = moved(&output, "write-rate", "write", 2414, 2414 << 20);
     for (syncs, held) in [(2412, false), (2413, true), (2414, true), (2415, false)] {
-        let output = member(&output, "write-rate", "sync", "total_ios", syncs);
+        let output = synced(&output, "write-rate", syncs);
         let judged = judge(&workload, output.as_bytes());
         match held {
             true => assert!(judged.is_ok(), "{syncs} syncs: {judged:?}"),
@@ -1824,11 +1836,11 @@ fn a_side_the_job_does_not_drive_reports_no_request() {
             let output = member(OUTPUT, job, "trim", key, 4096);
             assert_eq!(refused(&output), Refusal::Idle(job), "{job} trim {key}");
         }
-        let synced = member(OUTPUT, job, "sync", "total_ios", 1);
+        let synced = synced(OUTPUT, job, 1);
         assert_eq!(refused(&synced), Refusal::Idle(job), "{job} sync");
     }
     let workload = flushed_mixed();
-    let synced = member(FLUSHED, "read", "sync", "total_ios", 1);
+    let synced = synced(FLUSHED, "read", 1);
     assert_eq!(
         judge(&workload, synced.as_bytes()),
         Err(Refusal::Idle("read")),
@@ -1850,7 +1862,7 @@ fn a_flushed_pass_that_ends_at_the_span_by_its_draws_gains_no_sync() {
         (132_073, true),
         (132_074, false),
     ] {
-        let output = member(&wrapped, "write-rate", "sync", "total_ios", syncs);
+        let output = synced(&wrapped, "write-rate", syncs);
         let judged = judge(&workload, output.as_bytes());
         match held {
             true => assert!(judged.is_ok(), "{syncs} syncs: {judged:?}"),
@@ -1941,7 +1953,7 @@ fn a_byte_rated_split_takes_two_of_its_largest_blocks_of_slack_on_both_sides() {
     let verdict = judge(&workload, PACED.as_bytes()).expect("the run is judged");
     assert_eq!(verdict.lines().len(), 7);
     assert_eq!(moved(PACED, "write", "write", 3, 36_864), PACED);
-    let four = member(PACED, "write", "sync", "total_ios", 3);
+    let four = synced(PACED, "write", 3);
     let at = moved(&four, "write", "write", 4, 45_056);
     let judged = judge(&workload, at.as_bytes());
     assert!(judged.is_ok(), "45,056 bytes in 2001 ms: {judged:?}");
@@ -2030,4 +2042,77 @@ fn the_percentiles_of_one_latency_sample_are_one_value() {
     }
     let judged = judge(&made(), level.as_bytes());
     assert!(judged.is_ok(), "{judged:?}");
+}
+
+#[test]
+fn a_splits_total_is_its_requests_of_the_least_block_and_whole_steps_between_its_sizes() {
+    let workload = weights("8192, 24576", "1, 1");
+    assert_eq!(fit(&workload), Ok(()));
+    let mut output = output_of(&workload);
+    for (job, side, requests, bytes) in [
+        ("read", "read", 6u128, 81_920u128),
+        ("read-large", "read", 4, 98_304),
+        ("write", "write", 2, 32_768),
+        ("read-rate", "read", 1001, 1001 * 8192),
+        ("write-rate", "write", 628, 628 * 8192),
+    ] {
+        output = moved(&output, job, side, requests, bytes);
+    }
+    let judged = judge(&workload, output.as_bytes());
+    assert!(judged.is_ok(), "{judged:?}");
+    let odd = moved(&output, "read", "read", 6, 90_112);
+    assert_eq!(
+        judge(&workload, odd.as_bytes()),
+        Err(Refusal::Counts("read", 90_112, 6)),
+        "eleven units of 8,192 bytes in six requests of one or three units"
+    );
+}
+
+#[test]
+fn a_flushed_jobs_sync_samples_equal_its_syncs() {
+    let workload = flushed_mixed();
+    for (job, syncs) in [("write", 2u128), ("write-rate", 965)] {
+        assert_eq!(sampled(FLUSHED, job, "sync", syncs), FLUSHED, "{job}");
+        for other in [0, syncs - 1, syncs + 1] {
+            let output = sampled(FLUSHED, job, "sync", other);
+            assert_eq!(
+                judge(&workload, output.as_bytes()),
+                Err(Refusal::Samples(job)),
+                "{job} with {other} sync samples"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_refused() {
+    let long = whole(OUTPUT, "read-rate", "job_runtime", 1_000_000);
+    let long = member(&long, "read-rate", "read", "runtime", 1_000_000);
+    assert_eq!(refused(&long), Refusal::Overtime("read-rate"));
+    let slow = latency(OUTPUT, "read-rate", "read", "max", 5_000_000);
+    for (total, held) in [(1006u128, true), (1007, false)] {
+        let output = whole(&slow, "read-rate", "job_runtime", total);
+        let output = member(&output, "read-rate", "read", "runtime", total + 1);
+        let judged = judge(&made(), output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "{total} ms: {judged:?}"),
+            false => assert_eq!(judged, Err(Refusal::Overtime("read-rate")), "{total} ms"),
+        }
+    }
+    let workload = flushed_mixed();
+    let slow = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
+    let slow = latency(&slow, "write-rate", "sync", "max", 2_500_000);
+    for (total, held) in [(1005u128, true), (1006, false)] {
+        let output = whole(&slow, "write-rate", "job_runtime", total);
+        let output = member(&output, "write-rate", "write", "runtime", total + 1);
+        let judged = judge(&workload, output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "{total} ms: {judged:?}"),
+            false => assert_eq!(judged, Err(Refusal::Overtime("write-rate")), "{total} ms"),
+        }
+    }
+    assert_eq!(
+        Refusal::Overtime("read").to_string(),
+        "job read: job_runtime is above its seconds by more than its longest request and 1 ms"
+    );
 }

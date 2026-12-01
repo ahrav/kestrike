@@ -324,6 +324,7 @@ pub enum Refusal {
     Windows(&'static str),
     Idle(&'static str),
     Behind(&'static str),
+    Overtime(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     UnderRate(&'static str, u128, u128, &'static str),
@@ -354,6 +355,10 @@ impl fmt::Display for Refusal {
             Refusal::Samples(job) => write!(
                 f,
                 "job {job}: lat_ns.N is not the count of its side's requests"
+            ),
+            Refusal::Overtime(job) => write!(
+                f,
+                "job {job}: job_runtime is above its seconds by more than its longest request and 1 ms"
             ),
             Refusal::Behind(job) => write!(
                 f,
@@ -449,6 +454,13 @@ fn one_device(name: &str) -> bool {
 /// `above` is true where `count` units in `runtime` milliseconds exceed `rate` units a second
 /// plus 1 percent by more than `slack` units. fio paces whole requests, so a section's count can
 /// pass its rate by one request. A bound past `u128::MAX` is above every count.
+fn gcd(a: u128, b: u128) -> u128 {
+    match b {
+        0 => a,
+        b => gcd(b, a % b),
+    }
+}
+
 fn above(count: u128, slack: u128, rate: u128, runtime: u128) -> bool {
     let bound = rate
         .checked_mul(101)
@@ -576,18 +588,25 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let largest = sizes.iter().map(|share| share.0).max().unwrap_or(BLOCK);
     let aligned = sizes.iter().all(|share| share.0 % least == 0);
     let whole_passes = span % least == 0 && aligned;
+    let step = sizes
+        .iter()
+        .fold(0, |step, share| gcd(step, share.0 - least));
     for job in &expected {
         let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
         let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
         let (members, path) = side(job.name, driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
-        let (low, high, unit) = match number("bs") {
-            Some(block) => (block, block, block),
-            None if aligned => (least, largest, least),
-            None => (least, largest, BLOCK),
+        let (low, high, step) = match number("bs") {
+            Some(block) => (block, block, 0),
+            None => (least, largest, step),
         };
-        if bytes < requests * low || bytes > requests * high || bytes % unit != 0 {
+        let spare = bytes.checked_sub(requests * low);
+        let stepped = spare.is_some_and(|spare| match step {
+            0 => spare == 0,
+            step => spare % step == 0,
+        });
+        if !stepped || bytes > requests * high {
             return Err(Refusal::Counts(job.name, bytes, requests));
         }
         let Some(seconds) = number("runtime") else {
@@ -605,6 +624,18 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime > total + 1 {
             return Err(Refusal::Overrun(job.name));
         }
+        let longest = |word: &str| -> Result<u128, Refusal> {
+            let (members, path) = side(job.name, word)?;
+            let (latency, path) = child(members, "lat_ns", &path)?;
+            integer(latency, "max", &path)
+        };
+        let mut grace = longest(driven(job))? + 1_000_000;
+        if option("fsync").is_some() {
+            grace += longest("sync")?;
+        }
+        if total * 1_000_000 > seconds * 1_000_000_000 + grace {
+            return Err(Refusal::Overtime(job.name));
+        }
         if runtime + seconds * 10 < total {
             return Err(Refusal::Behind(job.name));
         }
@@ -614,6 +645,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if option("fsync").is_some() {
             let (sync, path) = side(job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
+            let (latency, path) = child(sync, "lat_ns", &path)?;
+            if integer(latency, "N", &path)? != syncs {
+                return Err(Refusal::Samples(job.name));
+            }
             let most = match whole_passes {
                 true => 0,
                 false => bytes / (span - least + 1),
