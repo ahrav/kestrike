@@ -2256,6 +2256,40 @@ fn an_unfired_race_hook_stops_the_racing_run_by_name_and_no_other() {
     assert_eq!(unfired(&Config::settle(1)), Ok(()));
 }
 
+/// Each logged actuation counts its status's zone host hold once, under the reconciler that surveyed it. Both
+/// reconcilers of the racing fleet survey the hosts' first round, ahead of every host report, so both statuses read
+/// the hold. Reconciler 1's survey comes back from the race with its loop, as the race's hook leaves them, and the log
+/// counts one held tick under reconciler 1 and none under reconciler 0; reconciler 0's own turn then counts one under
+/// reconciler 0 and leaves reconciler 1's count at one.
+#[test]
+fn a_raced_actuation_counts_its_zone_host_hold_under_reconciler_1_and_a_turn_under_its_own() {
+    let config = Config::racing(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.start_hosts();
+    let [own, raced] = [0, 1].map(|r| fleet.survey_turn(r));
+    let held = [&own, &raced].map(|survey| survey.status.holds.zone_host);
+    assert_eq!(held, [true; 2], "surveys ahead of every host report");
+    let other = fleet.reconcilers[1].zone_loop.take();
+    let other = other.expect("reconciler 1's loop");
+    *fleet.raced.borrow_mut() = Some((other, raced, Vec::new()));
+    fleet.raced_back();
+    let round = fleet.round - fleet.host_start;
+    let counted = |fleet: &Fleet<'_>| {
+        let log = &fleet.recon;
+        let ticks = [log.held_ticks_of(0), log.held_ticks_of(1)];
+        (ticks, log.zone_held_rounds.clone())
+    };
+    assert!(fleet.recon.raced && fleet.reconcilers[1].zone_loop.is_some());
+    assert_eq!(counted(&fleet), ([0, 1], vec![round]), "the raced tick");
+    fleet.actuate_turn(0, own);
+    assert_eq!(
+        counted(&fleet),
+        ([1, 1], vec![round; 2]),
+        "reconciler 0's turn"
+    );
+}
+
 /// The panic text of `run`, or `None` when it returns.
 fn panic_text(run: impl FnOnce()) -> Option<String> {
     let panic = catch_unwind(AssertUnwindSafe(run)).err()?;
