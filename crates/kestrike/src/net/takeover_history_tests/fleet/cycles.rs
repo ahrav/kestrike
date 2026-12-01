@@ -2005,24 +2005,28 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 
 /// The boundary ledger's planted controls over a passing report: a transient at one sample fails by
 /// `CYCLE_TRANSIENT`, storage tables the conservation judge refuses fail by the judge's rule, and an unread pool or
-/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire, a drawn round
-/// the log lacks and one dropped reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`,
-/// and an untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
-/// A hosts' log short of its last episode's firing round misses the rounds witness first in [`witnesses`], which its
-/// control reads alone, since the dependency-fault judgments hold that log to the driver's log of firings and
+/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a drawn round the log lacks and one dropped
+/// reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check
+/// that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
+/// A log that holds a round past its root's drawn rounds fails `UNSCRIPTED`, and a log short of its last drawn round
+/// whose installed script lacks that round's episodes reads `Unrun(CYCLE_ROUNDS)`: the dependency-fault judgments
+/// hold no log short of a drawn round to its installed script.
+/// A hosts' log whose first episode did not fire and one short of its last episode's firing round each miss the
+/// rounds witness first in [`witnesses`], which their controls read alone, since the dependency-fault judgments hold
+/// that log to the driver's log of firings, and each store and control-plane window to its episode's firing, and
 /// refuse the copy first.
 /// The boundary witness's controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the count, a duplicate
 /// `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its round's episode
-/// fired, a boundary sampled while a fired episode awaited its heal, an entry outside the shape, at a round past the
-/// last boundary or for a shard past the shape's, and a report whose first episodes of rounds one and two fired in
-/// each other's places; on a report that drew a volume loss one more does, the report whose release fired in the
-/// round of its loss. A report short of one shard of the shape with that shard's boundary entries computes no
-/// verdict, since the outcome's other judges index the report's shard list by shard number: its control reads
-/// [`witnesses`] alone, where the boundary witness is the first one the report misses. So do the controls of a
-/// report whose first two drawn rounds fired in one round and of one whose first drawn round of several episodes
-/// fired its first episode a round before its second, which the dependency-fault judgments would refuse first; a
-/// report that drew no round of several episodes plants no such copy. A log short of its last drawn round, with
-/// that round's episodes and the last boundary's record, misses the boundary witness behind the rounds witness.
+/// fired, a boundary sampled while a fired episode awaited its heal, and an entry outside the shape, at a round past
+/// the last boundary or for a shard past the shape's; on a report that drew a volume loss one more does, the report
+/// whose release fired in the round of its loss. A report short of one shard of the shape with that shard's
+/// boundary entries computes no verdict, since the outcome's other judges index the report's shard list by shard
+/// number: its control reads [`witnesses`] alone, where the boundary witness is the first one the report misses. So
+/// do the controls of a report whose first episodes of rounds one and two fired in each other's places, of one whose
+/// first two drawn rounds fired in one round and of one whose first drawn round of several episodes fired its first
+/// episode a round before its second, which the dependency-fault judgments would refuse first; a report that drew
+/// no round of several episodes plants no such copy. A log short of its last drawn round, with that round's episodes
+/// and the last boundary's record, misses the boundary witness behind the rounds witness.
 /// Ten workloads read `Unrun(CYCLE_WORK)`:
 /// one that held no INVALIDATE in any span, sent no GET or published no FILL, one that ran in one span fewer, one
 /// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
@@ -2075,13 +2079,6 @@ fn controls(report: &Report) -> Result<(), String> {
         super::hosts::expected(&report)
     };
     let unreached = [
-        (
-            whole(&|report| {
-                report.hosts.fired[0] = None;
-                report.degraded.firings.retain(|firing| firing.episode != 0);
-            }),
-            CYCLE_ROUNDS,
-        ),
         // The log lacks its last drawn round, with the loop that round dropped when it crashed a reconciler.
         (
             whole(&|report| {
@@ -2211,6 +2208,31 @@ fn controls(report: &Report) -> Result<(), String> {
             return Err(format!("a report short of [{witness}] read {verdict:?}"));
         }
     }
+    // The log holds its last drawn round twice, a round the root did not draw: the dependency-fault judgment fails
+    // it by the unscripted rule, ahead of the rounds witness.
+    let longer = whole(&|report| {
+        let again = report.cycles.kinds.last().copied();
+        report.cycles.kinds.extend(again);
+    });
+    if longer.rule() != Some(super::oracles::UNSCRIPTED) {
+        return Err(format!(
+            "a log one round past its drawn rounds read {longer:?}"
+        ));
+    }
+    // The log lacks its last drawn round and the installed script that round's episodes: the judgment that holds
+    // the installed script to the drawn rounds reads no log short of a drawn round, so the rounds witness leaves the
+    // copy unrun.
+    let shorter = whole(&|report| {
+        let lacked = report.cycles.kinds.pop();
+        let lacked = lacked.map_or(0, |(kind, _)| kind.episodes());
+        let kept = report.cycles.script.len() - lacked;
+        report.cycles.script.truncate(kept);
+    });
+    if shorter != Verdict::Unrun(CYCLE_ROUNDS) {
+        return Err(format!(
+            "a log and an installed script short of the last drawn round read {shorter:?}"
+        ));
+    }
     let unread = [
         altered(&|sample| sample.transients = None),
         altered(&|sample| sample.tables = Tables::Unreadable("the planted read")),
@@ -2273,21 +2295,28 @@ fn controls(report: &Report) -> Result<(), String> {
             "a report short of one shard missed {missed:?} first"
         ));
     }
-    // Reversing the first episodes of rounds one and two preserves each boundary's episode count.
+    // A hosts' log whose first episode did not fire misses the rounds witness first. The control reads the witnesses
+    // alone: the dependency-fault judgments hold that log to the driver's log of firings and each store and
+    // control-plane window to its episode's firing, so on a report whose first episode opened a window they refuse
+    // the copy first, whether or not the copy keeps that episode's firing row.
+    let mut unfired = report.clone();
+    unfired.hosts.fired[0] = None;
+    let missed = first_missed(&unfired);
+    if missed != Some(CYCLE_ROUNDS) {
+        return Err(format!(
+            "a report whose first episode did not fire missed {missed:?} first"
+        ));
+    }
+    // Reversing the first episodes of rounds one and two preserves each boundary's episode count. The control reads
+    // the witnesses alone: a window that either episode opened keeps its round, so the dependency-fault judgments
+    // refuse the copy first, whether or not the copy exchanges the two episodes' firing rows.
     let mut swapped = report.clone();
     let other = report.cycles.kinds[0].0.episodes();
     swapped.hosts.fired.swap(0, other);
-    for firing in &mut swapped.degraded.firings {
-        firing.episode = match firing.episode {
-            0 => other,
-            episode if episode == other => 0,
-            episode => episode,
-        };
-    }
-    let verdict = super::hosts::expected(&swapped);
-    if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+    let missed = first_missed(&swapped);
+    if missed != Some(CYCLE_BOUNDARIES) {
         return Err(format!(
-            "a report with two episodes out of order read {verdict:?}"
+            "a report with two episodes out of order missed {missed:?} first"
         ));
     }
     // A volume loss's release that both logs hold in the round of its loss misses the boundary witness: the release
@@ -2391,10 +2420,8 @@ mod tests {
     /// Root 2 under a drawn set with no kind that crashes a host passes with no crash, no window and no reached site,
     /// since the windows witness holds for a run that drew no host crash, and its controls read their verdicts too:
     /// the crash with no window is planted as one crash more than the windows, a form that changes every report.
-    /// Root 2 is the root of 1 to 8 of that set on which every other planted form reaches its witness; on the other
-    /// seven the dependency-fault judgments refuse an altered copy first. Root 1's report with its crashes, windows
-    /// and reached sites cleared is no run without a host crash: its drawn kinds crash hosts, so it reads the windows
-    /// witness unrun.
+    /// Root 1's report with its crashes, windows and reached sites cleared is no run without a host crash: its drawn
+    /// kinds crash hosts, so it reads the windows witness unrun.
     #[test]
     fn the_boundary_controls_read_their_verdicts_on_a_passing_report_with_no_crash() {
         let report = run_shared(&Config::large(1)).expect("a run inside the limits");
@@ -2442,6 +2469,31 @@ mod tests {
         assert_eq!(quiet.cycles.crashes, 0);
         assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
         assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// The planted forms of [`controls`] read their verdicts on a passing report whose first or second drawn round
+    /// opens a dependency-fault window. Root 8 of the `large` layout draws a reconciler's store latency in its first
+    /// round, and root 4 a control-plane outage in its second, behind a reconciler's crash. Both pass. The
+    /// dependency-fault judgments hold a window to its episode's firing, so they fail root 8's report with its first
+    /// episode unfired, and root 4's with the first episodes of rounds one and two exchanged, ahead of the copy's
+    /// witness: the controls of the two copies read the witness list alone.
+    #[test]
+    fn the_boundary_controls_read_their_verdicts_where_a_first_round_opens_a_window() {
+        let windows = [(8, 0, Kind::ReconcilerLatency), (4, 1, Kind::PlaneOutage)];
+        let mut read = Vec::new();
+        for (root, round, window) in windows {
+            let report = run_shared(&Config::large(root)).expect("a run inside the limits");
+            assert_eq!(
+                hosts::expected(&report),
+                Verdict::Pass,
+                "{}",
+                report.summary()
+            );
+            let (kind, _) = report.cycles.kinds[round];
+            assert_eq!(kind, window, "root {root} round {round}");
+            read.push(controls(&report));
+        }
+        assert_eq!(read, [Ok(()), Ok(())]);
     }
 
     /// The drawn cycles' credit reads the census verdict and the fence verdict. Root 1 of the `large` layout passes

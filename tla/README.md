@@ -302,7 +302,11 @@ under current authority. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
-one `Done`.
+one `Done`. It issues a command while fewer than `1 + Ahead` commands are
+issued and not handed off, so a command whose terminal arrived counts until
+its handoff; the base configuration reads one command ahead
+over two commands, and the `seven-ahead` cases read seven ahead over nine,
+the most a volume attaches with.
 
 ```text
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
@@ -352,20 +356,24 @@ whether the model matches the code stay outside the check.
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
 | `HeaderLast` | The header range submits after every payload range. |
 | `OneDone`, `ChunksVerified` | One `Done` and no chunk after it; chunks follow their terminals. |
+| `ReadHeld` | A read has at most `1 + Ahead` commands issued and not handed off, and so as many outstanding at most. |
 | `ClosedIsFinal` | Close releases the upload, so a closed client's outcome is final. |
 
 Each case in [check.py](check.py) enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
-header-only upload. The inverted invariants in
+header-only upload. `get-seven-ahead` is a header-only upload and a read of
+nine commands that holds seven beyond its current one. The inverted invariants in
 [LifecycleMC.tla](LifecycleMC.tla) witness publication, failure, an
 `Unknown` client beside a publication, a cancelled upload that published,
 full receipt with a write held, an unproven stop holding its commands, a conflicting duplicate, a late write of the
 revoked serial beside its successor, a cancel with two reads out, a loss
-after an accepted submit and a header-only publication. Mutation cases
+after an accepted submit, a header-only publication, and, seven ahead, a
+read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, treat full
+authority, hand off an unverified chunk or a chunk after `Done`, issue a
+ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
 write out, let a late terminal end the
@@ -386,7 +394,9 @@ final`, no symmetry and no constraints. `live-drain` checks that the upload
 decides, an ended fill and the read drain, and a decided upload closes; its
 `Decides` and `Drains` rest on the owner deadline, which `Clock` makes
 eventual. `live-publish`, without deadlines or write faults, checks that the
-upload publishes and learns it. Each control drops one assumption or adds one
+upload publishes and learns it. `live-drain-seven-ahead` checks `Drains` and
+`ReadDrains` for a header-only upload and a read of nine commands that holds
+seven beyond its current one. Each control drops one assumption or adds one
 fault and must violate its property: `stalled-supplier` (`Publishes`), `result-expiry`
 (`Publishes`), `retained-unknown`, where an expired result leaves `Unknown`
 without abandonment (`Releases`), and `unproven-stop` (`Drains`).
