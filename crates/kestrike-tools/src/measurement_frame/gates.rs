@@ -94,7 +94,7 @@ impl Place {
 const DEPTH: usize = 512;
 
 impl Walk<'_> {
-    fn entered(&self, target: &Place, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
+    fn entered(&self, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
         let came: Vec<&Place> = files(below).collect();
         if came.len() >= DEPTH {
             return Err(Refusal::fault(text!(
@@ -103,21 +103,6 @@ impl Walk<'_> {
                 " is deeper than ",
                 DEPTH,
                 " modules"
-            )));
-        }
-        let repeated = came
-            .iter()
-            .position(|file| *file == target)
-            .is_some_and(|visit| {
-                came[..=visit]
-                    .iter()
-                    .all(|file| came[visit + 1..].contains(file))
-            });
-        if repeated {
-            return Err(Refusal::fault(text!(
-                "the walk meets ",
-                self.relative(target)?,
-                " again through the same files"
             )));
         }
         Ok(())
@@ -277,8 +262,8 @@ impl Walk<'_> {
             self.names(&place.parent())
                 .is_some_and(|names| names.contains(&name))
         };
-        places.iter().any(|place| place.as_bytes() == inner)
-            && places.iter().filter(tracked).count() == 1
+        let found: Vec<&String> = places.iter().filter(tracked).collect();
+        matches!(found[..], [place] if place.as_bytes() == inner)
     }
 
     fn rooted(&self, target: &Place) -> Result<bool, Refusal> {
@@ -315,7 +300,7 @@ impl Walk<'_> {
     }
 
     fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
-        self.entered(target, below)?;
+        self.entered(below)?;
         if self.rooted(target)? {
             return Ok(false);
         }
@@ -345,6 +330,9 @@ impl Walk<'_> {
         }
         let mut gates = Vec::new();
         for parent in &parents {
+            if files(below).any(|file| file == parent) {
+                continue;
+            }
             let rows = {
                 let data = self
                     .read(parent, "source")

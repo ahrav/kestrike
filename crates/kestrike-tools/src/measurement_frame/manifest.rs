@@ -52,8 +52,8 @@ impl Roots {
 
 /// - `library` holds where `lib` is absent, a table without `path`, or a table whose text `path`
 ///   normalizes to `src/lib.rs`.
-/// - `autobins` defaults to `true`. When `package` is a table containing `autobins`, only boolean
-///   `true` enables automatic binary discovery.
+/// - `autobins` holds where `package` is absent, or is a table whose `autobins` is absent or the
+///   boolean `true`. A `package` of another kind than a table gives `false`.
 /// - `manifest_roots` leaves both sets empty if `bin` has a non-array value, an array element has a
 ///   non-table value, or an explicit `path` has a non-string value.
 ///
@@ -109,9 +109,13 @@ pub(super) fn decode(manifest: &str) -> Roots {
         },
         Some(_) => false,
     };
-    let autobins = package
-        .and_then(|package| package.get("autobins"))
-        .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true)));
+    let autobins = match member("package") {
+        None => true,
+        Some(DeValue::Table(package)) => package
+            .get("autobins")
+            .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true))),
+        Some(_) => false,
+    };
     let tables = match member("bin") {
         None => Some(Vec::new()),
         Some(DeValue::Array(items)) => items

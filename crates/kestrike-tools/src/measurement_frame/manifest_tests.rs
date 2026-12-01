@@ -180,9 +180,34 @@ fn autobins_other_than_the_boolean_true_stops_cargo_finding_binaries() {
 }
 
 #[test]
-fn a_package_that_is_no_table_keeps_autobins_and_gives_no_name() {
-    contrast("package_text", "own_name", Member::Inferred);
-    assert!(agreed("package_text_autobins").autobins());
+fn a_package_that_is_no_table_finds_no_binary_by_itself_and_gives_no_name() {
+    for name in [
+        "package_integer",
+        "package_text_alone",
+        "package_array_autobins_false",
+        "package_array_autobins_true",
+        "package_text_autobins",
+    ] {
+        contrast(name, "empty", Member::Autobins);
+        assert!(!agreed(name).autobins(), "{name}");
+    }
+    assert!(agreed("empty").autobins());
+    contrast(
+        "package_array_autobins_true",
+        "autobins_true",
+        Member::Autobins,
+    );
+    contrast(
+        "package_integer_bin_name",
+        "no_package_name",
+        Member::Autobins,
+    );
+    assert!(agreed("package_integer_bin_name").inferred().is_empty());
+    for name in ["package_text", "package_array_named"] {
+        contrast(name, "own_name", Member::Inferred);
+        contrast(name, "own_name", Member::Autobins);
+        assert!(agreed(name).inferred().is_empty(), "{name}");
+    }
 }
 
 #[test]
