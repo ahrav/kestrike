@@ -273,6 +273,34 @@ fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
     free(slots);
 }
 
+/// With a Flush outstanding, the proven stop frees the Flush's record with the held write, so a later completion
+/// on that record is a stray.
+#[test]
+fn a_proven_stop_discards_an_outstanding_flush_with_the_write_it_covers() {
+    let mut slots = Slots::new(1, Hold::BehindFlush);
+    let write = state(&mut slots).accept_write(7).unwrap();
+    callback(&slots, write, Some(0));
+    state(&mut slots).certify();
+    let flush = state(&mut slots).accept_flush().unwrap();
+    assert!(state(&mut slots).flush_outstanding());
+    state(&mut slots).discard();
+    let s = state(&mut slots);
+    assert_eq!(
+        (
+            s.staged(),
+            s.accepted(),
+            s.flush_outstanding(),
+            s.withholds()
+        ),
+        (0, 0, false, false)
+    );
+    callback(&slots, flush, Some(0));
+    state(&mut slots).certify();
+    assert!(drain(&mut slots, 1).is_empty());
+    assert_eq!(state(&mut slots).strays, 1);
+    free(slots);
+}
+
 #[test]
 fn staging_keeps_the_first_event_any_staged_status_word_shows() {
     for raw in 0..=u16::MAX {
@@ -465,6 +493,7 @@ fn the_flush_record_goes_from_accept_to_free_through_its_callback_pointer() {
 fn seeded_holding_histories_match_a_model_of_the_flush_cover() {
     const DEPTH: u32 = 5;
     const FAILED: u16 = 0x0006 << 1;
+    const FLUSH_FAILED: u16 = 0x0004 << 1;
     let mut slots = Slots::new(DEPTH, Hold::BehindFlush);
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = || {
@@ -526,7 +555,7 @@ fn seeded_holding_histories_match_a_model_of_the_flush_cover() {
                 }
             }
             4 if matches!(flush, Some((_, None))) => {
-                let status = if next() % 3 == 0 { FAILED } else { 0 };
+                let status = if next() % 3 == 0 { FLUSH_FAILED } else { 0 };
                 callback(&slots, DEPTH, Some(status));
                 flush = flush.map(|(cover, _)| (cover, Some(status)));
             }

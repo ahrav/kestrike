@@ -31,6 +31,7 @@ const HDD_CD02: usize = 2;
 const HDD_8061: usize = 3;
 const LEN: u32 = 4096;
 const INTERNAL_ERROR: u16 = 0x0006 << 1;
+const DATA_TRANSFER_ERROR: u16 = 0x0004 << 1;
 const SQ_DELETION: u16 = 0x0008 << 1;
 
 fn setup(row: usize, bdf: &str, entries: u32) -> Setup {
@@ -356,7 +357,7 @@ fn a_flush_refused_on_a_failed_queue_pair_or_with_another_result_turns_the_drive
 #[test]
 fn a_failed_flush_fails_each_write_it_covers_with_its_status_and_leaves_the_driver_attached() {
     holding("0000:c2:01.4", |disk, page| {
-        write(disk, page, 1);
+        let first = write(disk, page, 1);
         write(disk, page, 2);
         assert_eq!(pick(disk), []);
         SCRIPT.with_borrow_mut(|script| script.status.push_back(INTERNAL_ERROR));
@@ -364,6 +365,11 @@ fn a_failed_flush_fails_each_write_it_covers_with_its_status_and_leaves_the_driv
             pick(disk),
             [(1, INTERNAL_ERROR), (2, INTERNAL_ERROR)],
             "each covered write carries the status the device gave its Flush"
+        );
+        assert_eq!(
+            behind_a_covering_flush(first),
+            Err("no written terminal before a Flush completes"),
+            "a Flush that completed with a failure status covers no write"
         );
         assert_eq!(disk.controller_event(), None);
         write(disk, page, 3);
@@ -463,10 +469,17 @@ fn a_completion_on_the_flush_record_with_no_flush_outstanding_is_a_stray() {
             (script.submits.iter()).position(|submit| submit.call == Call::Flush)
         });
         SCRIPT.with_borrow_mut(|script| script.replay.push_back((flush.unwrap(), Some(0))));
-        read(disk, page, 2);
-        assert_eq!(pick(disk), [(2, 0)]);
+        let later = write(disk, page, 2);
+        assert_eq!(
+            pick(disk),
+            [],
+            "the stray completion releases no write staged behind it"
+        );
         assert_eq!(disk.witness().strays, 1);
         assert_eq!(disk.controller_event(), None);
+        assert_eq!(pick(disk), [(2, 0)]);
+        behind_a_covering_flush(later).unwrap_or_else(|broken| panic!("{broken}"));
+        assert_eq!(count(Call::Flush), 2);
     });
 }
 
@@ -782,6 +795,37 @@ fn a_full_table_learns_a_loss_its_service_call_found_and_its_writes_end_quiesced
     });
 }
 
+#[test]
+fn a_closed_table_stays_closed_when_its_driver_reports_a_loss() {
+    table_case("0000:c2:08.3", |table, arena| {
+        let held = fill(table, arena);
+        let mut out = Vec::with_capacity(8);
+        table.poll(&mut out);
+        assert!(out.is_empty(), "each write waits for its Flush: {out:?}");
+        table.close();
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
+        table.poll(&mut out);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(
+            table.driver().controller_event(),
+            Some(ControllerEvent::Reset),
+            "the failed poll turned the driver gone with its writes held"
+        );
+        assert_eq!(
+            refused_submit(table, arena),
+            Refusal::Closed,
+            "the poll leaves a closed table closed"
+        );
+        table.service_disk();
+        assert_eq!(
+            refused_submit(table, arena),
+            Refusal::Closed,
+            "the service call leaves a closed table closed"
+        );
+        quiesced(table, &held);
+    });
+}
+
 /// `BASE_LOG` specifies the native calls the bound case expects from its fill through the driver's stop.
 const BASE_LOG: &[Call] = &[
     Call::Submit,
@@ -954,6 +998,21 @@ fn a_holding_driver_keeps_one_tracker_and_one_request_for_the_flush() {
         "a split command takes two trackers"
     );
     assert_eq!((off.io_queue_requests, on.io_queue_requests), (12, 10));
+    let odd = super::limits::NamespaceFacts {
+        max_queue_size: 12,
+        boundary: 256,
+        ..facts
+    };
+    let (off, on) = (
+        odd.limits(8, Hold::Off).unwrap(),
+        odd.limits(8, Hold::BehindFlush).unwrap(),
+    );
+    assert_eq!(
+        (off.depth, on.depth),
+        (4, 4),
+        "the ninth tracker, which no split command fills, is the Flush's"
+    );
+    assert_eq!((off.io_queue_requests, on.io_queue_requests), (12, 13));
     let one_tracker = super::limits::NamespaceFacts {
         max_queue_size: 2,
         ..facts
@@ -1091,7 +1150,7 @@ fn a_failed_flush_fails_only_the_successful_writes_staged_before_its_submit() {
         SCRIPT.with_borrow_mut(|script| {
             script
                 .status
-                .extend([0, 0, INTERNAL_ERROR, 0, INTERNAL_ERROR]);
+                .extend([0, 0, DATA_TRANSFER_ERROR, 0, INTERNAL_ERROR]);
             script.finished.extend([3, 1, 1, 1]);
         });
         assert_eq!(pick(disk), []);
@@ -1103,7 +1162,7 @@ fn a_failed_flush_fails_only_the_successful_writes_staged_before_its_submit() {
         );
         assert_eq!(
             pick(disk),
-            [(1, INTERNAL_ERROR), (2, 0), (3, INTERNAL_ERROR)],
+            [(1, INTERNAL_ERROR), (2, 0), (3, DATA_TRANSFER_ERROR)],
             "the read and the failed write keep their own status"
         );
         assert_eq!(
@@ -1136,6 +1195,13 @@ fn the_hold_needs_the_named_kind_the_named_identity_and_a_reported_cache() {
             HDD_CD02,
             "0000:c2:06.3",
             (DeviceKind::Nvme, CD02),
+            true,
+            Hold::Off,
+        ),
+        (
+            HDD_8061,
+            "0000:c2:06.6",
+            (DeviceKind::Hdd, CD02),
             true,
             Hold::Off,
         ),
