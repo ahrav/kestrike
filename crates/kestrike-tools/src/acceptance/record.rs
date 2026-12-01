@@ -2,6 +2,11 @@
 //! [`Context`] its caller built. Each check returns the refusal of the first rule the value breaks,
 //! and a [`Kind::Fault`](crate::hit_gate::Kind::Fault) where a read meets a member that is absent or
 //! of a kind the rule cannot read. The checks read decoded values alone.
+//!
+//! A check writes a value into a sentence through [`repr`] and [`str_of`], which recurse once for
+//! each level of the value's nesting, and [`check_citation`] returns a recursive copy of the judge it
+//! reads. Each of the three checks therefore needs every value it reads, of the record, the context
+//! and `owner`, within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -15,6 +20,7 @@ use crate::text::{Text, text};
 /// The subject a refusal of the acceptance record names.
 pub const SUBJECT: &str = "acceptance record";
 
+/// The five columns of the acceptance record, in the order of the record's top-level `columns`.
 pub const COLUMNS: [&str; 5] = [
     "safety",
     "containment",
@@ -40,8 +46,8 @@ pub const JUDGES: [(&str, &[&str]); 3] = [
 ];
 
 /// The evidence kinds `model` and `simulation`, each with the set of catalog jobs whose records
-/// supply it. A record of an obligation source of another kind passes where its job is no `model`
-/// job.
+/// supply it. For a `store` obligation source the job rule refuses a record whose job is a `model`
+/// job, and the record must also pass the rule over its `property`.
 pub const JOBS: [(&str, &[&str]); 2] = [
     ("model", &["quint"]),
     ("simulation", &["workspace", "long-run"]),
@@ -214,7 +220,10 @@ fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
 /// `None` or [`hashable`] refuses a member.
 fn set_of<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
     let items = members(value, what)?;
-    for item in items.iter() {
+    if let Some(item) = items
+        .iter()
+        .find(|item| matches!(item, Value::Array(_) | Value::Object(_)))
+    {
         hashable(item, &format!("a member of {what}"))?;
     }
     Ok(items)
@@ -292,15 +301,13 @@ fn texts_in(value: &Value, names: &[&str]) -> bool {
 /// `texts_of` returns the members of `value` where [`mf::texts`] holds of it, in input order.
 fn texts_of(value: &Value) -> Option<Vec<&Text>> {
     match value {
-        Value::Array(items) if mf::texts(value) => Some(
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    Value::String(text) => Some(text),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Value::Array(items) if mf::texts(value) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => Some(text),
+                _ => None,
+            })
+            .collect(),
         _ => None,
     }
 }
@@ -315,13 +322,12 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
 /// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
-/// than `#122`; the rules over Quint cases run for a `model` source alone. Each record id the source
-/// names enters `owner` under `name` on first encounter, before the rules over that record run, and
-/// stays there after a refusal or a fault: `owner` is one map across the calls of a whole check.
-///
-/// The checks write and compare values by recursion over their nesting, so every value a call reads
-/// must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`](crate::json::MAX_DEPTH)
-/// levels; this holds of [`check_citation`] and [`check_class`] too.
+/// than `#122`; the rules over Quint cases run for a `model` source alone. Once the records list and
+/// the unknown-record check pass, `check_source` visits the ids in order. For each unclaimed id,
+/// `check_source` records `name` as its owner before checking the record. If another source owns
+/// the id, `check_source` refuses it. A refusal at or before the unknown-record check leaves `owner`
+/// unchanged, and the entries made stay after a later refusal or fault: `owner` is one map across
+/// the calls of a whole check.
 pub fn check_source(
     name: &Text,
     source: &Value,
@@ -425,12 +431,16 @@ fn obligation(
     let Some(ids) = texts_of(records) else {
         return refused(|| text!("source ", name, " records are no distinct non-empty list"));
     };
-    refuse(
-        ids.iter().all(|id| ctx.catalog.get_text(id).is_some()),
-        || text!("source ", name, " names an unknown record"),
-    )?;
-    let mut entries = Vec::with_capacity(ids.len());
-    for id in &ids {
+    let Some(found) = ids
+        .iter()
+        .map(|id| ctx.catalog.get_text(id))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return refused(|| text!("source ", name, " names an unknown record"));
+    };
+    let model = is(kind, "model");
+    let mut entries = Vec::new();
+    for (id, entry) in ids.iter().zip(found) {
         match owner.get_text(id) {
             Some(held) if !equal(held, &Value::String(name.clone())) => {
                 let held = str_of(held);
@@ -441,11 +451,7 @@ fn obligation(
             Some(_) => {}
             None => owner.insert((*id).clone(), Value::String(name.clone())),
         }
-        let Value::Object(entry) = ctx
-            .catalog
-            .get_text(id)
-            .expect("every id names a catalog record")
-        else {
+        let Value::Object(entry) = entry else {
             return Err(fault("a catalog record", &Text::from("job")));
         };
         let job = field(entry, "job", "a catalog record")?;
@@ -485,9 +491,11 @@ fn obligation(
                 )
             },
         )?;
-        entries.push(entry);
+        if model {
+            entries.push(entry);
+        }
     }
-    if !is(kind, "model") {
+    if !model {
         return Ok(());
     }
     model_families(name, s, entries, &cases)
@@ -530,22 +538,19 @@ fn model_families(
         text!("source ", name, " names a case expected.json lacks")
     })?;
     for family in families {
-        let mut family_cases = Vec::new();
+        let (mut matched, mut covered) = (false, true);
         for case in cases {
-            let Value::String(case) = case else {
+            let Value::String(spelled) = case else {
                 return Err(Refusal::fault(Text::from(
                     "the acceptance check reads a Quint case that is no text as a family member",
                 )));
             };
-            if case.starts_with(family) {
-                family_cases.push(case);
+            if spelled.starts_with(family) {
+                matched = true;
+                covered = covered && holds(&named, case);
             }
         }
-        let covered = !family_cases.is_empty()
-            && family_cases
-                .iter()
-                .all(|&case| holds(&named, &Value::String(case.clone())));
-        refuse(covered, || {
+        refuse(matched && covered, || {
             text!(
                 "family ",
                 family,
@@ -564,7 +569,8 @@ fn model_families(
 /// item, a `package` citation names the column's package verdict, and any other judge's item is a
 /// comparison row `field/stratum` of the class's frame class. A `package` citation needs a class
 /// `package` that is not null; whether the manifest gives that package to the class is a rule of
-/// [`check_class`].
+/// [`check_class`]. `check_citation` reads the cited source from `record` and uses the caller's
+/// `class` argument; [`check_source`] and [`check_class`] validate them.
 pub fn check_citation(
     name: &Text,
     class: &Object,
@@ -574,6 +580,20 @@ pub fn check_citation(
     record: &Object,
     ctx: &Context,
 ) -> Result<(Value, Text), Refusal> {
+    citation(name, class, kind, column, cite, record, ctx)
+        .map(|(judge, item)| (judge.clone(), item))
+}
+
+/// `citation` applies the rules of [`check_citation`] and borrows the judge from `record`.
+fn citation<'r>(
+    name: &Text,
+    class: &Object,
+    kind: &Text,
+    column: &Text,
+    cite: &Value,
+    record: &'r Object,
+    ctx: &Context,
+) -> Result<(&'r Value, Text), Refusal> {
     let (source, item) = match cite {
         Value::String(cite) => cite.partition(b':'),
         _ => (Text::new(), Text::new()),
@@ -683,7 +703,7 @@ pub fn check_citation(
     } else {
         comparison(name, class, kind, column, cite, &item, ctx)?;
     }
-    Ok((judge.clone(), item))
+    Ok((judge, item))
 }
 
 /// `comparison` checks the item `field/stratum` of a comparison citation `cite`. It requires a
@@ -778,21 +798,29 @@ fn measured(
     }
     let fields = mapping(at(frame, "fields", "the frame")?, "the frame's fields")?;
     let stages = mapping(at(frame, "stages", "the frame")?, "the frame's stages")?;
-    let entry = stages.get_text(row).or_else(|| fields.get_text(row));
-    let entry = entry.ok_or_else(|| fault("the frame's fields and stages", row))?;
-    let evidence = at(entry, "evidence", "a frame field")?;
-    search(
-        &Value::String(kind.clone()),
-        evidence,
-        "a frame field's evidence",
-    )
+    let (entry, holder, held_evidence) = match stages.get_text(row) {
+        Some(stage) => (stage, "a frame stage", "a frame stage's evidence"),
+        None => (
+            fields
+                .get_text(row)
+                .ok_or_else(|| fault("the frame's fields and stages", row))?,
+            "a frame field",
+            "a frame field's evidence",
+        ),
+    };
+    let evidence = at(entry, "evidence", holder)?;
+    search(&Value::String(kind.clone()), evidence, held_evidence)
 }
 
 /// `check_class` requires `class` to hold the keys of [`CLASS_KEYS`] and a text `meaning`. It then
 /// checks the frame class and `cold`, the package, the kinds cited or unrun, each citation through
 /// [`check_citation`] with the kinds, their columns and each column's citations in document order,
 /// and the retention rows its hardware comparison citations name. Its `cold` passes only as the
-/// boolean the frame class's `cold` holds, and as `false` where `frame` is null.
+/// boolean the frame class's `cold` holds, and as `false` where `frame` is null. After the
+/// citations it reads the frame's comparison cells and each retention term's evidence for every
+/// class, and refuses on the retention rows only where the class cites a hardware comparison
+/// retention row and its cited rows miss a required one. The sources its citations name come from
+/// `record`; [`check_source`] validates them.
 pub fn check_class(
     name: &Text,
     class: &Value,
@@ -900,8 +928,8 @@ pub fn check_class(
                 }
             };
             for cite in cites {
-                let (judge, item) = check_citation(name, c, kind, column, cite, record, ctx)?;
-                if *kind == "hardware" && *column == "retention" && is(&judge, "comparison") {
+                let (judge, item) = citation(name, c, kind, column, cite, record, ctx)?;
+                if *kind == "hardware" && *column == "retention" && is(judge, "comparison") {
                     rows.insert(item);
                 }
             }

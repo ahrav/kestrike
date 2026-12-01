@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::acceptance::context_support::{
-    apply, context, context_of, keeping_digest, members, names_context, record, recorded,
+    context, edited, keeping_digest, names_context, record, recorded,
 };
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
@@ -38,8 +38,15 @@ const UNASSIGNED: [&str; 2] = [
     "273 a list stratum with an unassigned code point beside its raw spelling",
 ];
 
+/// Each row writes the list `['\u0378']` into its refusal: an owner entry of a record at 203 and a
+/// source's kind at 224. The interpreter writes the escape and the library the code point itself.
+const ESCAPED: [&str; 2] = [
+    "203 owner holds a list with an unassigned code point",
+    "224 source kind is a list with an unassigned code point",
+];
+
 fn stated(row: &Object) -> bool {
-    STATED.contains(&name(row)) || UNASSIGNED.contains(&name(row))
+    STATED.contains(&name(row)) || UNASSIGNED.contains(&name(row)) || ESCAPED.contains(&name(row))
 }
 
 fn rows() -> &'static [Value] {
@@ -52,13 +59,6 @@ fn row(name: &str) -> &'static Object {
         .map(object)
         .find(|row| *text(row.get("row").expect("a row has a name")) == name)
         .unwrap_or_else(|| panic!("the values file holds the row {name}"))
-}
-
-fn world() -> Value {
-    let mut world = Object::new();
-    world.insert("record", Value::Object(record()));
-    world.insert("ctx", members());
-    Value::Object(world)
 }
 
 /// The outcome of one call as a values file records it: `result`, `refused` with the sentence, or
@@ -76,15 +76,8 @@ fn outcome(result: Result<Value, Refusal>) -> Value {
 }
 
 fn results(row: &Object) -> (Vec<Result<Value, Refusal>>, Value) {
-    let mut world = world();
-    for edit in items(row.get("edits").expect("a row holds its edits")) {
-        apply(&mut world, items(edit));
-    }
-    let Value::Object(mut world) = world else {
-        panic!("the world is an object");
-    };
-    let ctx = context_of(world.remove("ctx").expect("the world holds the context"));
-    let record = object(world.get("record").expect("the world holds the record"));
+    let (record, ctx) = edited(items(row.get("edits").expect("a row holds its edits")));
+    let record = object(&record);
     let mut owner = row
         .get("owner")
         .map_or_else(Object::new, |owner| object(owner).clone());
@@ -130,6 +123,10 @@ fn run(row: &Object) -> (Vec<Value>, Value) {
     (results.into_iter().map(outcome).collect(), owner)
 }
 
+/// The replay accepts these exception classes in recorded `raised` outcomes and compares each such
+/// outcome as `{"raised": null}`.
+const RAISED: [&str; 3] = ["KeyError", "TypeError", "AttributeError"];
+
 fn expected(row: &Object) -> Vec<Value> {
     items(row.get("expected").expect("a row holds its outcomes"))
         .iter()
@@ -140,7 +137,7 @@ fn expected(row: &Object) -> Vec<Value> {
             };
             match (key.to_str(), value) {
                 (Some("result"), _) | (Some("refused"), Value::String(_)) => outcome.clone(),
-                (Some("raised"), Value::String(class)) if !class.is_empty() => {
+                (Some("raised"), Value::String(class)) if RAISED.iter().any(|&at| *class == at) => {
                     let mut raised = Object::new();
                     raised.insert("raised", Value::Null);
                     Value::Object(raised)
@@ -167,6 +164,7 @@ fn calls_a_source(row: &Object) -> bool {
 fn each_row_gives_the_recorded_sentence_result_or_fault() {
     let mut differing = Vec::new();
     for row in rows().iter().map(object) {
+        shaped(row);
         assert_eq!(
             row.get("owner_after").is_some(),
             calls_a_source(row),
@@ -187,7 +185,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 344, "the count of recorded rows");
+    assert_eq!(rows().len(), 379, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -434,7 +432,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
             name(row)
         );
     }
-    assert_eq!(faults, 83, "the count of single-call fault rows");
+    assert_eq!(faults, 88, "the count of single-call fault rows");
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
@@ -451,10 +449,14 @@ fn a_frame_class_cold_that_is_no_boolean_is_a_fault() {
         "the recorded outcome of {}",
         STATED[0]
     );
-    let refused = object(&expected(beside_false)[0]).get("refused").is_some();
-    assert!(
+    let refused = json::parse(
+        r#"[{"refused": "malformed acceptance record: class host-loss is cold exactly when its frame class is the volume-loss control"}]"#,
+    )
+    .expect("JSON");
+    assert_eq!(
+        Value::Array(expected(beside_false)),
         refused,
-        "the recorded outcome of {} is a refusal",
+        "the recorded outcome of {}",
         STATED[1]
     );
     assert_eq!(run(beside_zero).0, raised);
@@ -595,10 +597,31 @@ fn the_values_file_names_the_context_file_and_its_commit() {
     assert!(named.is_err(), "a values file of another commit is refused");
 }
 
-/// `keeping_digest` changes the document of one kind and keeps every digest.
+/// The context holds each kind's recorded document and digest, and `keeping_digest` edits one
+/// kind's document and keeps every digest and every other document.
 #[test]
 fn an_edit_of_a_record_document_keeps_its_digest() {
     let ctx = context();
+    let held = object(
+        recorded()
+            .get("records")
+            .expect("the context records its records"),
+    );
+    for kind in RecordKind::ALL {
+        let pair = items(held.get(kind.name()).expect("a record of each kind"));
+        assert_eq!(
+            ctx.records.get(kind).document(),
+            &pair[0],
+            "{}",
+            kind.name()
+        );
+        assert_eq!(
+            Some(ctx.records.get(kind).sha256()),
+            text(&pair[1]).to_str(),
+            "{}",
+            kind.name()
+        );
+    }
     let edited = keeping_digest(&ctx.records, RecordKind::Frame, |document| {
         *document = Value::Null;
     });
@@ -606,10 +629,12 @@ fn an_edit_of_a_record_document_keeps_its_digest() {
         assert_eq!(edited.get(kind).sha256(), ctx.records.get(kind).sha256());
     }
     assert_eq!(*edited.get(RecordKind::Frame).document(), Value::Null);
-    assert_eq!(
-        edited.get(RecordKind::Policy).document(),
-        ctx.records.get(RecordKind::Policy).document()
-    );
+    for kind in [RecordKind::Statistics, RecordKind::Policy] {
+        assert_eq!(
+            edited.get(kind).document(),
+            ctx.records.get(kind).document()
+        );
+    }
     assert_ne!(ctx.records.get(RecordKind::Frame).document(), &Value::Null);
 }
 
@@ -704,13 +729,22 @@ fn the_frame_classes_a_comparison_row_admits_are_the_context_s_own() {
     );
 }
 
-fn fault_of(row_name: &str) -> Text {
-    let (results, _) = results(row(row_name));
+fn refusal_of(row: &Object, kind: Kind) -> Refusal {
+    let (results, _) = results(row);
     let [Err(refusal)] = results.as_slice() else {
-        panic!("{row_name} gives one refusal");
+        panic!("{} gives one refusal", name(row));
     };
-    assert_eq!(refusal.kind(), Kind::Fault, "{row_name} faults");
-    refusal.sentence().clone()
+    assert_eq!(
+        refusal.kind(),
+        kind,
+        "{} gives a refusal of {kind:?}",
+        name(row)
+    );
+    refusal.clone()
+}
+
+fn fault_of(row_name: &str) -> Text {
+    refusal_of(row(row_name), Kind::Fault).sentence().clone()
 }
 
 /// A fault names the member it reads: a set's member, the key sought in a row's classes, and the
@@ -733,11 +767,7 @@ fn a_fault_names_the_member_it_reads() {
         json::parse(r#"["set", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "tests"], [[]]]"#)
             .expect("JSON"),
     );
-    let (results, _) = results(&replaced(absent, "edits", Value::Array(edits)));
-    let [Err(refusal)] = results.as_slice() else {
-        panic!("a record of an array test and no controls faults");
-    };
-    assert_eq!(refusal.kind(), Kind::Fault);
+    let refusal = refusal_of(&replaced(absent, "edits", Value::Array(edits)), Kind::Fault);
     assert_eq!(
         *refusal.sentence(),
         "the acceptance check reads member 'controls' of a catalog record, which is no object or \
@@ -745,6 +775,63 @@ fn a_fault_names_the_member_it_reads() {
     );
     assert_eq!(
         fault_of("210 a test that is an array"),
+        "the acceptance check looks up a case a catalog record names, an array or an object, in a \
+         set"
+    );
+    for (row_name, sentence) in [
+        (
+            "244 fields an array",
+            "the acceptance check looks up a member of the frame's fields, which is no object",
+        ),
+        (
+            "210 tests a number",
+            "the acceptance check iterates a catalog record's tests, which is no text, array or \
+             object",
+        ),
+        (
+            "243 frame class a number against a text of row classes",
+            "the acceptance check searches the text a row's classes for a value that is no text",
+        ),
+        (
+            "244 evidence a number",
+            "the acceptance check searches a frame field's evidence, which is no text, array or \
+             object",
+        ),
+        (
+            "244 a stage's evidence absent",
+            "the acceptance check reads member 'evidence' of a frame stage, which is no object or \
+             holds no such member",
+        ),
+        (
+            "244 a stage's evidence a number",
+            "the acceptance check searches a frame stage's evidence, which is no text, array or \
+             object",
+        ),
+    ] {
+        assert_eq!(fault_of(row_name), sentence, "{row_name}");
+    }
+}
+
+/// The model rules read a record's tests, controls and each control's test before they hash any
+/// case, and finish one record before the next: a later control without `test` decides the fault
+/// over an earlier array test, and an array test of the first record decides it over a second
+/// record without `tests`.
+#[test]
+fn a_model_source_reads_each_record_whole_before_it_hashes_a_case() {
+    assert_eq!(
+        fault_of("210 a later control without test beside an earlier array test"),
+        "the acceptance check reads member 'test' of a control of a catalog record, which is no \
+         object or holds no such member"
+    );
+    let passing = row("source components passes");
+    let edits = json::parse(
+        r#"[["set", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "tests"], [[]]],
+            ["delete", ["ctx", "catalog", "join-coverage-ack-recovered-membership-model", "tests"]]]"#,
+    )
+    .expect("JSON");
+    let refusal = refusal_of(&replaced(passing, "edits", edits), Kind::Fault);
+    assert_eq!(
+        *refusal.sentence(),
         "the acceptance check looks up a case a catalog record names, an array or an object, in a \
          set"
     );
@@ -758,30 +845,55 @@ fn a_list_stratum_with_an_unassigned_code_point_names_its_row_with_the_code_poin
     let passed = vec![json::parse(r#"{"result": null}"#).expect("JSON")];
     let [escaped, raw] = UNASSIGNED.map(row);
     assert_eq!(expected(escaped), passed);
-    let (results, _) = results(escaped);
-    let [Err(refusal)] = results.as_slice() else {
-        panic!("{} refuses in the library", UNASSIGNED[0]);
-    };
-    assert_eq!(refusal.kind(), Kind::Refused);
-    assert!(
-        refusal
-            .sentence()
-            .to_str()
-            .is_some_and(|sentence| sentence.contains("s_membership/['\u{378}']")),
-        "the library names the row with the code point: {:?}",
-        refusal.sentence()
+    let refusal = refusal_of(escaped, Kind::Refused);
+    assert_eq!(
+        *refusal.sentence(),
+        "malformed acceptance record: class same-host-restart cites hardware retention rows \
+         without [\"s_membership/['\u{378}']\"]: retention accounts for damage and the recent \
+         unprotected suffix"
     );
-    let recorded = expected(raw);
-    let recorded = object(&recorded[0]).get("refused").map(text);
-    assert!(
-        recorded.is_some_and(|sentence| sentence
-            .to_str()
-            .is_some_and(|sentence| sentence.contains("cites hardware retention rows without"))),
-        "{} records the retention rows refusal",
+    let refused = json::parse(
+        r#"[{"refused": "malformed acceptance record: class same-host-restart cites hardware retention rows without [\"s_membership/['\\\\u0378']\"]: retention accounts for damage and the recent unprotected suffix"}]"#,
+    )
+    .expect("JSON");
+    assert_eq!(
+        Value::Array(expected(raw)),
+        refused,
+        "the recorded outcome of {}",
         UNASSIGNED[1]
     );
     assert_eq!(run(raw).0, passed);
     assert_eq!(run(row("class same-host-restart passes")).0, passed);
+}
+
+/// The library's refusal on each row is the recorded sentence with the escape `\u0378` replaced by
+/// U+0378, and the 203 row's final owner matches `owner_after`.
+#[test]
+fn a_list_with_an_unassigned_code_point_is_written_with_the_code_point() {
+    for row in ESCAPED.map(row) {
+        let recorded = expected(row);
+        let recorded = object(&recorded[0])
+            .get("refused")
+            .map(text)
+            .and_then(Text::to_str)
+            .unwrap_or_else(|| panic!("{} records a refusal", name(row)));
+        assert!(
+            recorded.contains(r"['\u0378']"),
+            "{} records the escape: {recorded}",
+            name(row)
+        );
+        let (outcomes, owner) = run(row);
+        let refused = object(&outcomes[0]).get("refused").map(text);
+        assert_eq!(
+            refused.and_then(Text::to_str),
+            Some(recorded.replace(r"\u0378", "\u{378}").as_str()),
+            "{} refuses with the code point",
+            name(row)
+        );
+        if let Some(after) = row.get("owner_after") {
+            assert_eq!(owner, *after, "{} leaves the recorded owner", name(row));
+        }
+    }
 }
 
 fn replaced(row: &Object, key: &str, value: Value) -> Object {
@@ -819,9 +931,233 @@ fn an_outcome_of_another_shape_panics() {
         r#"{"raised": "KeyError", "result": null}"#,
         r#"{"refused": 1}"#,
         r#"{"raised": ""}"#,
+        r#"{"raised": "ValueError"}"#,
     ] {
         let outcome = json::parse(outcome).expect("JSON");
         let row = replaced(fault, "expected", Value::Array(vec![outcome]));
         assert!(panics(|| drop(expected(&row))), "{row:?} panics");
     }
+}
+
+fn shaped(row: &Object) {
+    let calls = items(row.get("calls").expect("a row holds its calls")).len();
+    assert!(calls > 0, "{} makes a call", name(row));
+    assert_eq!(
+        expected(row).len(),
+        calls,
+        "{} records one outcome for each call",
+        name(row)
+    );
+}
+
+/// Clearing both arrays keeps one outcome per call, so the panic comes from the rule of at least
+/// one call.
+#[test]
+fn a_row_without_calls_panics() {
+    let recorded = row("order a citation before a later kind's empty columns");
+    shaped(recorded);
+    let empty = replaced(
+        &replaced(recorded, "calls", Value::Array(Vec::new())),
+        "expected",
+        Value::Array(Vec::new()),
+    );
+    assert!(panics(|| shaped(&empty)), "a row without calls panics");
+}
+
+fn edit(line: &str) -> Value {
+    json::parse(line).expect("an edit is JSON")
+}
+
+/// The nested `set` and the `delete` at `-3` target distinguishable array items, so a wrong
+/// resolution changes the final array.
+#[test]
+fn an_edit_resolves_a_negative_index_and_deletes_an_array_item() {
+    let (record, _) = edited(&[
+        edit(r#"["set", ["record", "probe"], [[1, 2], [3, 4], [5, 6]]]"#),
+        edit(r#"["set", ["record", "probe", -1, -2], 50]"#),
+        edit(r#"["delete", ["record", "probe", -3]]"#),
+        edit(r#"["delete", ["record", "probe", 0, 1]]"#),
+    ]);
+    assert_eq!(
+        *object(&record).get("probe").expect("the edited member"),
+        json::parse("[[3], [50, 6]]").expect("JSON")
+    );
+    for outside in [
+        r#"["set", ["record", "probe", -3], 0]"#,
+        r#"["set", ["record", "probe", 2], 0]"#,
+    ] {
+        let edits = [
+            edit(r#"["set", ["record", "probe"], [1, 2]]"#),
+            edit(outside),
+        ];
+        assert!(panics(|| drop(edited(&edits))), "{outside} panics");
+    }
+}
+
+/// Varying only the member count isolates edit arity as the cause of the panic.
+#[test]
+fn an_edit_of_another_shape_panics() {
+    let set = r#"["set", ["record", "probe"], 1]"#;
+    let delete = r#"["delete", ["record", "probe"]]"#;
+    drop(edited(&[edit(set), edit(delete)]));
+    for edits in [
+        [edit(set), edit(r#"["delete", ["record", "probe"], null]"#)],
+        [
+            edit(r#"["set", ["record", "probe"], 1, null]"#),
+            edit(delete),
+        ],
+        [edit(r#"["set", ["record", "probe"]]"#), edit(delete)],
+    ] {
+        assert!(panics(|| drop(edited(&edits))), "{edits:?} panics");
+    }
+}
+
+/// Checks at `json::MAX_DEPTH` use a thread stack of this many bytes.
+const DEEP_STACK: usize = 2 << 20;
+
+fn on_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(DEEP_STACK)
+            .spawn_scoped(scope, work)
+            .expect("the thread starts")
+            .join()
+            .expect("the work returns")
+    })
+}
+
+fn nested_one(levels: usize) -> String {
+    format!("{}1{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// `check_citation` includes the entire `json::MAX_DEPTH`-level citation in its refusal. For a
+/// record at `json::MAX_DEPTH`, `check_citation` returns the entire judge and `check_class` walks
+/// it. The calling thread builds and drops each fixture, so the thread of [`DEEP_STACK`] bytes runs
+/// the checks alone.
+#[test]
+fn the_checks_run_on_values_at_the_nesting_bound() {
+    let levels = json::MAX_DEPTH;
+    let cite = json::parse(&nested_one(levels)).expect("JSON");
+    let refusal_sentence = format!(
+        "malformed acceptance record: class host-loss cites {}, which names no source and item",
+        nested_one(levels)
+    );
+    let judge = json::parse(&nested_one(levels - 3)).expect("JSON");
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["record", "sources", "comparisons", "judge"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        judge.clone(),
+    ])]);
+    let record = object(&record);
+    let class = object(member_of(record, "classes", &Text::from("host-loss")));
+    let (name, kind, column) = (
+        Text::from("host-loss"),
+        Text::from("hardware"),
+        Text::from("retention"),
+    );
+    let comparison = json::parse(r#""comparisons:s_membership/recovery""#).expect("JSON");
+    let (refused, returned, walked) = on_deep_stack(|| {
+        let refused = check_citation(&name, class, &kind, &column, &cite, record, &ctx);
+        let returned = check_citation(&name, class, &kind, &column, &comparison, record, &ctx);
+        let walked = check_class(&name, member_of(record, "classes", &name), record, &ctx);
+        (refused, returned, walked)
+    });
+    let refusal = refused.expect_err("a nested citation is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(refusal.sentence().to_str(), Some(refusal_sentence.as_str()));
+    let (returned_judge, item) = returned.expect("the comparison citation passes");
+    assert!(crate::python::equal(&returned_judge, &judge));
+    assert_eq!(item, "s_membership/recovery");
+    assert_eq!(walked, Ok(()));
+}
+
+fn text_value(word: &str) -> Value {
+    Value::String(Text::from(word))
+}
+
+/// `source_bytes` returns the bytes `check_source` requests and the resulting `owner`. The catalog
+/// record's `property` contains `"#120 "` followed by a string of `padding` copies of `x`.
+/// `source_bytes` constructs the context and `owner` before counting allocations.
+fn source_bytes(source: &str, record_id: &str, padding: usize) -> (usize, Object) {
+    let property = Value::Array(vec![
+        text_value("#120 "),
+        Value::String(Text::from("x".repeat(padding).as_str())),
+    ]);
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["ctx", "catalog", record_id, "property"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        property,
+    ])]);
+    let record = object(&record);
+    let name = Text::from(source);
+    let held = member_of(record, "sources", &name);
+    let mut owner = Object::new();
+    let (result, bytes) =
+        crate::heap::asked(|| check_source(&name, held, record, &ctx, &mut owner));
+    assert_eq!(result, Ok(()), "{source} passes");
+    (bytes, owner)
+}
+
+/// For model and simulation sources, increasing `property` padding from one byte to one mebibyte
+/// preserves `owner`. `check_source` requests fewer than 64 KiB above the one-byte baseline.
+#[test]
+fn a_source_of_another_kind_than_store_leaves_the_property_unwritten() {
+    for (source, record_id) in [
+        ("components", "join-capture-cut-durable-suffix-model"),
+        (
+            "cycles",
+            "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
+        ),
+    ] {
+        let (short, short_owner) = source_bytes(source, record_id, 1);
+        let (long, long_owner) = source_bytes(source, record_id, 1 << 20);
+        assert_eq!(short_owner, long_owner, "{source} leaves one owner");
+        assert!(
+            long.saturating_sub(short) < 64 << 10,
+            "{source} asks {long} bytes beside {short}"
+        );
+    }
+}
+
+/// `class_bytes` returns the number of bytes `check_class` requests for `host-loss` when the
+/// comparisons source's judge contains `width` copies of `1`. `class_bytes` builds the record and
+/// context before the count starts.
+fn class_bytes(width: usize) -> usize {
+    let judge = Value::Array(vec![json::parse("1").expect("JSON"); width]);
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["record", "sources", "comparisons", "judge"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        judge,
+    ])]);
+    let record = object(&record);
+    let name = Text::from("host-loss");
+    let class = member_of(record, "classes", &name);
+    let (result, bytes) = crate::heap::asked(|| check_class(&name, class, record, &ctx));
+    assert_eq!(result, Ok(()), "host-loss passes beside a judge of {width}");
+    bytes
+}
+
+/// A judge of 100,000 numbers, cited by each of the class's comparison citations, adds less than
+/// `(100_000 * size_of::<Value>()) / 16` bytes to `check_class`'s allocation requests relative to a
+/// one-element judge.
+#[test]
+fn a_class_borrows_the_judge_of_each_citation() {
+    let (narrow, wide) = (class_bytes(1), class_bytes(100_000));
+    let one_copy = 100_000 * std::mem::size_of::<Value>();
+    assert!(
+        wide.saturating_sub(narrow) < one_copy / 16,
+        "the wide judge asks {wide} bytes beside {narrow}"
+    );
 }
