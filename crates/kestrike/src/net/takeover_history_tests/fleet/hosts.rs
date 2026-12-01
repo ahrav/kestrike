@@ -1376,7 +1376,8 @@ pub(crate) struct HostLog {
     /// report did not, the boot's first accepted report included.
     pub(crate) held: Vec<(u64, u64, u32)>,
     /// The recovery each entry of [`HostLog::held`] carried in that report, at the same index: its kind, outcome,
-    /// refusing check and next step, as the report reader accepted them.
+    /// refusing check, next step and the class of the store error that check carries, as the report reader accepted
+    /// them.
     pub(crate) held_recovery: Vec<HeldRecovery>,
     pub(crate) handoffs: Vec<super::handoff::Handed>,
     pub(crate) parks: Vec<super::handoff::Park>,
@@ -1497,12 +1498,15 @@ impl core::fmt::Debug for HostLog {
     }
 }
 
-/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step.
+/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step, and the class of
+/// the store error the refusing check carries. A restart's bump refuses with the same kind, outcome, check and next
+/// step for every store error, so the class alone tells an unknown reply from any other refusal of the write.
 pub(crate) type HeldRecovery = (
     Option<report::RecoveryKind>,
     Option<report::RecoveryOutcome>,
     Option<report::RecoveryCheck>,
     Option<report::RecoveryNext>,
+    Option<report::StoreClass>,
 );
 
 /// One entry of [`HostLog::stores`]: the round since the hosts started, the host, the shard, and the entry's store
@@ -2331,10 +2335,6 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let at = format!("shard {shard} moved {} times", moved(shard));
         return Err(Verdict::Fail(HEALTHY_MOVED, at));
     }
-    // The checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
-    if scenario.repairs() && recon.premise_failed {
-        return Err(Verdict::Unrun(PROBER_PREMISE));
-    }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
         return Err(Verdict::Fail(SECOND_VOLUME, at));
@@ -2792,8 +2792,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
         Scenario::UnknownBump => {
-            // H3's report carries s3's entry in phase `Held` with the restart its bump's unknown reply refused, and
-            // s3's named standby, H0, takes it over.
+            // H3's report carries s3's entry in phase `Held` with the restart its bump refused: a hold, with the
+            // store class of an unknown reply. Every store error refuses the bump as a hold, so the class is what
+            // names the unknown reply. s3's named standby, H0, takes it over.
             let held =
                 (log.held.iter().zip(&log.held_recovery)).any(|(&(_, host, shard), recovery)| {
                     (host, shard) == (UNKNOWN_HOST, 4)
@@ -2803,7 +2804,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                                 Some(report::RecoveryKind::Restart),
                                 Some(report::RecoveryOutcome::Refused),
                                 Some(report::RecoveryCheck::Bump),
-                                _
+                                Some(report::RecoveryNext::Hold),
+                                Some(report::StoreClass::Unknown)
                             )
                         )
                 });
@@ -2826,7 +2828,35 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
         Scenario::Cycles => super::cycles::witnesses(report),
     };
-    if let Some(failed) = super::oracles::degraded(report) {
+    // The dependency-fault judgment and the prober premise stand behind the witnesses: a listed report's witnesses
+    // are built ahead of the judgment's count ceiling, and reading a witness returns nothing, so the judgment's
+    // verdict and the premise's stand ahead of a missing witness.
+    //
+    // The prober premise. A fresh host designated without a prober quorum cannot take its shard over: the shard ends
+    // unserved and the scenario's witnesses stay unreached. The blocked takeover makes no volume and no receipt,
+    // admits no restart, strands no volume, commits nothing in a stopped zone and changes no serving tenure's tables.
+    // So each outcome above holds whatever the probers saw, as does each failure the dependency-fault judgments
+    // return other than the unrecovered shard, and each fails the run ahead of the premise. The premise's `Unrun`
+    // replaces the unrecovered shard, a dependency-fault judgment that reads `Unrun` and a missing witness. Those
+    // judgments return their first verdict, with or without a failed premise: one that reads `Unrun` stands ahead of
+    // the judgments behind it, and so does an unrecovered shard ahead of a later shard, which the premise's arm reads.
+    let degraded = super::oracles::degraded(report);
+    let unrecovered = super::oracles::UNRECOVERED;
+    let outranks =
+        |failed: &&Verdict| matches!(failed, Verdict::Fail(rule, _) if *rule != unrecovered);
+    if let Some(failed) = degraded.as_ref().filter(outranks) {
+        return Err(failed.clone());
+    }
+    if scenario.repairs() && recon.premise_failed {
+        // Behind an unrecovered shard a later one may end under a blocker whose fault lapsed, which no missing quorum
+        // causes: it fails the run here.
+        let masks = |failed: &Verdict| failed.rule() == Some(unrecovered);
+        let lapsed = degraded
+            .filter(masks)
+            .and_then(|_| super::oracles::unexcused(report));
+        return Err(lapsed.unwrap_or(Verdict::Unrun(PROBER_PREMISE)));
+    }
+    if let Some(failed) = degraded {
         return Err(failed);
     }
     // A settled run earns credit once its fixpoint count covered the window, over which LOOP-FIXPOINT judged its
@@ -3388,7 +3418,7 @@ impl<'c> Fleet<'c> {
                         let r = entry.recovery;
                         self.log
                             .held_recovery
-                            .push((r.kind, r.outcome, r.check, r.next));
+                            .push((r.kind, r.outcome, r.check, r.next, r.store));
                     }
                     for entry in &accepted.entries {
                         let store = SealedStore {

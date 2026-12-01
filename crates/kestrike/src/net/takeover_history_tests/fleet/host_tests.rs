@@ -1296,9 +1296,9 @@ fn every_host_scenario_prints_its_host_line_with_the_exempt_shards() {
 }
 
 /// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at and the exempt shards by name, beside each count and list the host line
-/// already held. A report that lists a dropped target differs from the run's and keeps its host log's `Debug` form
-/// and its digest.
+/// arrivals, the round each episode fired at, the exempt shards by name and the store class of a held entry's
+/// recovery, beside each count and list the host line already held. A report that lists a dropped target differs
+/// from the run's and keeps its host log's `Debug` form and its digest.
 #[test]
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
@@ -1323,7 +1323,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         }),
         ("a held entry", |log| log.held.push((1, 1001, 1))),
         ("a held entry's recovery", |log| {
-            log.held_recovery.push((None, None, None, None))
+            log.held_recovery.push((None, None, None, None, None))
         }),
         ("unpublished waits", |log| log.unpublished_waits += 1),
         ("takeovers", |log| log.takeovers[0].commands.push("ready")),
@@ -1358,6 +1358,18 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         edited.digest()
     };
     assert_ne!(exempting(4), exempting(5), "which shard is exempt");
+    let holding = |store: Option<crate::failover::report::StoreClass>| {
+        let mut edited = report.clone();
+        let recovery = (None, None, None, None, store);
+        edited.hosts.held_recovery.push(recovery);
+        edited.digest()
+    };
+    let unknown = Some(crate::failover::report::StoreClass::Unknown);
+    assert_ne!(
+        holding(None),
+        holding(unknown),
+        "a held entry's store class"
+    );
     let mut listed = report.clone();
     listed.hosts.dropped_targets.push((1, 1, H1, H0));
     assert_ne!(listed, report);
@@ -4145,11 +4157,13 @@ fn held_recoveries(
         .collect()
 }
 
-/// The recovery of a held entry whose attempt of `kind` still runs: no refusing check and no next step.
+/// The recovery of a held entry whose attempt of `kind` still runs: no refusing check, no next step and no store
+/// class.
 fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
     (
         Some(kind),
         Some(crate::failover::report::RecoveryOutcome::Running),
+        None,
         None,
         None,
     )
@@ -4487,12 +4501,14 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
 /// arm: the retry's own bump, H0's next write, times out uncommitted with its outcome unknown. The retry read the
 /// restart role at `E = 1`, and a restart whose bump's reply is unknown refuses with a recovery hint, so
 /// `host::recover` ends `Exit::Held`. H0's report seals the held restart's part: kind `Restart`, refused at the bump,
-/// next step `Hold`, with its recovery slot held. No refusal of the fresh sequence reads next step `Hold`, so a
-/// `Fresh` label on this part is one the report's mapping never builds. Once H0's report carries the hold, the held
-/// process's rerun retries the activation, which bumps to `E = 2` and serves s3 cold, once.
+/// next step `Hold`, store class `Unknown`, with its recovery slot held. No refusal of the fresh sequence reads next
+/// step `Hold`, so a `Fresh` label on this part is one the report's mapping never builds. Once H0's report carries the
+/// hold, the held process's rerun retries the activation, which bumps to `E = 2` and serves s3 cold, once.
 #[test]
 fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves_cold() {
-    use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
     let mut script = Scenario::LostAlone.episodes(false);
     // The activation's writes are H0's next three, the enrollment, the bump and the Confirm, and the retry's bump is
     // the fourth.
@@ -4526,6 +4542,7 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
             Some(RecoveryOutcome::Refused),
             Some(RecoveryCheck::Bump),
             Some(RecoveryNext::Hold),
+            Some(StoreClass::Unknown),
         )
     );
     assert_eq!(

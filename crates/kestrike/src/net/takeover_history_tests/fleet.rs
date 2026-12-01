@@ -1410,9 +1410,9 @@ impl Config {
         self.profile == Profile::Hostile(plant, at as u32)
     }
 
-    /// The scenario's episodes the run plays, and whether the profile removed one: no crash episode under
-    /// [`Plant::NoCrashEpisode`] or [`Plant::FaultUnarmed`], and under [`Plant::ReconcilerReadUnaimed`] no aimed
-    /// reconciler read of the cell the index names.
+    /// The scenario's episodes the run plays, and whether [`Plant::ReconcilerReadUnaimed`] removed from them an aimed
+    /// reconciler read of the cell the index names. Under [`Plant::NoCrashEpisode`] or [`Plant::FaultUnarmed`] the
+    /// script lacks the loss episodes [`Scenario::episodes`] leaves out of a planted run, and the flag is false.
     fn script(&self) -> (Vec<faults::Episode>, bool) {
         let planted = self.planted(Plant::NoCrashEpisode) || self.planted(Plant::FaultUnarmed);
         let mut episodes = self.scenario.episodes(planted);
@@ -1455,7 +1455,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v86-volume-record-names-shard";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v87-held-store-class";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.

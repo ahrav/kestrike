@@ -4262,10 +4262,26 @@ fn each_incarnation_of_the_retake_returns_only_the_targets_its_ending_names() {
 
 /// The judgment reads a store window against the script the run played: the restart outage cell's legal report,
 /// read as a run whose profile removes its crash episode, with the window numbered as that run's driver numbers it,
-/// passes, and numbered at the removed episode's place fails the unscripted rule.
+/// passes, and numbered at the removed episode's place fails the unscripted rule. The flag beside the played script
+/// (`Config::script`) reports a removed aimed reconciler read and nothing else: it is false under each plant that
+/// removes the crash episode, true under `ReconcilerReadUnaimed` at the cell the read aims at, and false at another
+/// cell, whose script keeps the read.
 #[test]
 fn a_window_is_read_against_the_episodes_the_run_played() {
     let report = passing(&Config::restart(1, Cell::Outage));
+    for plant in [Plant::NoCrashEpisode, Plant::FaultUnarmed] {
+        let (script, unaimed) = report.config.hostile(plant, 0).script();
+        assert!(script.len() < report.config.script().0.len(), "{plant:?}");
+        assert!(!unaimed, "{plant:?}");
+    }
+    let aimed = Config::reconciler_read(1, true);
+    let unaimed = |at: u32| {
+        let (script, unaimed) = aimed.hostile(Plant::ReconcilerReadUnaimed, at).script();
+        (script.len(), unaimed)
+    };
+    assert_eq!((aimed.script().0.len(), aimed.script().1), (1, false));
+    assert_eq!(unaimed(0), (0, true));
+    assert_eq!(unaimed(1), (1, false));
     let played = |episode: usize| {
         let mut unarmed = report.clone();
         unarmed.config = unarmed.config.hostile(Plant::FaultUnarmed, 0);

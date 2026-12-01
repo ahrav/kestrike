@@ -2212,13 +2212,13 @@ fn window_verdict(
 /// enrolled standby
 /// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`], or carries one of the two while
 /// the report's volume log, or its script and receipts (`Report::end_faults`), hold its fault not in force
-/// ([`in_force`]), by [`UNEXCUSED`]. The request bound is one request per intended operation of each tick, read
-/// from the reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run
-/// that is neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two
-/// apart by the scenario's witnesses. A drawn-cycles run with no window is still read against its root's drawn
-/// rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`], [`unscripted_window`]). The unserved shards
-/// of a run with no window are read by neither [`UNRECOVERED`] nor [`UNEXCUSED`] here: F5 judges them, by the same
-/// reading of the two blockers ([`settled`]).
+/// ([`in_force`]), by [`UNEXCUSED`], the first such shard in the report's order ([`unserved`]). The request bound is
+/// one request per intended operation of each tick, read from the reconciler's own counts at its `Faulted` reach.
+/// `None` covers a run whose judgments all hold and a run that is neither a restart, a takeover nor a successive cell
+/// and has no window; `hosts::expected` tells the two apart by the scenario's witnesses. A drawn-cycles run with no
+/// window is still read against its root's drawn rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`],
+/// [`unscripted_window`]). The unserved shards of a run with no window are read by neither [`UNRECOVERED`] nor
+/// [`UNEXCUSED`] here: F5 judges them, by the same reading of the two blockers ([`settled`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
@@ -2266,16 +2266,19 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = unplanned(report) {
         return Some(failed);
     }
-    // A shard that ends unserved under a volume-side blocker F5 leaves carried is F5's to judge while the fault
-    // behind the blocker is in force: an impaired volume with no heal, or a correlated hold the operator has not
-    // released.
-    let mut unserved = report
-        .evidence
-        .settled
-        .iter()
-        .filter(|settled| !settled.served);
+    unserved(report).into_iter().next()
+}
+
+/// The failure of each shard that ends unserved in a dependency-fault run, in the order of the report's settled
+/// shards: [`UNRECOVERED`] with no `VolumeImpaired` or `CorrelatedHold` blocker, and [`UNEXCUSED`] under one of the
+/// two whose fault is not in force ([`in_force`]). A shard that ends unserved under a volume-side blocker F5 leaves
+/// carried is F5's to judge while the fault behind the blocker is in force: an impaired volume with no heal, or a
+/// correlated hold the operator has not released.
+fn unserved(report: &super::Report) -> Vec<Verdict> {
+    let settled = report.evidence.settled.iter();
+    let unserved = settled.filter(|settled| !settled.served);
     let faults = (&report.volumes, &report.end_faults());
-    unserved.find_map(|settled| {
+    let failed = unserved.filter_map(|settled| {
         let shard = settled.shard.get();
         match settled.blocker.filter(|&blocker| standing(blocker)) {
             None => Some(fail(UNRECOVERED, format!("shard {shard}"))),
@@ -2284,7 +2287,16 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
             }
             Some(_) => None,
         }
-    })
+    });
+    failed.collect()
+}
+
+/// The first [`UNEXCUSED`] failure among the shards that end unserved, which [`degraded`] does not reach when an
+/// [`UNRECOVERED`] shard stands ahead of it. `hosts::outcome` reads it where a failed prober premise accounts for
+/// the unrecovered shard and not for a blocker whose fault lapsed.
+pub(crate) fn unexcused(report: &super::Report) -> Option<Verdict> {
+    let mut failed = unserved(report).into_iter();
+    failed.find(|failed| failed.rule() == Some(UNEXCUSED))
 }
 
 /// The shards for which a status row of an actuated tick inside `rounds` named `blocker`: a run of rows that
