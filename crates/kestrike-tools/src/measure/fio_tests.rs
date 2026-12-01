@@ -951,16 +951,18 @@ fn moved(output: &str, job: &str, side: &str, requests: u128, bytes: u128) -> St
 #[test]
 fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_refused() {
     const MIB: u128 = 1 << 20;
-    for (job, side, unit, rate, at, figure) in [
-        ("read", "read", "bytes", 3 * MIB, 7u128, 4_192_207u128),
-        ("read-large", "read", "requests", 3, 7, 3),
-        ("write", "write", "bytes", MIB, 3, 2_096_103),
+    for (job, side, unit, rate, at, each) in [
+        ("read", "read", "bytes", 3 * MIB, 7u128, MIB),
+        ("read-large", "read", "requests", 3, 7, 1),
+        ("write", "write", "bytes", MIB, 3, MIB),
     ] {
         let within = moved(OUTPUT, job, side, at, at * MIB);
         let judged = judge(&made(), within.as_bytes());
         assert!(judged.is_ok(), "{job} with {at} requests: {judged:?}");
         let above = moved(OUTPUT, job, side, at + 1, (at + 1) * MIB);
-        let over = Refusal::OverRate(job, figure, rate, unit);
+        let limit = (rate * 101 * 2001 + each * 100_000) / 100_000;
+        assert!(at * each <= limit && limit < (at + 1) * each, "{job}");
+        let over = Refusal::OverRate(job, (at + 1) * each, 2001, limit, unit);
         assert_eq!(refused(&above), over, "{job} with one request more");
         let raised = whole(&above, job, "job_runtime", 4003);
         let raised = member(&raised, job, side, "runtime", 4004);
@@ -981,10 +983,10 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
             "{job} with a side that started late: {judged:?}"
         );
     }
-    let refusal = Refusal::OverRate("read", 3_208_863, 3_145_728, "bytes");
+    let refusal = Refusal::OverRate("read", 8_388_608, 2001, 7_406_123, "bytes");
     assert_eq!(
         refusal.to_string(),
-        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and its slack"
+        "job read: 8388608 bytes in 2001 ms are above 7406123, its rate plus 1 percent and its slack"
     );
 }
 
@@ -1342,14 +1344,20 @@ fn a_rated_section_may_pass_its_rate_by_one_request_of_its_largest_block_and_no_
     assert!(both.is_ok(), "a slack of two largest blocks: {both:?}");
     assert_eq!(
         judged(3, 24_576),
-        Err(Refusal::OverRate("read", 24576, 6144, "bytes"))
+        Err(Refusal::OverRate("read", 24576, 1000, 22_589, "bytes"))
     );
     let two = moved(&paced, "read", "read", 2, 12_288);
     let three = moved(&two, "read-large", "read", 3, 24_576);
     assert_eq!(
         judge(&workload, three.as_bytes()),
-        Err(Refusal::OverRate("read-large", 3, 1, "requests"))
+        Err(Refusal::OverRate("read-large", 3, 1000, 2, "requests"))
     );
+    assert_eq!(
+        Refusal::OverRate("read-large", 4, 2001, 3, "requests").to_string(),
+        "job read-large: 4 requests in 2001 ms are above 3, its rate plus 1 percent and its slack",
+        "a rate of 1 a second, where 4 requests in 2001 ms floor to 1 a second"
+    );
+    assert_eq!(super::most(1, 1, 2001), Some(3));
 }
 
 #[test]
@@ -1357,9 +1365,9 @@ fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
     const MIB: u128 = 1 << 20;
     let workload = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 100")]);
     let cases = [
-        ("read", "read", 304u128, 3_198_156u128),
-        ("read-large", "read", 304, 3),
-        ("write", "write", 102, 1_080_033),
+        ("read", "read", 304u128, MIB),
+        ("read-large", "read", 304, 1),
+        ("write", "write", 102, MIB),
     ];
     let mut long = output_of(&workload);
     for (job, side, bound, _) in cases {
@@ -1368,14 +1376,15 @@ fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
         long = moved(&long, job, side, bound, bound * MIB);
     }
     assert!(judge(&workload, long.as_bytes()).is_ok());
-    for (job, side, bound, figure) in cases {
+    for (job, side, bound, each) in cases {
         let at = moved(&long, job, side, bound, bound * MIB);
         let judged = judge(&workload, at.as_bytes());
         assert!(judged.is_ok(), "{job} at {bound} requests: {judged:?}");
         let past = moved(&long, job, side, bound + 1, (bound + 1) * MIB);
         match judge(&workload, past.as_bytes()) {
-            Err(Refusal::OverRate(name, per_second, _, _)) => {
-                assert_eq!((name, per_second), (job, figure), "{job}");
+            Err(Refusal::OverRate(name, count, window, limit, _)) => {
+                assert_eq!((name, count, window), (job, (bound + 1) * each, 100_000));
+                assert!(bound * each <= limit && limit < count, "{job}: {limit}");
             }
             other => panic!("{job} at {bound} requests and one: {other:?}"),
         }
@@ -1990,7 +1999,7 @@ fn a_byte_rated_split_takes_two_of_its_largest_blocks_of_slack_on_both_sides() {
     let past = moved(&four, "write", "write", 4, 49_152);
     assert_eq!(
         judge(&workload, past.as_bytes()),
-        Err(Refusal::OverRate("write", 24_563, 11_469, "bytes"))
+        Err(Refusal::OverRate("write", 49_152, 2001, 47_754, "bytes"))
     );
     assert_eq!(moved(PACED, "read", "read", 7, 73_728), PACED);
     let held = moved(PACED, "read", "read", 5, 45_056);

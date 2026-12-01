@@ -326,7 +326,7 @@ pub enum Refusal {
     Behind(&'static str),
     Overtime(&'static str),
     NoBytes(&'static str),
-    OverRate(&'static str, u128, u128, &'static str),
+    OverRate(&'static str, u128, u128, u128, &'static str),
     UnderRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
     Name(usize),
@@ -389,9 +389,9 @@ impl fmt::Display for Refusal {
                 f,
                 "job {job}: a side the job does not drive reports requests"
             ),
-            Refusal::OverRate(job, figure, rate, unit) => write!(
+            Refusal::OverRate(job, count, window, limit, unit) => write!(
                 f,
-                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and its slack"
+                "job {job}: {count} {unit} in {window} ms are above {limit}, its rate plus 1 percent and its slack"
             ),
             Refusal::UnderRate(job, figure, rate, unit) => write!(
                 f,
@@ -659,9 +659,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             (None, None) => continue,
         };
         let window = total.min(seconds * 1000 + 1);
-        if most(slack, rate, window).is_some_and(|most| count > most) {
-            let figure = count * 1000 / window;
-            return Err(Refusal::OverRate(job.name, figure, rate, unit));
+        if let Some(limit) = most(slack, rate, window)
+            && count > limit
+        {
+            return Err(Refusal::OverRate(job.name, count, window, limit, unit));
         }
         if (count + slack) * 100 < rate * 99 * seconds {
             let figure = count / seconds;
