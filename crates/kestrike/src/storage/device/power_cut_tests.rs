@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use super::super::test_platform::TestPlatform;
@@ -2960,6 +2961,219 @@ fn steps_begun(control: &SimControl) -> usize {
     (control.events().iter())
         .filter(|event| **event == Event::FlushBegan)
         .count()
+}
+
+#[test]
+fn a_write_posted_by_a_tick_that_unwinds_owes_a_step_that_next_due_reports() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.write(2, block(2));
+    run.control
+        .fault(token(2), Fault::MisdirectedWrite { target: 0 });
+    run.write(1, block(1));
+    run.control.unwind_next_misdirection();
+    let unwound = catch_unwind(AssertUnwindSafe(|| run.control.tick(2)));
+    assert!(unwound.is_err(), "the tick unwinds inside the misdirection");
+    assert!(
+        run.control.events().contains(&Event::Posted(token(1))),
+        "the tick posts the ordinary write ahead of the unwind\n{}",
+        run.control.describe()
+    );
+    assert_eq!(
+        steps_begun(&run.control),
+        0,
+        "the unwound turn begins no step"
+    );
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "the success waits for a step: {}",
+        run.control.describe()
+    );
+    run.control.hold(token(2));
+    for stage in [Stage::Execute, Stage::Post, Stage::Admit] {
+        assert_eq!(run.control.ready(stage), tokens(&[]), "{stage:?}");
+    }
+    let now = run.control.now();
+    assert_eq!(
+        run.control.next_due(),
+        Some(now),
+        "the owed step is due at the device clock"
+    );
+    run.control.set_halted(false);
+    assert_eq!(steps_begun(&run.control), 0);
+    run.control.advance_to(now);
+    assert_eq!(steps_begun(&run.control), 1);
+    assert_eq!(run.control.next_due(), Some(now + 5));
+    run.control.advance_to(now + 5);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_step_of_cost_zero_follows_next_due_through_a_clock_advance_and_a_resume() {
+    let arena = arena();
+    for resume in [false, true] {
+        let mut run = Run::new(&arena, Kind::Reporting, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.control.post(token(1));
+        let now = run.control.now();
+        assert_eq!(run.control.next_due(), Some(now));
+        run.pick();
+        assert!(run.delivered.is_empty(), "{}", run.control.describe());
+        if resume {
+            run.control.set_halted(true);
+            assert_eq!(
+                run.control.next_due(),
+                None,
+                "a halted device advertises no step"
+            );
+            run.control.set_halted(false);
+        } else {
+            run.control.advance_to(now);
+        }
+        assert!(
+            run.control.events().contains(&Event::Flushed),
+            "resume {resume}: {}",
+            run.control.describe()
+        );
+        assert_eq!(run.control.next_due(), None);
+        run.pick();
+        assert_eq!(run.delivered, tokens(&[1]), "resume {resume}");
+        run.assert_gate();
+    }
+}
+
+#[test]
+fn a_script_on_a_token_used_again_behind_a_rebase_attaches_to_the_latest_write() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.pick();
+    run.control.rebase();
+    run.write(1, block(1));
+    run.script(1, Fault::TornWrite { sectors: 4 });
+    run.control.post(token(1));
+    assert_eq!(
+        (run.writes[0].moved, run.writes[1].moved),
+        (LEN as usize, 4 * SECTOR),
+        "the script names the write submitted behind the rebase"
+    );
+    let torn = (run.control.events().into_iter()).find_map(|event| match event {
+        Event::Executed { len, .. } => Some(len),
+        _ => None,
+    });
+    assert_eq!(torn, Some(run.writes[1].moved));
+    let mut image = seeded();
+    image[..LEN as usize].copy_from_slice(&pattern(1));
+    image[LEN as usize..LEN as usize + 4 * SECTOR].copy_from_slice(&pattern(1)[..4 * SECTOR]);
+    assert!(run.control.device(0, CAPACITY as usize) == image);
+}
+
+#[test]
+fn a_cut_lands_two_journaled_writes_of_one_block_latest_executed_first() {
+    let arena = arena();
+    let seeded = seeded();
+    let mut outcomes = HashSet::new();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.write(2, block(0));
+        run.control.post(token(2));
+        run.control.post(token(1));
+        assert!(
+            run.control.device(0, LEN as usize) == pattern(1),
+            "the write accepted first executed last"
+        );
+        let media = run.cut(seed).media;
+        for (index, sector) in media[..LEN as usize].chunks(SECTOR).enumerate() {
+            let bytes = index * SECTOR..(index + 1) * SECTOR;
+            if *sector == seeded[bytes.clone()] {
+                outcomes.insert("seeded");
+            } else if *sector == pattern(2)[bytes.clone()] {
+                outcomes.insert("executed first");
+            } else if *sector == pattern(1)[bytes] {
+                outcomes.insert("executed last");
+            }
+        }
+    }
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+}
+
+#[test]
+fn a_media_change_over_two_journaled_writes_marks_both() {
+    let arena = arena();
+    let raw = vec![0x6D; 2 * SECTOR];
+    let at = LEN as usize - SECTOR;
+    let mut exposed = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+        run.write(1, block(0));
+        run.write(2, block(1));
+        run.control.post(token(1));
+        run.control.post(token(2));
+        run.control.write_device(at, &raw);
+        let (first, _) = Draw::of(seed, run.writes[1].ordinal).sector(0, false);
+        exposed += usize::from(first != NEW);
+        let cut = run.control.cut(seed);
+        assert!(
+            run.control.device(at, 2 * SECTOR) == raw,
+            "seed {seed}: the change keeps its bytes in both writes: {cut:?}"
+        );
+        let kept = [at as u64, (at + SECTOR) as u64];
+        assert!(
+            cut.sectors.iter().all(|sector| !kept.contains(sector)),
+            "seed {seed}: {cut:?}"
+        );
+    }
+    assert!(
+        exposed > 0,
+        "a seed draws the second write's first sector old or garbage"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the first sector that differs from the landing the seed draws")]
+fn a_run_whose_ordinal_is_off_by_one_fails_the_image_comparison() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.writes[0].ordinal += 1;
+    run.cut(1);
+}
+
+#[test]
+#[should_panic(expected = "a cache setting with commands or uncovered writes on the device")]
+fn a_cache_setting_waits_for_a_journaled_write_on_an_empty_queue() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    assert_eq!(run.control.outstanding(), 0);
+    assert!(run.control.events().iter().all(|event| !matches!(
+        event,
+        Event::WrittenBack(_) | Event::FlushBegan | Event::Flushed
+    )));
+    run.control.set_cache(CacheSetting {
+        delivery: Delivery::Hidden,
+        ..REPORTED
+    });
+}
+
+#[test]
+#[should_panic(expected = "a sector inside the write's memory")]
+fn the_first_sector_index_past_the_memory_is_refused() {
+    let sectors = LEN as usize / SECTOR;
+    assert_eq!(
+        super::sim::sector_offset(LEN as usize, sectors - 1),
+        LEN as usize - SECTOR
+    );
+    super::sim::sector_offset(LEN as usize, sectors);
 }
 
 #[test]
