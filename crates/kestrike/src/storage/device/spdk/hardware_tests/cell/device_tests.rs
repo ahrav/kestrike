@@ -600,7 +600,6 @@ fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
     assert_eq!(as_admitted(&unresolved, held), refusal);
 }
 
-/// A bind that follows the removal of a stale record publishes a record of this boot, whose address may differ from the stale one. The release behind that refused bind admits the published record by its serial, where a comparison with the stale record refuses it.
 #[test]
 fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone() {
     let scratch = Scratch::new();

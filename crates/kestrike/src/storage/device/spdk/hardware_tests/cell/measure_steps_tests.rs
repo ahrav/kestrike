@@ -1982,7 +1982,6 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert!(ended < tail.find("drop(held)").unwrap());
 }
 
-/// A second command that takes the owner lock behind the first one's tenure writes its own stop mark, so the first command removes its mark while its tenure's lock is still held.
 #[test]
 fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
     use super::binding::RecordStep;

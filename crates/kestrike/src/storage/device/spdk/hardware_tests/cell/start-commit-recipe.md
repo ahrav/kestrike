@@ -106,8 +106,8 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   tree cannot be built under the kind's set. Such a candidate is built only by a ruling that names each package
   that differs.
 - Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
-  the start checkout, the adapted file in a later tree) and the closure listing. A run's record names the lock
-  file's digest beside the executable's.
+  the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
+  records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
 - Each `--no-run` build prints the path of the test executable. The measured run is that executable's ignored
   case `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable's SHA-256 identifies the
   build in a run's record.
