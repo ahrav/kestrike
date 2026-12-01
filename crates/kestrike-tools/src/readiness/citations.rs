@@ -276,7 +276,8 @@ fn continued(content: &str, mut start: usize, readings: [Reading; 2]) -> String 
 }
 
 /// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
-/// repository paths. [`tracked`] reads the listing once per `Sources` instance.
+/// repository paths. [`tracked`] reads the listing once per `Sources` instance, and runs Git's listing
+/// with unlimited runtime.
 ///
 /// # Errors
 ///
@@ -329,7 +330,8 @@ fn components(path: &Text) -> Vec<Text> {
 
 /// `production` returns `true` when both conditions hold: [`test_code`] returns `false` for the
 /// components of `path`, and if `path` ends in `.rs`, [`parent_gates`] returns `false` at the root of
-/// `sources` joined with `path`.
+/// `sources` joined with `path`. `path` is a path of the repository's tracked listing, and
+/// `production` joins it to the root as given.
 ///
 /// # Errors
 ///
@@ -502,7 +504,8 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// file under at least one of the two reading orders, either as written or as decoded with blanks.
 /// `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s. It calls [`continued`] twice for
 /// each match containing a line end whose opening line has a nonblank prefix and whose line number is
-/// absent from `unread`. Each call can scan up to the end of `content`.
+/// absent from `unread`. Each call can scan up to the end of `content`, so for `k` such matches in a
+/// text of `n` bytes, the `2k` calls to [`continued`] scan O(k·n) bytes in total.
 fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let mut starts: Option<Vec<usize>> = None;
     let spanning = matched(content, &SPANNING, &SPANNING_TAG);
