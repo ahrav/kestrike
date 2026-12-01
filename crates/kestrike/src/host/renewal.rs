@@ -182,19 +182,10 @@ pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
         owner: target.owner,
         attempts: target.attempts,
         active,
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
         ..crate::storage::store_tests::record()
     };
-    let mut store = crate::storage::store::sim::Shared::new();
-    let create =
-        crate::storage::store::Write::Create(crate::failover::records::Record::encode(&record));
-    let created = crate::storage::store::Store::write(&mut store, &Key::Shard(shard), &create);
-    assert!(
-        matches!(created, crate::storage::store::Outcome::Committed(_)),
-        "{created:?}"
-    );
+    let record = crate::storage::store_tests::instance_reach(record);
+    let store = crate::storage::store_tests::planted(&record);
     let mut client = crate::storage::store_tests::client(&store);
     Renewal::new(&mut client)
         .read(volume, 0)

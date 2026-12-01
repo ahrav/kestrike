@@ -113,7 +113,9 @@ impl World {
     }
 
     fn over(store: Shared) -> Self {
-        rewrite(&store, |record| *record = single_reach(*record));
+        rewrite(&store, |record| {
+            *record = crate::storage::store_tests::instance_reach(*record)
+        });
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
@@ -162,17 +164,6 @@ fn shard_now(store: &Shared) -> (Version, ShardRecord) {
     let item = (store.0.borrow().current(&key()).cloned()).expect("the shard record");
     let record = ShardRecord::decode(&item.value).expect("a shard record");
     (item.version, record)
-}
-
-/// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby. The record-window tests run
-/// over this form, which the store client's create refuses, so a direct store write plants it.
-fn single_reach(record: ShardRecord) -> ShardRecord {
-    ShardRecord {
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
-        ..record
-    }
 }
 
 /// `rewrite` injects test state through a direct `Write::Exact` against the shard version it read.
@@ -738,15 +729,13 @@ fn a_bare_refresh_on_a_record_basis_tenure_updates_the_withhold_alone_and_a_nami
 /// Returns the `Naming` of a read, sent at `at`, of a store of its own whose bump committed `record`. The `Naming`
 /// names the shard, `(g, owner, E)` and active volume of `record`.
 fn naming_of(record: ShardRecord, at: u64) -> crate::storage::store::Naming {
-    let store = Shared::new();
-    let mut writer = crate::storage::store_tests::client(&store);
     let before = ShardRecord {
         attempts: record.attempts - 1,
         ..record
     };
+    let store = crate::storage::store_tests::planted(&before);
+    let mut writer = crate::storage::store_tests::client(&store);
     let key = Key::Shard(record.shard);
-    let created = store.clone().write(&key, &Write::Create(before.encode()));
-    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
     let read = writer.read::<ShardRecord>(key).expect("the record");
     let session = Session::activate(writer.bump(&read).expect("the bump")).expect("a session");
     let mut reader = crate::storage::store_tests::client(&store);
@@ -871,13 +860,14 @@ fn a_naming_sent_above_the_sample_its_renewal_steps_at_is_rejected_and_one_at_th
 }
 
 /// Crosses the boundary, rewrites the stored shard record through `edit` and runs one read of the renewal. Returns
-/// the read's result, the send sample of the read, the serving window, and the authority's state and withdrawal
-/// cause after it.
+/// the read's result, the send sample of the read, the serving window, the authority's state and withdrawal cause
+/// after it, and the withhold's last refresh.
 type ReadAfterCrossing = (
     Result<(), StoreError>,
     u64,
     (Option<u64>, Option<u64>, Option<u64>),
     (State, Option<Cause>),
+    Option<u64>,
 );
 
 fn read_after_crossing(edit: impl FnOnce(&mut ShardRecord)) -> ReadAfterCrossing {
@@ -914,6 +904,7 @@ fn read_after_crossing(edit: impl FnOnce(&mut ShardRecord)) -> ReadAfterCrossing
             renewal.sent_at().expect("a read was sent"),
             owner.serving_window(),
             (owner.authority_state(), owner.authority_withdrawal()),
+            owner.withhold().refreshed_at(),
         )
     })
 }
@@ -923,7 +914,7 @@ fn read_after_crossing(edit: impl FnOnce(&mut ShardRecord)) -> ReadAfterCrossing
 #[test]
 fn a_naming_read_of_a_record_of_shared_reach_renews_no_record_basis_window() {
     use crate::failover::records::Reach;
-    let (result, _, window, authority) = read_after_crossing(|record| {
+    let (result, _, window, authority, refreshed) = read_after_crossing(|record| {
         *record = ShardRecord {
             reach: Reach::Shared,
             label: None,
@@ -933,19 +924,76 @@ fn a_naming_read_of_a_record_of_shared_reach_renews_no_record_basis_window() {
     });
     assert_eq!(result, Ok(()), "the read itself answers");
     assert_eq!(window, (None, None, None), "no window opens");
+    assert_eq!(refreshed, None, "the refusal steps no refresh");
     assert_eq!(
         authority,
         (State::Recovering, None),
         "the refusal withdraws nothing"
     );
+    let (result, _, window, authority, refreshed) = read_after_crossing(|record| {
+        *record = ShardRecord {
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
+            standby: Some(crate::failover::records::Host::new(99).unwrap()),
+            ..*record
+        };
+    });
+    assert_eq!(
+        (result, window, authority, refreshed),
+        (Ok(()), (None, None, None), (State::Recovering, None), None),
+        "a shared record that names a standby"
+    );
+}
+
+/// The authority answers a `Naming` of a shared-reach record that names the tenure with the unsupported rejection
+/// and steps no refresh: the withhold's inputs and the absent window stay as they were.
+#[test]
+fn the_authority_rejects_a_naming_of_shared_reach_and_steps_no_refresh() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        let shared = ShardRecord {
+            reach: Reach::Shared,
+            label: None,
+            binding: None,
+            ..named
+        };
+        let before = owner.withhold();
+        assert_eq!(
+            owner.authority_renewal(naming_of(shared, at), world.now()),
+            Outcome::Rejected(Rejection::Unsupported {
+                state: State::Recovering
+            })
+        );
+        assert_eq!(owner.withhold(), before, "the refusal refreshes nothing");
+        assert_eq!(owner.serving_window(), (None, None, None));
+    });
 }
 
 /// The control of the shared-reach case: the same read on the single-reach record opens the window at its own send
 /// sample.
 #[test]
 fn a_naming_read_of_a_record_of_single_reach_opens_the_record_basis_window() {
-    let (result, sent_at, window, authority) = read_after_crossing(|_| {});
+    let (result, sent_at, window, authority, refreshed) = read_after_crossing(|_| {});
     assert_eq!(result, Ok(()));
+    assert_eq!(window, (Some(sent_at), Some(sent_at + DELTA), None));
+    assert_eq!(authority, (State::Recovering, None));
+    assert_eq!(
+        refreshed,
+        Some(sent_at),
+        "the renewal refreshes the withhold"
+    );
+    let attached =
+        |record: &mut ShardRecord| record.reach = crate::failover::records::Reach::Attached;
+    let (result, sent_at, window, authority, _) = read_after_crossing(attached);
+    assert_eq!(result, Ok(()), "a record of attached reach");
     assert_eq!(window, (Some(sent_at), Some(sent_at + DELTA), None));
     assert_eq!(authority, (State::Recovering, None));
 }
@@ -1191,10 +1239,7 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
 }
 
 fn holding(record: &ShardRecord) -> Shared {
-    let mut store = Shared::new();
-    let outcome = store.write(&key(), &Write::Create(record.encode()));
-    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
-    store
+    crate::storage::store_tests::planted(record)
 }
 
 fn fault(name: &str) -> Rising {
@@ -2317,6 +2362,54 @@ fn from_live_a_view_that_ends_the_turn_renews_nothing_though_its_shard_leg_names
             );
         });
     }
+}
+
+/// From `Live`, a view whose shard record names the tenure's own fields on a record of shared reach extends no open
+/// window: both bounds stay those of the last single-reach view, the tenure stays `Serving` with no withdrawal, and
+/// admission stops at that window's end.
+#[test]
+fn from_live_a_view_of_a_record_of_shared_reach_extends_no_open_record_basis_window() {
+    use crate::failover::records::Reach;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let open = (Some(sent_at), Some(sent_at + DELTA), None);
+        assert_eq!(
+            owner.serving_window(),
+            open,
+            "premise: a single-reach view renewed the window"
+        );
+        rewrite(&world.store, |record| {
+            *record = ShardRecord {
+                reach: Reach::Shared,
+                label: None,
+                binding: None,
+                ..*record
+            };
+        });
+        let (shared_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "the refusal ends no incarnation");
+        assert!(
+            sent_at < shared_at && shared_at < sent_at + DELTA,
+            "premise: the shared-reach view is sent inside the window"
+        );
+        assert_eq!(
+            owner.serving_window(),
+            open,
+            "a view of shared reach extends no bound"
+        );
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Serving, None),
+            "the refusal withdraws nothing"
+        );
+        advance(owner, world, sent_at + DELTA - world.serving());
+        assert_eq!(
+            owner.authority_report().refusal,
+            expired(),
+            "admission stops at the end of the last single-reach window"
+        );
+    });
 }
 
 #[test]

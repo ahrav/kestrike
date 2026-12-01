@@ -106,106 +106,110 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
     use crate::failover::records::{Record, ShardRecord};
     use crate::failover::serving::{Cause, Machine, State as Serving};
     use crate::host::renewal::Renewal;
-    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::sim::Arm;
     use crate::storage::store::{Key, Outcome, Store, StoreError, Write};
     const WINDOW: u64 = 1_000;
     let _gated = gated();
-    let (arena, storage) = (arena(), plain(2));
-    let (disk, control) = single_reach();
-    let now = Rc::new(Cell::new(0));
-    let clock = OwnerClock {
-        strategy: Strategy::Honest {
-            offset_us: 0,
-            error_us: 0,
-        },
-        now: Rc::clone(&now),
-    };
-    let session = crate::storage::next_session();
-    let bounds = bounds_with(limits(), WINDOW, 0);
-    let machine = Machine::issued(bounds, &session, own());
-    let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
-    let mut volume = attach_with(&storage, &arena, disk, authority);
-    ticks(&mut volume, &control, 32);
-    assert_eq!(
-        volume.window_basis(),
-        Some(super::Basis::Record),
-        "premise: the gate passed on the driver's statement"
-    );
-    let state = volume.authority_state();
-    assert!(matches!(state, Serving::Recovering | Serving::Serving));
-    let tenure = volume.tenure();
-    let (target, active) = (tenure.target(), tenure.active());
-    let naming = ShardRecord {
-        shard: tenure.shard(),
-        generation: target.generation,
-        owner: target.owner,
-        attempts: target.attempts,
-        active,
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
-        ..crate::storage::store_tests::record()
-    };
-    let key = Key::Shard(naming.shard);
-    let store = Shared::new();
-    let created = store.clone().write(&key, &Write::Create(naming.encode()));
-    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
-    let mut client = crate::storage::store_tests::client(&store);
-    let replace = |record: ShardRecord| {
-        let current = (store.0.borrow().current(&key)).map(|item| item.version);
-        let write = Write::Exact {
-            expect: current.expect("the shard record"),
-            value: record.encode(),
+    for reach in [
+        crate::failover::records::Reach::Instance,
+        crate::failover::records::Reach::Attached,
+    ] {
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, control) = single_reach();
+        let now = Rc::new(Cell::new(0));
+        let clock = OwnerClock {
+            strategy: Strategy::Honest {
+                offset_us: 0,
+                error_us: 0,
+            },
+            now: Rc::clone(&now),
         };
-        let outcome = store.clone().write(&key, &write);
-        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
-    };
-    let mut renewal = Renewal::new(&mut client);
-    now.set(10);
-    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
-    assert_eq!(
-        volume.serving_window(),
-        (Some(10), Some(10 + WINDOW), None),
-        "a naming read opens the window at its sent_at"
-    );
-    now.set(30);
-    store.schedule(Arm::Unavailable);
-    assert_eq!(renewal.read(&mut volume, 0), Err(StoreError::Unavailable));
-    assert_eq!(
-        volume.serving_window(),
-        (Some(10), Some(30), Some(30)),
-        "a failed read closes the window at its own sent_at"
-    );
-    assert_eq!(volume.withhold().failed_at(), Some(30));
-    assert_eq!(volume.authority_state(), state, "the state stays");
-    now.set(50);
-    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
-    assert_eq!(
-        volume.serving_window(),
-        (Some(50), Some(50 + WINDOW), Some(30)),
-        "a naming read sent after the close reopens the window"
-    );
-    replace(ShardRecord {
-        attempts: naming.attempts + 1,
-        ..naming
-    });
-    now.set(70);
-    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
-    assert_eq!(
-        (volume.authority_state(), volume.authority_withdrawal()),
-        (Serving::Withdrawn, Some(Cause::Flipped)),
-        "a record of a later attempt withdraws the volume's machine"
-    );
-    assert_eq!(volume.authority_flip(), None, "no flip request");
-    replace(naming);
-    now.set(90);
-    let mut fresh = crate::storage::store_tests::client(&store);
-    assert_eq!(Renewal::new(&mut fresh).read(&mut volume, 0), Ok(()));
-    assert_eq!(
-        volume.authority_state(),
-        Serving::Withdrawn,
-        "no later naming read reopens a withdrawn machine"
-    );
+        let session = crate::storage::next_session();
+        let bounds = bounds_with(limits(), WINDOW, 0);
+        let machine = Machine::issued(bounds, &session, own());
+        let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.window_basis(),
+            Some(super::Basis::Record),
+            "premise: the gate passed on the driver's statement"
+        );
+        let state = volume.authority_state();
+        assert!(matches!(state, Serving::Recovering | Serving::Serving));
+        let tenure = volume.tenure();
+        let (target, active) = (tenure.target(), tenure.active());
+        let naming = ShardRecord {
+            shard: tenure.shard(),
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active,
+            ..crate::storage::store_tests::record()
+        };
+        let naming = ShardRecord {
+            reach,
+            ..crate::storage::store_tests::instance_reach(naming)
+        };
+        let key = Key::Shard(naming.shard);
+        let store = crate::storage::store_tests::planted(&naming);
+        let mut client = crate::storage::store_tests::client(&store);
+        let replace = |record: ShardRecord| {
+            let current = (store.0.borrow().current(&key)).map(|item| item.version);
+            let write = Write::Exact {
+                expect: current.expect("the shard record"),
+                value: record.encode(),
+            };
+            let outcome = store.clone().write(&key, &write);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+        };
+        let mut renewal = Renewal::new(&mut client);
+        now.set(10);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(10), Some(10 + WINDOW), None),
+            "a naming read opens the window at its sent_at"
+        );
+        now.set(30);
+        store.schedule(Arm::Unavailable);
+        assert_eq!(renewal.read(&mut volume, 0), Err(StoreError::Unavailable));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(10), Some(30), Some(30)),
+            "a failed read closes the window at its own sent_at"
+        );
+        assert_eq!(volume.withhold().failed_at(), Some(30));
+        assert_eq!(volume.authority_state(), state, "the state stays");
+        now.set(50);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(50), Some(50 + WINDOW), Some(30)),
+            "a naming read sent after the close reopens the window"
+        );
+        replace(ShardRecord {
+            attempts: naming.attempts + 1,
+            ..naming
+        });
+        now.set(70);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+        assert_eq!(
+            (volume.authority_state(), volume.authority_withdrawal()),
+            (Serving::Withdrawn, Some(Cause::Flipped)),
+            "a record of a later attempt withdraws the volume's machine"
+        );
+        assert_eq!(volume.authority_flip(), None, "no flip request");
+        replace(naming);
+        now.set(90);
+        let mut fresh = crate::storage::store_tests::client(&store);
+        assert_eq!(Renewal::new(&mut fresh).read(&mut volume, 0), Ok(()));
+        assert_eq!(
+            volume.authority_state(),
+            Serving::Withdrawn,
+            "no later naming read reopens a withdrawn machine"
+        );
+    }
 }
 
 #[test]
