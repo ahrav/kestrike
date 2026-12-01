@@ -52,6 +52,17 @@ use crate::failover::serving::State;
 #[derive(Debug)]
 pub struct Fenced {
     own: Pair,
+    basis: Basis,
+}
+
+/// `Basis` identifies what renews a tenure's serving window after fencing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Basis {
+    /// An own-holder Report renews the window. Gate sequence Reports and the test build's assumed gates mint this
+    /// basis.
+    Report,
+    /// A shard record read that names the tenure renews the window. [`Fenced::single_reach`] mints this basis.
+    Record,
 }
 
 /// If [`Fenced`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous.
@@ -73,7 +84,10 @@ impl Fenced {
         bounds: &Bounds,
     ) -> Result<Self, GateRefusal> {
         report.sole(own, bounds)?;
-        Ok(Self { own })
+        Ok(Self {
+            own,
+            basis: Basis::Report,
+        })
     }
 
     /// Mints the fencing boundary from Report #2 of the restart sequence for the own pair `own`, which the caller took after the controller-ready wait and a successful self Preempt-and-Abort. The restart drains the earlier incarnation's card-held and outstanding commands, a stale attempt landing after the boundary carries its earlier session, and the records the volume holds stay subject to the recovery order that follows the boundary.
@@ -92,7 +106,10 @@ impl Fenced {
         bounds: &Bounds,
     ) -> Result<Self, NotSole> {
         report.registrants(own, Some(recorded), bounds)?;
-        Ok(Self { own })
+        Ok(Self {
+            own,
+            basis: Basis::Report,
+        })
     }
 
     /// [`Fenced::fresh`] mints the fresh-acquisition fencing boundary from a fresh Report.
@@ -104,14 +121,21 @@ impl Fenced {
         Self::restarted(report, own, &[], bounds)
     }
 
-    /// Mints the gate for `own` from `evidence`, a statement borrowed from the attached driver, when `own` is the
-    /// pair the statement names; any other pair returns `None`.
+    /// Mints a [`Basis::Record`] gate for `own` from `evidence`, a statement borrowed from the attached driver, when
+    /// `own` is the pair the statement names; any other pair returns `None`.
     pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Option<Self> {
-        (evidence.own() == own).then_some(Self { own })
+        (evidence.own() == own).then_some(Self {
+            own,
+            basis: Basis::Record,
+        })
     }
 
     pub(crate) fn own(&self) -> Pair {
         self.own
+    }
+
+    pub(crate) fn basis(&self) -> Basis {
+        self.basis
     }
 
     /// The gate a test double without reservation commands passes through. Public visibility makes `#[cfg(test)]`
@@ -125,7 +149,19 @@ impl Fenced {
     /// A gate for `own` the tests assume.
     #[cfg(test)]
     pub(crate) fn assumed_for(own: Pair) -> Self {
-        Self { own }
+        Self {
+            own,
+            basis: Basis::Report,
+        }
+    }
+
+    /// A single-reach gate for `own` the tests assume.
+    #[cfg(test)]
+    pub(crate) fn assumed_record_for(own: Pair) -> Self {
+        Self {
+            own,
+            basis: Basis::Record,
+        }
     }
 }
 
@@ -214,6 +250,9 @@ enum ReachArm {
     Minted(Fenced),
     /// The pending value or the serving token names a pair other than the stating driver's own.
     Foreign,
+    /// The pending value names the driver's own pair on [`Basis::Report`]; the gate refuses it as
+    /// `GateRefusal::Unsupported`.
+    Unrenewable,
 }
 
 /// One reservation command of the gate's sequence, in issue order.
@@ -253,6 +292,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
                     return 0;
                 }
+                ReachArm::Unrenewable => {
+                    self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
+                    return 0;
+                }
             }
             #[cfg(test)]
             if UNGATED.get() {
@@ -274,6 +317,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         if let Some(fenced) = self.authority.pending_fence.take() {
+            if fenced.basis() != Basis::Report {
+                self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
+                return 0;
+            }
             self.pass_gate(fenced);
             return 0;
         }
@@ -320,10 +367,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         });
         if let Some(pending) = &self.authority.pending_fence {
             let own = reach.own();
-            return if pending.own() == own && held.is_none_or(|held| held == own) {
-                ReachArm::Pending
-            } else {
-                ReachArm::Foreign
+            return match pending.own() == own && held.is_none_or(|held| held == own) {
+                false => ReachArm::Foreign,
+                true if pending.basis() == Basis::Record => ReachArm::Pending,
+                true => ReachArm::Unrenewable,
             };
         }
         match held {
@@ -341,6 +388,36 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 || self.serving_token().is_some()
                 || (self.table.reservation_limits().is_none()
                     == self.table.single_reach().is_none()))
+    }
+
+    pub(crate) fn window_basis(&self) -> Option<Basis> {
+        self.authority.machine.basis()
+    }
+
+    pub(crate) fn report_period(&self) -> u64 {
+        self.authority.bounds.report_period()
+    }
+
+    /// `serving_now` returns a fresh serving-clock sample for deadline checks.
+    pub(crate) fn serving_now(&mut self) -> u64 {
+        self.authority_deadlines();
+        self.authority_effects();
+        self.authority.now
+    }
+
+    pub(crate) fn record_window_open(&mut self) -> bool {
+        let now = self.serving_now();
+        self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
+        let machine = &self.authority.machine;
+        (
+            machine.window_start(),
+            machine.window_end(),
+            machine.expired_at(),
+        )
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine

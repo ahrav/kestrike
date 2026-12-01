@@ -22,6 +22,20 @@ fn passes_then_formats(disk: SimDisk, control: &SimControl) {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
+    ticks(&mut volume, control, 32);
+    assert!(volume.metadata.fenced.is_some(), "the gate passed");
+    assert!(
+        read_starts(control).is_empty(),
+        "no probe precedes the first naming read"
+    );
+    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
+    assert_eq!(volume.serving_window().0, None);
+    ticks(&mut volume, control, 32);
+    assert!(
+        read_starts(control).is_empty(),
+        "a bare refresh starts no probe"
+    );
+    crate::host::renewal::read_naming(&mut volume);
     assert_eq!(run(&mut volume, control), MetadataOutcome::Unformatted);
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(
@@ -79,13 +93,183 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
-    let authority = ServingAuthority::fixture_pre_boundary();
-    assert!(authority.pending_fence.is_some());
+    let mut authority = ServingAuthority::fixture_pre_boundary();
+    authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
     let mut volume = attach_with(&storage, &arena, disk, authority);
     ticks(&mut volume, &control, 32);
     assert!(volume.metadata.fenced.is_some(), "the gate passed");
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(control.refused(Origin::Model), 0);
+}
+
+#[test]
+fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_withdraws_it_on_a_later_tenure()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+    use crate::failover::records::{Record, ShardRecord};
+    use crate::failover::serving::{Cause, Machine, State as Serving};
+    use crate::host::renewal::Renewal;
+    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::{Key, Outcome, Store, StoreError, Write};
+    const WINDOW: u64 = 1_000;
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let now = Rc::new(Cell::new(0));
+    let clock = OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(&now),
+    };
+    let session = crate::storage::next_session();
+    let bounds = bounds_with(limits(), WINDOW, 0);
+    let machine = Machine::issued(bounds, &session, own());
+    let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.window_basis(),
+        Some(super::Basis::Record),
+        "premise: the gate passed on the driver's statement"
+    );
+    let state = volume.authority_state();
+    assert!(matches!(state, Serving::Recovering | Serving::Serving));
+    let tenure = volume.tenure();
+    let (target, active) = (tenure.target(), tenure.active());
+    let naming = ShardRecord {
+        shard: tenure.shard(),
+        generation: target.generation,
+        owner: target.owner,
+        attempts: target.attempts,
+        active,
+        ..crate::storage::store_tests::record()
+    };
+    let key = Key::Shard(naming.shard);
+    let store = Shared::new();
+    let mut client = crate::storage::store_tests::client(&store);
+    client.create_shard(naming).expect("the naming record");
+    let replace = |record: ShardRecord| {
+        let current = (store.0.borrow().current(&key)).map(|item| item.version);
+        let write = Write::Exact {
+            expect: current.expect("the shard record"),
+            value: record.encode(),
+        };
+        let outcome = store.clone().write(&key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    };
+    let mut renewal = Renewal::new(&mut client);
+    now.set(10);
+    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    assert_eq!(
+        volume.serving_window(),
+        (Some(10), Some(10 + WINDOW), None),
+        "a naming read opens the window at its sent_at"
+    );
+    now.set(30);
+    store.schedule(Arm::Unavailable);
+    assert_eq!(renewal.read(&mut volume, 0), Err(StoreError::Unavailable));
+    assert_eq!(
+        volume.serving_window(),
+        (Some(10), Some(30), Some(30)),
+        "a failed read closes the window at its own sent_at"
+    );
+    assert_eq!(volume.withhold().failed_at(), Some(30));
+    assert_eq!(volume.authority_state(), state, "the state stays");
+    now.set(50);
+    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    assert_eq!(
+        volume.serving_window(),
+        (Some(50), Some(50 + WINDOW), Some(30)),
+        "a naming read sent after the close reopens the window"
+    );
+    replace(ShardRecord {
+        attempts: naming.attempts + 1,
+        ..naming
+    });
+    now.set(70);
+    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    assert_eq!(
+        (volume.authority_state(), volume.authority_withdrawal()),
+        (Serving::Withdrawn, Some(Cause::Flipped)),
+        "a record of a later attempt withdraws the volume's machine"
+    );
+    assert_eq!(volume.authority_flip(), None, "no flip request");
+    replace(naming);
+    now.set(90);
+    let mut fresh = crate::storage::store_tests::client(&store);
+    assert_eq!(Renewal::new(&mut fresh).read(&mut volume, 0), Ok(()));
+    assert_eq!(
+        volume.authority_state(),
+        Serving::Withdrawn,
+        "no later naming read reopens a withdrawn machine"
+    );
+}
+
+#[test]
+fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver() {
+    let own = super::gate_fixture::own();
+    let single = || {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(own));
+        let (disk, control) = single_reach();
+        (authority, disk, control)
+    };
+    let reserving = || {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_record_for(own));
+        let (disk, control) = device_with(7, BUFFER);
+        (authority, disk, control)
+    };
+    for (authority, disk, control) in [single(), reserving()] {
+        let _gated = gated();
+        let (arena, storage) = (arena(), plain(2));
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        );
+        assert!(volume.metadata.fenced.is_none());
+        assert_eq!(medium(&control), 0);
+    }
+    let pending = |fenced| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(fenced);
+        authority
+    };
+    let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+    let (mut volume, control, registry) = super::gate_fixture::attach_reserving(
+        &storage,
+        &arena,
+        pending(Fenced::assumed_record_for(own)),
+    );
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+        "a driver that states reservation limits refuses a pending record-basis value"
+    );
+    assert!(volume.metadata.fenced.is_none());
+    assert_eq!(volume.window_basis(), None, "no boundary was crossed");
+    assert_eq!(medium(&control), 0);
+    assert!(
+        registry.borrow().log.is_empty(),
+        "the refusal issues no reservation command"
+    );
+    let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+    let (mut volume, control, _registry) =
+        super::gate_fixture::attach_reserving(&storage, &arena, pending(Fenced::assumed_for(own)));
+    ticks(&mut volume, &control, 32);
+    assert!(
+        volume.metadata.fenced.is_some(),
+        "the twin: the same driver passes a pending Report-basis value"
+    );
+    assert_eq!(volume.window_basis(), Some(super::Basis::Report));
 }
 
 #[test]
@@ -135,7 +319,7 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
     };
     let pending = |pair| {
         let mut authority = ServingAuthority::fixture_pre_boundary();
-        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
     let cases = [
@@ -143,10 +327,22 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         (pending(other_host), own),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
-        (pending_under_a_token_of(other_key, own), own),
-        (pending_under_a_token_of(other_host, own), own),
-        (pending_under_a_token_of(other_key, other_key), own),
-        (pending_under_a_token_of(other_host, other_host), own),
+        (
+            pending_under_a_token_of(other_key, Fenced::assumed_record_for(own)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_host, Fenced::assumed_record_for(own)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_key, Fenced::assumed_record_for(other_key)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_host, Fenced::assumed_record_for(other_host)),
+            own,
+        ),
     ];
     for (authority, stated) in cases {
         let _gated = gated();
@@ -175,14 +371,14 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
 
 fn pending_under_a_token_of(
     held: crate::failover::evidence::Pair,
-    pending: crate::failover::evidence::Pair,
+    pending: Fenced,
 ) -> ServingAuthority {
     let mut authority = ServingAuthority::fixture_pair_under(
         super::gate_fixture::limits(),
         crate::storage::next_session(),
         held,
     );
-    authority.pending_fence = Some(Fenced::assumed_for(pending));
+    authority.pending_fence = Some(pending);
     authority
 }
 
@@ -205,7 +401,7 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_res
         let (mut volume, control, registry) = super::gate_fixture::attach_reserving(
             &storage,
             &arena,
-            pending_under_a_token_of(held, own),
+            pending_under_a_token_of(held, Fenced::assumed_for(own)),
         );
         assert!(volume.table.reservation_limits().is_some());
         assert!(volume.table.single_reach().is_none());
@@ -243,7 +439,12 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ung
         assert!(UNGATED.get(), "the test-only ungated pass is set");
         let (arena, storage) = (arena(), plain(2));
         let (disk, control) = device_with(7, BUFFER);
-        let mut volume = attach_with(&storage, &arena, disk, pending_under_a_token_of(held, own));
+        let mut volume = attach_with(
+            &storage,
+            &arena,
+            disk,
+            pending_under_a_token_of(held, Fenced::assumed_for(own)),
+        );
         assert!(volume.table.reservation_limits().is_none());
         assert!(volume.table.single_reach().is_none());
         ticks(&mut volume, &control, 32);
@@ -384,7 +585,7 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
     passes_then_formats(disk, &control);
     let pending = |pair| {
         let mut authority = ServingAuthority::fixture_pre_boundary();
-        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
     let (not_holder, unsupported) = (GateRefusal::NotHolder, GateRefusal::Unsupported);
@@ -455,7 +656,12 @@ fn a_single_reach_gate_passes_a_pending_value_under_a_held_token_of_the_same_pai
     let own = super::gate_fixture::own();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
-    let mut volume = attach_with(&storage, &arena, disk, pending_under_a_token_of(own, own));
+    let mut volume = attach_with(
+        &storage,
+        &arena,
+        disk,
+        pending_under_a_token_of(own, Fenced::assumed_record_for(own)),
+    );
     let token = volume.serving_token().map(|token| (token.exhid, token.key));
     assert_eq!(token, Some((own.exhid, own.key)));
     ticks(&mut volume, &control, 32);
@@ -470,10 +676,16 @@ fn a_single_reach_gate_passes_a_pending_value_under_a_held_token_of_the_same_pai
         0,
         "no medium command reached the device before the gate's admission"
     );
+    assert!(
+        read_starts(&control).is_empty(),
+        "no probe precedes the first naming read"
+    );
+    crate::host::renewal::read_naming(&mut volume);
+    ticks(&mut volume, &control, 32);
     assert_eq!(
         read_starts(&control),
         [0, 4096],
-        "the probes follow the gate"
+        "the probes follow the gate and the first naming read"
     );
 }
 

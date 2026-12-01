@@ -4012,6 +4012,7 @@ pub(crate) fn authority(
             ActivatedEpoch::new(epoch).unwrap(),
         ),
         report_age_us: None,
+        basis: Some(crate::storage::Basis::Report),
         freshness_age_us: None,
         withdrawal,
         flip: None,

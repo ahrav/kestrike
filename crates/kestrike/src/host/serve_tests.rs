@@ -217,6 +217,7 @@ fn a_restart_recovers_at_the_next_attempt_and_loads_warm_to_live_with_no_device_
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
             turns(&control),
         )
     })
@@ -275,6 +276,7 @@ fn a_fresh_acquisition_recovers_at_attempt_one_and_reaches_live_with_an_empty_in
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
             turns(&control),
         )
     })
@@ -470,6 +472,7 @@ fn unbrought_reading(
             attachment,
             endpoint,
             &mut budget,
+            None,
             now_us,
         )
     });
@@ -543,6 +546,7 @@ fn driven(
                 attachment(&storage),
                 endpoint(&wire, &receive),
                 &mut budget,
+                None,
                 &mut now,
             );
             match brought {
@@ -597,7 +601,7 @@ fn stepped<'o, 'a>(
     owner: &mut Owner<'o, 'a, 'o, TestPlatform, Reserving, Mux<'a>>,
     now: &mut dyn FnMut() -> u64,
 ) -> Rising {
-    turn_up(gate, owner, now)
+    turn_up(gate, owner, None, now)
 }
 
 /// Control: a turn that formats whenever the bootstrap initializes, ahead of the `Unformatted` reading `turn_up`
@@ -613,7 +617,7 @@ fn formats_early<'o, 'a>(
             recovery: owner.tenure().target(),
         });
     }
-    turn_up(gate, owner, now)
+    turn_up(gate, owner, None, now)
 }
 
 /// Control: a turn that returns `Initializing` from the poll that ended the bootstrap, so the next turn polls once
@@ -628,7 +632,7 @@ fn polls_past_the_end<'o, 'a>(
     if initializing {
         return Rising::Initializing;
     }
-    turn_up(gate, owner, || 0)
+    turn_up(gate, owner, None, || 0)
 }
 
 /// The rows of the differential case: a warm restart to `Live`, a fresh tenure that formats its media to `Live`, a
@@ -1303,6 +1307,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
                 attachment(&volume_storage),
                 endpoint(&wire, &receive),
                 &mut budget,
+                None,
                 turns(&control),
             )
         })

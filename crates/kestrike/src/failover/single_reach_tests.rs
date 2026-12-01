@@ -131,7 +131,7 @@ impl Device for Script {
 
     fn mint(&self, _: &Session, own: Pair) -> Option<Fenced> {
         let stated = self.call("mint") && self.statement.get() == Statement::SingleReach;
-        (stated && own == self.own).then(|| Fenced::assumed_for(own))
+        (stated && own == self.own).then(|| Fenced::assumed_record_for(own))
     }
 }
 
