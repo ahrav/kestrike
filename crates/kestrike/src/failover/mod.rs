@@ -157,6 +157,8 @@ mod flip_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod nominate_pure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reach_readers_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod report_gauge_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_warm_source_tests;

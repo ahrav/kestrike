@@ -984,3 +984,47 @@ fn rehosted_refuses_the_slot_targets_owner() {
     assert!(rehosted(&census, shard, target.owner).is_none());
     assert!(rehosted(&census, shard, host(3)).is_some());
 }
+
+/// A record of `Instance` or `Attached` reach needs nothing from `need` or `need_of` at any `E`, with its owner live
+/// or lost, while the `Shared` record with a lost owner needs a fresh host.
+#[test]
+fn a_single_reach_record_needs_no_standby_and_no_fresh_host() {
+    use crate::failover::records::Reach;
+    let volume = crate::failover::restart::tests::volume_record();
+    for reach in [Reach::Instance, Reach::Attached] {
+        for attempts in [0, 1, 2] {
+            let record = ShardRecord {
+                attempts,
+                reach,
+                ..shard_record(1, 11, None)
+            };
+            let active = ShardRecord {
+                active: volume.volume,
+                ..record
+            };
+            for dead in [&[][..], &[11][..]] {
+                let lost = |h: Host| dead.contains(&h.get());
+                assert_eq!(
+                    need(&record, lost),
+                    None,
+                    "{reach:?} E = {attempts} {dead:?}"
+                );
+                assert_eq!(
+                    need_of(&active, &volume, lost),
+                    None,
+                    "{reach:?} E = {attempts}"
+                );
+            }
+        }
+    }
+    let shared = shard_record(1, 11, None);
+    assert_eq!(need(&shared, |h| h == host(11)), Some(Need::Fresh));
+    let active = ShardRecord {
+        active: volume.volume,
+        ..shared
+    };
+    assert_eq!(
+        need_of(&active, &volume, |h| h == host(11)),
+        Some(Need::Fresh)
+    );
+}
