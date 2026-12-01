@@ -164,8 +164,8 @@ pub(crate) fn one_apart(one: &str, other: &str) -> bool {
 ///
 /// # Panics
 ///
-/// `pairs_hold` panics where a row names a pair that no row of its use holds, or where [`one_apart`]
-/// returns false for the two inputs.
+/// `pairs_hold` panics where a row names a pair that no row of its use holds, where [`one_apart`]
+/// returns false for the two inputs, or where the two rows record one result.
 pub(crate) fn pairs_hold(rows: &[Row<'_>]) -> usize {
     let mut paired = 0;
     for row in rows {
@@ -180,6 +180,7 @@ pub(crate) fn pairs_hold(rows: &[Row<'_>]) -> usize {
             row.input,
             other.input
         );
+        assert_ne!(row.result, other.result, "{:?} and {pair:?}", row.name);
         paired += 1;
     }
     paired

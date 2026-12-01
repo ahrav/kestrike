@@ -374,8 +374,21 @@ fn used(used: &str, input: &str) -> Value {
     }
 }
 
-const LATER_LETTER: &str = "a letter assigned after Unicode 13.0.0";
-const LATER_UPPERCASE: &str = "an uppercase letter assigned after Unicode 13.0.0";
+const DIFFERENCES: [(&str, &str); 4] = [
+    ("a letter assigned after Unicode 13.0.0", "a\u{b2}\u{a7c1}"),
+    (
+        "an uppercase letter assigned after Unicode 13.0.0",
+        "a\u{a7c1}",
+    ),
+    (
+        "a sigma before a letter that is cased under Unicode 13.0.0 alone",
+        "a\u{3c2}\u{295}",
+    ),
+    (
+        "a sigma before a mark assigned after Unicode 13.0.0",
+        "a\u{3c3}b",
+    ),
+];
 
 #[test]
 fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
@@ -439,8 +452,9 @@ fn each_document_gives_the_recorded_marks_and_visible_lines() {
 fn a_values_file_that_names_another_recording_is_refused() {
     assert!(admitted(VALUES).is_ok());
     let digest = python::hexdigest(include_bytes!("documents_recorded.json"));
+    let named = format!("\"{}\"", documents_support::DOCUMENTS_FILE);
     for (key, recorded, other) in [
-        ("documents", "\"documents_recorded.json\"", "\"other.json\""),
+        ("documents", named.as_str(), "\"other.json\""),
         ("documents_sha256", digest.as_str(), "0000"),
         (
             "commit",
@@ -462,7 +476,8 @@ fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
     assert!(rows.len() > 80, "{} rows", rows.len());
     for row in &rows {
         let found = used(row.used, row.input);
-        if [LATER_LETTER, LATER_UPPERCASE].contains(&row.name) {
+        if let Some(&(_, slug)) = DIFFERENCES.iter().find(|(name, _)| *name == row.name) {
+            assert_eq!(found, marked(vec![(0, slug.to_owned(), 1)]), "{}", row.name);
             assert_ne!(&found, row.result, "{}", row.name);
         } else {
             assert_eq!(&found, row.result, "{}: {:?}", row.name, row.input);
@@ -477,15 +492,68 @@ fn each_paired_row_differs_from_its_pair_in_one_character() {
 }
 
 #[test]
-fn a_letter_assigned_after_unicode_13_stays_in_a_slug() {
-    assert_eq!(
-        marks("# a\u{b2}\u{301}\u{a7c1}\n"),
-        [(0, "a\u{b2}\u{a7c1}".to_owned(), 1)]
-    );
-    assert_eq!(marks("# a\u{b2}\u{301}\n"), [(0, "a\u{b2}".to_owned(), 1)]);
+fn each_stated_difference_has_its_row() {
+    let rows = documents_support::rows(&RECORDED);
+    for (name, _) in DIFFERENCES {
+        assert!(rows.iter().any(|row| row.name == name), "{name}");
+    }
+}
+
+fn code_point(value: &Value) -> u32 {
+    match value {
+        Value::Integer(code) => code.to_string().parse().unwrap_or(u32::MAX),
+        other => panic!("a code point is an integer, not {other:?}"),
+    }
 }
 
 #[test]
-fn a_code_point_unicode_13_leaves_unassigned_lowercases_in_a_slug() {
-    assert_eq!(marks("# a\u{a7c0}\n"), [(0, "a\u{a7c1}".to_owned(), 1)]);
+fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_leaves_unassigned() {
+    let Some(Value::Object(table)) = RECORDED.get("lowercase") else {
+        panic!("the values file records the interpreter's lowercasing");
+    };
+    assert_eq!(text_of(table.get("unicode")), Some("13.0.0"));
+    let (Some(Value::Array(changed)), Some(Value::Array(assigned))) =
+        (table.get("changed"), table.get("assigned"))
+    else {
+        panic!("the lowercasing records its changed and assigned code points");
+    };
+    let mut lowered = std::collections::HashMap::new();
+    for entry in changed {
+        let Value::Array(pair) = entry else {
+            panic!("a changed code point is a pair, not {entry:?}");
+        };
+        lowered.insert(
+            code_point(&pair[0]),
+            text_of(pair.get(1)).unwrap_or_default(),
+        );
+    }
+    let ranges: Vec<(u32, u32)> = assigned
+        .iter()
+        .map(|range| match range {
+            Value::Array(range) => (code_point(&range[0]), code_point(&range[1])),
+            other => panic!("an assigned range is a pair, not {other:?}"),
+        })
+        .collect();
+    let is_assigned = |code: u32| {
+        ranges
+            .iter()
+            .any(|&(low, high)| (low..=high).contains(&code))
+    };
+    let mut differing = Vec::new();
+    for character in (0..=0x10_ffff).filter_map(char::from_u32) {
+        let code = u32::from(character);
+        let ours: String = character.to_lowercase().collect();
+        let theirs = lowered
+            .get(&code)
+            .map_or_else(|| character.to_string(), |&low| low.to_owned());
+        if ours != theirs {
+            assert!(
+                !is_assigned(code),
+                "U+{code:04X} lowercases to {ours:?}, not {theirs:?}"
+            );
+            differing.push(code);
+        }
+    }
+    assert_eq!(differing.len(), 95);
+    assert!(differing.contains(&0xa7c0));
 }

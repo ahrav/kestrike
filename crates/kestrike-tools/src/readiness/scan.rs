@@ -46,10 +46,10 @@ pub fn line_ends(content: &str) -> Vec<Range<usize>> {
 /// that opens or closes a block is a line of that block.
 ///
 /// A fence opens on a line that starts, behind at most three spaces, with a run of three or more
-/// backticks or tildes, unless the run is of backticks and a backtick stands behind it; it closes on such
-/// a run of its own character at least as long, followed by spaces and tabs alone. A comment block opens
-/// on a line that starts with `<!--` behind at most three spaces where the text from that `<!--`'s
-/// dashes on holds no `-->`, and closes on the next line that holds `-->` anywhere.
+/// backticks or tildes, unless the run is of backticks and a backtick stands later on the line; it
+/// closes on such a run of its own character at least as long, followed by spaces and tabs alone. A
+/// comment block opens on a line that starts with `<!--` behind at most three spaces where the text
+/// from that `<!--`'s dashes on holds no `-->`, and closes on the next line that holds `-->` anywhere.
 pub fn visible(content: &str) -> Vec<(usize, &str)> {
     let mut fence: Option<&str> = None;
     let mut comment = false;
@@ -72,14 +72,12 @@ pub fn visible(content: &str) -> Vec<(usize, &str)> {
             }
             continue;
         }
-        if let Some(marker) = marker {
-            let (run, rest) = (marker.get(1), &marker[2]);
-            if let Some(run) = run
-                && !(run.as_str().starts_with('`') && rest.contains('`'))
-            {
-                fence = Some(run.as_str());
-                continue;
-            }
+        if let Some(marker) = marker
+            && let Some(run) = marker.get(1)
+            && !(run.as_str().starts_with('`') && marker[2].contains('`'))
+        {
+            fence = Some(run.as_str());
+            continue;
         }
         if let Some(opener) = COMMENT.find(line)
             && !line[opener.end() - 2..].contains("-->")
