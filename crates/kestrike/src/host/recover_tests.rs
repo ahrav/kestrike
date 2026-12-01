@@ -432,14 +432,18 @@ fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
 }
 
+/// The selector the role read's record gives over `store`, read without consuming the store's scheduled arms. A store
+/// whose shard record is absent or fails to decode returns no record to select by, so the selector is
+/// [`Reached::unread`], and the reservation sequence's own first read then reports the store's state.
 pub(crate) fn reached_over(store: &Shared) -> Reached {
     let stored = store
         .0
         .borrow()
         .current(&Key::Shard(shard()))
         .and_then(|current| ShardRecord::decode(&current.value).ok());
-    let record = stored.unwrap_or_else(crate::storage::store_tests::record);
-    Reached::of(&record, execution_bytes())
+    stored.map_or_else(Reached::unread, |record| {
+        Reached::of(&record, execution_bytes())
+    })
 }
 
 /// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the

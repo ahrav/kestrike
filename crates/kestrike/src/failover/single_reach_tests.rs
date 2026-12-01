@@ -1488,6 +1488,42 @@ fn an_eight_byte_observable_is_the_execution_and_a_longer_one_its_sha256_prefix(
     assert_ne!(execution(b"a"), execution(b"b"));
 }
 
+/// The position of `check`'s variant in `SingleReachCheck`. The match names every variant and no wildcard, so a new
+/// variant fails to compile here until it takes a position.
+pub(crate) fn variant(check: &SingleReachCheck) -> usize {
+    use SingleReachCheck as C;
+    match check {
+        C::Records(_) => 0,
+        C::Deposed => 1,
+        C::Reach(_) => 2,
+        C::Fresh => 3,
+        C::Restart => 4,
+        C::Volume(_) => 5,
+        C::AttachPending => 6,
+        C::Exhausted(_) => 7,
+        C::SuffixOnly => 8,
+        C::Origin => 9,
+        C::Local(_) => 10,
+        C::Persist(_) => 11,
+        C::EnrollRefused(_) => 12,
+        C::EnrollWrite(_) => 13,
+        C::Driver(_) => 14,
+        C::Attach(_) => 15,
+        C::Ready(_) => 16,
+        C::Statement(_) => 17,
+        C::Mapped(_) => 18,
+        C::Bump(_) => 19,
+        C::Mint => 20,
+        C::Confirm(_) => 21,
+        C::Superseded => 22,
+        C::Named => 23,
+        C::Coverage(_) => 24,
+    }
+}
+
+/// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
+pub(crate) const VARIANTS: usize = 25;
+
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
     let later = crate::storage::session_at(3, 40).get();
@@ -1648,6 +1684,41 @@ fn each_sequence_returns_the_label_of_its_last_shard_read() {
         Some(pending),
         "the confirm keeps the label"
     );
+    let relabelled = Label {
+        id: FormatId([9; crate::failover::records::LABEL_ID]),
+        ..pending
+    };
+    let store = fresh_store(labelled(single(fresh_fixture::shard_record(0), instance())));
+    let writer = store.clone();
+    let mut script = fresh_script().on("mint", move || {
+        use crate::failover::records::Record;
+        use crate::storage::store::{Store, Write};
+        let read = client(&writer)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap();
+        let moved = ShardRecord {
+            label: Some(relabelled),
+            ..*read.value()
+        };
+        let write = Write::Exact {
+            expect: read.version(),
+            value: moved.encode(),
+        };
+        let mut raw = writer.clone();
+        assert!(matches!(
+            raw.write(&Key::Shard(shard()), &write),
+            crate::storage::store::Outcome::Committed(_)
+        ));
+    });
+    let refused = activated(&store, &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Superseded,
+        "a label that moved behind the bump is a tenure change, so every success returns the label its first read held"
+    );
+    assert_eq!(shard_now(&store).label, Some(relabelled));
 }
 
 #[test]

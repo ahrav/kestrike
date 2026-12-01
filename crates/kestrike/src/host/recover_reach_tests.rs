@@ -364,8 +364,6 @@ fn a_single_reach_restart_over_a_reserving_fencer_refuses_its_statement_before_t
 #[test]
 fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bump_or_device_command()
  {
-    let record = single(crate::failover::restart::tests::shard_record(3), instance());
-    let store = restart_store(record);
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
     let own = crate::failover::restart::tests::own();
@@ -390,8 +388,10 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
         refused,
         SingleReachCheck::Statement(crate::failover::single_reach::Statement::Limits)
     );
-    assert!(!connected.get(), "the connect never runs");
-    assert_eq!(shard_now(&store), record, "no bound bump");
+    assert!(
+        !connected.get(),
+        "the connect never runs, and with no fencer no sequence runs, so no bump"
+    );
     assert_eq!(medium(&control), 0, "no device command");
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
@@ -630,6 +630,48 @@ fn shared_dispatch_over(
     (ended.exit, ended.refusal, unconnected, medium(&control))
 }
 
+/// The reach the reservation sequence of `role` names in its own refusal over `store`, run directly over a fencer
+/// whose connect never runs, so a test reads the variant's reach and not only its report class.
+fn refused_reach(role: Role, store: &Shared) -> Option<crate::failover::records::Reach> {
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let clock = ZeroClock;
+    let connect = || -> crate::storage::device::connect::Connected<SimDisk> {
+        unreachable!("the sequence refuses before its first device call")
+    };
+    let mut fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
+    let log = fresh_tests::Log::default();
+    match role {
+        Role::Fresh => {
+            let refused = super::inputs::fresh(&inputs())
+                .run(
+                    &mut client(store),
+                    &mut fresh_tests::plane(),
+                    &mut fresh_tests::records(&log),
+                    &mut fencer,
+                    &mut Refusals::default(),
+                )
+                .map(drop)
+                .unwrap_err();
+            match refused.check {
+                crate::failover::fresh::Check::Reach(reach) => Some(reach),
+                _ => None,
+            }
+        }
+        _ => {
+            let local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+            let refused = super::inputs::restart(&inputs(), &[])
+                .run(&mut client(store), &local, &mut fencer)
+                .map(drop)
+                .unwrap_err();
+            match refused.check {
+                Check::Reach(reach) => Some(reach),
+                _ => None,
+            }
+        }
+    }
+}
+
 #[test]
 fn a_restart_dispatched_as_shared_over_a_record_of_single_reach_refuses_its_reach_before_any_bump()
 {
@@ -641,6 +683,7 @@ fn a_restart_dispatched_as_shared_over_a_record_of_single_reach_refuses_its_reac
         let (exit, refusal, unconnected, medium) =
             shared_dispatch_over(Role::Restart, &store, (stored, selector));
         assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
+        assert_eq!(refused_reach(Role::Restart, &store), Some(reach));
         let class = crate::failover::report::RecoveryRefusal::from(&restart::Refused {
             check: Check::Reach(reach),
             flip: None,
@@ -669,6 +712,7 @@ fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_i
         let (exit, refusal, unconnected, medium) =
             shared_dispatch_over(Role::Fresh, &store, (stored, selector));
         assert_eq!(exit, Exit::Rerun(Rerun::Records), "{reach:?}");
+        assert_eq!(refused_reach(Role::Fresh, &store), Some(reach));
         let class =
             crate::failover::report::RecoveryRefusal::from(&crate::failover::fresh::Refused {
                 check: crate::failover::fresh::Check::Reach(reach),

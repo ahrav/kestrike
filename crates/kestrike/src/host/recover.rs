@@ -136,6 +136,13 @@ impl Reached {
         }
     }
 
+    /// The selector of a test whose store holds no decodable shard record: the reservation sequences, whose own
+    /// first read reports the store's state.
+    #[cfg(test)]
+    pub(crate) fn unread() -> Self {
+        Self(None)
+    }
+
     fn single(self) -> Option<(Reach, Execution)> {
         self.0
     }
