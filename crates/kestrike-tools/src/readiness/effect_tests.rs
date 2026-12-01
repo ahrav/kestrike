@@ -200,8 +200,9 @@ fn listed_in(name: &str) -> &'static [Value] {
     array(member(&RECORDED, name))
 }
 
-/// `carried` checks each recorded call whose case is `case` and returns the count of those calls.
-fn carried(case: &str) -> usize {
+/// `carried` checks each recorded arrangement whose case is `case` and returns the count of those
+/// arrangements with the sum of their `calls` members.
+fn carried(case: &str) -> (usize, usize) {
     let calls: Vec<&Object> = listed_in("carried")
         .iter()
         .map(object)
@@ -216,7 +217,14 @@ fn carried(case: &str) -> usize {
             &format!("{case}: {call:?}"),
         );
     }
-    calls.len()
+    let made = calls
+        .iter()
+        .map(|call| match member(call, "calls") {
+            Value::Integer(count) => count.to_string().parse::<usize>().unwrap_or_default(),
+            other => panic!("{other:?} is a count"),
+        })
+        .sum();
+    (calls.len(), made)
 }
 
 #[test]
@@ -247,7 +255,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 79);
+    assert_eq!(documents_support::pairs_hold(&rows), 81);
 }
 
 #[test]
@@ -312,25 +320,25 @@ fn an_entry_whose_id_is_no_text_is_a_fault() {
 #[test]
 fn a_paging_runbook_verified_at_the_tabletop_alone_holds_the_runbooks_gate() {
     let case = "test_a_paging_runbook_verified_at_the_tabletop_alone_holds_the_runbooks_gate";
-    assert_eq!(carried(case), 2);
+    assert_eq!(carried(case), (2, 6));
 }
 
 #[test]
 fn a_runbook_with_an_irreversible_or_high_blast_radius_step_needs_a_live_rung() {
     let case = "test_a_runbook_with_an_irreversible_or_high_blast_radius_step_needs_a_live_rung";
-    assert_eq!(carried(case), 3);
+    assert_eq!(carried(case), (3, 5));
 }
 
 #[test]
 fn a_mild_effect_is_read_from_the_header_table_alone_and_a_risky_one_on_any_line() {
     let case = "test_a_mild_effect_is_read_from_the_header_table_alone_and_a_risky_one_on_any_line";
-    assert_eq!(carried(case), 278);
+    assert_eq!(carried(case), (278, 514));
 }
 
 #[test]
 fn a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung() {
     let case = "test_a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung";
-    assert_eq!(carried(case), 104);
+    assert_eq!(carried(case), (104, 123));
 }
 
 #[test]
@@ -356,7 +364,7 @@ fn the_header_rows_the_check_reads_are_the_rows_of_the_readmes_header_contract()
 #[test]
 fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title() {
     let case = "test_every_committed_runbook_states_its_effect_in_the_header_table_under_its_title";
-    assert_eq!(carried(case), 28);
+    assert_eq!(carried(case), (28, 33));
     let committed = object(member(&RECORDED, "committed"));
     let effects = object(member(committed, "effects"));
     let mut stated: BTreeMap<&str, Value> = BTreeMap::new();
@@ -386,7 +394,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
 #[test]
 fn the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links() {
     let case = "test_the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links";
-    assert_eq!(carried(case), 12);
+    assert_eq!(carried(case), (12, 12));
     let entries: Vec<&Object> = listed_in("index").iter().map(object).collect();
     let by_id: BTreeMap<&str, &Object> = entries
         .iter()
