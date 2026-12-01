@@ -1,0 +1,491 @@
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use super::{anchors, enclosed, heading, line_ends, lines, marks, visible};
+use crate::json::{Object, Value};
+use crate::python;
+use crate::readiness::documents_support::{self, admitted, text_of};
+
+fn set(anchors: &[&str]) -> BTreeSet<String> {
+    anchors.iter().map(|&anchor| anchor.to_owned()).collect()
+}
+
+fn holds(content: &str, expected: &[&str]) {
+    assert_eq!(anchors(content), set(expected), "{content:?}");
+}
+
+#[test]
+fn heading_anchors_follow_the_rendered_slugs() {
+    holds(
+        "## Steps\n## Steps\n## Title ##\n```\n# fenced\n```\n## [Link](http://x) text\n## C#\n",
+        &["steps", "steps-1", "title", "link-text", "c"],
+    );
+    holds(
+        "## [Restore](manual_(ops))\n## [Release](manual_(staging).md) now\n## [Open](x(y) end\n",
+        &["restore", "release-now", "openxy-end"],
+    );
+    holds(
+        "# Foo\n\n# Foo\n\n# Foo-1\n\n# Bar-1\n\n# Bar\n\n# Bar\n\n# Foo\n",
+        &["foo", "foo-1", "foo-1-1", "bar-1", "bar", "bar-2", "foo-2"],
+    );
+    holds(
+        concat!(
+            "````\n<a id=\"in-fence\"></a>\n```\n# still fenced\n````\n",
+            "`<a id=\"in-code\">` <!-- <a id=\"in-note\"> -->\n## Real {#custom}\n<a name=\"live\"></a>\n",
+        ),
+        &["real-custom", "live"],
+    );
+    let gap = " ".repeat(20000);
+    holds(&format!("##{gap}Wide   gap{gap}#\n"), &["wide---gap"]);
+    holds(
+        concat!(
+            "<!--\n# Hidden\n<a id=\"hidden\"></a>\n```\n-->\n# Shown\n  <!-- note -->\n# After\n",
+            "text <!--\n# Still shown\n",
+        ),
+        &["shown", "after", "still-shown"],
+    );
+    holds(
+        "```span``` text\n# Visible\n```\n# fenced\n```\n~~~ `info`\n# tilde fenced\n~~~\n# Last\n",
+        &["visible", "last"],
+    );
+}
+
+#[test]
+fn an_anchor_after_a_comment_or_code_span_on_its_line_counts_nothing() {
+    for (line, shown) in [
+        (r#"<!----> <a id="v"> <!-- <a id="h"> -->"#, &[][..]),
+        (r#"--> <!-- <a id="h"> --> <a id="v">"#, &[]),
+        (r#"text <!--<a id="v">"#, &[]),
+        (r#"text <!-- note --><a id="v">"#, &[]),
+        ("# Use `code`", &["use-code"]),
+        (r#"text `<a id="h">` <a id="v">"#, &[]),
+        (r#"`` open ` <a id="v">"#, &[]),
+        (r#"` <a id="v"> `` <a id="w">"#, &[]),
+        (r#"`a` <a id="v"> `b`"#, &[]),
+        ("text ` open\n`<a id=\"h\">` <a id=\"v\">", &[]),
+        (r#"text <a id="v"> `"#, &[]),
+        (r#"x <!--<a id="v">"#, &[]),
+        (r#"<!-- <!---> <a id="v"> <!-- note -->"#, &[]),
+        (r#"`` <a id="h"> ```a`` <a id="v">"#, &[]),
+        ("# Matrix x", &["matrix-x"]),
+    ] {
+        holds(&format!("{line}\n"), shown);
+    }
+    assert!(anchors("## ##\n# Out\n").contains("out"));
+}
+
+#[test]
+fn a_fence_or_comment_block_hides_its_opening_line_and_closes_only_on_its_own_mark() {
+    for content in [
+        "~~~\n# fenced\n```\n# still fenced\n~~~\n# Out\n",
+        "```\n# fenced\n``` info\n# still fenced\n```\n# Out\n",
+        "````\n# fenced\n ```\n# still fenced\n````\n# Out\n",
+        "```\n# fenced\n ```\n# Out\n",
+        "~~~ <a id=\"in-info\">\n# fenced\n~~~\n# Out\n",
+        "<!-- <a id=\"in-opener\">\n# Hidden\n-->\n# Out\n",
+        " ``` `code` text\n# Out\n",
+    ] {
+        holds(content, &["out"]);
+    }
+}
+
+const RELEASE: &str = r#"<a id="release"></a>"#;
+
+#[test]
+fn an_explicit_anchor_counts_on_a_line_indented_under_four_columns_past_its_markers() {
+    let quoted = "> ".repeat(40);
+    for code in [
+        format!("    {RELEASE}"),
+        format!("\t{RELEASE}"),
+        format!("  \t{RELEASE}"),
+        format!("-     {RELEASE}"),
+        format!(">     {RELEASE}"),
+        format!("{quoted}    {RELEASE}"),
+        format!("    printed\u{2028}{RELEASE}"),
+    ] {
+        holds(&format!("# Shown\n\n{code}\n"), &["shown"]);
+    }
+    for shown in [
+        format!("   {RELEASE}"),
+        format!("- {RELEASE} step"),
+        format!("-    {RELEASE} step"),
+        format!("1. {RELEASE} step"),
+        format!("> {RELEASE} quoted"),
+        format!(">    {RELEASE}"),
+        format!("{quoted}{RELEASE}"),
+    ] {
+        holds(&format!("# Shown\n\n{shown}\n"), &["shown", "release"]);
+    }
+    holds(&format!("Text.\n    {RELEASE}\n"), &[]);
+    holds(&format!("1. Step one.\n\n    {RELEASE}\n"), &[]);
+    holds(&format!("# A\r\n{RELEASE}\r# B\n"), &["a", "release", "b"]);
+}
+
+#[test]
+fn an_explicit_anchor_counts_only_where_its_whole_open_tag_leads_the_line() {
+    for owned in [
+        r#"<a href="`"></a> `<a id="y"></a>`"#,
+        r#"<a title="<!--"></a> `--> <a id="y"></a>`"#,
+        r#"<http://a/`b> `<a id="y"></a>`"#,
+        r#"<img alt='<a id="y">'>"#,
+        r#"[t](u "`") `<a id="y"></a>`"#,
+        r#"[t](<a id="y">)"#,
+        r#"[t](u '<a id="y">')"#,
+        r#"![<a id="y"></a>](u)"#,
+        r#"[foo]: <a id="y">"#,
+        r#"see \` then `use <a id="y"></a> here`"#,
+        r#"\<a id="y"></a>"#,
+    ] {
+        holds(&format!("# Shown\n\n{owned}\n"), &["shown"]);
+    }
+    for later in [
+        r#"step <a id="y"></a>"#,
+        r#"`c` <a id="y"></a>"#,
+        r#"<!-- c --><a id="y"></a>"#,
+        r#"\\<a id="y"></a>"#,
+    ] {
+        holds(&format!("# Shown\n\n{later}\n"), &["shown"]);
+    }
+    holds("<a id=\"y\"></a><a id=\"x\"></a>\n", &["y"]);
+    assert!(!anchors("## <a id=\"y\"></a>Title\n").contains("y"));
+    for leading in [
+        r#"<a id="y"></a> step"#,
+        r#"1. <a id="y"></a> Run `fleetctl drain`"#,
+        "<a\tid=\"y\"></a>",
+        "<a\x0cid=\"y\"></a>",
+        "<a id=\"y\"\t>",
+    ] {
+        holds(&format!("# Shown\n\n{leading}\n"), &["shown", "y"]);
+    }
+    holds(
+        "<a id=\"x`y`\"></a>\n<a id=\"id-\u{e9}\"></a>\n",
+        &["x`y`", "id-\u{e9}"],
+    );
+}
+
+#[test]
+fn a_comment_closes_on_the_dashes_of_its_own_opener() {
+    for whole in ["<!-->", "<!--->", "   <!--->"] {
+        holds(&format!("{whole}\n{RELEASE}\n"), &["release"]);
+    }
+    for opened in ["<!--", "<!---", "<!-- note"] {
+        holds(&format!("{opened}\n{RELEASE}\n-->\n# Shown\n"), &["shown"]);
+    }
+}
+
+#[test]
+fn a_fence_closes_on_a_run_at_the_start_of_a_line() {
+    holds("- ```sh\n  cmd\n```\n<a id=\"fake\"></a>\n```\n", &[]);
+    for inside in ["\t```", "```\u{a0}", "```\x0c", "    ```"] {
+        holds(&format!("```\n{inside}\n{RELEASE}\n```\n"), &[]);
+    }
+    holds(&format!("```\nx\n``` \t\n{RELEASE}\n"), &["release"]);
+    holds(&format!("\t```\n{RELEASE}\n"), &["release"]);
+}
+
+#[test]
+fn the_scan_reads_each_line_alone_and_keeps_no_quote_list_or_paragraph_structure() {
+    for unseen in [
+        format!("> ```\n> {RELEASE}\n> ```\n"),
+        format!("> <!--\n> {RELEASE}\n> -->\n"),
+        format!("A <!-- note\n{RELEASE}\n-->\n"),
+        format!("Run `the\n{RELEASE}\n` step\n"),
+    ] {
+        holds(&unseen, &["release"]);
+    }
+    holds(
+        &format!("- ```\n  {RELEASE}\n  ```\n\n# Steps\n"),
+        &["release"],
+    );
+    holds(
+        &format!("- Release the hold:\n\t```sh\n  {RELEASE}\n  # release the hold\n\t```\n"),
+        &["release", "release-the-hold"],
+    );
+    holds(
+        &format!("- Step\n    ```\n  {RELEASE}\n    ```\n"),
+        &["release"],
+    );
+    holds(
+        &format!("- Step\n\n    ```sh\n    {RELEASE}\n    # comment\n    ```\n"),
+        &[],
+    );
+    for closed in ["\t```\n", "    ```\n", "\nAfter the list.\n\n"] {
+        holds(
+            &format!("- Step\n  ```\n  cmd\n{closed}```\n{RELEASE}\n```\n"),
+            &["release"],
+        );
+    }
+    holds(
+        "- Hold:\n  ```\n  fleetctl hold\n\t```\n```\n# drain the host\n```\n",
+        &["drain-the-host"],
+    );
+    holds(
+        &format!("- Step\n  ```\n  cmd\n  ```\n\n```\n{RELEASE}\n```\n<a id=\"real\"></a>\n"),
+        &["real"],
+    );
+    holds(
+        &format!("<details>\n```\n</details>\n\n```\n{RELEASE}\n```\n"),
+        &["release"],
+    );
+    holds(
+        "<pre>\n\n## Release the hold\n</pre>\n",
+        &["release-the-hold"],
+    );
+    holds(
+        "<details>\n<summary>Release</summary>\n## Release the hold\n</details>\n",
+        &["release-the-hold"],
+    );
+    holds(
+        "# Steps\n\n<a id=\"hold\"/>\n## Hold the device\n",
+        &["steps", "hold", "hold-the-device"],
+    );
+    holds(
+        "<details>\n<summary>Release</summary>\n\n## Release the hold\n</details>\n",
+        &["release-the-hold"],
+    );
+    for led in ["# Steps\n", "", "Text\n"] {
+        let found = anchors(&format!("{led}<a id=\"hold\"/>\n## Hold the device\n"));
+        assert!(
+            set(&["hold", "hold-the-device"]).is_subset(&found),
+            "{led:?}"
+        );
+    }
+    holds(&format!("<!--\ntext -->\n{RELEASE}\n"), &["release"]);
+    for before in [
+        "> ```\n> x\n> ```\n\n",
+        "> ```\n> x\n\n",
+        "- Step\n\n    ```\n    x\n    ```\n\n",
+    ] {
+        holds(&format!("{before}```\n{RELEASE}\n```\n"), &[]);
+    }
+    holds(
+        "## <em>Restore</em>\n## _Restore_ now\n## A &amp; B\n",
+        &["emrestoreem", "_restore_-now", "a-amp-b"],
+    );
+    holds(&format!("\\<!-- {RELEASE} -->\n"), &[]);
+    holds("> # Quoted\n- # Listed\n", &[]);
+}
+
+#[test]
+fn a_tag_counts_only_when_the_rest_of_it_is_a_whole_open_tag() {
+    for broken in [
+        r#"<a id="x""#,
+        r#"<a id="x"--> text"#,
+        r#"<a id="x" =1>"#,
+        r#"<a id="x" <b>"#,
+        r#"<a `c` id="x"></a>"#,
+        r#"<a <!-- c --> id="x"></a>"#,
+    ] {
+        holds(&format!("# Shown\n\n{broken}\n"), &["shown"]);
+    }
+    for foreign in [
+        "<a\u{a0}id=\"x\"></a>",
+        "<a id=\"x\"\u{a0}>",
+        "<a id=\"x\" d\u{e9}>",
+        "<a\x0bid=\"x\"></a>",
+    ] {
+        holds(&format!("# Shown\n\n{foreign}\n"), &["shown"]);
+    }
+    holds("# Shown\n\n<a id=\"q&amp;x\"></a>\n", &["shown"]);
+    for whole in [
+        r##"<a id="x" href="#u">link</a>"##,
+        r#"<a id="x"/>"#,
+        r#"<a id="x" hidden></a>"#,
+        r#"<a id="x" title='t' data-n=1 ></a>"#,
+        r#"<a  id="x">"#,
+    ] {
+        holds(&format!("# Shown\n\n{whole}\n"), &["shown", "x"]);
+    }
+    holds(
+        &format!("<a id=\"y\" {}>\n", "a=1 ".repeat(100_000)),
+        &["y"],
+    );
+    holds(&format!("<a id=\"x\"{}\n", " a".repeat(300_000)), &[]);
+    holds(
+        &format!("{}    <a id=\"x\"></a>\n", "> ".repeat(100_000)),
+        &[],
+    );
+}
+
+#[test]
+fn heading_anchors_scan_long_unclosed_delimiters_in_linear_time() {
+    let line = format!(
+        "text {}<a id=\"after-comments\">```{}\n",
+        "<!--".repeat(100_000),
+        " `` ".repeat(50_000)
+    );
+    let heading = format!("# {}{} Tail\n", "[".repeat(100_000), "[a](".repeat(50_000));
+    let tail = format!("{}-tail", "a".repeat(50_000));
+    holds(
+        &format!("{line}{heading}<a name=\"end\"></a>\n"),
+        &[&tail, "end"],
+    );
+}
+
+const VALUES: &str = include_str!("scan_recorded.json");
+
+static RECORDED: LazyLock<Object> =
+    LazyLock::new(|| admitted(VALUES).unwrap_or_else(|why| panic!("{why}")));
+
+fn text(text: &str) -> Value {
+    Value::String(text.into())
+}
+
+fn number(number: usize) -> Value {
+    Value::Integer(number.into())
+}
+
+fn marked(found: Vec<(usize, String, u8)>) -> Value {
+    Value::Array(
+        found
+            .into_iter()
+            .map(|(line, anchor, level)| {
+                Value::Array(vec![number(line), text(&anchor), number(level.into())])
+            })
+            .collect(),
+    )
+}
+
+fn shown(found: Vec<(usize, &str)>) -> Value {
+    Value::Array(
+        found
+            .into_iter()
+            .map(|(line, shown)| Value::Array(vec![number(line), text(shown)]))
+            .collect(),
+    )
+}
+
+fn used(used: &str, input: &str) -> Value {
+    match used {
+        "lines" => Value::Array(lines(input).into_iter().map(text).collect()),
+        "line_ends" => Value::Array(
+            line_ends(input)
+                .into_iter()
+                .map(|end| Value::Array(vec![text(&input[..end.start]), text(&input[end])]))
+                .collect(),
+        ),
+        "visible" => shown(visible(input)),
+        "marks" => marked(marks(input)),
+        "heading" => heading(input).map_or(Value::Null, |(end, level)| {
+            Value::Array(vec![text(&input[..end]), number(level.into())])
+        }),
+        "enclosed" => text(enclosed(input)),
+        other => panic!("a row of the scan has no use {other}"),
+    }
+}
+
+const LATER_LETTER: &str = "a letter assigned after Unicode 13.0.0";
+const LATER_UPPERCASE: &str = "an uppercase letter assigned after Unicode 13.0.0";
+
+#[test]
+fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
+    let paths: Vec<&str> = documents_support::documents()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(paths.len(), 29);
+    assert!(paths.contains(&crate::readiness::README));
+    assert!(documents_support::document(crate::readiness::README).starts_with('#'));
+    for (path, document) in documents_support::documents() {
+        assert!(
+            path.starts_with(crate::readiness::RUNBOOKS) && path.ends_with(".md"),
+            "{path}"
+        );
+        assert!(
+            document.is_ascii(),
+            "{path} holds a character outside ASCII"
+        );
+    }
+    assert_eq!(
+        documents_support::head("commit"),
+        "77824f49be5dbe1f0abc48e746423987f33d6fb5"
+    );
+    assert_eq!(documents_support::head("python"), "3.9.25");
+}
+
+#[test]
+fn each_document_gives_the_recorded_marks_and_visible_lines() {
+    let Some(Value::Array(recorded)) = RECORDED.get("documents") else {
+        panic!("the values file holds an array documents");
+    };
+    let mut held = 0;
+    for (path, document) in documents_support::documents() {
+        let Some(Value::Object(entry)) = recorded
+            .iter()
+            .find(|entry| matches!(entry, Value::Object(entry) if text_of(entry.get("path")) == Some(path)))
+        else {
+            panic!("the values file records {path}");
+        };
+        assert_eq!(Some(&marked(marks(document))), entry.get("marks"), "{path}");
+        let shown = visible(document);
+        let lines: String = shown
+            .iter()
+            .map(|(line, shown)| format!("{line}\t{shown}\n"))
+            .collect();
+        let Some(Value::Object(counted)) = entry.get("visible") else {
+            panic!("{path} records its visible lines");
+        };
+        assert_eq!(Some(&number(shown.len())), counted.get("count"), "{path}");
+        assert_eq!(
+            text_of(counted.get("sha256")),
+            Some(python::hexdigest(lines.as_bytes()).as_str()),
+            "{path}"
+        );
+        held += 1;
+    }
+    assert_eq!(held, recorded.len());
+}
+
+#[test]
+fn a_values_file_that_names_another_recording_is_refused() {
+    assert!(admitted(VALUES).is_ok());
+    let digest = python::hexdigest(include_bytes!("documents_recorded.json"));
+    for (key, recorded, other) in [
+        ("documents", "\"documents_recorded.json\"", "\"other.json\""),
+        ("documents_sha256", digest.as_str(), "0000"),
+        (
+            "commit",
+            documents_support::head("commit"),
+            "0000000000000000000000000000000000000000",
+        ),
+        ("script", documents_support::head("script"), "0000"),
+    ] {
+        assert!(VALUES.contains(recorded), "{key}");
+        let changed = VALUES.replacen(recorded, other, 1);
+        let why = admitted(&changed).err().unwrap_or_default();
+        assert!(why.contains(&format!("another {key}")), "{key}: {why}");
+    }
+}
+
+#[test]
+fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
+    let rows = documents_support::rows(&RECORDED);
+    assert!(rows.len() > 80, "{} rows", rows.len());
+    for row in &rows {
+        let found = used(row.used, row.input);
+        if [LATER_LETTER, LATER_UPPERCASE].contains(&row.name) {
+            assert_ne!(&found, row.result, "{}", row.name);
+        } else {
+            assert_eq!(&found, row.result, "{}: {:?}", row.name, row.input);
+        }
+    }
+}
+
+#[test]
+fn each_paired_row_differs_from_its_pair_in_one_character() {
+    let rows = documents_support::rows(&RECORDED);
+    assert!(documents_support::pairs_hold(&rows) >= 30);
+}
+
+#[test]
+fn a_letter_assigned_after_unicode_13_stays_in_a_slug() {
+    assert_eq!(
+        marks("# a\u{b2}\u{301}\u{a7c1}\n"),
+        [(0, "a\u{b2}\u{a7c1}".to_owned(), 1)]
+    );
+    assert_eq!(marks("# a\u{b2}\u{301}\n"), [(0, "a\u{b2}".to_owned(), 1)]);
+}
+
+#[test]
+fn a_code_point_unicode_13_leaves_unassigned_lowercases_in_a_slug() {
+    assert_eq!(marks("# a\u{a7c0}\n"), [(0, "a\u{a7c1}".to_owned(), 1)]);
+}
