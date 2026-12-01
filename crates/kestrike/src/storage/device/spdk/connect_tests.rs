@@ -1089,8 +1089,8 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
                 ("volume", |nvme| {
                     nvme.volume = "vol-0fedcba9876543210".into();
                 }),
-                ("hdd on 1d0f:8061", |nvme| {
-                    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Hdd, (0x1d0f, 0x8061));
+                ("nvme on 1d0f:cd01", |nvme| {
+                    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
                 }),
             ];
             for rewrite in entry.into_iter().chain(FIELDS) {
