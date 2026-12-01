@@ -423,9 +423,9 @@ fn budget_units() -> String {
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
-/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. It faults at the first member it reads
-/// of a record, a package or a `ctx.gamedays` that the earlier checks refuse, and for a package whose
-/// digest document nests deeper than 988 levels.
+/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. It faults at a member it reads whose
+/// kind it cannot read, which the earlier checks refuse, and for a package whose digest document
+/// nests deeper than 988 levels.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
         let path = (PINS.iter().find(|(key, ..)| *key == PIN))
@@ -700,7 +700,7 @@ fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, 
         );
     }
     let mut open_budgets = Vec::new();
-    if matches!(held(pins, PIN, "the pins")?, Value::Null) {
+    if matches!(held(pins, PIN, "the pin map")?, Value::Null) {
         open_budgets.push(value(
             "pin gamedays_sha256 is null, so the record pins no budget value",
         ));

@@ -73,8 +73,10 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     if let Some(steps) = fields.get("fis") {
         apply(&mut ctx.fis, steps);
     }
-    if let Some(deep) = fields.get("deep") {
-        deepen(&mut ctx.fis, members(deep));
+    let deep = fields.get("deep").map(members);
+    let of_packages = deep.is_some_and(|deep| deep.get("packages").is_some());
+    if let Some(deep) = deep.filter(|_| !of_packages) {
+        deepen(&mut ctx.fis, deep);
     }
     if let Some(steps) = fields.get("gamedays") {
         let mut catalog = ctx.gamedays.take().unwrap_or(Value::Null);
@@ -101,6 +103,9 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
         Some(steps) => {
             let mut packages = Value::Object(crate::readiness::record_support::packages());
             apply(&mut packages, steps);
+            if let Some(deep) = deep.filter(|_| of_packages) {
+                deepen(&mut packages, deep);
+            }
             Some(members(&packages).clone())
         }
     };
@@ -113,13 +118,13 @@ fn nested(depth: u64) -> Value {
     })
 }
 
-fn deepen(fis: &mut Value, deep: &Object) {
+fn deepen(value: &mut Value, deep: &Object) {
     let depth = match deep.get("depth") {
         Some(Value::Integer(depth)) => depth.to_string().parse().expect("a depth of 64 bits"),
         other => panic!("a depth, not {other:?}"),
     };
     apply(
-        fis,
+        value,
         &Value::Array(vec![Value::Array(vec![
             text("set"),
             deep.get("path").expect("a path").clone(),
@@ -274,7 +279,7 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     let counts = [
         ("check_fis", 18),
         ("check_gameday_catalog", 163),
-        ("check_gamedays", 120),
+        ("check_gamedays", 136),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -367,7 +372,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 197);
+    assert_eq!(controlled, 220);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -1376,21 +1381,15 @@ fn a_pin_of_the_catalog_held_twice_or_not_at_all_is_a_fault_and_once_is_read() {
 fn each_fault_row_faults_where_the_recorded_run_raised() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| expected(row).get("fault").is_some())
+        .filter(|row| expected(row).get("fault").is_some() || members(row).get("differs").is_some())
         .collect();
-    assert_eq!(faults.len(), 43);
+    assert_eq!(faults.len(), 65);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
+        let sentence = members(row).get("library").map(string);
+        assert_eq!(Some(refusal.sentence()), sentence, "{}", name(row));
     }
-    let unfound = outcome(row("fis-pause without its action, judged")).expect_err("a fault");
-    assert!(
-        unfound
-            .sentence()
-            .to_string()
-            .starts_with("the digest of GD-8: "),
-        "{unfound}"
-    );
 }
 
 #[test]
@@ -1410,7 +1409,7 @@ fn the_first_of_two_broken_rules_refuses_in_the_order_of_the_rules() {
         assert_ne!(*both.sentence(), sentence(&second), "{}", name(row));
         ordered += 1;
     }
-    assert_eq!(ordered, 24);
+    assert_eq!(ordered, 25);
     refuses(
         row("GD-11 is a tabletop whose oracle reads the index"),
         "GD-11 is a tabletop of a runbook",
@@ -1451,7 +1450,7 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         .filter(|row| members(row).get("differs").is_some())
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 9);
+    assert_eq!(differing.len(), 10);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
