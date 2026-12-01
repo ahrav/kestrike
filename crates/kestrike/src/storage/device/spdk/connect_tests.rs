@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{ConnectError, Unready, connect_fresh, connect_restart, stop, stop_table};
-use super::disk::{SpdkAttachError, SpdkConfig};
+use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, restart_authority};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
-use crate::bind::{Mappings, Metadata};
+use crate::bind::{Mappings, Metadata, NvmeBinding};
 use crate::exact_child::{self, ExactChild};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::{Pair, Registrant};
@@ -20,7 +20,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, Release};
-use crate::native::{Environment, registration_tests};
+use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::IO_UNIT;
 use crate::storage::gate_fixture::{Ticking, encode_report, limits};
 use crate::storage::store_tests::{client, shard};
@@ -857,58 +857,27 @@ impl Metadata for Remapping {
     }
 }
 
-/// A mappings file that names another volume once the admission has checked the first refuses `Binding` before the
-/// native connect, so the fresh connect attaches only the volume its authority admitted.
-#[test]
-fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect() {
-    in_child(
-        "a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect",
-        || {
-            let bdf = "0000:ab:15.0";
-            let setup = bound(bdf);
-            let renamed = "vol-0fedcba9876543210";
-            let mut other = setup.lock.mappings().unwrap();
-            other.nvme.as_mut().unwrap().volume = renamed.to_owned();
-            let racing = Remapping {
-                path: setup.state.join("mappings"),
-                other,
-            };
-            let _held = held_device_lock(&setup, bdf);
-            let (env, arena) = (
-                Environment::detached(),
-                crate::storage::gate_fixture::arena(),
-            );
-            let mut registration = registration_tests::registered(&env, &arena);
-            let connected = connect_fresh::<Scripted>(
-                setup.host(),
-                &setup.lock,
-                &racing,
-                &mut registration,
-                CONFIG,
-                limits(),
-            );
-            assert_eq!(
-                setup.lock.mappings().unwrap().nvme.unwrap().volume,
-                renamed,
-                "the admission's zone request rewrote the mappings file"
-            );
-            assert!(
-                matches!(
-                    connected,
-                    Err(ConnectError::Attach(SpdkAttachError::Authority(
-                        AdmissionError::Binding
-                    )))
-                ),
-                "the refusal precedes the device lock, which the test holds: {connected:?}"
-            );
-            assert!(
-                SCRIPT.with_borrow(|script| script.connected.is_none()),
-                "the refusal precedes the native connect"
-            );
-            assert!(!super::disk::attached().contains(bdf));
-        },
-    );
+#[derive(Clone, Copy, Debug)]
+enum Locks {
+    Held,
+    Free,
 }
+
+type Rewrite = (&'static str, fn(&mut NvmeBinding));
+
+const FIELDS: [Rewrite; 7] = [
+    ("address", |nvme| nvme.bdf = "0000:ab:10.2".into()),
+    ("nsid", |nvme| nvme.nsid += 1),
+    ("sector size", |nvme| nvme.sector_size = 4096),
+    ("capacity", |nvme| nvme.capacity += 4096),
+    ("serial", |nvme| nvme.serial = "AWS1234567890ABCDEF0".into()),
+    ("original driver", |nvme| {
+        nvme.original_driver = "nvme-other".into();
+    }),
+    ("original override", |nvme| {
+        nvme.original_override = Some("nvme".into());
+    }),
+];
 
 fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
     let locks = setup
@@ -917,56 +886,154 @@ fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
     crate::bind::DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock")
 }
 
-/// Rewrites the mappings file of an Instance device during the admission by `remap` and requires the connect to
-/// refuse `Binding` before the native connect.
-fn remapped_during_admission_refuses_binding(
-    bdf: &str,
-    remap: impl Fn(&mut crate::bind::NvmeBinding),
+fn lock_entry_stands(setup: &Setup, bdf: &str) -> bool {
+    let entry = setup
+        .host()
+        .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS))
+        .join(format!("{bdf}.lock"));
+    match std::fs::symlink_metadata(&entry) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("{}: {error}", entry.display()),
+    }
+}
+
+fn fresh_over(
+    setup: &Setup,
+    other: Mappings,
+    registration: &mut ArenaRegistration<'_>,
+) -> Result<(), SpdkAttachError> {
+    let racing = Remapping {
+        path: setup.state.join("mappings"),
+        other,
+    };
+    let connected = connect_fresh::<Scripted>(
+        setup.host(),
+        &setup.lock,
+        &racing,
+        registration,
+        CONFIG,
+        limits(),
+    );
+    match connected {
+        Ok(_) => Ok(()),
+        Err(ConnectError::Attach(refusal)) => Err(refusal),
+        Err(other) => panic!("the fresh connect: {other:?}"),
+    }
+}
+
+fn restart_over(
+    setup: &Setup,
+    other: Mappings,
+    registration: &mut ArenaRegistration<'_>,
+) -> Result<(), SpdkAttachError> {
+    let record = setup.lock.local().unwrap();
+    let authority = restart_authority(setup.host(), &setup.lock, record).unwrap();
+    other.write(&setup.state.join("mappings")).unwrap();
+    SpdkDisk::<Scripted>::connect_admitted(
+        setup.host(),
+        &setup.lock,
+        registration,
+        CONFIG,
+        authority,
+        limits(),
+    )
+    .map(drop)
+}
+
+fn rewritten_refuses_binding(
+    setup: &Setup,
+    locks: Locks,
+    (name, rewrite): Rewrite,
+    connect: fn(&Setup, Mappings, &mut ArenaRegistration<'_>) -> Result<(), SpdkAttachError>,
 ) {
-    let setup = bound_observing(bdf, None);
-    let path = setup.state.join("mappings");
-    let mut instance = setup.lock.mappings().unwrap();
-    let nvme = instance.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
-    instance.write(&path).unwrap();
+    let admitted = setup.lock.mappings().unwrap().nvme.unwrap();
     let mut other = setup.lock.mappings().unwrap();
-    remap(other.nvme.as_mut().unwrap());
+    rewrite(other.nvme.as_mut().unwrap());
     let expected = other.nvme.clone().unwrap();
-    let racing = Remapping { path, other };
-    let _held = held_device_lock(&setup, bdf);
-    let _remapped = (expected.bdf != bdf).then(|| held_device_lock(&setup, &expected.bdf));
+    assert_ne!(admitted, expected, "{name}: the rewrite changes the entry");
+    let mut addresses = vec![admitted.bdf.clone()];
+    if expected.bdf != admitted.bdf {
+        bind_driver(setup.host(), &expected.bdf, crate::bind::VFIO);
+        addresses.push(expected.bdf.clone());
+    }
+    let held: Vec<crate::bind::DeviceLock> = match locks {
+        Locks::Held => addresses
+            .iter()
+            .map(|address| held_device_lock(setup, address))
+            .collect(),
+        Locks::Free => {
+            for address in &addresses {
+                assert!(
+                    !lock_entry_stands(setup, address),
+                    "{name}: {address} has a lock entry before the connect"
+                );
+            }
+            Vec::new()
+        }
+    };
     let (env, arena) = (
         Environment::detached(),
         crate::storage::gate_fixture::arena(),
     );
     let mut registration = registration_tests::registered(&env, &arena);
-    let connected = connect_fresh::<Scripted>(
-        setup.host(),
-        &setup.lock,
-        &racing,
-        &mut registration,
-        CONFIG,
-        limits(),
-    );
+    let refused = connect(setup, other, &mut registration);
     assert_eq!(
         setup.lock.mappings().unwrap().nvme.unwrap(),
         expected,
-        "the admission's zone request rewrote the mappings file"
+        "{name}: the mappings file holds the rewritten entry at the connect's read"
     );
-    assert!(
-        matches!(
-            connected,
-            Err(ConnectError::Attach(SpdkAttachError::Authority(
-                AdmissionError::Binding
-            )))
-        ),
-        "the refusal precedes the device lock, which the test holds: {connected:?}"
+    assert_eq!(
+        refused,
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "{name} {locks:?}: the refusal precedes the device lock"
     );
     assert!(
         SCRIPT.with_borrow(|script| script.connected.is_none()),
-        "the refusal precedes the native connect"
+        "{name} {locks:?}: the refusal precedes the native connect"
     );
-    assert!(!super::disk::attached().contains(bdf));
+    assert!(!super::disk::attached().contains(&admitted.bdf));
+    drop(held);
+    if let Locks::Free = locks {
+        for address in &addresses {
+            assert!(
+                !lock_entry_stands(setup, address),
+                "{name}: the connect made {address}'s lock entry ahead of its refusal"
+            );
+            drop(held_device_lock(setup, address));
+            assert!(
+                lock_entry_stands(setup, address),
+                "{name}: an acquisition of {address} makes the entry the case looks for"
+            );
+        }
+    }
+}
+
+fn instance_bound(bdf: &str) -> Setup {
+    let setup = bound_observing(bdf, None);
+    let mut instance = setup.lock.mappings().unwrap();
+    let nvme = instance.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    instance.write(&setup.state.join("mappings")).unwrap();
+    setup
+}
+
+/// If the mapped volume changes after admission, `connect_fresh` returns `Binding` before taking the device lock or
+/// attempting the native connect.
+#[test]
+fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect() {
+    in_child(
+        "a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect",
+        || {
+            for locks in [Locks::Held, Locks::Free] {
+                let setup = bound("0000:ab:15.0");
+                let volume: Rewrite = ("volume", |nvme| {
+                    nvme.volume = "vol-0fedcba9876543210".into();
+                });
+                rewritten_refuses_binding(&setup, locks, volume, fresh_over);
+            }
+        },
+    );
 }
 
 #[test]
@@ -975,13 +1042,21 @@ fn a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding
     in_child(
         "a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
         || {
-            for (kind, pci) in [
-                (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061)),
-                (crate::bind::DeviceKind::Hdd, (0x1d0f, 0x8061)),
-            ] {
-                remapped_during_admission_refuses_binding("0000:ab:10.0", |nvme| {
-                    (nvme.kind, nvme.pci) = (kind, pci);
-                });
+            let reaches: [Rewrite; 4] = [
+                ("ebs on 1d0f:8061", |nvme| {
+                    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061));
+                }),
+                ("hdd on 1d0f:8061", |nvme| {
+                    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Hdd, (0x1d0f, 0x8061));
+                }),
+                ("kind", |nvme| nvme.kind = crate::bind::DeviceKind::Hdd),
+                ("pci", |nvme| nvme.pci = (0x1d0f, 0xcd02)),
+            ];
+            for rewrite in reaches {
+                for locks in [Locks::Held, Locks::Free] {
+                    let setup = instance_bound("0000:ab:10.0");
+                    rewritten_refuses_binding(&setup, locks, rewrite, fresh_over);
+                }
             }
         },
     );
@@ -993,9 +1068,37 @@ fn a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_
     in_child(
         "a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
         || {
-            remapped_during_admission_refuses_binding("0000:ab:10.1", |nvme| {
-                nvme.bdf = "0000:ab:10.2".into();
-            });
+            for rewrite in FIELDS {
+                for locks in [Locks::Held, Locks::Free] {
+                    let setup = instance_bound("0000:ab:10.1");
+                    rewritten_refuses_binding(&setup, locks, rewrite, fresh_over);
+                }
+            }
+        },
+    );
+}
+
+/// If the device entry changes between the restart's read and the connect's read, the connect returns `Binding`
+/// before taking the device lock or attempting the native connect.
+#[test]
+fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect() {
+    in_child(
+        "a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect",
+        || {
+            let entry: [Rewrite; 2] = [
+                ("volume", |nvme| {
+                    nvme.volume = "vol-0fedcba9876543210".into();
+                }),
+                ("nvme on 1d0f:cd01", |nvme| {
+                    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+                }),
+            ];
+            for rewrite in entry.into_iter().chain(FIELDS) {
+                for locks in [Locks::Held, Locks::Free] {
+                    let setup = bound("0000:ab:10.3");
+                    rewritten_refuses_binding(&setup, locks, rewrite, restart_over);
+                }
+            }
         },
     );
 }

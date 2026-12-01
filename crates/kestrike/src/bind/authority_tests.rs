@@ -357,8 +357,15 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
     use super::DeviceKind::{Ebs, Hdd, Nvme};
     let rows = [
         (Nvme, (0x1d0f, 0xcd01), None, true),
+        (Nvme, (0x1d0f, 0xcd01), Some(true), true),
+        (Nvme, (0x1d0f, 0xcd01), Some(false), true),
+        (Hdd, (0x1d0f, 0xcd02), None, true),
         (Hdd, (0x1d0f, 0xcd02), Some(true), true),
+        (Hdd, (0x1d0f, 0xcd02), Some(false), true),
         (Ebs, (0x1d0f, 0x8061), None, false),
+        (Ebs, (0x1d0f, 0x8061), Some(true), false),
+        (Ebs, (0x1d0f, 0x8061), Some(false), true),
+        (Hdd, (0x1d0f, 0x8061), None, false),
         (Hdd, (0x1d0f, 0x8061), Some(true), false),
         (Hdd, (0x1d0f, 0x8061), Some(false), true),
         (Nvme, (0x1d0f, 0xcd02), None, false),
