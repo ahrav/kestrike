@@ -227,6 +227,9 @@ pub(crate) enum Plant {
     /// SLOT-REUSE: a raw write records the replaced host's ended entry gone ahead of the first settled listing that
     /// omits its instance.
     UnsettledRelease,
+    /// The run records a tear of the drawn object's row unit at rest with the unit's bytes intact, so the recovery
+    /// installs the unit's rows whole and safety fails by the exposure rule.
+    RecordedTear,
 }
 
 impl Plant {
@@ -256,6 +259,7 @@ impl Plant {
             Self::EndedRole => 21,
             Self::EarlyReturn => 22,
             Self::UnsettledRelease => 23,
+            Self::RecordedTear => 24,
         }
     }
 }
@@ -286,6 +290,9 @@ pub(crate) struct Config {
     pub(crate) plant: Option<(Plant, u32)>,
     /// When `reuse` is set, each cycle replaces either the standby or the owner ([`replace`]).
     pub(crate) reuse: bool,
+    /// When `torn` is set, permanent damage tears the drawn object's row unit ([`World::tear`]) and flips every byte
+    /// of any other unit.
+    pub(crate) torn: bool,
 }
 
 impl Config {
@@ -309,6 +316,7 @@ impl Config {
             band: None,
             plant: None,
             reuse: false,
+            torn: false,
         }
     }
 
@@ -324,9 +332,9 @@ impl Config {
     /// The run identity: the first eight bytes, in hex, of the SHA-256 of a version tag and every field at a fixed
     /// width in a fixed order, an absent band or plant as a zero byte and a present one as a one byte before its
     /// value. The tag names the encoding and the run's seed-to-event policy: it changes with a field, the draw order
-    /// or a draw range, a round or tick bound, or the leak slope. `reuse` follows the plant as the bytes `slot-reuse`
-    /// when it is set and as zero bytes when it is unset, under the same tag, so a run with `reuse` unset has the
-    /// identity of its other fields alone.
+    /// or a draw range, a round or tick bound, or the leak slope. `reuse` and `torn` follow the plant, in that order,
+    /// under the same tag: each set flag contributes its byte string, `slot-reuse` or `torn`, and each unset flag an
+    /// empty string, so a run with both unset has the identity of its other fields alone.
     pub(crate) fn identity(&self) -> String {
         let Self {
             seed,
@@ -342,6 +350,7 @@ impl Config {
             band,
             plant,
             reuse,
+            torn,
         } = *self;
         let mut bytes = b"warm-cycles-v3".to_vec();
         bytes.extend(seed.to_le_bytes());
@@ -370,6 +379,9 @@ impl Config {
         }
         if reuse {
             bytes.extend(b"slot-reuse");
+        }
+        if torn {
+            bytes.extend(b"torn");
         }
         hex(&Sha256::digest(&bytes)[..8])
     }
@@ -472,6 +484,21 @@ pub(crate) struct Composed {
     pub(crate) drops: u32,
     pub(crate) preempts: u32,
     pub(crate) live: u32,
+    /// The number of row units the tape tore ([`Config::torn`]).
+    pub(crate) torn: u32,
+}
+
+/// A checkpoint row unit the run tore or recorded as torn under [`Plant::RecordedTear`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Torn {
+    /// The device unit containing the checkpoint rows.
+    pub(crate) unit: u32,
+    /// The object whose row the run recorded as torn.
+    pub(crate) object: u8,
+    /// The cycle whose recovery is the first after the tear.
+    pub(crate) before: u32,
+    /// The captured objects with their row on the unit.
+    pub(crate) entries: u32,
 }
 
 /// A run's report, keyed by its identity.
@@ -495,6 +522,8 @@ pub(crate) struct Report {
     pub(crate) oracle: [Option<&'static str>; 2],
     /// What the write guard saw over the run's tenures.
     pub(crate) guarded: crate::storage::write_guard::Guarded,
+    /// The row units the run tore or recorded torn, in order.
+    pub(crate) torn: Vec<Torn>,
 }
 
 impl Report {
@@ -766,6 +795,8 @@ struct Run<'c> {
     cycles: Vec<Cycle>,
     composed: Composed,
     planted: bool,
+    /// The row units the run tore or recorded torn, in order.
+    torn: Vec<Torn>,
     safety: Failure,
     containment: Failure,
     retention: Failure,
@@ -818,6 +849,7 @@ impl<'c> Run<'c> {
             cycles: Vec::new(),
             composed: Composed::default(),
             planted: false,
+            torn: Vec::new(),
             safety: None,
             containment: None,
             retention: None,
@@ -830,6 +862,40 @@ impl Run<'_> {
     fn planted(&self, plant: Plant) -> bool {
         let cycle = self.cycles.len() as u32;
         (self.config.plant).is_some_and(|(planted, at)| planted == plant && at == cycle)
+    }
+
+    /// Records a tear of row unit `unit` attributed to object `n`. Its `entries` counts every captured object with a
+    /// row on `unit`.
+    fn tore(&mut self, world: &World, unit: u32, n: u8) {
+        let entries = (world.objects.iter())
+            .filter(|o| o.units.is_some_and(|(row, _)| row == unit))
+            .count();
+        self.torn.push(Torn {
+            unit,
+            object: n,
+            before: self.cycles.len() as u32,
+            entries: entries as u32,
+        });
+    }
+
+    /// The first resident entry of an object whose row lies on a unit the run tore, as its object number, the
+    /// resident slot's cache version and the unit. A key is resident when its route's fingerprint names a resident
+    /// slot of `serving`'s storage.
+    fn exposed(&self, world: &World, serving: &Serving<'_>) -> Option<(u8, u64, u32)> {
+        let mut facts = Vec::new();
+        (serving.storage.slot_facts_into(&mut facts)).expect("a live pool");
+        let resident: Vec<_> = facts.iter().filter(|fact| fact.resident).collect();
+        self.torn.iter().find_map(|torn| {
+            (world.objects.iter())
+                .filter(|o| o.units.is_some_and(|(row, _)| row == torn.unit))
+                .find_map(|o| {
+                    let route = serving.storage.fingerprint_of(&object_key(o.n));
+                    let fingerprint = route.expect("a route").2;
+                    (resident.iter())
+                        .find(|fact| fact.fingerprint == fingerprint)
+                        .map(|fact| (o.n, fact.version, torn.unit))
+                })
+        })
     }
 
     /// Control-plane attach requests are idempotent for each `instance`.
@@ -1136,6 +1202,11 @@ impl Run<'_> {
             self.planted = true;
             return;
         }
+        if self.planted(Plant::RecordedTear) {
+            self.tore(world, row, object);
+            self.planted = true;
+            return;
+        }
         if self.planted(Plant::TotalEviction) {
             world.corrupt(row);
             self.injected.push(row);
@@ -1147,7 +1218,13 @@ impl Run<'_> {
             && (self.rows.iter()).all(|row| *row == unit || self.damaged.contains(row));
         match action {
             0..8 if self.composed.damaged < self.config.damage && !last_row => {
-                world.corrupt(unit);
+                if self.config.torn && unit == row {
+                    world.tear(unit, object);
+                    self.tore(world, unit, object);
+                    self.composed.torn += 1;
+                } else {
+                    world.corrupt(unit);
+                }
                 self.injected.push(unit);
                 self.damaged.insert(unit);
                 self.composed.damaged += 1;
@@ -2095,6 +2172,12 @@ fn tenure(
             at(&format!("{failed_units} failed units")),
         );
     }
+    if let Some((n, version, unit)) = run.exposed(world, serving) {
+        let rule =
+            "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+        let entry = format!("object {n} version {version} on unit {unit}");
+        fail(&mut run.safety, rule, at(&entry));
+    }
     let restored = serving.resident().len() as u64;
     let suffix = serving.open_suffix(&world.records);
     let chain = record_now(world).ancestry.as_slice().len();
@@ -2821,6 +2904,7 @@ impl Run<'_> {
             planted: self.planted,
             oracle: [judgment.other, judgment.retained.or(judgment.uncaptured)],
             guarded: world.guarded,
+            torn: self.torn,
         }
     }
 }
@@ -3017,6 +3101,58 @@ pub(crate) fn slot_reuse_discovery(
     cycles: u32,
 ) -> Result<Vec<String>, String> {
     slot_reuse_lines(seeds.map(|seed| run(&Config::slot_reuse(seed, cycles))))
+}
+
+const TORN_CYCLES: u32 = 6;
+
+/// `torn_discovery` requires each seed's admitted run to tear exactly one checkpoint row unit ([`World::tear`]),
+/// with no failed unit at the recoveries before the tear and one at each recovery after it. It returns each run's
+/// summary and a line reporting the first recovery cycle after the tear and the torn unit's entry count, then a
+/// closing line.
+///
+/// # Errors
+///
+/// `torn_discovery` propagates [`admitted`] errors unchanged and prefixes tear-validation errors with `seed {seed}: `.
+pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for &seed in seeds {
+        let report = run(&Config {
+            torn: true,
+            ..Config::discovery(seed, TORN_CYCLES)
+        });
+        admitted(&report)?;
+        let [torn] = report.torn[..] else {
+            return Err(format!(
+                "seed {seed}: the run tore {} row units: {:?}",
+                report.torn.len(),
+                report.composed
+            ));
+        };
+        let loss: Vec<u32> = (report.cycles.iter())
+            .map(|cycle| cycle.failed_units)
+            .collect();
+        let expected: Vec<u32> = (0..TORN_CYCLES)
+            .map(|at| u32::from(at >= torn.before))
+            .collect();
+        if torn.before >= TORN_CYCLES || loss != expected {
+            return Err(format!(
+                "seed {seed}: the recoveries counted {loss:?} failed units around a tear before cycle {}",
+                torn.before
+            ));
+        }
+        lines.push(report.summary());
+        lines.push(format!(
+            "cycles: torn: seed {seed} tore one row unit before cycle {}; every later recovery counted 1 failed \
+             unit and exposed none of its {} entries",
+            torn.before, torn.entries
+        ));
+    }
+    lines.push(format!(
+        "cycles: torn: {} seeds of {TORN_CYCLES} cycles; every run passed its four verdicts and its quiescent \
+         conservation",
+        seeds.len()
+    ));
+    Ok(lines)
 }
 
 /// `slot_reuse_lines` produces the discovery lines for reports with a common cycle count. It validates each report

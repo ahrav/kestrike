@@ -250,6 +250,7 @@ fn the_run_identity_is_a_fixed_encoding_of_every_field() {
         Plant::EndedRole,
         Plant::EarlyReturn,
         Plant::UnsettledRelease,
+        Plant::RecordedTear,
     ];
     let mut identities: BTreeSet<String> = (plants.iter())
         .map(|plant| {
@@ -480,6 +481,41 @@ fn control_an_unreported_row_flip_fails_containment_by_the_loss_report() {
         report.summary()
     );
     assert!(report.cycles[1].failed_units > 0);
+}
+
+#[test]
+fn control_a_tear_recorded_on_a_whole_unit_fails_safety_by_the_exposure_rule() {
+    let report = planted(Plant::RecordedTear, 2);
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    assert_eq!(torn.before, 1);
+    assert!(torn.entries > 0, "{torn:?}");
+    assert_eq!(report.composed.torn, 0, "the tape tore no unit");
+    assert_eq!(report.cycles[1].failed_units, 0);
+    assert!(report.containment.passed(), "{}", report.summary());
+}
+
+#[test]
+fn a_torn_row_unit_is_counted_failed_and_exposes_none_of_its_entries() {
+    let lines = torn_discovery(&[1]).expect("seed 1 tears one row unit and passes");
+    assert_eq!(
+        lines[1..],
+        [
+            "cycles: torn: seed 1 tore one row unit before cycle 1; every later recovery counted 1 failed unit and \
+             exposed none of its 41 entries",
+            "cycles: torn: 1 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+        ]
+    );
+    assert!(lines[0].starts_with("cycles: seed 1 cycles 6: safety pass; containment pass;"));
+    let refused =
+        torn_discovery(&[4]).expect_err("seed 4 damages a payload unit and tears no row unit");
+    assert!(
+        refused.starts_with("seed 4: the run tore 0 row units"),
+        "{refused}"
+    );
 }
 
 /// The leak control: one coverage entry no INVALIDATE accounts for is written before every cycle. Under a

@@ -712,6 +712,49 @@ impl World {
         self.events.push(Event::Damaged { unit });
     }
 
+    /// Tears checkpoint row unit `unit` at rest and records the damage. In the one row that opens with object `n`'s
+    /// key, the tear flips bit 0 at row offset 48 in the cache version. Every other byte stays, so the unit's header
+    /// still passes its checks and its payload fails the header's chunk checksum; the method asserts both from the
+    /// unit's bytes.
+    ///
+    /// # Panics
+    ///
+    /// When `unit` contains zero or multiple matches for object `n`'s key, `claim_header` rejects the reread unit's
+    /// header, or the reread payload matches the header's chunk checksum.
+    fn tear(&mut self, unit: u32, n: u8) {
+        const VERSION_AT: usize = 48;
+        let key = object_key(n);
+        let mut bytes = self.unit(unit);
+        let opens: Vec<usize> = (bytes.windows(key.len()).enumerate())
+            .filter(|(_, window)| *window == key)
+            .map(|(at, _)| at)
+            .collect();
+        let [row] = opens[..] else {
+            panic!(
+                "row unit {unit} holds object {n}'s key {} times",
+                opens.len()
+            );
+        };
+        bytes[row + VERSION_AT] ^= 1;
+        self.land(unit, &bytes);
+        self.events.push(Event::Damaged { unit });
+        let torn = self.unit(unit);
+        let crc = crate::storage::record::Crc32c::detect();
+        let config = crate::storage::record::RecordConfig {
+            chunk_len: IO_UNIT as u32,
+        }
+        .validate()
+        .expect("one unit is a valid chunk length");
+        let claimed = crate::storage::record::claim_header(crc, &config, &torn)
+            .unwrap_or_else(|mismatch| panic!("the torn unit {unit}'s header fails: {mismatch:?}"));
+        let payload = &torn[claimed.layout.header_bytes()..];
+        assert_ne!(
+            crc.checksum(payload),
+            claimed.verified.chunk_crc(0),
+            "the torn unit {unit}'s payload matches its header's chunk checksum"
+        );
+    }
+
     /// Flips every byte of device unit `unit`, with no damage row.
     fn flip(&self, unit: u32) {
         let at = unit as usize * IO_UNIT;

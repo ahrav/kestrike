@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 61 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -271,6 +271,7 @@ mod cases {
             deeper_composed_bounded_trees_account_every_leaf_and_frontier,
         ),
         (CYCLES, seeded_warm_cycles_pass_on_seeds_1_to_16),
+        (TORN, torn_row_units_expose_no_entry_on_seeds_1_8_and_11),
         (FLEET_REPORT, fleet_report),
         (
             "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run",
@@ -326,6 +327,9 @@ mod cases {
     /// The case that runs the seeded warm takeover and restart cycles; ignored, as [`LONG_RUN`] is.
     const CYCLES: &str = "cycles::seeded_warm_cycles_pass_on_seeds_1_to_16";
 
+    /// The long-run lane selects `TORN` with `--ignored`.
+    const TORN: &str = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11";
+
     const FLEET_REPORT: &str = "fleet::pinned_runs_report_their_digests";
 
     /// The long-run lane selects `FLEET_ROOTS` with `--ignored` to exercise both fleet shapes on roots 1 through 16.
@@ -375,12 +379,13 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 16] = [
+    pub(super) const IGNORED: [&str; 17] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
         DEEPER,
         CYCLES,
+        TORN,
         FLEET_ROOTS,
         PUBLISHING,
         ROLLING,
@@ -5734,6 +5739,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "seeded warm takeover and restart cycles, 16 seeds of 32 cycles each; the long-run lane runs it with --ignored"]
     fn seeded_warm_cycles_pass_on_seeds_1_to_16() -> Result<(), String> {
         for line in crate::net::takeover_history_tests::cycles::discovery(1..=16, 32)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// Each seed runs six warm cycles with one torn checkpoint row unit.
+    #[ignore = "seeded warm cycles across one torn checkpoint row unit, 3 seeds of 6 cycles each; the long-run lane runs it with --ignored"]
+    fn torn_row_units_expose_no_entry_on_seeds_1_8_and_11() -> Result<(), String> {
+        for line in crate::net::takeover_history_tests::cycles::torn_discovery(&[1, 8, 11])? {
             println!("{line}");
         }
         Ok(())
