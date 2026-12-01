@@ -133,10 +133,13 @@ fn scratch() -> Scratch {
     Scratch::new("hit-gate-tree")
 }
 
-fn counted<'l>(seen: &'l Cell<usize>) -> impl Fn(&Path) -> io::Result<Names<'l>> {
+fn counted<'l>(
+    seen: &'l Cell<usize>,
+    inner: impl Fn(&Path) -> io::Result<Names<'static>> + 'l,
+) -> impl Fn(&Path) -> io::Result<Names<'l>> + 'l {
     move |path| {
         Ok(Box::new(
-            system(path)?.inspect(move |_| seen.set(seen.get() + 1)),
+            inner(path)?.inspect(move |_| seen.set(seen.get() + 1)),
         ))
     }
 }
@@ -157,7 +160,10 @@ impl Iterator for Removing {
 
 impl Drop for Removing {
     fn drop(&mut self) {
-        fs::remove_file(&self.gone).expect("the entry is removed");
+        let removed = fs::remove_file(&self.gone);
+        if !std::thread::panicking() {
+            removed.expect("the entry is removed");
+        }
     }
 }
 
@@ -293,6 +299,9 @@ fn a_trailing_slash_leaves_a_linked_root_a_link() {
     };
     agrees("slash_link", &slashed(&linked));
     agrees("slash_dir", &slashed(&lane));
+    let mut dotted = linked.into_os_string();
+    dotted.push("/.");
+    agrees("slash_dot", Path::new(&dotted));
 }
 
 #[test]
@@ -347,7 +356,7 @@ fn a_wide_directory_is_taken_at_most_one_entry_past_its_budget() {
     let what = what(&wide);
     for (name, budget) in [("wide", 3), ("wide_exact", 50), ("wide_under", 49)] {
         let seen = Cell::new(0_usize);
-        let outcome = walk(&wide, &what, budget, TREE_DEPTH, &counted(&seen));
+        let outcome = walk(&wide, &what, budget, TREE_DEPTH, &counted(&seen, system));
         judged(name, &what, outcome);
         assert_eq!(
             Value::Integer(Integer::from(seen.get())),
@@ -362,18 +371,18 @@ fn the_whole_entry_budget_passes_and_one_entry_more_is_refused() {
     let top = scratch();
     let lane = lane(&top.0, true);
     let what = what(&lane);
-    let endless = repeated(usize::MAX);
-    let exact = repeated(usize::try_from(TREE_ENTRIES).expect("the budget fits"));
-    judged(
-        "repeated",
-        &what,
-        walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &endless),
-    );
-    judged(
-        "repeated_exact",
-        &what,
-        walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &exact),
-    );
+    let budget = usize::try_from(TREE_ENTRIES).expect("the budget fits");
+    for (name, count) in [("repeated", usize::MAX), ("repeated_exact", budget)] {
+        let seen = Cell::new(0_usize);
+        let listing = counted(&seen, repeated(count));
+        let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &listing);
+        judged(name, &what, outcome);
+        assert_eq!(
+            Value::Integer(Integer::from(seen.get())),
+            recorded_member(name, "listed"),
+            "the row {name}"
+        );
+    }
 }
 
 #[test]
@@ -451,6 +460,9 @@ fn a_fifo_is_a_special_file() {
         "the fifo is made"
     );
     agrees("fifo", &lane);
+    fs::remove_file(lane.join("run.txt")).expect("the fifo is removed");
+    written(&lane.join("run.txt"), "");
+    agrees("run_control", &lane);
 }
 
 #[test]
@@ -476,21 +488,36 @@ fn a_root_of_mode_0100_cannot_be_listed_except_by_root() {
 }
 
 #[test]
-fn a_directory_replaced_by_a_file_before_its_listing_cannot_be_listed() {
-    let top = scratch();
-    let lane = lane(&top.0, true);
-    directory(&lane.join("sub"));
-    let what = what(&lane);
-    judged("replaced_control", &what, plain_tree(&lane, &what));
-    let replacing = |path: &Path| {
-        if path.file_name() == Some(OsStr::new("sub")) {
-            fs::remove_dir(path).expect("the directory is removed");
-            written(path, "");
+fn a_directory_gone_replaced_or_closed_before_its_listing_cannot_be_listed() {
+    for name in ["replaced", "sub_gone", "sub_closed"] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        directory(&lane.join("sub"));
+        let what = what(&lane);
+        judged("replaced_control", &what, plain_tree(&lane, &what));
+        let changing = |path: &Path| {
+            if path.file_name() == Some(OsStr::new("sub")) {
+                match name {
+                    "sub_closed" => closed(path, 0o100),
+                    _ => fs::remove_dir(path).expect("the directory is removed"),
+                }
+                if name == "replaced" {
+                    written(path, "");
+                }
+            }
+            system(path)
+        };
+        let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &changing);
+        if name == "sub_closed" {
+            closed(&lane.join("sub"), 0o700);
         }
-        system(path)
-    };
-    let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &replacing);
-    judged("replaced", &what, outcome);
+        let row = if name == "sub_closed" && effective_root() {
+            "replaced_control"
+        } else {
+            name
+        };
+        judged(row, &what, outcome);
+    }
 }
 
 #[test]
@@ -675,7 +702,7 @@ fn a_later_listing_takes_at_most_one_entry_past_the_budget_left() {
     let what = what(&lane);
     for (name, budget) in [("budget_left", 3), ("budget_left_control", 51)] {
         let seen = Cell::new(0_usize);
-        let outcome = walk(&lane, &what, budget, TREE_DEPTH, &counted(&seen));
+        let outcome = walk(&lane, &what, budget, TREE_DEPTH, &counted(&seen, system));
         judged(name, &what, outcome);
         assert_eq!(
             Value::Integer(Integer::from(seen.get())),
@@ -753,4 +780,51 @@ fn a_reversed_listing_walks_the_other_directory_first() {
     let what = what(&lane);
     let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &reversed);
     judged("two_faults_reversed", &what, outcome);
+}
+
+#[test]
+fn an_empty_root_walks_the_working_directory() {
+    let listings = RefCell::new(Vec::new());
+    let nothing = |path: &Path| -> io::Result<Names<'static>> {
+        listings
+            .borrow_mut()
+            .push(path.to_string_lossy().into_owned());
+        Ok(Box::new(std::iter::empty()))
+    };
+    let root = Path::new("");
+    let what = what(root);
+    let outcome = walk(root, &what, TREE_ENTRIES, TREE_DEPTH, &nothing);
+    judged("empty_root", &what, outcome);
+    assert_eq!(
+        strings(&listings.borrow()),
+        recorded_member("empty_root", "listings")
+    );
+}
+
+#[test]
+fn a_directory_found_last_is_walked_to_its_full_depth_first() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    directory(&lane.join("a"));
+    symlink("/dev/zero", lane.join("a/x")).expect("the link is made");
+    directory(&lane.join("b"));
+    directory(&lane.join("b/c"));
+    symlink("/dev/zero", lane.join("b/c/x")).expect("the link is made");
+    let what = what(&lane);
+    let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &sorted);
+    judged("across_levels", &what, outcome);
+}
+
+#[test]
+fn each_directory_carries_its_own_depth() {
+    for (name, deepest) in [("branches", 2), ("branches_control", 1)] {
+        let top = scratch();
+        let lane = lane(&top.0, false);
+        directory(&lane.join("a"));
+        directory(&lane.join("a/c"));
+        directory(&lane.join("b"));
+        let what = what(&lane);
+        let outcome = walk(&lane, &what, TREE_ENTRIES, deepest, &sorted);
+        judged(name, &what, outcome);
+    }
 }
