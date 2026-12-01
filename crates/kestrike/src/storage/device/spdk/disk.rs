@@ -1584,8 +1584,12 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Whether the registers show the controller enabled and ready: the restart sequence's ready observation, which carries no deadline. A failed register read reads all ones, which reports the controller as not ready.
     pub fn ready(&self) -> bool {
+        self.ready_status().is_some()
+    }
+
+    fn ready_status(&self) -> Option<u32> {
         if self.state != State::Running {
-            return false;
+            return None;
         }
         // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it; the register reads and the mask functions take no other argument and keep no pointer.
         let (cc, csts, en, rdy) = unsafe {
@@ -1596,7 +1600,17 @@ impl<N: Native> SpdkDisk<'_, N> {
             );
             (cc, csts, masks.0, masks.1)
         };
-        cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0
+        (cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0).then_some(csts)
+    }
+
+    fn reach_ready(&self) -> bool {
+        let Some(csts) = self.ready_status() else {
+            return false;
+        };
+        // SAFETY: both fields of the register union are plain data over the same 32 bits.
+        let fatal = unsafe { sys::spdk_nvme_csts_register { raw: csts }.bits.cfs() } != 0;
+        // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it.
+        !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
 }
 
@@ -1630,7 +1644,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
         self.own
-            .filter(|_| single && self.device.is_some() && self.ready())
+            .filter(|_| single && self.device.is_some() && self.reach_ready())
             .map(crate::storage::SingleReach::stated)
     }
 

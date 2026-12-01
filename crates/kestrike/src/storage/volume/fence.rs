@@ -189,7 +189,7 @@ pub enum GateRefusal {
     ForeignRegistrant,
     /// A record other than the own record carries this volume's own host ID: a second record, or the one such record under another key.
     DuplicateOwnRecord,
-    /// The gate's Report shows a holder other than the own pair, or a single-reach driver's statement names a pair other than the pending value's or the serving token's.
+    /// The gate's Report ends [`NotSole::NotHolder`], or a single-reach driver's statement names a pair other than the pending value's or the serving token's.
     NotHolder,
 }
 
@@ -331,7 +331,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// Whether a gate step runs at this tick; `metadata_ready` and `metadata_step` both read this predicate. Before the fencing boundary, a step runs under a pending value or a serving token and decides the gate. With neither value, a step runs for a driver that states both reservation limits and single reach, or states neither, and ends that driver's gate `Unfenced(Unsupported)`; a driver that states exactly one of the two waits.
+    /// Whether a gate step runs at this tick; `metadata_ready` and `metadata_step` both read this predicate. Before the fencing boundary, a step runs under a pending value or a serving token and decides the gate. With neither value, a step runs for a driver that states both reservation limits and single reach, or states neither, and ends that driver's gate `Unfenced(Unsupported)`; a driver that states exactly one of the two waits. In a test build with the ungated pass set, its default, the step for a driver that states neither leaves the gate waiting while the authority holds neither value.
     pub(super) fn gate_admitted(&self) -> bool {
         self.authority_state() == State::PreBoundary
             && (self.authority.pending_fence.is_some()

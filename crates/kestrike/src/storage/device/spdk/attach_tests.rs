@@ -2063,7 +2063,7 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
     };
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     for (index, recorded) in RECORDED.iter().enumerate().skip(1) {
-        let bdf = format!("scripted:undecodable-{index}");
+        let bdf = format!("scripted:undecoded-page-{index}");
         script(&bdf, recorded);
         let refused = configure_binding(
             &recorded.binding(&bdf, 1 << 30),
@@ -2086,7 +2086,7 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
         assert_eq!(calls(), EARLY_DETACH, "{}", recorded.kind);
         assert!(!attached().contains(&bdf));
     }
-    let bdf = "scripted:undecodable-ebs";
+    let bdf = "scripted:undecoded-page-ebs";
     let ebs = RECORDED[0];
     script(bdf, &ebs);
     let disk = configure_binding(
@@ -2510,6 +2510,13 @@ fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_pers
     assert_eq!(host_id, Some(own().exhid.bytes()));
     assert_eq!(calls(), EBS_ATTACH);
     assert!(disk.reservation_limits().is_some());
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back(super::disk_tests::ready_masks()));
+    assert!(
+        disk.single_reach().is_none(),
+        "an ebs driver that holds its device lock and reads ready states no single reach"
+    );
+    assert_eq!(calls(), EBS_ATTACH, "the statement read no register");
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
     stop(disk, registration);
 }
 

@@ -257,7 +257,17 @@ enum Falsified {
     Verdict,
     DeviceLock,
     Ready,
+    Fatal,
+    Failed,
     Foreign,
+}
+
+const CSTS_CFS: u32 = 1 << 1;
+
+struct Gated {
+    outcome: crate::storage::MetadataOutcome,
+    log: Vec<Call>,
+    withheld: bool,
 }
 
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
@@ -286,7 +296,7 @@ fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::Te
     .unwrap()
 }
 
-fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOutcome, Vec<Call>) {
+fn gate_over(falsified: Falsified, index: usize) -> Gated {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::{ServingAuthority, Volume};
     let bdf = format!("0000:5d:1c.{index}");
@@ -326,13 +336,24 @@ fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOut
             disk.set_acceptance(refused);
         }
         Falsified::DeviceLock => drop(disk.take_device_lock().expect("the attach holds the lock")),
-        Falsified::Ready => {}
+        Falsified::Ready | Falsified::Fatal | Falsified::Failed => {}
         Falsified::Foreign => pair = crate::storage::gate_fixture::foreign(),
     }
-    if falsified == Falsified::Ready {
-        SCRIPT.with_borrow_mut(|script| script.registers.clear());
-    } else {
-        ready_reads(512);
+    match falsified {
+        Falsified::Ready => SCRIPT.with_borrow_mut(|script| script.registers.clear()),
+        Falsified::Fatal => {
+            let (en, rdy) = ready_masks();
+            SCRIPT.with_borrow_mut(|script| {
+                script.registers.clear();
+                let fatal = std::iter::repeat_n((en, rdy | CSTS_CFS), 512);
+                script.registers.extend(fatal);
+            });
+        }
+        Falsified::Failed => {
+            ready_reads(512);
+            SCRIPT.with_borrow_mut(|script| script.failed.extend(std::iter::repeat_n(true, 512)));
+        }
+        _ => ready_reads(512),
     }
     let before = calls().len();
     let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
@@ -358,17 +379,25 @@ fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOut
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
     }
-    let outcome = volume.metadata_outcome();
-    (outcome, calls()[before..].to_vec())
+    Gated {
+        outcome: volume.metadata_outcome(),
+        log: calls()[before..].to_vec(),
+        withheld: volume.table_mut().driver().medium_withheld(),
+    }
 }
 
 #[test]
 fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_s_own_pair() {
-    let (outcome, log) = gate_over(Falsified::Nothing, 0);
+    let Gated {
+        outcome,
+        log,
+        withheld,
+    } = gate_over(Falsified::Nothing, 0);
     assert!(
         !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
         "{outcome:?}"
     );
+    assert!(!withheld, "the gate pass admitted the medium");
     assert!(
         log.contains(&Call::Submit),
         "the probes follow the gate: {log:?}"
@@ -387,9 +416,19 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
         (Falsified::Foreign, GateRefusal::NotHolder),
     ];
     for (index, (falsified, refusal)) in cases.into_iter().enumerate() {
-        let (outcome, log) = gate_over(falsified, index + 1);
-        assert_eq!(outcome, MetadataOutcome::Unfenced(refusal), "{falsified:?}");
-        assert_eq!(device_commands(&log), 0, "{falsified:?}: {log:?}");
+        let gate = gate_over(falsified, index + 1);
+        assert_eq!(
+            gate.outcome,
+            MetadataOutcome::Unfenced(refusal),
+            "{falsified:?}"
+        );
+        assert_eq!(
+            device_commands(&gate.log),
+            0,
+            "{falsified:?}: {:?}",
+            gate.log
+        );
+        assert!(gate.withheld, "{falsified:?}: the medium stays withheld");
     }
     let bdf = "0000:5d:1c.6";
     let setup = recorded_attach(1, Live::Recorded, bdf);
@@ -407,6 +446,55 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
         disk.single_reach().is_none(),
         "a quiesce ends the statement"
     );
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statement_no_fence_and_no_admission()
+ {
+    use crate::storage::{GateRefusal, MetadataOutcome};
+    let mut wrong = Vec::new();
+    for (index, falsified) in [(5, Falsified::Fatal), (7, Falsified::Failed)] {
+        let gate = gate_over(falsified, index);
+        if gate.outcome != MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+            || device_commands(&gate.log) != 0
+            || !gate.withheld
+        {
+            wrong.push(format!(
+                "{falsified:?} under the matching held token: {:?}, medium withheld {}, {:?}",
+                gate.outcome, gate.withheld, gate.log
+            ));
+        }
+    }
+    let bdf = "0000:5d:1e.3";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    let (en, rdy) = ready_masks();
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script.registers.push_back((en, rdy | CSTS_CFS));
+    });
+    if disk.single_reach().is_some() {
+        wrong.push("a statement with enable, ready and the fatal status read set".to_owned());
+    }
+    ready_reads(1);
+    SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
+    if disk.single_reach().is_some() {
+        wrong.push(
+            "a statement with the native failure flag set beside enable and ready".to_owned(),
+        );
+    }
+    SCRIPT.with_borrow_mut(|script| script.failed.clear());
+    ready_reads(1);
+    assert!(
+        disk.single_reach().is_some(),
+        "enable and ready read set with no fatal status and no failure flag"
+    );
+    assert_eq!(wrong, Vec::<String>::new());
     assert_eq!(device_commands(&calls()), 0);
     finish(disk, registration);
 }
