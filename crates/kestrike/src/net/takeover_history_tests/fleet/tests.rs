@@ -1332,7 +1332,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     let judged = oracles::untouched(&[wrote], &served, 1);
     let write = "an untouched shard's serving duties wrote its records";
     assert_eq!(judged, Verdict::Fail(write, "shard 1 1 writes".into()));
-    // The owner's drop of an ended pair is the duties' one volume-record write, which the rule counts apart.
+    // A drop of ended pairs is the one write of the duties the rule counts apart: a watch that holds one passes.
     let dropped = Watched {
         views: oracles::Views {
             drops: 1,

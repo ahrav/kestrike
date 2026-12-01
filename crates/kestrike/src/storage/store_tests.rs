@@ -918,6 +918,7 @@ fn volume_record_active_mismatch_refuses() {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     };
     let (old, spare) = (
         volume("vol-0a", VolumeState::Active),
@@ -2475,6 +2476,7 @@ fn volume_with(pairs: Vec<crate::failover::records::RecordedPair>) -> VolumeReco
                 instance: None,
             })
             .collect(),
+        shard: None,
         pairs,
     }
 }
@@ -2901,9 +2903,10 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
 }
 
-/// The maximal shard record, which names a standby, and the maximal volume record commit; a successor of the full
-/// chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
-/// stored record; and a store whose limit is one byte short of the shard record rejects the write.
+/// The maximal shard record, which names a standby, commits. The longest volume record that names no shard commits
+/// at its 947 bytes, and its successor that names a shard commits at the volume record's maximum. A successor of the
+/// full chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps
+/// the stored record, and a store whose limit is one byte short of the shard record rejects the write.
 #[test]
 fn records_at_their_caps_commit_under_the_item_limit() {
     use crate::failover::attachments::InstanceId;
@@ -2974,12 +2977,22 @@ fn records_at_their_caps_commit_under_the_item_limit() {
     for event in &mut volume.events {
         event.instance = InstanceId::new(&format!("i-{:017x}", event.host.get()));
     }
-    assert_eq!(volume.encode().len(), VOLUME_MAX);
+    assert_eq!(volume.encode().len(), 947);
     let key = Key::Volume(volume.volume);
-    owner.create(key, volume.clone()).unwrap();
+    let unnamed = owner.create(key, volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         volume
+    );
+    let named_volume = VolumeRecord {
+        shard: Some(shard()),
+        ..volume
+    };
+    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    owner.replace(&unnamed, named_volume.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        named_volume
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;

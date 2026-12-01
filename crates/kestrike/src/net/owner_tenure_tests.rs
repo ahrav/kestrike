@@ -202,6 +202,7 @@ pub(crate) fn volume_record(name: &str, state: VolumeState) -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     }
 }
 

@@ -123,6 +123,7 @@ fn reconciler(kind: EventKind) -> Reconciler<Held, Unmarked> {
             era: MIN_ERA,
             instance: Some(instance()),
         }],
+        shard: None,
     };
     let key = Key::Volume(volume());
     let held = Held(record.encoded(&key).unwrap());

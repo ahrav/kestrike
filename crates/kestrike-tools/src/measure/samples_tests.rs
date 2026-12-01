@@ -1412,6 +1412,31 @@ fn fills_of_a_phase_with_no_miss_are_refused_at_the_first_and_one_miss_with_no_f
         let unfilled = asked(|| unanswered_fill(&samples.phases()[phase]));
         assert_eq!(unfilled, (None, 0), "phase {phase} builds no index");
     }
+    let (miss_line, fill_line) = (row_line(2, 1), row_line(2, 2));
+    let fill = Fields {
+        op: "fill".to_owned(),
+        outcome: "acked".to_owned(),
+        ..fields(fill_line)
+    };
+    assert_eq!(
+        refused(&replaced(fill_line, &fill.line())),
+        (fill_line, Problem::UnansweredFill)
+    );
+    let miss = Fields {
+        outcome: "miss".to_owned(),
+        ..fields(miss_line)
+    };
+    let samples = Samples::read(replaced(miss_line, &miss.line()).as_bytes())
+        .expect("a saturation miss with no fill reads");
+    let saturation = &samples.phases()[2];
+    let misses = saturation.rows().iter().filter(is_a_miss);
+    assert_eq!(misses.count(), 1);
+    assert!(saturation.rows().iter().all(|row| row.op() == Op::Get));
+    assert_eq!(asked(|| unanswered_fill(saturation)), (None, 0));
+}
+
+fn is_a_miss(row: &&Row) -> bool {
+    row.outcome() == Outcome::Miss
 }
 
 #[test]
@@ -1564,6 +1589,21 @@ fn the_miss_index_asks_for_what_a_map_grown_by_distinct_pairs_asks_for() {
     });
     assert!(one_pair > 0 && one_pair < 4096);
     assert_eq!(many, once + one_pair);
+    let answers = |row: &&Row| {
+        row.op == Op::Fill && (row.key, row.intended_us) == (miss.key, miss.intended_us)
+    };
+    let fill = *steady
+        .rows
+        .iter()
+        .find(answers)
+        .expect("the miss has a fill");
+    let mut paired = repeated.clone();
+    paired.rows.extend(std::iter::repeat_n(fill, 4096));
+    assert_eq!(
+        asked(|| unanswered_fill(&paired)),
+        (None, once + one_pair),
+        "4,097 misses and 4,097 fills of one pair"
+    );
     assert_eq!(wide, grown(&distinct));
     assert!(wide > 4096 * 32, "{wide} bytes for 4,096 more pairs");
     let mut fills = steady.clone();
