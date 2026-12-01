@@ -378,17 +378,21 @@ fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
 }
 
 fn acked(phase: &Phase) -> Vec<u64> {
-    let mut keys: Vec<u64> = (phase.of("fill", "acked").iter())
+    (phase.of("fill", "acked").iter())
         .map(|row| row.key)
-        .collect();
-    keys.sort_unstable();
-    keys
+        .collect()
+}
+
+fn times_each(keys: impl Iterator<Item = u64>) -> [usize; 8] {
+    let mut times = [0; 8];
+    for key in keys {
+        times[key as usize] += 1;
+    }
+    times
 }
 
 fn offsets(phase: &Phase, from_us: u64) -> Vec<(u64, u64)> {
-    let mut gets = phase.gets();
-    gets.sort_by_key(|row| row.start_us);
-    (gets.iter())
+    (phase.gets().iter())
         .map(|row| (row.intended_us - from_us, row.key))
         .collect()
 }
@@ -689,9 +693,8 @@ fn a_refill_whose_fills_fail_writes_each_row_and_closes_its_phase() {
     assert!(refill.end_us.is_some() && watch.ran.samples.whole());
     let failed = refill.of("fill", "error");
     assert!(!failed.is_empty(), "{text}");
-    let mut keys: Vec<u64> = refill.rows.iter().map(|row| row.key).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, (0..8).collect::<Vec<u64>>(), "{text}");
+    let attempted = refill.rows.iter().map(|row| row.key);
+    assert_eq!(times_each(attempted), [1; 8], "{text}");
     let first_failed = (refill.rows.iter()).position(|row| row.outcome == "error");
     assert!(first_failed.unwrap() + 1 < refill.rows.len(), "{text}");
     assert_eq!(watch.starts, watch.stops);
@@ -1333,8 +1336,15 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
     let text = watch.ran.samples.text();
     let (_, _, phases) = form(text);
     for phase in [&phases[0], &phases[4]] {
-        assert_eq!(acked(phase), (0..8).collect::<Vec<u64>>(), "{text}");
+        assert_eq!(times_each(acked(phase).into_iter()), [1; 8], "{text}");
         assert_eq!(phase.rows.len(), 8, "{text}");
+        let starts: Vec<u64> = phase.rows.iter().map(|row| row.start_us).collect();
+        let first = phase.rows.iter().map(|row| row.end_us).min().unwrap();
+        let ahead = starts.iter().filter(|&&start| start < first).count();
+        assert_eq!(
+            ahead, 6,
+            "six fills in flight ahead of the first end: {text}"
+        );
     }
 }
 
