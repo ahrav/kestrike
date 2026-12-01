@@ -826,7 +826,11 @@ anywhere, an entry whose header states no READ-ONLY or REVERSIBLE effect in
 the README's header table, and an entry whose header states one over text
 the check does not read in full (an HTML tag outside a code span, a comment
 opener anywhere, a run of three backticks or tildes off the first column of
-a line, a link other than a plain inline link, a character outside ASCII).
+a line, a link other than a plain inline link, a `<` or such a link on a
+line that keeps a backtick outside the code spans of that line or opens a
+code span inside a link, a tag, a web address or a footnote's label, or
+after such a line, up to the next blank line or fenced block, a character
+outside ASCII).
 A tabletop alone lifts no gate for such an entry.
 A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
