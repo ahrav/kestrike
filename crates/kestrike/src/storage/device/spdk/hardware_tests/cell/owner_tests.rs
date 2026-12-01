@@ -1,7 +1,7 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
 use super::cap::Capped;
-use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Prepared, Request, content};
+use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, RETIRING, Refused, Shape,
     Storages, Tenure, open, remove_store_owned, remove_store_with, stop,
@@ -66,6 +66,18 @@ fn scripted<T>(
     let value = act();
     let script = SCRIPT.with(|slot| slot.borrow_mut().take());
     (value, script.expect("the script this call set").reached)
+}
+
+fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
 }
 
 fn private(dir: &std::path::Path) {
@@ -657,7 +669,7 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     clean_stop(&mut rig, tenure).unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"x").unwrap();
+    put(&store.join("watermark"), b"x").unwrap();
     let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
     let marked = prefix + 4 * crate::storage::IO_UNIT;
     rig.media.borrow_mut()[..marked].fill(0xA5);
@@ -704,14 +716,14 @@ fn zeroing_removes_a_leftover_store_and_refuses_a_regular_file_at_a_store_path()
     let removed = scratch.path().join("soak-store.removed");
     for dir in [&store, &removed] {
         private(dir);
-        std::fs::write(dir.join("watermark"), b"x").unwrap();
+        put(&dir.join("watermark"), b"x").unwrap();
     }
     retiring(scratch.path(), &removed);
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(!store.exists() && !removed.exists());
 
     private(&removed);
-    std::fs::write(removed.join("watermark"), b"x").unwrap();
+    put(&removed.join("watermark"), b"x").unwrap();
     retiring(scratch.path(), &removed);
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(!removed.exists());
@@ -747,8 +759,8 @@ fn zeroing_refuses_a_store_that_holds_a_directory_and_keeps_every_entry() {
         assert_eq!(read("shard-2/marker"), b"held");
     };
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
-    std::fs::write(store.join("watermark.tmp"), b"staged").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark.tmp"), b"staged").unwrap();
     plant(&store);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(cut.what, refused);
@@ -777,7 +789,7 @@ fn a_zeroing_whose_driver_stop_fails_keeps_the_soak_store() {
     let mut rig = Sim::new(&arena, shape().bytes);
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
     rig.media.borrow_mut()[..prefix].fill(0xA5);
     rig.stop_refuses = true;
@@ -799,7 +811,7 @@ fn zeroing_stops_an_attached_driver_of_another_capacity_ahead_of_any_write() {
     clean_stop(&mut rig, tenure).unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let stops = rig.stops;
     let short = shape().bytes - crate::storage::IO_UNIT as u64;
@@ -873,7 +885,7 @@ fn a_zeroing_returns_each_failed_directory_sync_of_the_store_removal() {
     let passed = (sync, Scripted::Pass);
     for passes in 1..=4 {
         private(&store);
-        std::fs::write(store.join("watermark"), b"kept").unwrap();
+        put(&store.join("watermark"), b"kept").unwrap();
         let mut outcomes = vec![passed; passes];
         outcomes.push(failed);
         let (cut, reached) = scripted(outcomes, Box::new(|_| {}), || {
@@ -1645,7 +1657,7 @@ fn zeroing_refuses_a_rig_of_another_capacity_with_nothing_changed() {
     let file = clean_stop(&mut rig, tenure).unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let unit = crate::storage::IO_UNIT as u64;
     let stops = rig.stops;
@@ -1833,7 +1845,7 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     let mut rig = Sim::new(&arena, shape().bytes);
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let kept = || std::fs::read(store.join("watermark")).ok();
     let removed = scratch.path().join("soak-store.removed");
     rig.halted = true;
@@ -2497,7 +2509,7 @@ fn a_store_directory_that_is_a_mount_point_keeps_its_files() {
         let scratch = Scratch::new();
         let store = scratch.path().join(name);
         private(&store);
-        std::fs::write(store.join("watermark"), b"kept").unwrap();
+        put(&store.join("watermark"), b"kept").unwrap();
         if name != crate::soak::STORE_DIR {
             retiring(scratch.path(), &store);
         }
@@ -2523,7 +2535,7 @@ fn zeroing_refuses_a_shape_the_storage_admission_refuses_with_nothing_changed() 
     let file = clean_stop(&mut rig, tenure).unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let stops = rig.stops;
     let long = Shape {
@@ -2579,7 +2591,7 @@ fn a_shape_past_the_engine_budget_is_refused_ahead_of_every_effect() {
     let file = clean_stop(&mut rig, tenure).unwrap();
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let (whole, stops) = (rig.media.borrow().to_vec(), rig.stops);
     let wide = Shape {
         bytes: 1 << 44,
@@ -2619,13 +2631,13 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     let free = |_: &std::fs::File| Ok(false);
     let foreign = "the removed soak-store is no retirement of this owner";
     private(&removed);
-    std::fs::write(removed.join("watermark"), b"kept").unwrap();
+    put(&removed.join("watermark"), b"kept").unwrap();
     assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
     state::publish(dir, RETIRING, b"1 1\n").unwrap();
     assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
     assert_eq!(std::fs::read(removed.join("watermark")).unwrap(), b"kept");
     retiring(dir, &removed);
-    std::fs::write(removed.join("notes.tmp"), b"kept").unwrap();
+    put(&removed.join("notes.tmp"), b"kept").unwrap();
     let cut = remove_store_with(dir, &free).unwrap_err();
     assert_eq!(
         cut.what,
@@ -2646,7 +2658,7 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     let names = ["watermark", "shard-1", "page-1-0.tmp", "shard-notes"];
     private(&store);
     for name in names {
-        std::fs::write(store.join(name), b"kept").unwrap();
+        put(&store.join(name), b"kept").unwrap();
     }
     let cut = remove_store_with(dir, &free).unwrap_err();
     assert_eq!(
@@ -2659,7 +2671,7 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     }
     std::fs::remove_file(store.join("shard-notes")).unwrap();
     let long = format!("shard-{}", "9".repeat(200));
-    std::fs::write(store.join(&long), b"kept").unwrap();
+    put(&store.join(&long), b"kept").unwrap();
     assert!(remove_store_with(dir, &free).is_err(), "a number past u64");
     assert_eq!(std::fs::read(store.join(&long)).unwrap(), b"kept");
     std::fs::remove_file(store.join(&long)).unwrap();
@@ -2995,7 +3007,7 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let stored = |store: &std::path::Path| std::fs::read(store.join("watermark")).ok();
     another(dir);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let whole = rig.media.borrow().to_vec();
     let (zeroed, marks) = marked(&mut rig, dir, unsynced(), |rig| zero(rig, dir, &shape()));
     assert!(zeroed.unwrap_err().what.starts_with("owner-file"));
@@ -3237,7 +3249,7 @@ fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
     let prefix = shape().prefix().unwrap() as usize;
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     rig.media.borrow_mut()[..prefix].fill(0xA5);
     let turns = |marks: &[Mark]| -> Vec<Mark> {
         let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
@@ -3431,7 +3443,7 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
         let mut planted = ["shard-1", name, "watermark"];
         planted.rotate_left(at % 3);
         for file in planted {
-            std::fs::write(store.join(file), b"kept").unwrap();
+            put(&store.join(file), b"kept").unwrap();
         }
         let cut = remove_store_with(dir, &free).unwrap_err();
         let refused = format!("soak-store holds {name}, which is no record of the store");
@@ -3444,7 +3456,7 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
     let removed = dir.join("soak-store.removed");
     private(&removed);
     for name in ["watermark", "shard-007"] {
-        std::fs::write(removed.join(name), b"kept").unwrap();
+        put(&removed.join(name), b"kept").unwrap();
     }
     retiring(dir, &removed);
     let cut = remove_store_with(dir, &free).unwrap_err();
@@ -3470,7 +3482,7 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
     ];
     private(&store);
     for name in records {
-        std::fs::write(store.join(name), b"x").unwrap();
+        put(&store.join(name), b"x").unwrap();
     }
     remove_store_with(dir, &free).unwrap();
     assert!(!store.exists());
@@ -3493,23 +3505,23 @@ fn a_prepared_fill_body_stays_inside_the_staging_bound_and_leaves_with_its_start
     ops.staged_limit = 300_000;
     assert_eq!(ops.start(0, first), None);
     ops.prepare(large);
-    let body = |prepared: &Prepared| (prepared.ready, prepared.body.is_some());
-    let held = ops.prepared.as_ref().map(body);
+    let body = |(_, ready, body): (Request, bool, Option<usize>)| (ready, body.is_some());
+    let held = ops.prepared().map(body);
     assert_eq!(held, Some((true, false)), "a body past the bound");
     assert_eq!(ops.start(1, large), Some(Outcome::Refused));
     ops.staged_limit = 500_000;
     ops.prepare(first);
-    let held = ops.prepared.as_ref().map(body);
+    let held = ops.prepared().map(body);
     assert_eq!(held, Some((true, true)), "a body inside the bound");
     assert_eq!(
         ops.start(2, first),
         Some(Outcome::Refused),
         "the key's fill is in flight"
     );
-    assert!(ops.prepared.is_none(), "behind a refused start");
+    assert!(ops.prepared().is_none(), "behind a refused start");
     ops.prepare(small);
     assert_eq!(ops.start(3, request(Op::Get, 5)), Some(Outcome::Miss));
-    assert!(ops.prepared.is_none(), "behind the next start");
+    assert!(ops.prepared().is_none(), "behind the next start");
     assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
@@ -3627,10 +3639,9 @@ fn a_prepared_fill_whose_body_cannot_be_reserved_reads_error() {
         ..request(Op::Fill, 0)
     };
     ops.prepare(fill);
-    let prepared = ops.prepared.as_ref().unwrap();
-    assert_eq!((prepared.ready, prepared.body.is_none()), (false, true));
+    assert_eq!(ops.prepared(), Some((fill, false, None)));
     assert_eq!(ops.start(0, fill), Some(Outcome::Error));
-    assert!(ops.prepared.is_none());
+    assert!(ops.prepared().is_none());
     assert_eq!(ops.in_flight(), 0);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
@@ -3667,7 +3678,7 @@ fn a_retirement_marker_names_its_directory_by_its_birth_time_too() {
     let free = |_: &std::fs::File| Ok(false);
     let foreign = "the removed soak-store is no retirement of this owner";
     private(&removed);
-    std::fs::write(removed.join("watermark"), b"kept").unwrap();
+    put(&removed.join("watermark"), b"kept").unwrap();
     let meta = std::fs::metadata(&removed).unwrap();
     let born = meta.created().unwrap();
     let born = born
@@ -3703,7 +3714,7 @@ fn a_store_cleanup_keeps_a_directory_that_takes_the_staging_name_ahead_of_its_re
     let store = dir.join(crate::soak::STORE_DIR);
     let removed = dir.join("soak-store.removed");
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     let taken = |_: &std::fs::File| {
         use std::os::unix::fs::DirBuilderExt;
         let made = std::fs::DirBuilder::new().mode(0o700).create(&removed);
@@ -3742,20 +3753,15 @@ fn a_get_whose_first_chunk_differs_reads_error_though_every_later_chunk_matches(
         if let Some(at) = flipped {
             bytes[at] ^= 0xFF;
         }
-        ops.prepared = Some(Prepared {
-            request: fill,
-            ready: true,
-            body: Some(bytes),
-        });
+        ops.write_prepared(fill, Some(bytes));
         assert_eq!(ops.start(id, fill), None);
         assert_eq!(drained(&mut ops, || {}), [(id, Outcome::Acked)]);
     }
     let other = request(Op::Fill, 7);
-    ops.prepared = Some(Prepared {
-        request: other,
-        ready: true,
-        body: Some(content(SEED ^ 1, 7, other.version, metadata + body)),
-    });
+    ops.write_prepared(
+        other,
+        Some(content(SEED ^ 1, 7, other.version, metadata + body)),
+    );
     assert_eq!(ops.start(3, other), None);
     assert_eq!(drained(&mut ops, || {}), [(3, Outcome::Acked)]);
     let outcomes = [Outcome::Error, Outcome::Hit, Outcome::Error, Outcome::Error];
@@ -3779,8 +3785,13 @@ fn a_get_whose_first_chunk_differs_reads_error_though_every_later_chunk_matches(
 fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
     use super::ops::settled;
     use crate::storage::MetadataOutcome;
-    assert_eq!(settled(false, MetadataOutcome::Open), None);
-    assert_eq!(settled(true, MetadataOutcome::Open), Some(Outcome::Acked));
+    assert_eq!(settled(true, false, MetadataOutcome::Open), None);
+    let acked = settled(true, true, MetadataOutcome::Open);
+    assert_eq!(acked, Some(Outcome::Acked));
+    for journal in [false, true] {
+        let lost = settled(false, journal, MetadataOutcome::Open);
+        assert_eq!(lost, Some(Outcome::Error), "journal {journal}");
+    }
     let ended = [
         MetadataOutcome::MetadataFailed,
         MetadataOutcome::Bootstrapping,
@@ -3788,7 +3799,8 @@ fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
         MetadataOutcome::StaleSession,
     ];
     for outcome in ended {
-        assert_eq!(settled(true, outcome), Some(Outcome::Error), "{outcome:?}");
+        let ended = settled(true, true, outcome);
+        assert_eq!(ended, Some(Outcome::Error), "{outcome:?}");
     }
 }
 
@@ -3871,7 +3883,7 @@ fn a_hook_that_refuses_an_attach_leaves_the_session_counter_as_it_stood() {
     rig.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
     let (stops, untouched, session) = refused(&mut rig, 1);
     assert_eq!((stops, untouched), (1, true), "the refused warm load");
-    assert!(session.is_some_and(|session| session > file.session));
+    assert_eq!(session, None, "the second attempt drew no session");
     assert_eq!(rig.sessions(), sessions + 1, "the warm attach's session");
     assert_eq!(standing(), Some(file.line()), "the second hook refused");
 }
@@ -3910,7 +3922,7 @@ fn a_zeroing_refuses_a_driver_that_reports_a_volatile_write_cache() {
     let prefix = shape().prefix().unwrap() as usize;
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     rig.media.borrow_mut()[..prefix].fill(0xA5);
     for (facts, refused) in [
         (
@@ -3951,7 +3963,7 @@ fn a_resumed_store_removal_returns_its_failed_directory_sync() {
     let removed = dir.join("soak-store.removed");
     let free = |_: &std::fs::File| Ok(false);
     private(&removed);
-    std::fs::write(removed.join("watermark"), b"kept").unwrap();
+    put(&removed.join("watermark"), b"kept").unwrap();
     retiring(dir, &removed);
     let marker = state::read(dir, RETIRING).unwrap();
     let sync = RecordStep::DirectorySync;
@@ -3979,7 +3991,7 @@ fn a_zeroing_whose_write_the_device_refuses_or_fails_stops_the_driver_and_keeps_
     let prefix = shape().prefix().unwrap() as usize;
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
-    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    put(&store.join("watermark"), b"kept").unwrap();
     rig.media.borrow_mut()[..prefix].fill(0xA5);
     let untouched = |rig: &Sim<'_>| {
         rig.media.borrow()[..prefix]
@@ -4162,11 +4174,7 @@ fn a_preparation_marked_ready_does_not_pass_a_standing_owner_file() {
     .into_iter()
     .enumerate()
     {
-        ops.prepared = Some(Prepared {
-            request: written,
-            ready: true,
-            body: None,
-        });
+        ops.write_prepared(written, None);
         assert_eq!(
             ops.start(id as u64, written),
             Some(Outcome::Error),
@@ -4174,12 +4182,7 @@ fn a_preparation_marked_ready_does_not_pass_a_standing_owner_file() {
         );
         assert_eq!(ops.in_flight(), 0);
     }
-    let read = Prepared {
-        request: request(Op::Get, 0),
-        ready: true,
-        body: None,
-    };
-    ops.prepared = Some(read);
+    ops.write_prepared(request(Op::Get, 0), None);
     assert_eq!(ops.start(2, request(Op::Get, 0)), None);
     assert_eq!(drained(&mut ops, || {}), [(2, Outcome::Hit)]);
     drop(ops);
@@ -4196,12 +4199,12 @@ fn a_store_cleanup_admits_the_live_store_ahead_of_clearing_the_retired_one() {
     let removed = dir.join("soak-store.removed");
     let free = |_: &std::fs::File| Ok(false);
     private(&removed);
-    std::fs::write(removed.join("watermark"), b"kept").unwrap();
+    put(&removed.join("watermark"), b"kept").unwrap();
     retiring(dir, &removed);
     let marker = state::read(dir, RETIRING).unwrap();
     private(&store);
     for name in ["watermark", "notes"] {
-        std::fs::write(store.join(name), b"kept").unwrap();
+        put(&store.join(name), b"kept").unwrap();
     }
     let cut = remove_store_with(dir, &free).unwrap_err();
     assert_eq!(
@@ -4231,14 +4234,9 @@ fn a_second_preparation_holds_one_body() {
     let (first, second) = (request(Op::Fill, 1), request(Op::Fill, 3));
     ops.prepare(first);
     ops.prepare(second);
-    let held = ops.prepared.as_ref().unwrap();
-    let body = held.body.as_ref().map(Vec::len);
-    assert_eq!(
-        (held.request, held.ready, body),
-        (second, true, Some(200_256))
-    );
+    assert_eq!(ops.prepared(), Some((second, true, Some(200_256))));
     assert_eq!(ops.start(0, second), None);
-    assert!(ops.prepared.is_none());
+    assert!(ops.prepared().is_none());
     assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
@@ -4258,7 +4256,7 @@ fn a_store_cleanup_refuses_a_directory_of_another_owner_or_with_group_or_other_b
     for name in [crate::soak::STORE_DIR, "soak-store.removed"] {
         let planted = dir.join(name);
         private(&planted);
-        std::fs::write(planted.join("watermark"), b"kept").unwrap();
+        put(&planted.join("watermark"), b"kept").unwrap();
         if name != crate::soak::STORE_DIR {
             retiring(dir, &planted);
         }
@@ -4282,4 +4280,239 @@ fn a_store_cleanup_refuses_a_directory_of_another_owner_or_with_group_or_other_b
         remove_store_owned(dir, &free, owner).unwrap();
         assert!(!planted.exists(), "{name}");
     }
+}
+
+#[test]
+fn an_open_admits_ahead_of_the_session_and_observes_directly_ahead_of_each_attach() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    struct Logged {
+        log: Rc<RefCell<Vec<(&'static str, bool)>>>,
+        owner: std::path::PathBuf,
+    }
+    impl owner::Attach for Logged {
+        fn admit(&mut self) -> Result<(), Cut> {
+            self.log.borrow_mut().push(("admit", self.owner.exists()));
+            Ok(())
+        }
+
+        fn observe(&mut self) {
+            self.log.borrow_mut().push(("observe", self.owner.exists()));
+        }
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let owner = dir.join(state::OWNER);
+    let seen = log.clone();
+    let standing = owner.clone();
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_some() {
+            seen.borrow_mut().push(("driver", standing.exists()));
+        }
+    }));
+    let opened = |rig: &mut Sim<'_>| {
+        log.borrow_mut().clear();
+        let mut hook = Logged {
+            log: log.clone(),
+            owner: owner.clone(),
+        };
+        let storages = Storages::default();
+        let (record, tenure) = open(rig, dir, &shape(), &storages, &mut hook);
+        let file = tenure.map(|tenure| clean_stop(rig, tenure).unwrap());
+        (record.open, record.reason_code, file, log.borrow().clone())
+    };
+    let attach = |before: bool, at: bool| [("admit", before), ("observe", at), ("driver", at)];
+
+    rig.store_refuses = true;
+    let (open_, reason, _, read) = opened(&mut rig);
+    assert_eq!((open_, reason.as_str()), (Opened::Refused, "store"));
+    assert_eq!(
+        read,
+        [("admit", false)],
+        "no observation behind a refused session"
+    );
+    rig.store_refuses = false;
+
+    state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    let (open_, reason, _, read) = opened(&mut rig);
+    assert_eq!((open_, reason.as_str()), (Opened::Cold, "OwnerFile"));
+    assert_eq!(
+        read,
+        attach(true, false),
+        "a cold attach behind the removal"
+    );
+
+    let (open_, _, file, read) = opened(&mut rig);
+    assert_eq!(open_, Opened::Warm);
+    assert_eq!(read, attach(true, true), "a warm attach");
+
+    let file = file.unwrap();
+    let unit = shape().layout().unwrap();
+    let unit = unit.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
+    rig.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
+    let (open_, reason, _, read) = opened(&mut rig);
+    assert_eq!((open_, reason.as_str()), (Opened::Cold, "Damage"));
+    let both = [attach(true, true), attach(true, false)].concat();
+    assert_eq!(read, both, "the refused warm load and its fallback");
+}
+
+#[test]
+fn a_fill_whose_preparation_found_no_room_reads_refused_at_its_start() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.staged_limit = 300_000;
+    let (first, second) = (request(Op::Fill, 1), request(Op::Fill, 3));
+    assert_eq!(ops.start(0, first), None);
+    ops.prepare(second);
+    assert_eq!(ops.prepared(), Some((second, true, None)));
+    assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
+    assert_eq!(
+        ops.start(1, second),
+        Some(Outcome::Refused),
+        "no body was prepared"
+    );
+    assert_eq!(
+        ops.start(2, second),
+        None,
+        "a start with no preparation builds its body"
+    );
+    assert_eq!(drained(&mut ops, || {}), [(2, Outcome::Acked)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_preparation_whose_retirement_failed_builds_no_body() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let fill = request(Op::Fill, KEYS + 1);
+    failing_unlinks(1, || ops.prepare(fill));
+    assert_eq!(ops.prepared(), Some((fill, false, None)));
+    assert_eq!(ops.start(0, fill), Some(Outcome::Error));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_checkpoint_unit_that_waits_for_its_submit_reads_the_gate_ahead_of_each_further_tick() {
+    use crate::storage::{RefusalReason, SubmitRefusal};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
+    for (passes, deferred) in [(u32::MAX, 0), (u32::MAX, 3), (3, 3), (4, 3)] {
+        zero(&mut rig, dir, &shape()).unwrap();
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, dir, &storages);
+        drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+        let before = accepted(&rig);
+        for _ in 0..deferred {
+            rig.control().unwrap().refuse_next(full);
+        }
+        let mut calls = 0;
+        let mut gate = || {
+            calls += 1;
+            match calls > passes {
+                true => Err(Cut::new("limit")),
+                false => Ok(()),
+            }
+        };
+        let (stopped, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+            owner::clean_stop(rig, tenure, &mut gate)
+        });
+        let wrote = (marks.iter()).find_map(|mark| match mark {
+            Mark::Stop { writes, .. } => Some(*writes - before),
+            _ => None,
+        });
+        let wrote = wrote.unwrap_or_else(|| panic!("no driver stop: {marks:?}"));
+        assert!(!rig.attached());
+        match stopped {
+            Ok(file) => {
+                let units = file.captured.named.units;
+                assert_eq!(passes, u32::MAX);
+                assert_eq!(calls, 1 + units + deferred, "{deferred} deferred submits");
+            }
+            Err(cut) => {
+                assert_eq!(cut, Cut::new("limit"));
+                assert_eq!(
+                    (calls, wrote),
+                    (passes + 1, 0),
+                    "refused while the unit waited"
+                );
+                assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    let free = |_: &std::fs::File| Ok(false);
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    private(&store);
+    for name in ["watermark", "shard-1"] {
+        put(&store.join(name), b"kept").unwrap();
+    }
+    let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
+    let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
+    for open in [0o644, 0o640, 0o700] {
+        mode(&store.join("shard-1"), open);
+        let cut = remove_store_with(dir, &free).unwrap_err();
+        let refused = "soak-store holds shard-1, which is no record of the store";
+        assert_eq!(
+            (cut.what.as_str(), kept()),
+            (refused, whole.clone()),
+            "{open:o}"
+        );
+    }
+    mode(&store.join("shard-1"), 0o600);
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).unwrap().uid()
+    };
+    let cut = remove_store_owned(dir, &free, owner + 1).unwrap_err();
+    assert_eq!(cut.what, "soak-store is no private directory of its owner");
+    for open in [0o750, 0o701] {
+        mode(dir, open);
+        let cut = remove_store_with(dir, &free).unwrap_err();
+        let refused = "the state directory is no private directory";
+        assert_eq!(
+            (cut.what.as_str(), kept()),
+            (refused, whole.clone()),
+            "{open:o}"
+        );
+    }
+    mode(dir, 0o700);
+    remove_store_with(dir, &free).unwrap();
+    assert!(!store.exists());
 }

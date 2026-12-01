@@ -327,6 +327,19 @@ impl Shape {
     }
 }
 
+/// `admit` can refuse an attach with a `Cut`. `observe` runs immediately before the driver's attach. A closure supplies only the `admit` hook.
+pub(crate) trait Attach {
+    fn admit(&mut self) -> Result<(), Cut>;
+
+    fn observe(&mut self) {}
+}
+
+impl<F: FnMut() -> Result<(), Cut>> Attach for F {
+    fn admit(&mut self) -> Result<(), Cut> {
+        self()
+    }
+}
+
 /// A [`Rig`] whose attach and driver stop return their refusal as a value, with the device's serial and the session source. `authority` gives a fixture authority under the store's next session, or `Refused` with the code `store`.
 pub(crate) trait CellRig<'a>: Rig<'a> {
     /// The rig's drivers draw their buffers from this arena.
@@ -719,11 +732,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     dir: &Path,
     shape: &Shape,
     storages: &'s Storages,
-    attach: &mut dyn FnMut() -> Result<(), Cut>,
+    attach: &mut dyn Attach,
 ) -> (OpenRecord, Option<Tenure<'s, 'a, R::Disk>>) {
     let mut stopped = None;
-    let mut attach = || {
-        attach().map_err(|cut| {
+    let mut admit = |attach: &mut dyn Attach| {
+        attach.admit().map_err(|cut| {
             stopped = Some(cut);
             Refused::new("attach")
         })
@@ -767,12 +780,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let mut drawn = None;
         if let Some(file) = placing {
             let storage = storages.slot(&storages.first, (shape, true))?;
-            attach()?;
+            admit(attach)?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
             match sourced(layout, file, &authority) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
+                    attach.observe();
                     match warm(rig, storage, loading, file.captured.entries)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
@@ -781,6 +795,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         }
                         Err(code) => record.reason_code = code,
                     }
+                    (record.session, record.generation) = (None, None);
                 }
                 Err(code) => {
                     record.reason_code = code.to_owned();
@@ -797,7 +812,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let authority = match drawn {
             Some(authority) => authority,
             None => {
-                attach()?;
+                admit(attach)?;
                 let authority = rig.authority()?;
                 note(&mut record, &authority);
                 authority
@@ -808,6 +823,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
         })?;
+        attach.observe();
         let volume = cold(rig, storage, authority)?;
         record.open = Opened::Cold;
         if !record.fallback {
@@ -890,8 +906,18 @@ fn checkpoint<'a, R: CellRig<'a>>(
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             idle(rig, volume, &mut out);
-            volume.take_unit()
+            let staged = rig
+                .arena()
+                .report(crate::storage::PoolKind::Maintenance)
+                .application
+                > 0;
+            match volume.take_unit() {
+                Some(done) => Some(Ok(done)),
+                None if staged => admit().err().map(Err),
+                None => None,
+            }
         });
+        let done = done.transpose()?;
         let written = UnitDone::Written {
             slot: stage.slot(),
             unit,
@@ -1101,14 +1127,17 @@ fn record(name: &str) -> bool {
         || (name.strip_prefix("volume-")).is_some_and(|id| VolumeId::new(id).is_some())
 }
 
-fn listed(root: &File) -> Result<Vec<std::ffi::CString>, Cut> {
+fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
+    use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let listing = format!("/proc/self/fd/{}", root.as_raw_fd());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(listing).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name();
-        if !entry.file_type().map_err(failed)?.is_file() || !name.to_str().is_some_and(record) {
+        let meta = entry.metadata().map_err(failed)?;
+        let private = meta.uid() == owner && meta.mode() & 0o777 == 0o600;
+        if !meta.is_file() || !private || !name.to_str().is_some_and(record) {
             return Err(Cut::new(format!(
                 "soak-store holds {}, which is no record of the store",
                 name.to_string_lossy()
@@ -1158,9 +1187,12 @@ pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
 
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata(dir).map(|meta| meta.uid());
-    let owner = owner.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
-    remove_store_owned(dir, mounted, owner)
+    let meta = std::fs::metadata(dir);
+    let meta = meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+        return Err(Cut::new("the state directory is no private directory"));
+    }
+    remove_store_owned(dir, mounted, meta.uid())
 }
 
 pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
@@ -1179,7 +1211,7 @@ pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -
             return Err(Cut::new("soak-store is no private directory of its owner"));
         }
         admitted(root, mounted)?;
-        Ok((line, listed(root)?))
+        Ok((line, listed(root, owner)?))
     };
     let emptied = |root: &File, names| {
         clear(root, names)?;
