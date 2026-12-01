@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -456,7 +456,9 @@ fn unreadable_watermark(dir: &Path) {
         .mode(0o700)
         .create(&store)
         .unwrap();
-    std::fs::write(store.join("watermark"), b"no watermark\n").unwrap();
+    let watermark = store.join("watermark");
+    std::fs::write(&watermark, b"no watermark\n").unwrap();
+    std::fs::set_permissions(watermark, PermissionsExt::from_mode(0o600)).unwrap();
 }
 
 fn no_mappings(dir: &Path) {

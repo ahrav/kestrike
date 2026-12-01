@@ -174,11 +174,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             None => format!("open {} {}", record.open.word(), record.reason_code),
         };
         let cut = record.cut.clone();
-        let stopped = match &record.stop {
-            Some(stop) if record.unproven => Err(Cut::unproven(stop.as_str())),
-            Some(stop) => Err(Cut::new(stop.as_str())),
-            None => Ok(()),
-        };
+        let unproven = record.unproven;
+        let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
         self.opens.push(record);
         match (tenure, command) {
             (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
@@ -186,7 +183,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             (Some(tenure), None) => Err(halt(rig, tenure, Cut::new("open: no attach reading"))),
             (None, command) => {
                 let observed = command.and_then(|read| read.err());
-                let cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
+                let mut cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
+                cut.unproven |= unproven;
                 Err(cut.behind(stopped))
             }
         }
@@ -286,6 +284,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             return Err(Cut::new(format!(
                 "staged: {slots} fills of {largest} bytes pass {STAGED_LIMIT}"
             )));
+        }
+        if let Some(class) = self
+            .plan
+            .shape
+            .classes
+            .iter()
+            .position(|class| class.body == 0)
+        {
+            return Err(Cut::new(format!("class {class}: a body of 0 bytes")));
         }
         if !self.fits() {
             return Err(Cut::new("tape"));

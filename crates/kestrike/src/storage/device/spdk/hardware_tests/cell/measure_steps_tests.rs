@@ -1894,6 +1894,9 @@ fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_fir
     for (root, text) in [(&store, "the killed run\n"), (&kept, "the erased volume\n")] {
         std::fs::create_dir(root).unwrap();
         std::fs::write(root.join("watermark"), text).unwrap();
+        for (path, mode) in [(root.clone(), 0o700), (root.join("watermark"), 0o600)] {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        }
     }
     assert_eq!(recover_store(dir), Ok(()));
     let restored = std::fs::read_to_string(store.join("watermark")).unwrap();
