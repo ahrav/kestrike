@@ -161,8 +161,8 @@ const STEPS: Steps<'static> = Steps {
 /// resolves a [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
 /// `anchored_source` checks the file size before reading once through the descriptor. For an
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, [`resolve`]
-/// uses the supplied bytes and target, and reads parent module files to place a Rust source. The root
-/// of `sources` is absolute and resolved, as [`repository_path`] requires.
+/// uses the supplied bytes and target, and reads parent module files to place a Rust source. The
+/// caller gives `sources` an absolute, resolved root, which [`repository_path`] requires.
 ///
 /// # Errors
 ///

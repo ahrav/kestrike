@@ -633,7 +633,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 202);
+    assert_eq!(rows.len(), 205);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
     checked(&rows.iter().collect::<Vec<_>>());
 }
@@ -683,7 +683,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 118);
+    assert_eq!(paired, 121);
 }
 
 const SITES: [(&str, &str); 16] = [
@@ -839,6 +839,18 @@ fn an_action_source_the_first_look_missed_is_never_read_for_its_anchor() {
         "an_action_source_the_first_look_missed_is_never_read_for_its_anchor",
         3,
     );
+    let rows = rows();
+    let row = named(&rows, "a source is judged at the place of the first look");
+    let planted = planted(row);
+    let (got, _) = evaluated(
+        row,
+        &planted.root,
+        &mut built(&planted.root, &planted.tools),
+    );
+    holds(row, &planted.root, &got);
+    let moved = fs::symlink_metadata(planted.root.join("scripts/test-tool.py"))
+        .expect("the moved path stands");
+    assert!(moved.file_type().is_symlink());
 }
 
 #[test]
@@ -948,12 +960,9 @@ fn each_recorded_fault_passes_on_beside_its_control() {
             &mut built(&planted.root, &planted.tools),
         );
         let refusal = got.expect_err("an action without a member is a fault");
-        assert!(
-            refusal
-                .sentence()
-                .to_string()
-                .ends_with(&format!(" holds no {key}")),
-            "{refusal:?}"
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("the action of runbook demo holds no {key}")
         );
     }
     let row = named(&rows, "a fault of the citations' decoding passes on");
