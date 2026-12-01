@@ -194,6 +194,11 @@ impl Staging {
         matches!(self.flush, Record::Accepted { .. })
     }
 
+    /// Whether a staged successful write terminal waits for a Flush.
+    pub(crate) fn withholds(&self) -> bool {
+        self.hold == Hold::BehindFlush && (self.certified..self.len).any(|at| self.held(at, 0))
+    }
+
     pub(crate) fn stagings(&self) -> u64 {
         self.stagings
     }

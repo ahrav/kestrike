@@ -1880,6 +1880,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         self.serve_statistics();
     }
 
+    #[inline]
+    fn lost_while_withholding(&mut self) -> bool {
+        matches!(self.state, State::Gone(_)) && self.staging().withholds()
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         Some(&self.facts)
     }

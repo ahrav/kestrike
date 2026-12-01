@@ -13,6 +13,7 @@
 //!   A completion changes state only for an accepted or detached command with the exact token. Every other completion counts as stale and preserves custody.
 //! - Poll picks at most `min(spare output capacity, depth)` completions through a scratch sink allocated once, pushes at most one event for each, and never grows the output (BOUNDED).
 //! - Admission is open, closed, lost or stopped; closed and lost never reopen, stopped is final, and no submit outside open reaches the driver.
+//!   A `DeviceGone` refusal changes open admission to lost, and a poll makes the same transition when the driver reports a loss while a Flush withholds a terminal.
 //!   Quiesce is proven when no command is pending or abandoned, or when the driver returned `Stopped` and every outstanding record has been delivered. After a stop the table never calls the driver again, except the driver-owned-data accessors `attach_facts` and `reservation_limits`, and delivers every outstanding record once from its own records.
 //!   A proven quiesce ends the device's access to host memory; writes outstanding at the stop have unknown device outcomes.
 //! - After every public call, `free_slots + pending + abandoned + retired = depth`, and with one table over one arena, `pending + abandoned` equals the pools' storage plus quarantined buffers and `abandoned` equals the quarantined buffers.
@@ -1243,6 +1244,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+        if matches!(self.admission, Admission::Open) && self.disk.lost_while_withholding() {
+            self.lose();
+        }
         if self.scratch.is_empty() {
             return PollReport {
                 delivered: 0,
@@ -1250,6 +1254,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             };
         }
         self.deliver(out)
+    }
+
+    /// When the driver reports a loss while a Flush withholds a terminal, `lose` applies the admission transition of a `DeviceGone` refusal and keeps every held command as it is.
+    #[cold]
+    #[inline(never)]
+    fn lose(&mut self) {
+        self.admission = custody::after_refusal(self.admission, true);
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.

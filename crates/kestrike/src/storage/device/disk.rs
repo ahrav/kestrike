@@ -334,6 +334,11 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    /// Returns `true` if the driver has left `Running` after a loss and still withholds a terminal behind a Flush.
+    fn lost_while_withholding(&mut self) -> bool {
+        false
+    }
+
     /// The device and Identify data the driver established at attach, if it captured any; constant for the driver's life.
     /// An implementation reads only data it owns and stays callable after a stop or detach: the table exposes the method in every admission state, including after a proven stop.
     fn attach_facts(&self) -> Option<&AttachFacts> {

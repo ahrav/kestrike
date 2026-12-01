@@ -9,7 +9,9 @@ use super::super::disk::{
 };
 use super::super::geometry::DeviceRange;
 use super::super::status::{ControllerEvent, DeviceStatus};
-use super::super::{CommandTable, PoolKind, QuiesceProgress, Quiesced, TableError, Terminal};
+use super::super::{
+    CommandTable, PoolKind, QuiesceProgress, Quiesced, Refusal, TableError, Terminal,
+};
 use super::attach_tests::{CONFIG, own};
 use super::disk::{SpdkAttachError, SpdkDisk, hold_behind_flush};
 use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls};
@@ -483,14 +485,37 @@ fn table_case(
         &'a super::super::BufferArena<super::super::super::test_platform::TestPlatform>,
     ),
 ) {
-    let setup = setup(HDD_CD02, bdf, 256);
+    table_on(HDD_CD02, bdf, true, case);
+}
+
+fn table_on(
+    row: usize,
+    bdf: &str,
+    holding: bool,
+    case: impl for<'a> FnOnce(
+        &mut CommandTable<'a, SpdkDisk<'a, Scripted>>,
+        &'a super::super::BufferArena<super::super::super::test_platform::TestPlatform>,
+    ),
+) {
+    let setup = setup(row, bdf, 256);
     let env = Environment::detached();
     let arena = arena();
     let mut registration = registration_tests::ready(&env, &arena);
-    let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
-    let _supplies = assume_supplies(DeviceKind::Hdd);
+    let _hold = holding.then(|| hold_behind_flush(DeviceKind::Hdd, CD02));
+    let kind = [
+        DeviceKind::Ebs,
+        DeviceKind::Nvme,
+        DeviceKind::Hdd,
+        DeviceKind::Hdd,
+    ][row];
+    let _supplies = (row != EBS).then(|| assume_supplies(kind));
     let mut disk = attach(&setup, &mut registration).unwrap();
-    assert_eq!(hold(&mut disk), Hold::BehindFlush);
+    let expected = if holding && row == HDD_CD02 {
+        Hold::BehindFlush
+    } else {
+        Hold::Off
+    };
+    assert_eq!(hold(&mut disk), expected);
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(LEN).unwrap());
     drop(probe);
@@ -581,6 +606,214 @@ fn a_stop_delivers_no_held_write_and_the_table_ends_it_and_those_behind_it_quies
             assert_eq!(ended, expected);
         });
     }
+}
+
+/// `Leave` names the path by which a holding driver leaves `Running` while the table's writes wait for a Flush.
+#[derive(Clone, Copy, Debug)]
+enum Leave {
+    RefusedFlush,
+    FailedPoll,
+    FlushInsideSubmit,
+}
+
+type Table<'a> = CommandTable<'a, SpdkDisk<'a, Scripted>>;
+type Arena = super::super::BufferArena<super::super::super::test_platform::TestPlatform>;
+
+fn fill<'a>(table: &mut Table<'a>, arena: &'a Arena) -> Vec<CommandToken> {
+    let mut accepted = Vec::new();
+    loop {
+        let block = device(accepted.len() as u64);
+        let submitted = match arena.acquire(PoolKind::ReceiveWrite) {
+            Ok(buffer) => table.submit_write(buffer, block),
+            Err(_) => table.submit_read(arena.acquire(PoolKind::ReadResponse).unwrap(), block),
+        };
+        match submitted {
+            Ok(token) => accepted.push(token),
+            Err(rejected) => {
+                let refusal = rejected.refusal;
+                assert!(matches!(refusal, Refusal::TableFull { .. }), "{refusal:?}");
+                return accepted;
+            }
+        }
+    }
+}
+
+fn refused_submit<'a>(table: &mut Table<'a>, arena: &'a Arena) -> Refusal {
+    match arena.acquire(PoolKind::ReceiveWrite) {
+        Ok(buffer) => table.submit_write(buffer, device(0)),
+        Err(_) => table.submit_read(arena.acquire(PoolKind::ReadResponse).unwrap(), device(0)),
+    }
+    .unwrap_err()
+    .refusal
+}
+
+fn quiesced(table: &mut Table<'_>, held: &[CommandToken]) {
+    let mut out = Vec::with_capacity(8);
+    assert!(matches!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Draining { .. }
+    ));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    let mut ended: Vec<_> = out
+        .iter()
+        .map(|terminal| match terminal {
+            Terminal::Quiesced { token, .. } => *token,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    ended.sort_unstable_by_key(|token| token.raw());
+    let mut held = held.to_vec();
+    held.sort_unstable_by_key(|token| token.raw());
+    assert_eq!(ended, held);
+}
+
+fn a_full_table_of_held_writes_learns_the_loss_at_its_next_poll(leave: Leave, bdf: &str) {
+    table_case(bdf, |table, arena| {
+        let held = fill(table, arena);
+        assert!(!held.is_empty());
+        let mut out = Vec::with_capacity(8);
+        table.poll(&mut out);
+        assert!(out.is_empty(), "each write waits for its Flush: {out:?}");
+        SCRIPT.with_borrow_mut(|script| match leave {
+            Leave::RefusedFlush => script.submit_rc.push_back(-libc::ENXIO),
+            Leave::FailedPoll => script.poll.push_back((-libc::ENXIO, false)),
+            Leave::FlushInsideSubmit => script.submit_inline = true,
+        });
+        table.poll(&mut out);
+        SCRIPT.with_borrow_mut(|script| script.submit_inline = false);
+        assert!(
+            out.is_empty(),
+            "{leave:?}: a gone driver delivers no held write: {out:?}"
+        );
+        assert_eq!(flushes(), 1, "{leave:?}");
+        assert_eq!(
+            refused_submit(table, arena),
+            Refusal::DeviceLost,
+            "{leave:?}: the poll turned the full table lost"
+        );
+        table.poll(&mut out);
+        assert!(out.is_empty(), "{leave:?}: {out:?}");
+        quiesced(table, &held);
+    });
+}
+
+#[test]
+fn a_full_table_learns_a_fatally_refused_flush_at_its_poll_and_its_writes_end_quiesced() {
+    a_full_table_of_held_writes_learns_the_loss_at_its_next_poll(
+        Leave::RefusedFlush,
+        "0000:c2:07.0",
+    );
+}
+
+#[test]
+fn a_full_table_learns_a_failed_poll_at_its_poll_and_its_writes_end_quiesced() {
+    a_full_table_of_held_writes_learns_the_loss_at_its_next_poll(Leave::FailedPoll, "0000:c2:07.1");
+}
+
+#[test]
+fn a_full_table_learns_a_flush_staged_inside_its_submit_at_its_poll_and_its_writes_end_quiesced() {
+    a_full_table_of_held_writes_learns_the_loss_at_its_next_poll(
+        Leave::FlushInsideSubmit,
+        "0000:c2:07.2",
+    );
+}
+
+/// `BASE_LOG` specifies the native calls the bound case expects from its fill through the driver's stop.
+const BASE_LOG: &[Call] = &[
+    Call::Submit,
+    Call::Failed,
+    Call::Submit,
+    Call::Failed,
+    Call::Submit,
+    Call::Failed,
+    Call::Submit,
+    Call::Failed,
+    Call::Poll,
+    Call::Disconnect,
+    Call::Admin,
+    Call::Registers,
+    Call::Free,
+];
+
+#[test]
+fn a_full_table_on_a_driver_that_issues_no_flush_learns_a_gone_driver_as_on_the_base_branch() {
+    table_on(HDD_8061, "0000:c2:07.3", false, |table, arena| {
+        let start = calls().len();
+        let held = fill(table, arena);
+        assert_eq!(held.len(), 4);
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
+        let mut out = Vec::with_capacity(8);
+        for _ in 0..3 {
+            table.poll(&mut out);
+        }
+        assert!(out.is_empty(), "{out:?}");
+        let refusal = refused_submit(table, arena);
+        assert!(matches!(refusal, Refusal::TableFull { .. }), "{refusal:?}");
+        quiesced(table, &held);
+        assert_eq!(calls_since(start), BASE_LOG);
+    });
+}
+
+#[test]
+fn the_driver_reports_a_loss_only_while_gone_and_withholding_a_write_behind_a_flush() {
+    let setup = setup(HDD_CD02, "0000:c2:07.4", 256);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
+    let _supplies = assume_supplies(DeviceKind::Hdd);
+    let mut disk = attach(&setup, &mut registration).unwrap();
+    let mut page = Page::new();
+    disk.mark_verified(page.memory());
+    assert!(!disk.lost_while_withholding(), "Running, nothing held");
+    write(&mut disk, &mut page, 1);
+    assert_eq!(pick(&mut disk), []);
+    assert!(!disk.lost_while_withholding(), "Running with a write held");
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
+    assert_eq!(pick(&mut disk), []);
+    assert!(disk.lost_while_withholding(), "Gone with a write held");
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert!(!disk.lost_while_withholding(), "Stopping with a write held");
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(!disk.lost_while_withholding(), "Stopped");
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(!disk.lost_while_withholding(), "Detached");
+}
+
+#[test]
+fn a_gone_driver_that_withholds_nothing_behind_a_flush_reports_no_loss() {
+    holding("0000:c2:07.5", |disk, page| {
+        read(disk, page, 1);
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+        assert_eq!(pick(disk), []);
+        assert_eq!(
+            try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::DeviceGone)
+        );
+        assert!(
+            !disk.lost_while_withholding(),
+            "a staged read waits for no Flush"
+        );
+    });
+    attached(HDD_CD02, "0000:c2:07.6", 256, false, |disk, page| {
+        write(disk, page, 1);
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+        assert_eq!(pick(disk), []);
+        assert_eq!(
+            try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::DeviceGone)
+        );
+        assert!(
+            !disk.lost_while_withholding(),
+            "a driver that reports a volatile write cache without the hold withholds nothing"
+        );
+    });
 }
 
 #[test]
