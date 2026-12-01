@@ -44,13 +44,6 @@ pub(crate) struct Bounds {
     pub(crate) cut: &'static str,
     pub(crate) phase: &'static str,
     pub(crate) filling: bool,
-    pub(crate) ends: Ends,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ends {
-    AtPoll,
-    BehindSettle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,8 +265,7 @@ pub(crate) fn run(
         ops.poll();
         let polled_us = timely(now()?)?;
         ops.settle(&mut ended);
-        let behind = bounds.ends == Ends::BehindSettle;
-        let settled = match (behind || writes > 0) && !ended.is_empty() {
+        let settled = match writes > 0 && !ended.is_empty() {
             true => now(),
             false => Ok(polled_us),
         };
@@ -285,7 +277,7 @@ pub(crate) fn run(
             let flight = flights.swap_remove(slot);
             writes -= usize::from(flight.request.op != Op::Get);
             let ended_us = match (flight.request.op, &settled) {
-                (Op::Get, _) if !behind => polled_us,
+                (Op::Get, _) => polled_us,
                 (_, Ok(end_us)) => *end_us,
                 (_, Err(_)) => continue,
             };
