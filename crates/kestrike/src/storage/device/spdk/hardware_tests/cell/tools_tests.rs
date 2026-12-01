@@ -47,22 +47,38 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(!scratch.path().join("cell-out").exists());
 }
 
+fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
+    let under = std::fs::canonicalize(scratch.path()).unwrap();
+    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let mut stages = held.filter_map(|entry| {
+        let entry = entry.ok()?.path();
+        let target = std::fs::read_link(&entry).ok()?;
+        let name = target.to_str()?;
+        let staged = target.starts_with(&under) && name.ends_with(".out (deleted)");
+        staged.then(|| std::fs::File::open(&entry).ok()).flatten()
+    });
+    stages.next()
+}
+
 #[test]
-fn a_burst_far_past_the_budget_leaves_the_stage_within_it() {
+fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let (go, kept) = (scratch.path().join("go"), scratch.path().join("kept"));
+    let go = scratch.path().join("go");
     let body = format!(
         "while [ ! -e {} ]; do sleep 0.01; done; head -c 1000000 /dev/zero",
         go.display()
     );
     stand_in(&inputs, &body);
-    let mut turns = 0;
+    let (mut turns, mut kept, mut named) = (0, None, Vec::new());
     let mut clock = || {
         turns += 1;
-        if let (Some(stage), false) = (staged(&scratch).first(), kept.exists()) {
-            std::fs::hard_link(scratch.path().join(stage), &kept).unwrap();
-            std::fs::write(&go, "").unwrap();
+        named.extend(staged(&scratch));
+        if kept.is_none() {
+            kept = unnamed_stage(&scratch);
+            if kept.is_some() {
+                std::fs::write(&go, "").unwrap();
+            }
         }
         Some(turns)
     };
@@ -70,9 +86,9 @@ fn a_burst_far_past_the_budget_leaves_the_stage_within_it() {
     let ended = tool(&inputs, &words, ("cell-out", 4096), (&mut clock, 4000));
     let over = Err("cell-out: printed more than 4096 bytes".to_owned());
     assert_eq!(ended, over);
-    let written = std::fs::metadata(&kept).unwrap().len();
+    let written = kept.unwrap().metadata().unwrap().len();
     assert!(written <= 4096, "{written}");
-    assert_eq!(staged(&scratch), Vec::<String>::new());
+    assert_eq!(named, Vec::<String>::new());
 }
 
 #[test]

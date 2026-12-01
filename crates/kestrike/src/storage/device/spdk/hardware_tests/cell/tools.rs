@@ -142,6 +142,7 @@ pub(crate) fn tool(
         .mode(0o600)
         .open(&staged)
         .map_err(failed)?;
+    fs::remove_file(&staged).map_err(failed)?;
     let ended = io::pipe().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(&inputs.tools)
@@ -168,7 +169,7 @@ pub(crate) fn tool(
         }
         seen
     });
-    let read = ended.and_then(|code| {
+    ended.and_then(|code| {
         let mut bytes = Vec::new();
         stage.seek(SeekFrom::Start(0)).map_err(failed)?;
         (&stage)
@@ -180,9 +181,7 @@ pub(crate) fn tool(
         }
         let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
         Ok((code, text))
-    });
-    let _ = fs::remove_file(&staged);
-    read
+    })
 }
 
 pub(crate) fn taped(
