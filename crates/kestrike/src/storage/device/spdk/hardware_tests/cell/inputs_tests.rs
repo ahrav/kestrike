@@ -385,7 +385,7 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
     assert_eq!(62 * 261 + 38 * 2, 16258);
     assert_eq!(loaded(62), Ok(plan.clone()));
     assert_eq!(63 * 261 + 37 * 2, 16517);
-    let refused = "the tape: its load rows charge 16517 units, and a tenure's payload offers 16291";
+    let refused = "the tape: its load rows charge 16517 units and the new keys of its open rows 0, and a tenure's payload offers 16291";
     assert_eq!(loaded(63), Err(refused.to_owned()));
     assert_eq!(loaded(0), Ok(plan.clone()));
 }
@@ -959,7 +959,7 @@ pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
 
 #[test]
 fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
-    let (workload, plan, fitting) = single_extent(200);
+    let (workload, plan, fitting) = single_extent(89);
     assert_eq!(plan.shape.large_objects(), Ok(0));
     assert_eq!(workload.held(&plan.shape), Ok(()));
     let heavy = changed(
@@ -974,7 +974,10 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let heavy = Workload::parse(heavy.as_bytes()).unwrap();
     let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
     assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
-    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 208);
+    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 97);
+    let (workload, plan, charged) = single_extent(90);
+    let over = "the tape: its load rows charge 16 units and the new keys of its open rows 180, and a tenure's payload offers 195";
+    assert_eq!(workload.sized(&plan, &charged), Err(over.to_owned()));
     let (workload, plan, filling) = single_extent(1450);
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));

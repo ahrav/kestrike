@@ -560,10 +560,12 @@ impl Workload {
             row.is_some_and(|row| row.request.class == request.class)
         };
         let mut keys = population;
+        let mut fresh = vec![0u64; classes];
         for (at, row) in tape.open().iter().enumerate() {
             let new = row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
+                fresh[row.request.class] += 1;
             } else if !filled(&row.request) {
                 return Err(format!(
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
@@ -586,10 +588,15 @@ impl Workload {
         };
         let (offered, charges) = room(&shape)?;
         let charged = |row: &Row| u128::from(charges[row.request.class]);
-        let need: u128 = tape.load().iter().map(charged).sum();
+        let load: u128 = tape.load().iter().map(charged).sum();
+        let missed = fresh.iter().zip(&charges);
+        let missed: u128 = missed
+            .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
+            .sum();
+        let need = load + missed;
         if need > u128::from(offered) {
             return Err(format!(
-                "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"
+                "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));
         }
         Ok(Plan {
