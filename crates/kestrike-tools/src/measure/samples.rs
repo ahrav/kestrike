@@ -21,9 +21,9 @@
 //! of its key and `intended_us` in its phase that ended by the fill's `start_us`. A valid file may
 //! end after any phase closes, and a header alone is a valid file.
 //!
-//! For one `key` and `intended_us` with `n` get misses in a phase, at most `n` fills of that `key`
-//! and `intended_us` are valid in the phase. `load` and `refill` hold fills alone, and
-//! [`Samples::read`] refuses a row whose `bytes` is 0.
+//! For one `key` and `intended_us` with `n` get misses in `steady`, `saturation` or `restart`, at
+//! most `n` fills of that `key` and `intended_us` are valid in that phase. `load` and `refill` hold
+//! fills alone, and [`Samples::read`] refuses a row whose `bytes` is 0.
 
 use std::collections::HashMap;
 use std::fmt;

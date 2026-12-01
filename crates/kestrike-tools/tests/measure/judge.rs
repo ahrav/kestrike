@@ -75,6 +75,12 @@ impl Scratch {
     }
 
     fn sparse(&self, name: &str, length: u64) -> String {
+        let (soft, _) = super::limits("Max file size");
+        if let Some(soft) = soft.filter(|soft| *soft < length) {
+            panic!(
+                "the soft file size limit of {soft} bytes is below the {length} bytes of {name}"
+            );
+        }
         let path = self.0.join(name);
         fs::OpenOptions::new()
             .write(true)
@@ -496,13 +502,16 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
     let text = stderr(&judge(&[]));
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "Exit 0 once the lines are written whole.",
+        "and so is a file that grows past the length it reported.",
+        "Exit 3 where a write of the lines or the duplication of standard output returns an error",
         "These statuses hold for the faults the tool detects.",
         "an allocation the allocator refuses ends the process by a signal",
         "first-recovered-hit reads restart_span_s on its line",
     ] {
-        assert!(text.contains(sentence), "{sentence}: {text}");
+        assert!(flat.contains(sentence), "{sentence}: {text}");
     }
 }
 
@@ -556,7 +565,10 @@ fn samples_to_a_pipe_with_no_reader_exits_3() {
 fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     let scratch = Scratch::new();
     let fifo = super::fifo(&scratch.0, "samples.fifo");
-    let mut opens = super::Opens::watch(&fifo);
+    let case = "a_fifo_at_the_samples_path_is_refused_with_no_open_of_it";
+    let Some(mut opens) = super::held(case, super::Opens::watch(&fifo)) else {
+        return;
+    };
     let named = fifo.to_str().expect("UTF-8").to_owned();
     let workload = path("workload.json");
     let command = judge_command(&["samples", "--workload", &workload, "--samples", &named]);
@@ -577,8 +589,11 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
 fn the_workload_and_targets_limits_admit_one_mebibyte_and_refuse_one_byte_more() {
     let scratch = Scratch::new();
     let padded = |name: &str, text: &[u8], length: usize| {
-        let mut bytes = text.to_vec();
-        bytes.resize(length, b' ');
+        let (close, body) = text.trim_ascii_end().split_last().expect("a document");
+        assert_eq!(*close, b'}', "{name} ends with its closing brace");
+        let mut bytes = body.to_vec();
+        bytes.resize(length - 1, b' ');
+        bytes.push(b'}');
         let digest = kestrike_tools::python::hexdigest(&bytes);
         (scratch.file(name, &bytes), digest)
     };
@@ -614,42 +629,59 @@ fn the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservati
     let scratch = Scratch::new();
     let workload = path("workload.json");
     let limit: u64 = 1 << 33;
-    let past = scratch.sparse("past.jsonl", limit + 1);
-    let run = judge(&["samples", "--workload", &workload, "--samples", &past]);
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    assert!(run.stdout.is_empty());
+    let refusal = |samples: &str| {
+        let mut command =
+            judge_command(&["samples", "--workload", &workload, "--samples", samples]);
+        super::address_space_limited(&mut command, 1 << 32);
+        let run = crate::restart::bounded(command, std::time::Duration::from_secs(60));
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        stderr(&run)
+    };
+    let past = refusal(&scratch.sparse("past.jsonl", limit + 1));
     let longer = "the file is longer than 8589934592 bytes";
-    assert!(stderr(&run).contains(longer), "{}", stderr(&run));
-    let edge = scratch.sparse("edge.jsonl", limit);
-    let mut bounded = Command::new("sh");
-    bounded
-        .args(["-c", "ulimit -v 4194304 && exec \"$@\"", "sh", BINARY])
-        .arg(package().join("../.."))
-        .args(["measure-judge", "samples", "--workload", &workload])
-        .args(["--samples", &edge]);
-    let run = crate::restart::bounded(bounded, std::time::Duration::from_secs(60));
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    assert!(run.stdout.is_empty());
-    assert!(stderr(&run).contains("out of memory"), "{}", stderr(&run));
-    assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));
+    assert!(past.contains(longer), "{past}");
+    assert!(!past.contains("out of memory"), "{past}");
+    let edge = refusal(&scratch.sparse("edge.jsonl", limit));
+    assert!(edge.contains("out of memory"), "{edge}");
+    assert!(!edge.contains("longer than"), "{edge}");
 }
 
 #[test]
-fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_or_exits_3_where_it_is_ignored() {
+fn a_file_size_limit_below_a_sparse_fixture_fails_its_case_by_name() {
+    let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+    let case = "measure::judge::the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservation";
+    child.args(["--exact", case, "--nocapture", "--test-threads", "1"]);
+    super::file_size_limited(&mut child, 1 << 20, libc::SIG_DFL);
+    let run = crate::restart::bounded(child, std::time::Duration::from_secs(60));
+    let shown = format!("{}{}", String::from_utf8_lossy(&run.stdout), stderr(&run));
+    assert_eq!(run.status.code(), Some(101), "{shown}");
+    let named =
+        "the soft file size limit of 1048576 bytes is below the 8589934593 bytes of past.jsonl";
+    assert!(shown.contains(named), "{shown}");
+}
+
+#[test]
+fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_and_exits_3_where_it_is_ignored() {
     let scratch = Scratch::new();
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let tool = ["measure-judge", "samples", "--workload", &workload];
-    let (run, written) =
-        super::limited(&scratch.0, &[&tool[..], &["--samples", &samples]].concat());
-    super::ends_at_the_file_size_limit(&run, "not written whole");
-    assert!(written.is_empty());
+    let tool = [&tool[..], &["--samples", &samples]].concat();
+    super::ends_by_the_signal_and_exits_3_where_it_is_ignored(
+        &scratch.0,
+        &tool,
+        "not written whole",
+    );
 }
 
 #[test]
 fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
     let scratch = Scratch::new();
     let fifo = super::fifo(&scratch.0, "workload.fifo");
-    let mut opens = super::Opens::watch(&fifo);
+    let case = "a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it";
+    let Some(mut opens) = super::held(case, super::Opens::watch(&fifo)) else {
+        return;
+    };
     let named = fifo.to_str().expect("UTF-8").to_owned();
     let command = super::command(&["fio-job", "--workload", &named]);
     let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
@@ -716,6 +748,7 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
 #[test]
 fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
     use std::io::Read;
+    let case = "a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it";
     let scratch = Scratch::new();
     let (made, golden_samples) = (path("workload.json"), path("samples.jsonl"));
     let args = |word: &str, file: &str| -> Vec<String> {
@@ -737,7 +770,10 @@ fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
         ("fio", 1 << 24),
     ] {
         let past = scratch.sparse(&format!("past-{word}"), limit + 1);
-        let mut reads = super::Opens::of(Path::new(&past), libc::IN_ACCESS);
+        let watch = super::Opens::of(Path::new(&past), libc::IN_ACCESS);
+        let Some(mut reads) = super::held(case, watch) else {
+            return;
+        };
         let run = judged(word, &past);
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(run.stdout.is_empty());
@@ -755,7 +791,10 @@ fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
     }
     for (word, limit) in [("workload", 1u64 << 20), ("fio", 1 << 24)] {
         let edge = scratch.sparse(&format!("edge-{word}"), limit);
-        let mut reads = super::Opens::of(Path::new(&edge), libc::IN_ACCESS);
+        let watch = super::Opens::of(Path::new(&edge), libc::IN_ACCESS);
+        let Some(mut reads) = super::held(case, watch) else {
+            return;
+        };
         let run = judged(word, &edge);
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));

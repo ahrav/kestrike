@@ -72,6 +72,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         .as_fd()
         .try_clone_to_owned()
         .map_err(TapeError::from);
+    let what = match word {
+        Word::Tape(_) => "tape",
+        Word::FioJob => "job file",
+    };
     let written = match word {
         Word::Tape(seed) => match seed.filter(|seed| workload.seeds().contains(seed)) {
             Some(seed) => out.and_then(|out| {
@@ -97,7 +101,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             1
         }
         Err(TapeError::Write(error)) => {
-            let _ = writeln!(err, "{NAME}: the output is not written whole: {error}");
+            let _ = writeln!(err, "{NAME}: the {what} is not written whole: {error}");
             3
         }
     }

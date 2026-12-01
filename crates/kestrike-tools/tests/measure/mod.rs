@@ -408,31 +408,79 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
 
 struct Opens(fs::File, u32);
 
+/// `opens_in` counts the `IN_OPEN` records in `events`, the bytes of one read of an inotify
+/// queue. It returns `Err` when a record's mask includes `IN_Q_OVERFLOW`: dropped events
+/// invalidate the count. A record is a header of 16 bytes, with the mask at byte 4 and the name's
+/// length at byte 12, followed by the name.
+fn opens_in(events: &[u8]) -> Result<usize, String> {
+    counted(events, libc::IN_OPEN)
+}
+
+fn counted(events: &[u8], wanted: u32) -> Result<usize, String> {
+    let word = |at: usize| u32::from_ne_bytes(events[at..at + 4].try_into().expect("four bytes"));
+    let (mut at, mut count) = (0, 0);
+    while at + 16 <= events.len() {
+        let mask = word(at + 4);
+        if mask & libc::IN_Q_OVERFLOW != 0 {
+            return Err("the inotify queue overflowed and dropped events".to_owned());
+        }
+        count += usize::from(mask & wanted != 0);
+        at += 16 + word(at + 12) as usize;
+    }
+    Ok(count)
+}
+
+fn unavailable(error: &std::io::Error) -> bool {
+    let codes = [
+        libc::ENOSYS,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::ENOSPC,
+    ];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
+fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
+    match watch {
+        Ok(opens) => Some(opens),
+        Err(error) if unavailable(&error) => {
+            eprintln!("{case} is skipped: the host gives no inotify watch: {error}");
+            None
+        }
+        Err(error) => panic!("{case}: the watch is not made: {error}"),
+    }
+}
+
 impl Opens {
-    fn watch(path: &Path) -> Opens {
+    fn watch(path: &Path) -> std::io::Result<Opens> {
         Opens::of(path, libc::IN_OPEN)
     }
 
-    fn of(path: &Path, mask: u32) -> Opens {
+    fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
         // SAFETY: the call takes flags alone and returns a new descriptor or -1.
         let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(queue >= 0, "{}", std::io::Error::last_os_error());
+        if queue < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         // SAFETY: `queue` is an open descriptor that this function alone holds.
         let queue = unsafe { fs::File::from_raw_fd(queue) };
         // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
         let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) };
-        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
-        Opens(queue, mask)
+        match watch < 0 {
+            true => Err(std::io::Error::last_os_error()),
+            false => Ok(Opens(queue, mask)),
+        }
     }
 
     /// `taken` drains the queue and returns the number of events whose masks share at least one
-    /// bit with the watch mask. An event is a header of 16 bytes, with the mask at byte 4 and the
-    /// name's length at byte 12, followed by the name.
+    /// bit with the watch mask.
     fn taken(&mut self) -> usize {
         use std::io::Read;
-        let word = |bytes: &[u8]| u32::from_ne_bytes(bytes.try_into().expect("four bytes"));
         let (mut events, mut opens) = ([0_u8; 4096], 0);
         loop {
             let length = match self.0.read(&mut events) {
@@ -441,11 +489,8 @@ impl Opens {
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opens,
                 Err(error) => panic!("the inotify queue is not read: {error}"),
             };
-            let mut at = 0;
-            while at + 16 <= length {
-                opens += usize::from(word(&events[at + 4..at + 8]) & self.1 != 0);
-                at += 16 + word(&events[at + 12..at + 16]) as usize;
-            }
+            let counted = counted(&events[..length], self.1);
+            opens += counted.unwrap_or_else(|reason| panic!("{reason}"));
         }
     }
 
@@ -456,6 +501,46 @@ impl Opens {
         reader.expect("the control opens the path");
         assert_eq!(self.taken(), 1, "the watch counts the control's open");
     }
+}
+
+#[test]
+fn a_queue_overflow_record_fails_the_count_and_a_host_without_inotify_skips_by_name() {
+    let record = |mask: u32, name: &[u8]| {
+        let mut bytes = (-1_i32).to_ne_bytes().to_vec();
+        bytes.extend(mask.to_ne_bytes());
+        bytes.extend(0_u32.to_ne_bytes());
+        bytes.extend((name.len() as u32).to_ne_bytes());
+        bytes.extend(name);
+        bytes
+    };
+    let open = record(libc::IN_OPEN, b"");
+    let named = record(libc::IN_OPEN | libc::IN_ISDIR, b"name\0\0\0\0");
+    let other = record(libc::IN_IGNORED, b"");
+    let overflow = record(libc::IN_Q_OVERFLOW, b"");
+    assert_eq!(
+        opens_in(&[open.clone(), named, other, open.clone()].concat()),
+        Ok(3)
+    );
+    let dropped = Err("the inotify queue overflowed and dropped events".to_owned());
+    assert_eq!(
+        opens_in(&[open.clone(), overflow.clone()].concat()),
+        dropped
+    );
+    assert_eq!(opens_in(&[overflow, open].concat()), dropped);
+    for code in [
+        libc::ENOSYS,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::ENOSPC,
+    ] {
+        let refused = Err(std::io::Error::from_raw_os_error(code));
+        assert!(held("a case", refused).is_none(), "errno {code}");
+    }
+    let absent = Opens::watch(&package().join("no-such-file")).map(|_| ());
+    let absent = absent.expect_err("an absent path takes no watch");
+    assert_eq!(absent.raw_os_error(), Some(libc::ENOENT));
+    assert!(!unavailable(&absent));
 }
 
 fn admits_first(root: &str) -> bool {
@@ -588,7 +673,12 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
     let scratch = scratch();
     let fifo = fifo(&scratch, "waited.fifo");
-    let mut opens = Opens::watch(&fifo);
+    let case = "a_fifo_at_the_workload_path_is_refused_with_no_open_of_it";
+    let Some(mut opens) = held(case, Opens::watch(&fifo)) else {
+        fs::remove_file(&fifo).expect("the fifo is removed");
+        fs::remove_dir(&scratch).expect("the scratch directory is removed");
+        return;
+    };
     let limit = std::time::Duration::from_secs(30);
     let started = || crate::restart::bounded(tape_command(&fifo, SEED), limit);
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(started));
@@ -681,51 +771,124 @@ fn a_usage_fault_exits_2_with_no_output() {
     assert!(text.contains("--workload is missing"), "{text}");
 }
 
-fn ignores(signal: i32) -> bool {
-    let status = fs::read_to_string("/proc/self/status").expect("the process status reads");
-    let ignored = status
-        .lines()
-        .find_map(|line| line.strip_prefix("SigIgn:"))
-        .expect("the status holds SigIgn");
-    let ignored = u64::from_str_radix(ignored.trim(), 16).expect("a hexadecimal mask");
-    ignored >> (signal - 1) & 1 == 1
+/// `limits` returns `(soft, hard)` in the row's unit; `None` stands for `unlimited`.
+fn limits(name: &str) -> (Option<u64>, Option<u64>) {
+    let text = fs::read_to_string("/proc/self/limits").expect("the process limits read");
+    let row = text.lines().find_map(|line| line.strip_prefix(name));
+    let mut columns = row.expect("the limits hold the row").split_whitespace();
+    let mut limit = || match columns.next().expect("the row holds two limits") {
+        "unlimited" => None,
+        bytes => Some(bytes.parse().expect("a limit is a number")),
+    };
+    (limit(), limit())
 }
 
-fn limited(scratch: &Path, tool_args: &[&str]) -> (Output, Vec<u8>) {
-    let lines = scratch.join("lines.txt");
-    let mut out = fs::OpenOptions::new();
-    let out = out.write(true).create_new(true).open(&lines);
-    let mut limited = Command::new("sh");
-    limited
-        .args(["-c", "ulimit -f 0 && exec \"$@\"", "sh", BINARY])
-        .arg(package().join("../.."))
-        .args(tool_args)
-        .stdout(out.expect("the output file is made"));
-    let run = limited.output().expect("the shell starts");
-    let written = read(&lines);
-    fs::remove_file(&lines).expect("the output file is removed");
-    (run, written)
-}
-
-/// The run inherits the test process's disposition of `SIGXFSZ`: the default action ends the run
-/// by the signal, and an ignored signal turns the write into an error and status 3.
-fn ends_at_the_file_size_limit(run: &Output, note: &str) {
-    use std::os::unix::process::ExitStatusExt;
-    let text = String::from_utf8_lossy(&run.stderr);
-    match ignores(libc::SIGXFSZ) {
-        true => {
-            assert_eq!(run.status.code(), Some(3), "{text}");
-            assert!(text.contains(note), "{text}");
-        }
-        false => {
-            assert_eq!(run.status.signal(), Some(libc::SIGXFSZ), "{text}");
-            assert_eq!(run.status.code(), None);
-        }
+fn file_size_limited(command: &mut Command, bytes: u64, disposition: libc::sighandler_t) {
+    use std::os::unix::process::CommandExt;
+    let bound = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: the closure runs in the child between fork and exec. It calls `signal` and
+    // `setrlimit`, two system calls that take no lock and allocate nothing, and reads `errno`.
+    unsafe {
+        command.pre_exec(move || {
+            let set = libc::signal(libc::SIGXFSZ, disposition) != libc::SIG_ERR
+                && libc::setrlimit(libc::RLIMIT_FSIZE, &bound) == 0;
+            match set {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            }
+        });
     }
 }
 
+fn address_space_limited(command: &mut Command, bytes: u64) {
+    use std::os::unix::process::CommandExt;
+    let (soft, hard) = limits("Max address space");
+    let bound = libc::rlimit {
+        rlim_cur: soft.map_or(bytes, |soft| soft.min(bytes)),
+        rlim_max: hard.unwrap_or(libc::RLIM_INFINITY),
+    };
+    // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit`, a
+    // system call that takes no lock and allocates nothing, and reads `errno`.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_AS, &bound) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+}
+
+fn ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch: &Path, tool: &[&str], note: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    let lines = scratch.join("lines.txt");
+    let run = |disposition: libc::sighandler_t| {
+        let mut out = fs::OpenOptions::new();
+        let out = out.write(true).create_new(true).open(&lines);
+        let mut limited = Command::new(BINARY);
+        limited
+            .arg(package().join("../.."))
+            .args(tool)
+            .stdout(out.expect("the output file is made"));
+        file_size_limited(&mut limited, 0, disposition);
+        let run = limited.output().expect("the tool starts");
+        let written = read(&lines);
+        fs::remove_file(&lines).expect("the output file is removed");
+        let text = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status, text, written)
+    };
+    let (status, text, written) = run(libc::SIG_DFL);
+    assert_eq!(status.signal(), Some(libc::SIGXFSZ), "{text}");
+    assert_eq!(status.code(), None);
+    assert!(written.is_empty());
+    let (status, text, written) = run(libc::SIG_IGN);
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(text.contains(note), "{text}");
+    assert!(written.is_empty());
+}
+
 #[test]
-fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_or_exits_3_where_it_is_ignored() {
+fn a_refused_target_opens_no_workload_and_the_admitted_run_opens_it() {
+    use kestrike_tools::measure::input::admit;
+    use kestrike_tools::tools::measure_tape::arguments;
+    let scratch = scratch();
+    let workload = scratch.join("workload.json");
+    let copied = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&workload)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &read(&golden("workload.json"))));
+    copied.expect("the workload is copied");
+    let case = "a_refused_target_opens_no_workload_and_the_admitted_run_opens_it";
+    let observed = held(case, Opens::watch(&workload)).map(|mut opens| {
+        let named = workload.as_os_str().to_owned();
+        let args = [
+            "tape".into(),
+            "--workload".into(),
+            named,
+            "--seed".into(),
+            SEED.into(),
+        ];
+        let refused = admit("macos", "x86_64", &args, arguments);
+        let by_the_refusal = opens.taken();
+        let run = tape_of(&workload, SEED);
+        (refused, by_the_refusal, run.status.code(), opens.taken())
+    });
+    fs::remove_file(&workload).expect("the workload is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    let Some((refused, by_the_refusal, status, by_the_run)) = observed else {
+        return;
+    };
+    let target = "the tool runs on 64-bit Linux for x86-64 and aarch64 alone";
+    assert_eq!(refused, Err(target.to_owned()));
+    assert_eq!(by_the_refusal, 0, "the refused target opened the workload");
+    assert_eq!(status, Some(0));
+    assert!(by_the_run >= 1, "the admitted run's open reaches the watch");
+}
+
+#[test]
+fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it_is_ignored() {
     let scratch = scratch();
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
@@ -737,10 +900,17 @@ fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_or_exits_3_where_it_
         "--seed",
         SEED,
     ];
-    let (run, written) = limited(&scratch, &args);
+    let note = "the tape is not written whole";
+    let both = || ends_by_the_signal_and_exits_3_where_it_is_ignored(&scratch, &args, note);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(both));
+    let left = fs::remove_file(scratch.join("lines.txt"));
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    assert!(
+        left.as_ref().is_err_and(absent) || ended.is_err(),
+        "{left:?}"
+    );
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    ends_at_the_file_size_limit(&run, "the tape is not written whole");
-    assert!(written.is_empty());
+    ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
