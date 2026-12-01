@@ -2,14 +2,16 @@
 //! replacement, unknown-reply, restart, takeover and successive-owner cell tables, with the outcome its runs must end
 //! in, and the sweeps over it. The list is kept by hand: [`every_scenario`] sweeps it, and [`root_digests`] passes it
 //! to [`digests`]. The deploy waves and their cases, the planned handoffs and their fault cells, `UnknownBump`,
-//! `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall` and the two reconciler-read scenarios run on their own
-//! tests. The drawn cycles of `Config::large` are scheduled apart: [`root_digests`] ends with their digest line
-//! ([`cycles_digest`]), and `cycles::discovery` runs their roots.
+//! `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat` and the two reconciler-read scenarios
+//! run on their own tests. The drawn cycles of `Config::large` are scheduled apart: [`root_digests`] ends with their
+//! digest line ([`cycles_digest`]), and `cycles::discovery` runs their roots.
 //!
-//! `Report::hosted_credit` returns the first unexcused `Verdict::Fail` before calling `hosts::expected`, so
-//! for hosted scenarios [`Entry::met`] requires `hosts::expected(report).passed()` in addition to the matching
-//! credit for `Required::Hostile` and `Required::Fails`. A `Required::Fails` whose rule the scenario's own outcome
-//! judges is met when `hosts::expected(report)` returns that failure.
+//! `Report::hosted_credit` returns the first failed verdict of `Report::failures` before calling
+//! `hosts::expected`, so for hosted scenarios [`Entry::met`] requires `hosts::expected(report).passed()` in addition
+//! to the matching credit for `Required::Hostile` and `Required::Fails`. A `Required::Fails` whose rule the
+//! scenario's own outcome judges is met when `hosts::expected(report)` returns that failure. The credit names one
+//! failed verdict, so a `Required::Fails` also requires that every verdict of `Report::failures` fails by its rule:
+//! a run that breaks a second rule beside the required one does not end in the required outcome.
 
 use std::collections::BTreeMap;
 
@@ -17,12 +19,12 @@ use super::super::cycles::Verdict;
 use super::hosts::{self, Unknown};
 use super::reconcile::CrashCell;
 use super::volumes::ReplaceCell;
-use super::{
-    Config, HOSTILE, Profile, Report, Stopped, alike, replay, restarting, run, successive,
-};
+use super::{Config, HOSTILE, Profile, Report, Stopped, replay, restarting, run, successive};
 
 /// The outcome a catalog entry's runs must end in: credit pass, a hostile profile's unrun credit with every
-/// witness reached, or the failure of the named rule.
+/// witness reached, or the failure of the named rule. An entry requires `Pass` exactly when its profile is legal:
+/// [`swept`] counts a run as legal by this outcome and the `fleet-scenarios` row's judge by the profile its line
+/// names, and the two counts agree only under that pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Required {
     Pass,
@@ -62,7 +64,8 @@ impl Entry {
 
     /// Whether `report` ends in the entry's required outcome. For a hosted scenario, a hostile entry and a required
     /// failure also require `hosts::expected(report)` to pass, except that `Required::Fails(rule)` also accepts a
-    /// failure with the same `rule`.
+    /// failure with the same `rule`. A required failure is the run's only one: every failed verdict the credit reads
+    /// (`Report::failures`) carries `rule`.
     pub(crate) fn met(&self, report: &Report) -> bool {
         let credit = report.credit();
         let reached = || !report.config.scenario.hosted() || hosts::expected(report).passed();
@@ -71,9 +74,15 @@ impl Entry {
             Required::Hostile => reached() && credit == Verdict::Unrun(HOSTILE),
             Required::Fails(rule) => {
                 let outcome = || hosts::expected(report).rule() == Some(rule);
-                (reached() || outcome()) && credit.rule() == Some(rule)
+                let alone = Self::other_failure(report, rule).is_none();
+                (reached() || outcome()) && credit.rule() == Some(rule) && alone
             }
         }
+    }
+
+    /// The first failed verdict the credit of `report` reads that fails by another rule than `rule`.
+    fn other_failure<'a>(report: &'a Report, rule: &str) -> Option<&'a Verdict> {
+        report.failures().find(|failed| failed.rule() != Some(rule))
     }
 
     /// Credits one run of the entry: `report` meets the required outcome and `replayed`, the replay of its recording,
@@ -81,17 +90,29 @@ impl Entry {
     ///
     /// # Errors
     ///
-    /// The replay's result when it stopped or differs, as `alike` words it, and otherwise the credit of a report that
-    /// misses the required outcome.
+    /// `replayed to` and the replay's result when it stopped or differs, and otherwise the credit of a report that
+    /// misses the required outcome. Neither names the entry or the root, which each caller puts ahead of the reason. A
+    /// report whose credit is the failure the entry requires misses the outcome by a failed verdict of another rule,
+    /// or by its host verdict: a missing witness or an outcome that fails by another rule ([`Entry::met`]). The
+    /// error is that failed verdict, and with none of another rule the host verdict.
     pub(crate) fn credited(
         &self,
         report: &Report,
         replayed: &Result<Report, Stopped>,
     ) -> Result<(), String> {
-        alike(&self.name, report, replayed)?;
-        match self.met(report) {
-            true => Ok(()),
-            false => Err(report.credit().word()),
+        if replayed.as_ref() != Ok(report) {
+            return Err(format!("replayed to {replayed:?}"));
+        }
+        if self.met(report) {
+            return Ok(());
+        }
+        let credit = report.credit();
+        match self.required {
+            Required::Fails(rule) if credit.rule() == Some(rule) => {
+                let other = Self::other_failure(report, rule).map(Verdict::word);
+                Err(other.unwrap_or_else(|| hosts::expected(report).word()))
+            }
+            _ => Err(credit.word()),
         }
     }
 }
@@ -333,8 +354,8 @@ pub(crate) fn digests(entries: &[Entry], root: u64) -> Result<Vec<String>, Strin
 ///
 /// # Errors
 ///
-/// A run that stopped returns the root and its `Stopped` value, a run without credit its report lines, and a
-/// replay that stopped or differs the name, the root and the replay's result, as `credited_replay` returns them.
+/// A run that stopped returns the name, the root and its `Stopped` value, a run without credit its report lines, and
+/// a replay that stopped or differs the name, the root and the replay's result, as `credited_replay` returns them.
 pub(crate) fn cycles_digest(root: u64) -> Result<String, String> {
     let report = super::credited_replay("cycles", &Config::large(root), run)?;
     Ok(digest_line("cycles", &report))

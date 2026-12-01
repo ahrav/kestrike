@@ -4,6 +4,8 @@
 //! them, with the round's time as the receive clock. [`judged`] accepts each record with the production readers,
 //! converts it to its contract view, evaluates every row of the catalog with the reference evaluator
 //! (`failover::report::alarm_tests`) and compares the set of fired rows with the scenario's expected set.
+//! [`refused_tags`] reads the zone loops' count of refused report tags from the sealed statuses, for the
+//! forged-report witness of the host scenario's outcome.
 //!
 //! - SEALED-ONLY: each evaluated record passed a production reader. A status comes only from a reconciler actor's
 //!   seal of its own tick's part, and a report only from a host agent's seal.
@@ -11,8 +13,9 @@
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
-//!   reads `Unrun(NO_RECORDS)`. A scenario with no stated set reads `Unrun(NOT_JUDGED)`, and [`fleet_verdict`]
-//!   reads it as incomplete evidence.
+//!   never passes. It reads `Unrun(NO_RECORDS)`, or fails `UNSEALED` where it has an expected set and a writer
+//!   refused a seal for a reason other than its pacing. A scenario with no stated set reads `Unrun(NOT_JUDGED)`,
+//!   and [`fleet_verdict`] reads it as incomplete evidence.
 //!
 //! The receive clock advances `ROUND_US` a round, so a row whose window counts microseconds (`status-absent` and
 //! the two `*-unknown-rate` rows, 60 s and more) sees at most a few hundred milliseconds of a run.
@@ -60,16 +63,18 @@ pub(crate) struct Sealed {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// The sealed reports and statuses of a run in receive order, and the count of ticks whose status part a
-/// reconciler's writer refused to seal. The `Debug` form prints the counts and one SHA-256 over the records.
+/// The sealed reports and statuses of a run in receive order, and two counts of the seals a writer refused: the
+/// ticks a reconciler's status writer refused as early, and every other refused seal, of a tick's status part or of
+/// a host's due report. The `Debug` form prints the counts and one SHA-256 over the records.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct AlarmLog {
     pub(crate) sealed: Vec<Sealed>,
-    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. The
-    /// two-reconciler race scripts one; any other fails the verdict of a run that [`verdict`] judges.
+    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. No scenario
+    /// scripts one: each loop ticks once on a tick round, and the two-reconciler race actuates its second loop's
+    /// tick of the round and takes no other. One fails the verdict of a run that [`verdict`] would pass.
     pub(crate) unsealed: u32,
     /// The ticks a status writer refused for any other reason and the due reports a host's writer refused, which
-    /// fail the verdict of a run that holds its required records and an expected set.
+    /// fail the verdict of a run with an expected set, whatever records it holds: a refused seal adds no record.
     pub(crate) unsealable: u32,
     /// A test replaced the run's fault script, so its scenario's expected set does not apply.
     pub(crate) scripted: bool,
@@ -186,6 +191,25 @@ pub(crate) fn inputs(log: &AlarmLog) -> (Vec<Input>, u32) {
     (inputs, refused)
 }
 
+/// The greatest count of host reports refused for their tag that a zone part of a sealed status of `log` carries,
+/// over the statuses the production reader accepts in receive order; 0 when none carries one. A zone loop counts
+/// the reports it refused since it started, by kind, in the part of each tick, and its actor seals that part, so
+/// a count above 0 shows that a loop of the run refused a report's tag.
+pub(crate) fn refused_tags(log: &AlarmLog) -> u32 {
+    use crate::failover::report::status::{REFUSED, Refused, tests as status};
+    let tag = (REFUSED.iter()).position(|kind| *kind == Refused::Tag);
+    let tag = tag.expect("the table lists the tag label");
+    let mut reader = StatusReader::default();
+    let mut greatest = 0;
+    for sealed in (log.sealed.iter()).filter(|sealed| sealed.source == Source::Status) {
+        if let Ok(status) = reader.accept(&sealed.bytes, status::key_of) {
+            let counts = status.zones.iter().map(|zone| zone.events.refused[tag]);
+            greatest = counts.fold(greatest, u32::max);
+        }
+    }
+    greatest
+}
+
 /// Every firing of every row of `catalog` over `inputs`, row by row in catalog order.
 pub(crate) fn fired(catalog: &Value, inputs: &[Input]) -> Vec<Fired> {
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
@@ -206,25 +230,27 @@ pub(crate) enum Expected {
     NotJudged,
 }
 
-/// Judges `log` against `expected` under `catalog`: `Unrun(NO_RECORDS)` when the run sealed no report, or no
-/// status while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose
-/// records stay unread; `Fail(UNSEALED)` when a writer refused a record for a reason other than its pacing;
-/// `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every missing and every extra row; `Pass`.
+/// Judges `log` against `expected` under `catalog`: for a run with an expected set, `Fail(UNSEALED)` when a writer
+/// refused a record for a reason other than its pacing, ahead of the record checks, since a run whose every seal of
+/// a source was refused holds no record of it; `Unrun(NO_RECORDS)` when the run sealed no report, or no status
+/// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
+/// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
+/// missing and every extra row; `Pass`.
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
     expected: Expected,
     statuses: bool,
 ) -> Verdict {
+    if matches!(expected, Expected::Rows(_)) && log.unsealable > 0 {
+        return Verdict::Fail(UNSEALED, format!("{} refused seals", log.unsealable));
+    }
     if !log.holds(Source::Report) || (statuses && !log.holds(Source::Status)) {
         return Verdict::Unrun(NO_RECORDS);
     }
     let Expected::Rows(expected) = expected else {
         return Verdict::Unrun(NOT_JUDGED);
     };
-    if log.unsealable > 0 {
-        return Verdict::Fail(UNSEALED, format!("{} ticks", log.unsealable));
-    }
     let (inputs, refused) = inputs(log);
     if refused > 0 {
         return Verdict::Fail(UNREAD, format!("{refused} records"));
@@ -241,8 +267,8 @@ pub(crate) fn judged(
 
 /// The run's alarm verdict: a planted run reads `Unrun(PLANTED)`, a run whose fault script a test replaced reads
 /// as a run with no expected set, and every other run is [`judged`] under the shipped catalog against [`expected`],
-/// with a status required when the scenario runs reconcilers. A run that would pass with more early ticks refused
-/// than its scenario scripts fails `UNSEALED`.
+/// with a status required when the scenario runs reconcilers. A run that would pass with an early tick refused
+/// fails `UNSEALED`, whatever its scenario.
 pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
     static SHIPPED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(catalog);
     if matches!(config.profile, super::Profile::Hostile(..)) {
@@ -253,10 +279,8 @@ pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
         false => expected(config),
     };
     let judged = judged(log, &SHIPPED, expected, config.scenario.repairs());
-    // The two-reconciler race takes one more tick of reconciler 1 inside a round, which its writer refuses as early.
-    let scripted_early = u32::from(config.scenario == Scenario::Racing);
     match judged {
-        Verdict::Pass if log.unsealed > scripted_early => {
+        Verdict::Pass if log.unsealed > 0 => {
             Verdict::Fail(UNSEALED, format!("{} early ticks", log.unsealed))
         }
         judged => judged,
@@ -287,9 +311,12 @@ const ZONE_LOST: &[&str] = &[
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
-/// duties or an owner process), the drawn cycles and the paused zone have no expected set here. A one-zone repair scenario other than the settle, the full
+/// duties or an owner process), the successive-owner cells, the drawn cycles, the paused zone and the volume of an
+/// earlier format have no expected set here. A one-zone repair scenario other than the settle, the full
 /// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
-/// the standby-target scenario and every two-zone scenario have none under a cap other than their fixture's.
+/// the standby-target scenario and every two-zone scenario whose reconcilers run have none under a cap other than
+/// their fixture's. A scenario that runs no reconciler seals no status, so the census cap, which the status rows
+/// alone read, has no bearing on its set.
 ///
 /// The status rows fire only where reconciler actors run and seal a status, so a host scenario's lost host fires
 /// none of them. An isolated owner's host, H0, counts its three unreachable probers' partitions suspect and reads
@@ -312,6 +339,11 @@ const ZONE_LOST: &[&str] = &[
 /// watermark (`store-instance-change`). A reconciler loop whose read of a shard record returns it under another
 /// namespace, or below a version its client read, withdraws its store client, which its status names
 /// (`store-instance-change-reconciler`, `store-regression-reconciler`).
+///
+/// The quorum loss ([`Scenario::QuorumLoss`]) loses H0 and H4 together (`host-silent`). While H4 is down, the
+/// possible probers of H5, the standby of H0's shard s2, stand in one partition, fewer than any quorum counts, so the
+/// zone's status names s2's blocker `QuorumUnreachable` (`quorum-unreachable`; QUORUM-PREMISE in
+/// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
@@ -367,7 +399,9 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         CensusFull => cap != super::Config::census_full(root).shape.cap,
         PastTarget => cap != super::Config::past_target(root).shape.cap,
         Settle if config.shape.zones == 1 => false,
-        scenario if config.shape.zones > 1 => cap != super::Config::az(root, scenario).shape.cap,
+        scenario if config.shape.zones > 1 => {
+            scenario.repairs() && cap != super::Config::az(root, scenario).shape.cap
+        }
         scenario => cap_below && scenario.repairs(),
     };
     if off_fixture {
@@ -395,7 +429,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             &["hold-device", "volume-lost", "volume-unnamed"]
         }
         Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
-        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled) => {
+        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
         WaveCase(WaveCase::Refused) => &[

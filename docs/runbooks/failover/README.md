@@ -170,12 +170,18 @@ only on the form it can read in full, and every other form is held:
   entry point an index entry anchors, or of a label a row reads, revises the
   runbook in the same change and raises its revision.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
-  entries it touches and recomputes `runbooks_sha256` in
-  `verification/readiness/failover.json` in the same commit; `check` refuses an
-  entry whose `alarms` are not exactly the rows that name it, and a pin that
-  differs from its file.
-- A commit that changes `verification/readiness/gamedays.json` recomputes
-  `gamedays_sha256` the same way.
+  entries it touches; `check` refuses an entry whose `alarms` are not exactly
+  the rows that name it.
+- Each pin in `verification/readiness/failover.json` is the SHA-256 of the
+  bytes of the file it names, and `check` refuses a set pin that differs from
+  that file. So a commit that changes any byte of `index.json` (an entry's
+  `alarms`, an anchor, a status, a rehearsal, a limitation) recomputes
+  `runbooks_sha256` in the same commit, and a commit that changes
+  `verification/readiness/gamedays.json` recomputes `gamedays_sha256`.
+  `alarms_sha256` reads null on this tree; once it is set, a commit that
+  changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
+  the same way. A change to a runbook's text alone moves no pin:
+  `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -285,10 +291,12 @@ stay unreadable to it. Judge liveness by whether new documents keep arriving:
 failed it still holds the previous tick. The alarm evaluator reads the sealed status under the
 labels of `crates/kestrike/src/failover/report/status_contract.json`
 (`zones.blockers.<label>`, `zones.flags.<flag>`). Some fields live only in
-`status.sealed` (`zones.stale_serving`, `zones.budgets.*`, `zones.hosts.*`,
-`zones.events.*`, `stale_oldest_us`); the command that shows an operator a field
-of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there does not
-mean its condition ended.
+`status.sealed` (`zones.stale_serving`, `zones.stale_oldest_us`,
+`zones.budgets.*`, `zones.hosts.silent`, `zones.hosts.self_suspect`,
+`zones.events.*`); `status.json` prints the four counts of
+`zones.hosts.verdicts` as `verdicts`. The command that shows an operator a
+field of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there
+does not mean its condition ended.
 
 ### Reading a host report
 
@@ -368,8 +376,18 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
 plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
-mutating steps take gates (`StandbyGate`, `OperatorRelease`) whose constructors
-are test-only, so every step here that drives one of them reads
-`TBD - BLOCKS EXECUTION` until the change that opens the production gate adds
-its command. [RB-activation](RB-activation.md) lists the conditions that
-change must meet.
+gated steps take a gate (`StandbyGate`, `OperatorRelease`) whose constructor is
+test-only. Six of its write steps take no gate (`Reconciler::create_shard`,
+`provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
+the service calls none of them. So every step here that drives a reconciler
+write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
+gated step that is the change that opens the production gate. Four of the six
+writes that take no gate pair a volume with a shard on their caller's word:
+`retire`, `retire_spare`, `add_spare` and `create_shard`. For a step that
+drives one of them it is any change that gives that write a caller outside
+the zone loop's actuation, an operator's retire command among them, whether
+or not it opens a gate.
+[RB-activation](RB-activation.md) lists the conditions each of those changes
+must meet, and its
+[step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)
+holds each such caller. No step here drives `add_spare` or `create_shard`.

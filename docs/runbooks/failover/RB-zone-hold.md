@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{state_dir}`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -23,9 +23,24 @@
 Under the operator hold the plan withholds `RecordAttach`, `Attach` and reservations that need a new attach, and
 runs a `Replace` only when its one write is the correlated hold (HOLDS in `failover/zone_loop/plan.rs`). The other
 steps continue: the reservation of a host with a live attach, the designation, the reclaim steps (end, detach,
-release), the census release and the retirement of a displaced volume (`failover/zone_loop/replace.rs`). A shard
-that needs a fresh host waits (`fresh-held-operator`). On a failed or refused directory read the loop keeps the
-last admitted directory's hold.
+release) with one exception, the census release and the retirement of a displaced volume
+(`failover/zone_loop/replace.rs`). The exception is the end that frees a slot of a full volume (three live
+attaches, `MAX_ATTACHED`) for a candidate's new attach: the plan withholds it under the operator hold and under
+the zone host hold (`Zone::crowded` in `failover/zone_loop/plan.rs`), since it serves an attach the hold
+withholds. The end of an attach whose host, outside the owner and standby roles, reads lost, is draining or
+retired, or holds a stuck entry (`Zone::ends`), and the detach and release of an ended entry (`Zone::unwinds`),
+run under the hold.
+
+A shard with a fresh need waits where the candidate the plan chooses needs a new attach, and where a reserved host
+still needs its `RecordAttach` or `Attach`. Where such a shard holds no census entry and the census is at its cap,
+it waits on the census as well: under either hold the plan does not count its need as one the census alone stops,
+and so withholds no standby re-reservation to free an entry for it (FRESH-FIRST, `Zone::admit` in
+`failover/zone_loop/plan.rs`). Under the hold a fresh need still gets its reservation when that candidate
+already holds a live attach entry of the active volume, which `Zone::choose` ranks ahead of a host that needs a
+new one, and its designation once that entry's pair is enrolled. `fresh-held-operator` reads `zones.needs.fresh`
+while the hold is set: the count holds every shard the tick read whose need is fresh, whether or not the hold is
+what stops that shard (step 2). On a failed or refused directory read the loop keeps the last admitted directory's
+hold.
 
 ### Step 1: Set or clear the flag
 
@@ -48,12 +63,43 @@ last admitted directory's hold.
 - **Effect:** READ-ONLY
 - **Precondition:** the hold is set.
 - **Target proof:** the zone's document.
-- **Action:** read the shard rows in `status.json` that need a standby or a fresh host (`Enrolling` with `need`
-  `Standby` or `Fresh`).
-- **Expected invariant:** no new attach starts. A shard that lacks only a standby keeps its owner and serves; a
-  shard with a fresh need has a lost owner and stays unserved until the hold clears and a fresh host attaches.
+- **Action:** read every shard row of `status.json` that waits. A row prints `need` only in state `Enrolling`, and
+  the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
+  row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
+  - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose
+    candidate needs a new attach, a row in phase `Reserved` at its `RecordAttach` and a row in phase `Recorded` at
+    its `Attach`. It stops neither a row in phase `Attached`, which waits on its host to enroll its pair, nor the
+    designation of a row in phase `Enrolled`.
+  - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold.
+  - `NoCandidate` and `Closed` rows hold a need the row does not print, fresh or standby. Rows in the states the
+    plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
+    `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
+    shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)),
+    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states. The decoder of
+    those records is `TBD - BLOCKS EXECUTION`: until it exists, the need of such a row stays undecided.
+  - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
+    three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
+    withholds that end.
+  - A `NoCandidate` row with blocker `CensusFull` can hold a fresh need: a shard with no census entry while the
+    census is at its cap. Where the candidate the plan chooses for it needs a new attach, the plan under either
+    hold does not count the need as one the census alone stops (FRESH-FIRST, `Zone::admit` in
+    `failover/zone_loop/plan.rs`), so it withholds no standby re-reservation to free a census entry for it
+    ([RB-census](RB-census.md)). With an entry free, the row reads `Enrolling` in phase `Unreserved` and waits as
+    the first bullet states. The row prints neither the need nor the candidate: take the need as the bullet on
+    `NoCandidate` rows states, and read a `CensusFull` row with a fresh need as one the hold can stop.
+  - `OwnerUnknown` rows hold a standby need whose owner does not read live.
+- **Expected invariant:** no new attach starts. A shard with a standby need has an owner the loop's evidence does
+  not show lost. A shard with a fresh need has an owner the loop counts as lost: the owner reads lost, or it holds
+  no live attach of the active volume (`need_of`). That reading does not show that no owner serves the shard: read
+  the shard record and the owner's last host report ([reading a host report](README.md#reading-a-host-report)), as
+  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. The tool that
+  shows a host report is `TBD - BLOCKS EXECUTION`: until it exists, whether an owner still serves such a shard
+  stays undecided. A fresh need waits until a candidate that already holds a live attach entry of the active
+  volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold
+  clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
-- **Deviation:** a shard with no owner waits on a fresh host: weigh clearing the hold.
+- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
+  the hold. A row the hold does not stop gains nothing from a cleared hold.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
 - **Evidence:** the documents.

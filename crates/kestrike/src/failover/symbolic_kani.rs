@@ -9,11 +9,12 @@ pub(super) mod values {
 
     use super::super::attachments::InstanceId;
     use super::super::records::{
-        Ancestry, Execution, FormatId, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint,
-        Namespace, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
+        Ancestry, Execution, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
+        ShardRecord, Suffix, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::storage::FormatId;
 
     pub(crate) fn host() -> Host {
         let host = Host::new(kani::any());
@@ -119,7 +120,7 @@ pub(super) mod values {
         };
         Label {
             state,
-            id: FormatId::new(kani::any()),
+            id: FormatId(kani::any()),
         }
     }
 

@@ -8,9 +8,9 @@
 //! skip a thread a later listing names only while a thread that started
 //! before the walk, or one listed before the walk last read the table under
 //! the process's ID, is still present after the comparisons. It reads the
-//! table under the process's ID again when the first listed thread is gone,
-//! or when the process had other threads and none remains, since an exec
-//! may have replaced the leader whose table it read.
+//! table under the process's ID again when the first listed thread is gone
+//! or the process showed none, since an exec may have replaced the leader
+//! whose table it read.
 //!
 //! [`Tasks`] answers every listing, `stat`, `statx` and `kcmp` from its
 //! current state and applies each scheduled change before the read it is

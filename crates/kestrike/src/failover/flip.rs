@@ -422,7 +422,13 @@ mod tests {
             let item = store.0.borrow().current(&key).cloned().unwrap();
             (item.version, ShardRecord::decode(&item.value).unwrap())
         };
-        client(&store).create_shard(single).unwrap();
+        client(&store)
+            .create_shard(ShardRecord {
+                reach: Reach::Shared,
+                ..single
+            })
+            .unwrap();
+        crate::failover::takeover::tests::rewrite(&store, |_| single);
         let mut writer = client(&store);
         let read = writer.read::<ShardRecord>(key).unwrap();
         let mut other = client(&store);
@@ -486,7 +492,13 @@ mod tests {
             Err(TenureRefusal::AttemptsExhausted)
         );
         let store = crate::storage::store::sim::Shared::new();
-        client(&store).create_shard(exhausted).unwrap();
+        client(&store)
+            .create_shard(ShardRecord {
+                reach: Reach::Shared,
+                ..exhausted
+            })
+            .unwrap();
+        crate::failover::takeover::tests::rewrite(&store, |_| exhausted);
         let mut writer = client(&store);
         let read = writer.read::<ShardRecord>(key).unwrap();
         let requests = store.0.borrow().requests(&key);

@@ -52,7 +52,8 @@ fn answer(row: &Object) -> Answer {
         Some("<unset>") => None,
         Some("<absent>") => Some(path.as_os_str()),
         written => {
-            let default = format!("format=3\nnvme.volume={VOLUME}\n");
+            let default =
+                format!("format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n");
             scratch.file("mappings", written.unwrap_or(&default).as_bytes());
             Some(path.as_os_str())
         }
@@ -292,6 +293,40 @@ fn the_target_check_reads_the_members_no_earlier_check_holds() {
     assert!(answers(RAISES) > 0 && answers("eligible") > 0 && answers("refused") > 0);
 }
 
+#[test]
+fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target() {
+    let held = held("record");
+    let mut eligible = 0;
+    for (at, got, lines) in &held {
+        if text(member(got, &["answer"])) == "eligible" {
+            eligible += 1;
+            assert_eq!(*lines, ["ec2 describe-volumes"], "row {at}");
+            continue;
+        }
+        assert_eq!(text(member(got, &["verdict"])), "INVALID", "row {at}");
+        let sentence = text(member(got, &["sentence"]));
+        assert!(
+            sentence.starts_with("the mappings record kind [")
+                && sentence.ends_with("], which is no EBS volume"),
+            "row {at}: {sentence}"
+        );
+        assert!(lines.is_empty(), "row {at}: nothing was described");
+    }
+    assert_eq!(eligible, 16, "row count of eligible records");
+    assert_eq!(held.len() - eligible, 25, "row count of refused records");
+    let scratch = Scratch::new("record");
+    for (at, row) in rows("validate", "record") {
+        let mappings = text(row.get("mappings").expect("the row holds its mappings"));
+        let path = scratch.file(&format!("mappings-{at}"), mappings.as_bytes());
+        let want = row.get("want").expect("the row holds its value");
+        let expected = match text(member(want, &["answer"])) {
+            "eligible" => Ok(VOLUME.to_owned()),
+            _ => Err(text(member(want, &["sentence"])).to_owned()),
+        };
+        assert_eq!(mapped(&path), expected, "row {at}: the reader's own answer");
+    }
+}
+
 fn mapped(path: &Path) -> Result<String, String> {
     mapped_volume(Some(path.as_os_str()))
         .map(|volume| volume.to_str().expect("UTF-8").to_owned())
@@ -303,7 +338,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
     assert_eq!(MAPPINGS_BYTES, 3_276_766);
     let scratch = Scratch::new("mappings");
     let path = scratch.path().join("mappings");
-    let line = format!("nvme.volume={VOLUME}\n").into_bytes();
+    let line = format!("nvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").into_bytes();
     let filled = |comment: usize| [vec![b'#'; comment], b"\n".to_vec(), line.clone()].concat();
     let exact = filled(MAPPINGS_BYTES - line.len() - 1);
     assert_eq!(exact.len(), MAPPINGS_BYTES);
@@ -445,7 +480,7 @@ fn check(
     let scratch = Scratch::new("targets-check");
     let mappings = scratch.file(
         "mappings",
-        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
+        format!("format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").as_bytes(),
     );
     let operator = check_operator(contract).expect("the contract is admitted");
     let profile = member(file, &["profiles", name]);
@@ -589,7 +624,7 @@ fn a_region_no_argument_can_carry_is_no_reply_where_a_plain_region_s_limit_is_re
             describe_under(&contract, &clock, Vec::new(), &mut record, &wide, None);
         if refused {
             assert!(
-                matches!(answer, Err(Failure::Refused(_))),
+                matches!(answer, Err(Failure::Overflow(_))),
                 "{point:#x}: {answer:?}"
             );
         } else {
@@ -799,7 +834,7 @@ fn describe_under(
     let scratch = Scratch::new("targets-under");
     let mappings = scratch.file(
         "mappings",
-        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
+        format!("format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").as_bytes(),
     );
     let operator = check_operator(contract).expect("the contract is admitted");
     let file = profiles();
@@ -934,7 +969,7 @@ fn the_target_check_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
         &wide,
         None,
     );
-    assert!(matches!(answer, Err(Failure::Refused(_))), "{answer:?}");
+    assert!(matches!(answer, Err(Failure::Overflow(_))), "{answer:?}");
     assert_eq!(calls, 0, "a limit past the call's range makes no describe");
 }
 

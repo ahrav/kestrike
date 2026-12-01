@@ -119,7 +119,7 @@ fn gate_refusal_authority_lost() {
 
 #[test]
 fn gate_refusal_not_holder() {
-    let _gated = super::super::single_reach_gate_tests::gated();
+    let _gated = super::super::gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
     control.state_single_reach(super::super::gate_fixture::foreign());
@@ -543,4 +543,126 @@ fn negative_control_a_planted_second_code_of_one_name_fails_the_uniqueness_test(
     planted.extend(listed::<planted::GateRefusal>());
     assert!(matches!(planted_variant, planted::GateRefusal::Unsupported));
     assert_unique(&planted);
+}
+
+fn carrying<E: super::Coded + super::Listed>() -> (usize, Vec<String>) {
+    assert_eq!(E::VARIANTS.len(), E::CARRIES.len());
+    let carrying = E::VARIANTS.iter().zip(E::CARRIES);
+    let names = carrying
+        .filter(|(_, carries)| **carries)
+        .map(|(variant, _)| format!("{}::{variant}", E::ENUM))
+        .collect();
+    (E::VARIANTS.len(), names)
+}
+
+fn printed() -> Vec<(OpenReason, &'static str)> {
+    use crate::bind::{DeviceKind, IdentityError};
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::portable::ClockScale;
+    use crate::storage::{
+        AreaRefusal, EngineBudgetExceeded, HostIdFailure, IdentifyMalformed, IdentityPart,
+        LimitsError, SpdkAttachError, TableError,
+    };
+    use std::io::ErrorKind::WouldBlock;
+    let (nvme, hdd) = (DeviceKind::Nvme, DeviceKind::Hdd);
+    let model = Some("Amazon".to_owned());
+    let serial = Some("AWS1".to_owned());
+    let budget = EngineBudgetExceeded {
+        limit: 1,
+        used: 2,
+        requested: 3,
+    };
+    let identity = |error, text| (OpenReason::Identity(error), text);
+    let driver = |error, text| (OpenReason::Driver(error), text);
+    let attach = |error, text| (OpenReason::Attach(error), text);
+    let atomics = |refusal, text| (OpenReason::Atomics(refusal), text);
+    let metadata = |outcome, text| (OpenReason::Metadata(outcome), text);
+    #[rustfmt::skip]
+    let printed = vec![
+        identity(IdentityError::KindModel { kind: nvme, read: model }, "IdentityError::KindModel kind=nvme read=Some(\"Amazon\")"),
+        identity(IdentityError::KindPci { kind: hdd, read: Some((0x1d0f, 0xcd02)) }, "IdentityError::KindPci kind=hdd read=Some((7439, 52482))"),
+        identity(IdentityError::SerialStated { kind: DeviceKind::Ebs }, "IdentityError::SerialStated kind=ebs"),
+        identity(IdentityError::SerialMissing { kind: nvme }, "IdentityError::SerialMissing kind=nvme"),
+        identity(IdentityError::Namespaces(2), "IdentityError::Namespaces count=2"),
+        identity(IdentityError::Attribute("serial"), "IdentityError::Attribute attribute=\"serial\""),
+        identity(IdentityError::InUse("nvme1n1".to_owned()), "IdentityError::InUse holder=\"nvme1n1\""),
+        identity(IdentityError::Unverifiable("fstat"), "IdentityError::Unverifiable source=\"fstat\""),
+        identity(IdentityError::Substituted("nvme1n1".to_owned()), "IdentityError::Substituted namespace=\"nvme1n1\""),
+        driver(SpdkAttachError::Authority(AdmissionError::Binding), "SpdkAttachError::Authority error=Binding"),
+        driver(SpdkAttachError::DeviceLock(WouldBlock), "SpdkAttachError::DeviceLock error=WouldBlock"),
+        driver(SpdkAttachError::Identity(IdentityPart::Serial { read: serial }), "SpdkAttachError::Identity part=serial read=\"AWS1\""),
+        driver(SpdkAttachError::Limits(LimitsError::SectorSize(520)), "SpdkAttachError::Limits error=SectorSize(520)"),
+        driver(SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(2)), "SpdkAttachError::HostIdUnconfirmed failure=Status(2)"),
+        attach(AttachError::MissingKind(PoolKind::ReceiveWrite), "AttachError::MissingKind kind=ReceiveWrite"),
+        attach(AttachError::BurstAboveDepth { burst: 9, depth: 8 }, "AttachError::BurstAboveDepth burst=9 depth=8"),
+        attach(AttachError::ReadCommandsOutOfRange { read_commands: 9, depth: 8 }, "AttachError::ReadCommandsOutOfRange read_commands=9 depth=8"),
+        attach(AttachError::ReadAheadOutOfRange { read_ahead: 200 }, "AttachError::ReadAheadOutOfRange read_ahead=200"),
+        attach(AttachError::Metadata(AreaRefusal::RootArea { unit: 3 }), "AttachError::Metadata refusal=RootArea { unit: 3 }"),
+        attach(AttachError::MaintenanceShort { buffers: 1, buffer_len: 4096 }, "AttachError::MaintenanceShort buffers=1 buffer_len=4096"),
+        attach(
+            AttachError::MetadataCommandsOutOfRange { read_commands: 2, metadata_commands: 3, reservation_commands: 4, depth: 8 },
+            "AttachError::MetadataCommandsOutOfRange read_commands=2 metadata_commands=3 reservation_commands=4 depth=8",
+        ),
+        attach(AttachError::ClockScale { provider: ClockScale::UtcStepped, contract: ClockScale::UtcSmeared }, "AttachError::ClockScale provider=UtcStepped contract=UtcSmeared"),
+        attach(AttachError::ChunkLenNotDividingBuffer { chunk_len: 3000, buffer_len: 16384 }, "AttachError::ChunkLenNotDividingBuffer chunk_len=3000 buffer_len=16384"),
+        attach(AttachError::ReadCommandFit { needed: 2, limit: 1 }, "AttachError::ReadCommandFit needed=2 limit=1"),
+        attach(AttachError::ReceiveBuffersBelowFills { buffers: 1, needed: 3 }, "AttachError::ReceiveBuffersBelowFills buffers=1 needed=3"),
+        attach(AttachError::Table(TableError::ZeroDepth), "AttachError::Table error=ZeroDepth"),
+        attach(AttachError::VolumeExceedsDevice { raw_bytes: 8192, capacity: 4096 }, "AttachError::VolumeExceedsDevice raw_bytes=8192 capacity=4096"),
+        attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
+        attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
+        attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
+        (OpenReason::Profile(ProfileRefusal::Malformed(IdentifyMalformed::Text)), "ProfileRefusal::Malformed malformed=Text"),
+        atomics(AtomicsRefusal::UnitsDisagree { standard: 8, vendor: 16 }, "AtomicsRefusal::UnitsDisagree standard=8 vendor=16"),
+        atomics(AtomicsRefusal::BoundaryOffset { offset: 32, period: 32 }, "AtomicsRefusal::BoundaryOffset offset=32 period=32"),
+        atomics(AtomicsRefusal::SectorSize { sector_size: 8192 }, "AtomicsRefusal::SectorSize sector_size=8192"),
+        atomics(AtomicsRefusal::UnitExceedsCommand { unit_bytes: 1 << 20, command: 1 << 18 }, "AtomicsRefusal::UnitExceedsCommand unit_bytes=1048576 command=262144"),
+        atomics(AtomicsRefusal::UnitNotGranularityPower { unit: 24, granularity: 8 }, "AtomicsRefusal::UnitNotGranularityPower unit=24 granularity=8"),
+        atomics(AtomicsRefusal::StripeNotPowerOfTwo { stripe: 3 }, "AtomicsRefusal::StripeNotPowerOfTwo stripe=3"),
+        (OpenReason::Gate(GateRefusal::CommandFailed(GateStep::Acquire)), "GateRefusal::CommandFailed step=Acquire"),
+        metadata(MetadataOutcome::SlotUnreadable { slot: Slot::A }, "MetadataOutcome::SlotUnreadable slot=A"),
+        metadata(MetadataOutcome::Unsupported { slot: Slot::B, version: 1 }, "MetadataOutcome::Unsupported slot=B version=1"),
+        metadata(MetadataOutcome::ForeignFormat { slot: Slot::A, version: 2 }, "MetadataOutcome::ForeignFormat slot=A version=2"),
+        (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
+    ];
+    printed
+}
+
+#[test]
+fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
+    let printed = printed();
+    for (reason, text) in &printed {
+        assert_eq!(reason.to_string(), *text, "{reason:?}");
+    }
+    let listed = [
+        carrying::<crate::bind::IdentityError>(),
+        carrying::<crate::storage::SpdkAttachError>(),
+        carrying::<AttachError>(),
+        carrying::<ProfileRefusal>(),
+        carrying::<AtomicsRefusal>(),
+        carrying::<DeriveRefusal>(),
+        carrying::<SupplyRefusal>(),
+        carrying::<GateRefusal>(),
+        carrying::<MetadataOutcome>(),
+        carrying::<LoadRefusal>(),
+    ];
+    let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
+    assert_eq!(
+        variants + 4,
+        codes().len(),
+        "the listed enums, the owner lock and the three acceptances are every code"
+    );
+    let mut carrying = listed
+        .into_iter()
+        .flat_map(|(_, names)| names)
+        .collect::<Vec<_>>();
+    carrying.push("OpenReason::OwnerLock".to_owned());
+    let sampled = printed
+        .iter()
+        .map(|(_, text)| text.split(' ').next().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sampled, carrying,
+        "one sample for each code that carries a value, in the order of the coded lists"
+    );
 }

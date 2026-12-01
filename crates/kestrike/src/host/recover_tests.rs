@@ -1696,3 +1696,116 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
         assert!(parks || exit == Exit::Deposed, "{check:?}");
     }
 }
+
+fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
+    let log = fresh_tests::Log::default();
+    match fresh {
+        true => (
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
+            fresh_tests::records(&log),
+        ),
+        false => (store(shard_record(4), with_c()), restart_local(&log)),
+    }
+}
+
+fn commit_total(store: &Shared) -> usize {
+    let held = store.0.borrow();
+    held.keys().map(|key| held.commit_count(key)).sum()
+}
+
+#[test]
+fn an_owned_single_reach_record_parks_refused_behind_the_role_reads_with_no_bump() {
+    use crate::failover::records::{Execution, Reach, TenureBinding};
+    use crate::failover::takeover::tests::rewrite;
+    let bound = TenureBinding {
+        instance: instance_of(owner_host()),
+        execution: Execution::new([7; 8]),
+    };
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let key = Key::Shard(shard());
+    for fresh in [false, true] {
+        for reach in [Reach::Instance, Reach::Attached] {
+            for binding in [None, Some(bound)] {
+                let context = format!("fresh {fresh} {reach:?} bound {}", binding.is_some());
+                let (store, mut local) = owned(fresh);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    reach,
+                    binding,
+                    ..record
+                });
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                let commits = commit_total(&store);
+                let (mut client, recorder) = traced_client(&store);
+                let read = role(&mut client, shard(), inputs().holder()).unwrap();
+                let (registry, pair) = match fresh {
+                    true => (shared_table(Vec::new()), fresh_tests::own()),
+                    false => (own_holds(), own()),
+                };
+                let disk = super::fencer_tests::host(&registry, pair, 1).0;
+                let fencer = fencer_of(disk, pair, &arena, &clock);
+                let recovery = recover(
+                    &HostGate::qualified(),
+                    read,
+                    (&inputs(), &[]),
+                    Sources {
+                        client: &mut client,
+                        local: &mut local,
+                        plane: &mut fresh_tests::plane(),
+                        refusals: &mut Refusals::default(),
+                    },
+                    fencer,
+                    Box::new(ZeroClock),
+                );
+                let Recovery::Ended(ended) = recovery else {
+                    panic!("{context}: the recovery did not end");
+                };
+                assert_eq!(read, Role::SingleReach, "{context}");
+                assert_eq!(ended.exit, Exit::Refused(Refusal::SingleReach), "{context}");
+                assert!(ended.exit.parks(), "{context}");
+                assert!(ended.refusal.is_none(), "{context}");
+                assert!(matches!(ended.device, Release::Unconnected), "{context}");
+                assert_eq!(commands(&registry), Vec::<&str>::new(), "{context}");
+                assert_eq!(
+                    super::wait_tests::keyed(&recorder),
+                    reads_of(inputs().holder().volume),
+                    "{context}"
+                );
+                assert_eq!(commit_total(&store), commits, "{context}");
+                let now = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(
+                    (now.version, now.value),
+                    (stored.version, stored.value),
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (store, _) = owned(false);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Restart));
+    let registry = own_holds();
+    let restarted = recovered(Role::Restart, &store, driver(&registry).0, &arena, &clock);
+    assert!(matches!(restarted, Recovery::Tenure(_)));
+    assert_eq!(shard_now(&store).attempts, 5);
+    let (store, _) = owned(true);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Fresh));
+    let registry = shared_table(Vec::new());
+    let started = recovered(
+        Role::Fresh,
+        &store,
+        fresh_driver(&registry).0,
+        &arena,
+        &clock,
+    );
+    assert!(!matches!(started, Recovery::Waits));
+    assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
+}

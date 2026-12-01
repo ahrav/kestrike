@@ -921,6 +921,7 @@ fn volume_record_active_mismatch_refuses() {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     };
     let (old, spare) = (
         volume("vol-0a", VolumeState::Active),
@@ -2478,6 +2479,7 @@ fn volume_with(pairs: Vec<crate::failover::records::RecordedPair>) -> VolumeReco
                 instance: None,
             })
             .collect(),
+        shard: None,
         pairs,
     }
 }
@@ -2977,12 +2979,22 @@ fn records_at_their_caps_commit_under_the_item_limit() {
     for event in &mut volume.events {
         event.instance = InstanceId::new(&format!("i-{:017x}", event.host.get()));
     }
-    assert_eq!(volume.encode().len(), VOLUME_MAX);
+    assert_eq!(volume.encode().len(), 947);
     let key = Key::Volume(volume.volume);
-    owner.create(key, volume.clone()).unwrap();
+    let unnamed = owner.create(key, volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         volume
+    );
+    let named_volume = VolumeRecord {
+        shard: Some(shard()),
+        ..volume
+    };
+    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    owner.replace(&unnamed, named_volume.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        named_volume
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;
@@ -4616,16 +4628,24 @@ fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
     }
 }
 
+fn single_reach_store(reach: crate::failover::records::Reach) -> Shared {
+    let store = Shared::new();
+    let shared = single_reach(crate::failover::records::Reach::Shared);
+    client(&store).create_shard(shared).unwrap();
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord { reach, ..record });
+    store
+}
+
 /// A plain replace of a single-reach record that changes its reach, its label or its binding refuses `Tenure`
 /// before any request, and the bump keeps all three as read.
 #[test]
 fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request() {
     use crate::failover::attachments::InstanceId;
-    use crate::failover::records::{Execution, FormatId, Label, LabelState, Reach, TenureBinding};
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
     let key = Key::Shard(shard());
     for reach in [Reach::Instance, Reach::Attached] {
-        let store = Shared::new();
-        client(&store).create_shard(single_reach(reach)).unwrap();
+        let store = single_reach_store(reach);
         let mut owner = client(&store);
         let read = owner.read::<ShardRecord>(key).unwrap();
         let current = *read.value();
@@ -4633,7 +4653,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         let commits = store.0.borrow().commit_count(&key);
         let label = Label {
             state: LabelState::Pending,
-            id: FormatId::new([7; 16]),
+            id: FormatId([7; 16]),
         };
         let binding = TenureBinding {
             instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
@@ -4684,7 +4704,8 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
 /// the create before any request.
 #[test]
 fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
-    use crate::failover::records::{Execution, FormatId, Label, LabelState, Reach, TenureBinding};
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
     let key = Key::Shard(shard());
     let designated = ShardRecord {
         standby: Some(Host::new(SPARE).unwrap()),
@@ -4697,7 +4718,7 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
     let labelled = ShardRecord {
         label: Some(Label {
             state: LabelState::Committed,
-            id: FormatId::new([3; 16]),
+            id: FormatId([3; 16]),
         }),
         ..single_reach(Reach::Shared)
     };
@@ -4721,6 +4742,42 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
     }
 }
 
+#[test]
+fn a_zero_label_id_refuses_flag_at_both_creates_before_any_request() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let label = Label {
+                state,
+                id: FormatId([0; 16]),
+            };
+            let value = ShardRecord {
+                label: Some(label),
+                ..single_reach(reach)
+            };
+            for (at, create) in creates.into_iter().enumerate() {
+                let store = Shared::new();
+                store.schedule(Arm::Unavailable);
+                assert_eq!(
+                    create(&mut client(&store), value).map(drop),
+                    Err(StoreError::Codec(CodecError::Flag)),
+                    "{reach:?} {state:?} {at}"
+                );
+                unused_arm(&store);
+                let held = store.0.borrow();
+                let commits: usize = held.keys().map(|key| held.commit_count(key)).sum();
+                assert_eq!(commits, 0, "{reach:?} {state:?} {at}");
+            }
+        }
+    }
+}
+
 /// Over a single-reach record the designation refuses `Codec(Field)`, the takeover `Stale` and the flip `NoSpare`,
 /// each before any request.
 #[test]
@@ -4730,8 +4787,7 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
     use crate::failover::retire::Target;
     let key = Key::Shard(shard());
     for reach in [Reach::Instance, Reach::Attached] {
-        let store = Shared::new();
-        client(&store).create_shard(single_reach(reach)).unwrap();
+        let store = single_reach_store(reach);
         let mut owner = client(&store);
         let read = owner.read::<ShardRecord>(key).unwrap();
         let read = owner.bump(&read).unwrap().committed().clone();
@@ -4754,5 +4810,61 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
         );
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), commits);
+    }
+}
+
+/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
+/// first store request.
+#[test]
+fn a_create_commits_only_a_format_inside_the_declared_write_range() {
+    use crate::failover::records::Reach;
+    use crate::failover::rollout::{Family, FormatSet};
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let key = Key::Shard(shard());
+    let (lowest, highest) = FormatSet::current().versions(Family::ShardRecord).writes;
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Shared)
+    };
+    let records = [
+        (2, single_reach(Reach::Shared)),
+        (3, designated),
+        (4, single_reach(Reach::Instance)),
+        (4, single_reach(Reach::Attached)),
+    ];
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for (version, record) in records {
+        let encoded = record.encode();
+        assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
+        let declared = (lowest..=highest).contains(&u32::from(version));
+        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if !declared {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let commits = {
+                let held = store.0.borrow();
+                held.keys().map(|key| held.commit_count(key)).sum::<usize>()
+            };
+            if declared {
+                assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(stored.value, encoded, "{version} {at}");
+            } else {
+                assert_eq!(
+                    created.map(drop),
+                    Err(StoreError::Codec(CodecError::Version)),
+                    "{version} {at}: {:?}",
+                    record.reach
+                );
+                unused_arm(&store);
+                assert_eq!(commits, 0, "{version} {at}");
+            }
+        }
     }
 }

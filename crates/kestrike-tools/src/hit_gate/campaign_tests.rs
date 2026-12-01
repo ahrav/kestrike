@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
+use super::{Arm, Counts, Position, campaign_id, campaign_seed, draw, schedule};
 use crate::hit_gate::MAX_RUNS;
 use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED};
 use crate::json::{self, Value};
@@ -90,7 +90,7 @@ fn patterns(order: &[Position], blocks: u64) -> Vec<String> {
     (0..blocks)
         .map(|block| {
             let slots = order.iter().filter(|p| p.block == block && p.repeat == 0);
-            slots.map(|p| p.arm).collect()
+            slots.map(|p| p.arm.name()).collect()
         })
         .collect()
 }
@@ -104,8 +104,8 @@ fn rows(value: &Value) -> Vec<Position> {
                 slot: u8::try_from(number(slot)).expect("a slot below 4"),
                 repeat: u32::try_from(number(repeat)).expect("a u32 repeat"),
                 arm: match text(arm) {
-                    "A" => 'A',
-                    "B" => 'B',
+                    "A" => Arm::A,
+                    "B" => Arm::B,
                     other => panic!("an arm A or B, not {other:?}"),
                 },
                 null: *null,

@@ -130,7 +130,7 @@ impl Listing {
         self.0.lock().unwrap().0 = listed;
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.0.lock().unwrap().1
     }
 }

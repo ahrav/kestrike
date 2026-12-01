@@ -3,7 +3,9 @@
 use sha2::{Digest, Sha256};
 
 use super::identify::{IdentifyFacts, TransferLimits};
-use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
+use super::identify_fixture::{
+    EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, PCIE_MAX_TRANSFER, SECTORS, facts, facts_sized,
+};
 use super::profile::{
     AtomicsRefusal, DeriveRefusal, PersistenceProfile, ProfileRefusal, UnitSource,
     completion_is_durable,
@@ -29,8 +31,10 @@ struct Captured {
     namespace_max: u32,
 }
 
+/// The fixture spans [`SECTORS`] logical blocks of `1 << fields.lbads` bytes
+/// each. Changing `lbads` preserves the `SECTORS` count in NSZE and NCAP.
 fn digest(fields: Fields) -> String {
-    let facts = facts(fields);
+    let facts = facts_sized(fields, SECTORS * (1 << fields.lbads) / 512);
     let raw = facts.identify.raw();
     let mut hasher = Sha256::new();
     hasher.update(raw.controller());
@@ -76,35 +80,48 @@ fn assert_holds(fields: Fields, captured: &Captured) {
         },
         "largest transfer, no stripe, the driver's command cap"
     );
-    assert_eq!(u64::from(captured.namespace_max), 4096 << captured.mdts);
+    assert_eq!(
+        captured.namespace_max,
+        (4096 << captured.mdts).min(PCIE_MAX_TRANSFER),
+        "the transfer MDTS admits in 4,096-byte pages, under the transport's cap"
+    );
 }
 
-type Change = (&'static str, fn(&mut Fields));
+/// Each `Change` names the control and pairs a shared preparation with a
+/// single-field mutation for the second fixture.
+type Change = (&'static str, fn(&mut Fields), fn(&mut Fields));
 
-/// Each entry varies a single field that the builder writes to the Identify pages.
+const KEEP: fn(&mut Fields) = |_| {};
+
+/// Each entry varies a single field that the builder writes to the Identify
+/// pages. The `awupf` and `nawupf` entries prepare a normal unit that covers
+/// both power-fail values, so their two fixtures differ in the power-fail
+/// field alone.
 const CHANGES: [Change; 16] = [
-    ("vid", |f| f.vid ^= 1),
-    ("serial", |f| f.serial = "AWS0000000000000000F"),
-    ("model", |f| f.model = "Amazon EC2 NVMe"),
-    ("mdts", |f| f.mdts ^= 1),
-    ("ctratt", |f| f.ctratt ^= 1),
-    ("oncs", |f| f.oncs ^= 1),
-    ("vwc", |f| f.vwc ^= 1),
-    ("awun", |f| f.awun += 1),
-    ("awupf", |f| {
-        f.awupf ^= 1;
-        f.awun = f.awun.max(f.awupf);
-    }),
-    ("nsfeat", |f| f.nsfeat ^= 1),
-    ("lbads", |f| f.lbads = 12),
-    ("nawun", |f| f.nawun += 1),
-    ("nawupf", |f| {
-        f.nawupf ^= 1;
-        f.nawun = f.nawun.max(f.nawupf);
-    }),
-    ("nabo", |f| f.nabo ^= 1),
-    ("nabspf", |f| f.nabspf ^= 1),
-    ("vendor", |f| {
+    ("vid", KEEP, |f| f.vid ^= 1),
+    ("serial", KEEP, |f| f.serial = "AWS0000000000000000F"),
+    ("model", KEEP, |f| f.model = "Amazon EC2 NVMe"),
+    ("mdts", KEEP, |f| f.mdts ^= 1),
+    ("ctratt", KEEP, |f| f.ctratt ^= 1),
+    ("oncs", KEEP, |f| f.oncs ^= 1),
+    ("vwc", KEEP, |f| f.vwc ^= 1),
+    ("awun", KEEP, |f| f.awun += 1),
+    (
+        "awupf",
+        |f| f.awun = f.awun.max(f.awupf | 1),
+        |f| f.awupf ^= 1,
+    ),
+    ("nsfeat", KEEP, |f| f.nsfeat ^= 1),
+    ("lbads", KEEP, |f| f.lbads = 12),
+    ("nawun", KEEP, |f| f.nawun += 1),
+    (
+        "nawupf",
+        |f| f.nawun = f.nawun.max(f.nawupf | 1),
+        |f| f.nawupf ^= 1,
+    ),
+    ("nabo", KEEP, |f| f.nabo ^= 1),
+    ("nabspf", KEEP, |f| f.nabspf ^= 1),
+    ("vendor", KEEP, |f| {
         let (unit, granularity, boundary) = f.vendor.unwrap_or((0, 0, 0));
         f.vendor = Some((unit ^ 1, granularity, boundary));
     }),
@@ -116,12 +133,14 @@ fn assert_digest(fields: Fields, recorded: &str) {
         recorded,
         "the fixture's pages differ from its recorded digest"
     );
-    for (name, change) in CHANGES {
-        let mut changed = fields;
-        change(&mut changed);
+    for (name, prepare, change) in CHANGES {
+        let mut first = fields;
+        prepare(&mut first);
+        let mut second = first;
+        change(&mut second);
         assert_ne!(
-            digest(changed),
-            recorded,
+            digest(second),
+            digest(first),
             "a changed {name} keeps the digest"
         );
     }
@@ -179,7 +198,7 @@ fn the_hdd_cd02_fixture_holds_its_capture_under_its_recorded_digest() {
             ctratt: 0,
             oncs: 0,
             mdts: 9,
-            namespace_max: 2_097_152,
+            namespace_max: 2_060_288,
         },
     );
     assert_made_serial(HDD_CD02.serial);
@@ -229,11 +248,25 @@ fn unit_source_one_block_is_the_unit_the_nvme_cd01_capture_derives() {
         (1, UnitSource::OneBlock, 512)
     );
     assert_eq!(profile.kind().name(), "completion-without-volatile-cache");
+    let beside_vendor_bytes = derive(Fields {
+        vendor: Some((31, 7, 31)),
+        ..NVME_CD01
+    })
+    .expect("the capture derives a profile");
+    assert_eq!(
+        (
+            beside_vendor_bytes.unit(),
+            beside_vendor_bytes.unit_source()
+        ),
+        (1, UnitSource::OneBlock),
+        "under the instance storage model the vendor bytes supply no unit"
+    );
 }
 
 /// For a metadata prefix of `ACTIVATION_UNIT + 4` units, `Area::new` rejects
-/// the one-block `NVME_CD01` profile with `UnitBelowIoUnit` and builds the
-/// area of the `HDD_8061` profile, whose 32-block units tile that prefix.
+/// the one-block `NVME_CD01` profile with `UnitBelowIoUnit`. It builds the
+/// area for `HDD_8061` and for the two `NVME_CD01` variants with 4,096-byte
+/// units: eight 512-byte blocks or one 4,096-byte block.
 #[test]
 fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
     let units = ACTIVATION_UNIT + 4;
@@ -247,36 +280,52 @@ fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
     );
     let whole = derive(HDD_8061).expect("the capture derives a profile");
     assert_eq!(Area::new(whole, units).err(), None);
+    for (name, fields) in [
+        (
+            "eight 512-byte blocks",
+            Fields {
+                awun: 7,
+                awupf: 7,
+                ..NVME_CD01
+            },
+        ),
+        (
+            "one 4,096-byte block",
+            Fields {
+                lbads: 12,
+                ..NVME_CD01
+            },
+        ),
+    ] {
+        let at_floor = derive(fields).expect("the fields derive a profile");
+        assert_eq!(
+            at_floor.unit() * u64::from(at_floor.sector_size()),
+            4096,
+            "{name}"
+        );
+        assert_eq!(Area::new(at_floor, units).err(), None, "{name}");
+    }
+}
+
+fn cd02_refuses_on_its_cache_bit(
+    derive: impl Fn(Fields) -> Result<PersistenceProfile, DeriveRefusal>,
+) -> Result<(), &'static str> {
+    let ineligible = DeriveRefusal::Ineligible(ProfileRefusal::VolatileWriteCache);
+    for vwc in [HDD_CD02.vwc, 0b111] {
+        if derive(Fields { vwc, ..HDD_CD02 }).err() != Some(ineligible) {
+            return Err("the cd02 capture with VWC bit 0 set derives a profile");
+        }
+    }
+    Ok(())
 }
 
 #[test]
 fn profile_refusal_volatile_write_cache_refuses_the_hdd_cd02_capture_on_its_cache_bit() {
-    let ineligible = DeriveRefusal::Ineligible(ProfileRefusal::VolatileWriteCache);
-    assert_eq!(derive(HDD_CD02).err(), Some(ineligible));
+    assert_eq!(cd02_refuses_on_its_cache_bit(derive), Ok(()));
     let facts = facts(HDD_CD02);
     assert_eq!(
         completion_is_durable(facts.identify.raw().record(), &facts.identity),
         Err(ProfileRefusal::VolatileWriteCache)
-    );
-    assert_eq!(
-        derive(Fields {
-            vwc: 0b111,
-            ..HDD_CD02
-        })
-        .err(),
-        Some(ineligible)
-    );
-}
-
-/// `HDD_CD02` records VWC as `1`, so clearing bit 0 yields `0`; `0b110`
-/// keeps bit 0 clear while setting bits 1 and 2.
-#[test]
-fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_profile() {
-    assert_eq!(
-        derive(HDD_CD02).err(),
-        Some(DeriveRefusal::Ineligible(
-            ProfileRefusal::VolatileWriteCache
-        ))
     );
     for vwc in [0, 0b110] {
         let profile = derive(Fields { vwc, ..HDD_CD02 })
@@ -287,6 +336,20 @@ fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_pr
             "VWC {vwc:#05b}"
         );
     }
+}
+
+#[test]
+fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_profile() {
+    let ignoring_the_cache_bit = |fields: Fields| {
+        derive(Fields {
+            vwc: fields.vwc & !1,
+            ..fields
+        })
+    };
+    assert_eq!(
+        cd02_refuses_on_its_cache_bit(ignoring_the_cache_bit),
+        Err("the cd02 capture with VWC bit 0 set derives a profile")
+    );
 }
 
 #[test]

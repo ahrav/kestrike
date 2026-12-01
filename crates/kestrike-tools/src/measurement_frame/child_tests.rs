@@ -13,10 +13,12 @@ use super::{Ended, Pipes, milliseconds, nonblocking, output_within, read, within
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 
 const LONG: Duration = Duration::from_secs(60);
 
 const ROLE: &str = "KESTRIKE_MEASUREMENT_CHILD_ROLE";
+const STARTED: &str = "KESTRIKE_MEASUREMENT_CHILD_STARTED";
 
 fn caller() -> Environ {
     std::env::vars_os().collect()
@@ -784,7 +786,11 @@ fn a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit() {
         let scratch = Scratch::new("child-traced");
         fs::write(scratch.0.join("mode"), mode).expect("the mode is written");
         let recorded = scratch.0.join("pid");
-        let mut environ: Environ = vec![(ROLE.into(), scratch.0.clone().into_os_string())];
+        let start = Start::new(STARTED);
+        let mut environ: Environ = vec![
+            (STARTED.into(), start.place().into()),
+            (ROLE.into(), scratch.0.clone().into_os_string()),
+        ];
         environ.extend(caller());
         let ended = within(
             std::env::current_exe()
@@ -806,6 +812,7 @@ fn a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit() {
             Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL), "{mode}"),
             other => panic!("{mode}: the limit passed, not {other:?}"),
         }
+        start.expect_taken();
         assert!(
             !unreaped(read_pid(&recorded)),
             "{mode}: the killed child was reaped"
@@ -821,23 +828,23 @@ fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
         &scratch.0.join("program"),
         &format!("#!/bin/sh\necho started > '{}'\n", marker.display()),
     );
-    let output = Command::new(std::env::current_exe().expect("the test executable is named"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
         .args([
             "--exact",
             "measurement_frame::child::tests::role_of_the_isolated_cases",
             "--test-threads=1",
         ])
         .env(ROLE, &scratch.0)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the role starts");
+        .stdin(stdin);
+    let start = Start::of(&mut command, STARTED);
+    let output = command.output().expect("the role starts");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    start.expect_taken();
     (scratch, output)
 }
 
@@ -847,9 +854,10 @@ fn result(scratch: &Scratch) -> String {
 
 #[test]
 fn role_of_the_isolated_cases() {
-    let Some(directory) = std::env::var_os(ROLE) else {
+    if started_again(STARTED).is_none() {
         return;
-    };
+    }
+    let directory = std::env::var_os(ROLE).expect("the role is given a directory");
     let directory = PathBuf::from(directory);
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
     let outcome = match mode.as_str() {
@@ -867,10 +875,7 @@ fn role_of_the_isolated_cases() {
             )
         }
         mode @ ("traced" | "traced-closed") => {
-            // SAFETY: `PTRACE_TRACEME` reads no further argument and names this process's parent as the
-            // tracer of this thread.
-            let traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) };
-            assert_eq!(traced, 0, "ptrace: {}", io::Error::last_os_error());
+            crate::restart::trace_me();
             fs::write(directory.join("pid"), std::process::id().to_string())
                 .expect("the role's id is recorded");
             let mut held = Command::new("/usr/bin/sleep");
@@ -959,4 +964,36 @@ fn a_caller_whose_input_is_a_file_gives_a_child_without_input_the_null_device() 
         "the role's input is the file"
     );
     assert_eq!(result(&scratch), "/dev/null\n");
+}
+
+#[test]
+fn the_isolated_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_isolated_cases",
+        STARTED,
+        &[ROLE],
+        &|directory| {
+            fs::write(directory.join("mode"), "default").expect("the mode is written");
+            std::os::unix::fs::symlink("/bin/true", directory.join("program"))
+                .expect("the program is linked");
+        },
+        "the mode is read",
+    );
+    for (name, claims) in [
+        (
+            "a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit",
+            2,
+        ),
+        (
+            "an_ignored_sigchld_is_a_fault_before_the_spawn_beside_the_default_that_starts",
+            3,
+        ),
+        (
+            "a_caller_whose_input_is_a_file_gives_a_child_without_input_the_null_device",
+            1,
+        ),
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
 }

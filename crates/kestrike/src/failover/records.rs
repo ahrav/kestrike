@@ -3,11 +3,12 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The volume and shard decoders accept formats 2 and
-//! 3. Each later format's decoder accepts every earlier format a retained record may hold. Deploy all readers of a
-//! new format before its first writer so every retained record stays readable. A version-1 reader rejects format-2
-//! and format-3 records at its length check. Shard format 3 is format 2 followed by the standby host, and the encoder
-//! writes it only for a record that names a standby, so a format-2 reader reads every record without one.
+//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2, 3 and 4 and the
+//! volume decoder formats 2, 3 and 4. Each later format's decoder accepts every earlier format a retained record may
+//! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
+//! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
+//! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
+//! every record without one.
 //!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
 //! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
@@ -19,10 +20,17 @@
 //! events without an instance. Format 3 stores each event's number, kind (including ended and gone), and bound
 //! instance, if any. Format 2 expresses an empty event list, and a nonempty one whose numbers are consecutive and
 //! end at the next number minus one and whose events are attach, detach or force-detach events without an instance.
-//! The encoder writes format 2 for every such record and format 3 for any other: a numbering gap between retained
-//! numbers or after the last one, an ended or gone entry, or a bound instance. The format-3 decoder answers format-3
-//! bytes of a record format 2 expresses with [`CodecError::Version`], so each record has one encoding, and a
-//! format-2 reader reads every record format 2 expresses.
+//! For a record that names no shard, the encoder writes format 2 for every such list and format 3 for any other: a
+//! numbering gap between retained numbers or after the last one, an ended or gone entry, or a bound instance. The
+//! format-3 decoder answers format-3 bytes of a record format 2 expresses with [`CodecError::Version`], so each record
+//! has one encoding, and a format-2 reader reads every record format 2 expresses that names no shard.
+//!
+//! Volume format 4 is format 3's layout followed by the record's shard, four bytes. The encoder writes it for every
+//! record that names a shard, whatever its events hold, and for no other, so a record that names a shard has one
+//! encoding too and a format-3 reader refuses it at its length check. The decoder takes the format from the length,
+//! so format-4 bytes without the shard, which have format 3's length, refuse with [`CodecError::Version`]; a zero
+//! shard refuses with [`CodecError::Field`]. A rule below that reads whether format 2 expresses a record, or whether a
+//! record needs format 3, reads the record's events alone.
 //!
 //! Invariants owned here:
 //!
@@ -37,7 +45,9 @@
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
 //!   therefore adds no journal range to the replay its successor runs. A volume record keeps its volume, creation
-//!   source, lineage and layout `(M, K, S, N_max)` and keeps or raises its next sequence number. Its events stay in
+//!   source, lineage and layout `(M, K, S, N_max)` and keeps or raises its next sequence number. A record that names
+//!   no shard may name one, and a record that names a shard keeps it, so a volume stays with the shard its record
+//!   first names. Its events stay in
 //!   increasing number order, and new events take the next numbers in order, each an attach, detach or force-detach.
 //!   A retained event keeps its number, host, era and instance, except that an attach without an instance that
 //!   stays its host's live attach may take one (BIND-AT-ATTACH); its kind moves forward only, from attach to ended,
@@ -71,6 +81,12 @@
 //! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner. A
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
+//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
+//!   [`SHARD_CREATE_MAX`], the highest shard version `FormatSet::current` declares written. The store client's
+//!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
+//!   and its encoding's error otherwise.
+//! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
+//!   ID under a pending or committed state.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
 //!   [`LSN_LIMIT`], the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
@@ -95,7 +111,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::LSN_LIMIT;
+use crate::storage::{FormatId, LSN_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -152,6 +168,8 @@ pub enum CodecError {
 pub enum SuccessorRule {
     /// The shard or volume the record names.
     Identity,
+    /// A volume record changed or dropped the shard its prior record names.
+    Shard,
     Pages,
     PageCap,
     Source,
@@ -407,19 +425,6 @@ pub enum LabelState {
 pub struct Label {
     pub state: LabelState,
     pub id: FormatId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FormatId([u8; LABEL_ID]);
-
-impl FormatId {
-    pub const fn new(bytes: [u8; LABEL_ID]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn bytes(self) -> [u8; LABEL_ID] {
-        self.0
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -681,6 +686,9 @@ pub struct VolumeRecord {
     pub pairs: Vec<RecordedPair>,
     /// Oldest first; a record with more than [`MAX_EVENTS`] encodes bytes that refuse to decode.
     pub events: Vec<AttachmentEvent>,
+    /// The shard the volume belongs to, once a write names it. Every successor keeps it (SUCCESSOR-RULES), and a
+    /// record that names one encodes format 4.
+    pub shard: Option<Shard>,
 }
 
 /// One coverage page `(fence, entries, sat)`; the store's version is its `ver`. The entry bytes belong to the
@@ -695,8 +703,11 @@ pub struct CoveragePage {
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
+pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
+/// The volume format of a record that names its shard: format 3's layout followed by the shard.
+pub(crate) const STAMP_VERSION: u16 = 4;
 pub(crate) const PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
@@ -720,11 +731,13 @@ const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
 const ENTRY: usize = 4 + EVENT + INSTANCE_FIELD;
-/// A volume record's longest encoding: format 3 at [`MAX_REGISTRANTS`] pairs and [`MAX_EVENTS`] events.
-pub const VOLUME_MAX: usize = VOLUME_FIXED + PAIR * MAX_REGISTRANTS + ENTRY * MAX_EVENTS;
+/// The length of the shard that ends a format-4 volume record.
+const STAMP: usize = 4;
+/// A volume record's longest encoding: format 4 at [`MAX_REGISTRANTS`] pairs and [`MAX_EVENTS`] events.
+pub const VOLUME_MAX: usize = VOLUME_FIXED + PAIR * MAX_REGISTRANTS + ENTRY * MAX_EVENTS + STAMP;
 
 const _: () =
-    assert!(VOLUME_MAX == 947 && VOLUME_FIXED + PAIR * MAX_REGISTRANTS + EVENT * MAX_EVENTS == 563);
+    assert!(VOLUME_MAX == 951 && VOLUME_FIXED + PAIR * MAX_REGISTRANTS + EVENT * MAX_EVENTS == 563);
 const PAGE_FIXED: usize = HEAD + 13;
 
 /// A big-endian reader over one record value.
@@ -823,18 +836,18 @@ impl<'a> Reader<'a> {
             .ok_or(CodecError::Flag)
     }
 
-    /// `label` returns `None` when the state byte selects `None` from [`LABEL_STATES`] and the ID is zero. It returns
-    /// `Flag` for a state byte outside [`LABEL_STATES`] or a nonzero ID under the `None` state.
+    /// An all-zero ID encodes an absent label, and a volume's format ID is nonzero, so `label` returns `Flag` when
+    /// the state byte and the ID disagree.
     #[inline(always)]
     fn label(&mut self) -> Result<Option<Label>, CodecError> {
         let (state, id) = (self.pick(&LABEL_STATES)?, self.take::<LABEL_ID>()?);
-        match state {
-            Some(state) => Ok(Some(Label {
+        match (state, id != [0; LABEL_ID]) {
+            (Some(state), true) => Ok(Some(Label {
                 state,
-                id: FormatId::new(id),
+                id: FormatId(id),
             })),
-            None if id == [0; LABEL_ID] => Ok(None),
-            None => Err(CodecError::Flag),
+            (None, false) => Ok(None),
+            (Some(_), false) | (None, true) => Err(CodecError::Flag),
         }
     }
 
@@ -1005,7 +1018,7 @@ pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckp
 
 fn put_label(out: &mut impl Sink, label: Option<Label>) {
     out.put([index(&LABEL_STATES, &label.map(|label| label.state))]);
-    out.put(label.map_or([0; LABEL_ID], |label| label.id.bytes()));
+    out.put(label.map_or([0; LABEL_ID], |label| label.id.0));
 }
 
 fn put_binding(out: &mut impl Sink, binding: Option<TenureBinding>) {
@@ -1056,16 +1069,27 @@ const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
+impl ShardRecord {
+    #[inline]
+    fn format(&self) -> (u16, usize) {
+        match (self.reach, self.standby) {
+            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
+            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
+            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
+        }
+    }
+
+    pub(crate) fn creatable(&self) -> bool {
+        self.format().0 <= SHARD_CREATE_MAX
+    }
+}
+
 impl Record for ShardRecord {
     fn encode(&self) -> Vec<u8> {
         let mut out = [0; SINGLE_REACH_LEN];
         let mut w = Writer(&mut out);
         w.put(*b"SHRD");
-        let (version, len) = match (self.reach, self.standby) {
-            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
-            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
-        };
+        let (version, len) = self.format();
         w.put(version.to_be_bytes());
         w.put(self.shard.get().to_be_bytes());
         w.put((self.generation.get() as u32).to_be_bytes());
@@ -1200,10 +1224,11 @@ impl Record for ShardRecord {
 
 impl Record for VolumeRecord {
     fn encode(&self) -> Vec<u8> {
-        let first = self.legacy_first();
-        let (version, entry) = match first {
-            Some(_) => (VOLUME_VERSION, EVENT),
-            None => (ENTRY_VERSION, ENTRY),
+        // A record that names its shard takes format 3's layout, whatever its events hold.
+        let (version, entry, first) = match (self.shard, self.legacy_first()) {
+            (Some(_), _) => (STAMP_VERSION, ENTRY, None),
+            (None, Some(first)) => (VOLUME_VERSION, EVENT, Some(first)),
+            (None, None) => (ENTRY_VERSION, ENTRY, None),
         };
         let mut fixed = [0; VOLUME_FIXED];
         let mut w = Writer(&mut fixed);
@@ -1225,8 +1250,10 @@ impl Record for VolumeRecord {
         w.put(self.fence.to_be_bytes());
         w.put([self.pairs.len() as u8, self.events.len() as u8]);
         debug_assert!(w.0.is_empty());
-        let mut out =
-            Vec::with_capacity(VOLUME_FIXED + PAIR * self.pairs.len() + entry * self.events.len());
+        let stamp = self.shard.map_or(0, |_| STAMP);
+        let mut out = Vec::with_capacity(
+            VOLUME_FIXED + PAIR * self.pairs.len() + entry * self.events.len() + stamp,
+        );
         out.put(fixed);
         for recorded in &self.pairs {
             let mut pair = [0; PAIR];
@@ -1253,12 +1280,16 @@ impl Record for VolumeRecord {
             debug_assert!(w.0.is_empty());
             out.extend_from_slice(&bytes[..entry]);
         }
+        if let Some(shard) = self.shard {
+            out.put(shard.get().to_be_bytes());
+        }
         out
     }
 
-    /// The length selects the format: `VOLUME_FIXED + 36·pairs + 13·events` bytes decode as format 2 and
-    /// `VOLUME_FIXED + 36·pairs + 37·events` as format 3. With zero events both lengths match, and the bytes decode as
-    /// format 2, the one encoding of an empty history.
+    /// The length selects the format: `VOLUME_FIXED + 36·pairs + 13·events` bytes decode as format 2,
+    /// `VOLUME_FIXED + 36·pairs + 37·events` as format 3 and four bytes more than that as format 4. With zero events
+    /// the first two lengths match, and the bytes decode as format 2, the one encoding of an empty history that names
+    /// no shard.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let count = |at: usize| bytes.get(at).map_or(0, |&count| usize::from(count));
         let (pairs, events) = (count(VOLUME_FIXED - 2), count(VOLUME_FIXED - 1));
@@ -1266,6 +1297,7 @@ impl Record for VolumeRecord {
         let version = match bytes.len() {
             len if len == length(EVENT) => VOLUME_VERSION,
             len if len == length(ENTRY) => ENTRY_VERSION,
+            len if len == length(ENTRY) + STAMP => STAMP_VERSION,
             _ => return Err(CodecError::Length),
         };
         if pairs > MAX_REGISTRANTS || events > MAX_EVENTS {
@@ -1313,6 +1345,10 @@ impl Record for VolumeRecord {
                 stored
             }
         };
+        let shard = match version {
+            STAMP_VERSION => Some(Shard::new(r.u32()?).ok_or(CodecError::Field)?),
+            _ => None,
+        };
         let record = Self {
             volume,
             state,
@@ -1325,6 +1361,7 @@ impl Record for VolumeRecord {
             fence,
             pairs: recorded,
             events: history,
+            shard,
         };
         if !record.evidence_holds() {
             return Err(CodecError::Field);
@@ -1347,8 +1384,10 @@ impl Record for VolumeRecord {
         });
         let pins_live = legacy || added().all(|pair| self.live(pair.host) == Some(pair.attach));
         let pairs_kept = pins_live && (raised || (drops_ended && own_identity));
+        let renamed = prior.shard.is_some() && self.shard != prior.shard;
         first_change(&[
             (self.volume != prior.volume, SuccessorRule::Identity),
+            (renamed, SuccessorRule::Shard),
             (self.source != prior.source, SuccessorRule::Source),
             (self.lineage != prior.lineage, SuccessorRule::Lineage),
             (self.layout != prior.layout, SuccessorRule::Layout),
@@ -2092,6 +2131,7 @@ mod tests {
                     instance: None,
                 },
             ],
+            shard: None,
         }
     }
 
@@ -2347,8 +2387,9 @@ mod tests {
 
     /// A shard record at every cap, a full chain at `E = ATTEMPTS_MAX` and `g = 2^32 - 1` ending at `LSN_LIMIT + 1`,
     /// is exactly 267 bytes with a standby named and 259 without one, and a cut at `LSN_LIMIT + 1` decodes; a volume record with 8 pairs and 16 events is
-    /// exactly 563 bytes; one more suffix, pair or event than the cap encodes bytes that refuse with `Length`. The
-    /// store contract bounds both lengths by its item limit at compile time.
+    /// exactly 563 bytes in format 2, 947 in format 3 with every event bound, and [`VOLUME_MAX`], 951, in format 4
+    /// with a shard named as well; one more suffix, pair or event than the cap encodes bytes that refuse with
+    /// `Length`. The store contract bounds both lengths by its item limit at compile time.
     #[test]
     fn records_at_every_cap_encode_their_complete_size() {
         let g = u64::from(u32::MAX);
@@ -2411,7 +2452,8 @@ mod tests {
         for event in &mut bound.events {
             event.instance = Some(instance(event.host.get()));
         }
-        for (full, len, version) in [(volume, 563, 2), (bound, VOLUME_MAX, 3)] {
+        let named = stamped(bound.clone(), u32::MAX);
+        for (full, len, version) in [(volume, 563, 2), (bound, 947, 3), (named, VOLUME_MAX, 4)] {
             let bytes = full.encode();
             assert_eq!((bytes.len(), bytes[5]), (len, version));
             assert_eq!(VolumeRecord::decode(&bytes), Ok(full.clone()));
@@ -3981,6 +4023,8 @@ mod tests {
 
     const VOLUME_V2_FIXTURE: &[u8] = include_bytes!("fixtures/volume-v2.rec");
     const VOLUME_V3_FIXTURE: &[u8] = include_bytes!("fixtures/volume-v3.rec");
+    /// The format-3 fixture's bytes under version 4, followed by the four bytes of shard 7.
+    const VOLUME_V4_FIXTURE: &[u8] = include_bytes!("fixtures/volume-v4.rec");
 
     fn entry(
         seq: u32,
@@ -4036,6 +4080,190 @@ mod tests {
         assert_eq!(VOLUME_V3_FIXTURE.len(), VOLUME_FIXED + 2 * PAIR + 5 * ENTRY);
         assert_eq!(VolumeRecord::decode(VOLUME_V3_FIXTURE), Ok(entries()));
         assert_eq!(entries().encode(), VOLUME_V3_FIXTURE);
+        let entries_end = VOLUME_V3_FIXTURE.len();
+        assert_eq!(VOLUME_V4_FIXTURE[..6], *b"VOLR\x00\x04");
+        assert_eq!(VOLUME_V4_FIXTURE[6..entries_end], VOLUME_V3_FIXTURE[6..]);
+        assert_eq!(VOLUME_V4_FIXTURE[entries_end..], [0, 0, 0, 7]);
+        let named = stamped(entries(), 7);
+        assert_eq!(VolumeRecord::decode(VOLUME_V4_FIXTURE), Ok(named.clone()));
+        assert_eq!(named.encode(), VOLUME_V4_FIXTURE);
+    }
+
+    /// `record` naming shard `value`.
+    fn stamped(record: VolumeRecord, value: u32) -> VolumeRecord {
+        VolumeRecord {
+            shard: Some(Shard::new(value).unwrap()),
+            ..record
+        }
+    }
+
+    /// Format-4 bytes laid out by hand from the format-2 bytes of a record: the fixed part under version 4 with the
+    /// record's next number where format 2 holds the first retained one, each pair as it stands, each 13-byte event
+    /// behind its number and ahead of the twenty zero bytes of no instance, and `shard`.
+    fn widened(v2: &[u8], shard: u32) -> Vec<u8> {
+        let pairs = usize::from(v2[VOLUME_FIXED - 2]);
+        let events = u32::from(v2[VOLUME_FIXED - 1]);
+        let stored = HEAD + VOLUME + 4 + 20;
+        let first = u32::from_be_bytes(v2[stored..stored + 4].try_into().unwrap());
+        let (kept, history) = v2.split_at(VOLUME_FIXED + PAIR * pairs);
+        let mut out = kept.to_vec();
+        out[4..6].copy_from_slice(&[0, 4]);
+        out[stored..stored + 4].copy_from_slice(&(first + events).to_be_bytes());
+        for (seq, event) in (first..).zip(history.chunks(EVENT)) {
+            out.extend(seq.to_be_bytes());
+            out.extend(event);
+            out.extend([0; INSTANCE_FIELD]);
+        }
+        out.extend(shard.to_be_bytes());
+        out
+    }
+
+    /// A record that names a shard encodes format 4, which is format 3's layout and the shard, whether format 2 or
+    /// format 3 expresses its events, and decodes to itself. The same record without the shard keeps its format-2 or
+    /// format-3 bytes, so a reader of formats 2 and 3 reads every record that names none.
+    #[test]
+    fn format_4_encodes_every_record_that_names_a_shard_and_no_other() {
+        let mut compacted = fresh();
+        compacted.events.clear();
+        compacted.next = 7;
+        let mut bound = fresh();
+        bound.events[0].instance = Some(instance(12));
+        for (what, record, plain) in [
+            ("one attach, which format 2 expresses", fresh(), 2),
+            ("the format-2 golden record", volume(), 2),
+            ("no events", compacted, 2),
+            ("a bound instance", bound, 3),
+            ("the format-3 fixture's record", entries(), 3),
+        ] {
+            let unnamed = record.encode();
+            assert_eq!(unnamed[5], plain, "{what}");
+            assert_eq!(VolumeRecord::decode(&unnamed), Ok(record.clone()), "{what}");
+            for shard in [7, u32::MAX] {
+                let named = stamped(record.clone(), shard);
+                let expected = match plain {
+                    2 => widened(&unnamed, shard),
+                    _ => {
+                        let mut bytes = unnamed.clone();
+                        bytes[5] = 4;
+                        bytes.extend(shard.to_be_bytes());
+                        bytes
+                    }
+                };
+                assert_eq!(named.encode(), expected, "{what}, shard {shard}");
+                assert_eq!(VolumeRecord::decode(&expected), Ok(named), "{what}");
+            }
+        }
+    }
+
+    /// The length selects format 4 and the version field must agree with it, so format-4 bytes without their shard,
+    /// format-3 bytes with one and a version that names another format each refuse with `Version`; a zero shard
+    /// refuses with `Field`; and a length no format has refuses with `Length`. At every pair and event count
+    /// within the caps the format-4 length is neither the format-2 nor the format-3 length of those counts, which is
+    /// the length check a reader of formats 2 and 3 refuses a format-4 record at.
+    #[test]
+    fn format_4_bytes_refuse_a_zero_shard_another_format_s_version_and_a_length_no_format_has() {
+        let golden = VOLUME_V4_FIXTURE.to_vec();
+        let shard_at = golden.len() - STAMP;
+        let mut zero = golden.clone();
+        zero[shard_at..].fill(0);
+        assert_eq!(VolumeRecord::decode(&zero), Err(CodecError::Field));
+        let mut compacted = fresh();
+        compacted.events.clear();
+        compacted.next = 7;
+        let empty = compacted.encode();
+        let named_empty = stamped(compacted, 7).encode();
+        assert_eq!(
+            (empty.len(), named_empty.len()),
+            (VOLUME_FIXED, VOLUME_FIXED + STAMP)
+        );
+        let under = |bytes: &[u8], version: u8| {
+            let mut bytes = bytes.to_vec();
+            bytes[5] = version;
+            bytes
+        };
+        let with_shard = |bytes: &[u8]| [bytes, &7u32.to_be_bytes()].concat();
+        for (what, bytes) in [
+            (
+                "format-4 bytes without their shard",
+                golden[..shard_at].to_vec(),
+            ),
+            ("format-4 bytes under version 3", under(&golden, 3)),
+            ("format-4 bytes under version 2", under(&golden, 2)),
+            ("format-4 bytes under version 5", under(&golden, 5)),
+            ("format-3 bytes and a shard", with_shard(VOLUME_V3_FIXTURE)),
+            (
+                "no events, format-4 bytes without their shard",
+                named_empty[..VOLUME_FIXED].to_vec(),
+            ),
+            ("no events, format-2 bytes and a shard", with_shard(&empty)),
+        ] {
+            assert_eq!(
+                VolumeRecord::decode(&bytes),
+                Err(CodecError::Version),
+                "{what}"
+            );
+        }
+        for (what, bytes) in [
+            (
+                "format-2 bytes of one event and a shard",
+                with_shard(&fresh().encode()),
+            ),
+            ("one byte short", golden[..golden.len() - 1].to_vec()),
+            ("one byte long", [&golden[..], &[0]].concat()),
+        ] {
+            assert_eq!(
+                VolumeRecord::decode(&bytes),
+                Err(CodecError::Length),
+                "{what}"
+            );
+        }
+        for pairs in 0..=MAX_REGISTRANTS {
+            for events in 0..=MAX_EVENTS {
+                let fixed = VOLUME_FIXED + PAIR * pairs;
+                let v4_len = fixed + ENTRY * events + STAMP;
+                assert!(
+                    v4_len != fixed + EVENT * events && v4_len != fixed + ENTRY * events,
+                    "a format-4 volume of {pairs} pairs and {events} events has a format-2 or format-3 length"
+                );
+            }
+        }
+    }
+
+    /// Every single-byte corruption of the format-4 fixture refuses or decodes to a value that re-encodes the
+    /// corrupted bytes. Behind the version field and ahead of the shard, the decoder judges each corrupted byte as it
+    /// judges the same byte of the format-3 fixture, and a value that decodes names shard 7. A corrupted shard byte
+    /// decodes to the shard the four bytes hold, and refuses with `Field` when they hold zero.
+    #[test]
+    fn format_4_corruption_refuses_as_format_3_does_and_reads_the_shard_its_bytes_hold() {
+        let golden = VOLUME_V4_FIXTURE.to_vec();
+        let shard_at = golden.len() - STAMP;
+        for mask in 1..=u8::MAX {
+            for at in 0..golden.len() {
+                let mut bytes = golden.clone();
+                bytes[at] ^= mask;
+                let decoded = VolumeRecord::decode(&bytes);
+                if let Ok(value) = &decoded {
+                    assert_eq!(value.encode(), bytes, "byte {at} mask {mask:#x}");
+                }
+                let expected = match at {
+                    0..4 => Err(CodecError::Magic),
+                    4..6 => Err(CodecError::Version),
+                    at if at < shard_at => {
+                        let mut v3 = VOLUME_V3_FIXTURE.to_vec();
+                        v3[at] ^= mask;
+                        VolumeRecord::decode(&v3).map(|record| stamped(record, 7))
+                    }
+                    _ => {
+                        let held = u32::from_be_bytes(bytes[shard_at..].try_into().unwrap());
+                        match held {
+                            0 => Err(CodecError::Field),
+                            held => Ok(stamped(entries(), held)),
+                        }
+                    }
+                };
+                assert_eq!(decoded, expected, "byte {at} mask {mask:#x}");
+            }
+        }
     }
 
     #[test]

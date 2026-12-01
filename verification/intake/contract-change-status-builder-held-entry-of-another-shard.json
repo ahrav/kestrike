@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-status-builder-held-entry-of-another-shard",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-names-restart-held-for-a-held-restart-s-entry, in its status-builder clause: the class reads silent for a held restart's entry of another shard in the owner's fresh report, beside the entry two attempts below the record and the entry of another volume, which the clause named before this change. No code changes. The status builder hands the owner's whole report to observe::held_entry (failover/report/status/build.rs), where an entry of another shard the owner holds can stand, so held_entry's comparison of the entry's shard with the record's decides there. The zone-loop clause stays as it was: the survey groups the report entries by shard (observe::entries_by_shard) and hands held_entry one shard's group, so the comparison holds for every entry on that path.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-restart-held-for-a-held-restart-s-entry",
+    "reason": "Its invariant states the added exclusion in the clause that begins \"the status builder reads the class blocked\". The record's test failover::report::status::build::tests::a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_verdict_but_lost already asserts it: a held restart's entry of shard 2 in the owner's fresh report reads Silent for the record of shard 1 under a live, a conflicting and an unknown owner verdict. With the shard comparison taken out of observe::held_entry on its own build, that test fails at its assertion 'another shard, Live' (left Blocked, right Silent) and is the one library test of the default tier that fails, and the 14 scheduled fleet cases pass. As the comparison stands, every case passes."
+  }
+}

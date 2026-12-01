@@ -343,6 +343,70 @@ fn foreign_pre_read_on(root: u64) {
     );
 }
 
+/// Plant `ForeignPreRead` acts on a returning restart whose incarnation acquires a tenure, of the shard at its
+/// index, and on no other. On a started host-loss fleet under the plant at cell 3, cell 3's restart by its seeded
+/// owner as a returning host reads its pre-read record with another host named owner: `Fleet::restart_by` drops the
+/// acquired tenure and the run is planted. Each other case alters one condition, rises with its tenure or holds as
+/// the unplanted restart does, and leaves the run unplanted: the same restart after a loss that is no return, which
+/// `Fleet::restart_named` and a refusal's rerun start and whose `Restarted` they discard; the returning restart of
+/// cell 3 under the plant at cell 2; and the returning restart whose bump times out, which acquires no tenure.
+#[test]
+fn the_foreign_pre_read_plant_acts_on_a_returning_restart_that_acquires_a_tenure_and_no_other() {
+    use super::volumes::Restarted;
+    use crate::storage::store::sim::Arm;
+    let at = 3;
+    // Cell 3's restart by its seeded owner under the plant at cell `planted`, and whether the run reads planted.
+    let restarted = |planted: u32, returned: bool, timeout: bool| {
+        let config = Config::host_loss(1).hostile(Plant::ForeignPreRead, planted);
+        let _inline = Inline::set();
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.start_hosts();
+        fleet.draws = Some(draws);
+        let member = fleet.cells[at].placement.owner;
+        if timeout {
+            let timeout = Arm::Timeout { commit: false };
+            let mut store = fleet.faults.store.borrow_mut();
+            store.arm_write(member as u32, timeout);
+        }
+        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let pools = [Pools::new(&grounds[0])];
+        let mut slots = Slots {
+            grounds: &grounds,
+            pools: &pools,
+            members: vec![member],
+            used: vec![false],
+        };
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, returned), member);
+        (
+            restarted.expect("a restart that stops on no wait"),
+            fleet.planted,
+        )
+    };
+    let dropped = restarted(at as u32, true, false);
+    assert!(
+        matches!(dropped, (Restarted::Deposed { check: None, .. }, true)),
+        "a returning restart under the plant drops its acquired tenure"
+    );
+    let no_return = restarted(at as u32, false, false);
+    assert!(
+        matches!(no_return, (Restarted::Rising, false)),
+        "a restart that is no return rises under the plant"
+    );
+    let elsewhere = restarted(2, true, false);
+    assert!(
+        matches!(elsewhere, (Restarted::Rising, false)),
+        "a returning restart rises under the plant at another shard"
+    );
+    let held = restarted(at as u32, true, true);
+    assert!(
+        matches!(held, (Restarted::Held, false)),
+        "a returning restart that acquires no tenure holds as it does unplanted"
+    );
+}
+
 /// When the shard record names another owner, both role-read outcomes of the returning host leave the cell
 /// unblocked. `zones::deposed` accepts the logged check when the role read succeeds and rejects it when the read
 /// fails.
@@ -558,6 +622,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
     let deposed_served = "a deposed host served after its zone returned";
     assert_eq!(rule(|r| r.zones.down_writes = 1), Some(down_write));
     assert_eq!(rule(|r| r.zones.down_calls = 1), Some(down_write));
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [1, 0, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 1, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 0, 1]),
+        Some(down_write)
+    );
     assert_eq!(rule(|r| r.zones.other_moved.push(7)), Some(other_zone));
     assert_eq!(rule(|r| r.zones.other_censuses.push(2)), Some(other_zone));
     // The tenure and its recovery stay as the run left them, and the record the restart read already held the
@@ -570,6 +646,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
+    // Each returning owner's record names its checkpoint, so its tenure owes a nonempty retained set: a sweep that
+    // counted no object and a tenure that swept nothing each fail.
+    let emptied = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((0, 0));
+    };
+    assert_eq!(rule(emptied), Some(cold));
+    let unswept = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = None;
+    };
+    assert_eq!(rule(unswept), Some(cold));
     // H3's record named H0 before its restart, and the restart returned a session.
     let served = |r: &mut Report| {
         let restarted = super::zones::RESTARTED.to_owned();
@@ -790,6 +878,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     fleet.start_hosts();
@@ -821,6 +910,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     let shard = fleet.cells[6].placement.shard;
@@ -887,7 +977,8 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
     let apart = "an admission put a shard's owner host and standby host in flight together";
     let hold = "witness wave-held-by-an-unprotected-shard missing";
     let early = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
-    let checks: [(&str, &dyn Fn()); 18] = [
+    let retried = "witness wave-canary-retried missing";
+    let checks: [(&str, &dyn Fn()); 20] = [
         ("loss root 2", &|| {
             let second = passing(&Config::zone_loss(2));
             keeps_its_volumes_and_returns_fenced_and_warm(&second);
@@ -923,6 +1014,12 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         }),
         ("wave-apart root 2", &|| {
             super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(2);
+        }),
+        ("wave-retried root 1", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_and_the_basic_canary_fails_the_order_check_by_name(early, retried)
+        }),
+        ("wave-retried root 2", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_on(2);
         }),
         ("control wave-order root 1", &|| {
             super::wave_tests::a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_check_by_name(early)
@@ -1011,17 +1108,16 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         "one fence write for each coverage page of each returning tenure"
     );
     each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
-    // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host
-    // among three, one tick fewer, one tick outside the hold and every tick outside it each leave it unreached.
+    // The hold witness pairs each committed end with one tick of the loop's own end of its shard and host: a tick of
+    // another host among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick
+    // outside the hold does among the altered copies above.
     let ticks = report.zones.end_ticks.clone();
     let mut foreign = ticks.clone();
     foreign[0].1 = h0 + 1;
-    let mut one_unheld = ticks.clone();
-    one_unheld[0].3 = false;
     let unheld = ticks
         .iter()
         .map(|&(shard, host, round, _)| (shard, host, round, false));
-    for altered in [foreign, ticks[1..].to_vec(), one_unheld, unheld.collect()] {
+    for altered in [foreign, ticks[1..].to_vec(), unheld.collect()] {
         report.zones.end_ticks = altered;
         assert_eq!(
             hosts::expected(&report),
@@ -1036,9 +1132,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
 /// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
 /// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
-/// end that was not committed or was committed twice, an end planned on a tick without the hold, no planned end, a
-/// committed end with no planned end of its shard and host, and a pair drop or a detach one short of the leftover
-/// entries.
+/// end that was not committed or was committed twice, no committed end, an end of the loop on a tick without the
+/// hold, no end of the loop, a committed end with no end of the loop for its shard and host, and a pair drop or a
+/// detach one short of the leftover entries.
 fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
     type Edit = fn(&mut zones::ZoneLog);
     let judged = |edit: Edit| {
@@ -1046,12 +1142,14 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         edit(&mut report.zones);
         hosts::expected(&report)
     };
-    let broken: [Edit; 5] = [
+    let broken: [Edit; 6] = [
         |zones| zones.down_requests = [1, 0, 0],
         |zones| zones.down_requests = [0, 1, 0],
         |zones| zones.down_requests = [0, 0, 1],
         |zones| zones.down_writes = 1,
         |zones| zones.down_calls = 1,
+        // A sum of these counts in a `u32` wraps to zero.
+        |zones| zones.down_requests = [u32::MAX, 1, 0],
     ];
     for (at, edit) in broken.into_iter().enumerate() {
         let verdict = judged(edit);
@@ -1089,7 +1187,8 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
     }
 }
 
-/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name.
+/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name, through the
+/// one refused commit alone.
 #[test]
 #[ignore = "the zone rule's control of a role host's end; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
@@ -1097,6 +1196,14 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let report =
         run(&Config::zone_paused(1).hostile(Plant::RoleEnd, 0)).expect("a run inside the limits");
     assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!(
+        (zones.down_writes, zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(zones.down_requests, [0, 0, 0]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1106,7 +1213,9 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control role-end root 1: pass");
 }
 
-/// The zone rule's control: a pair drop in a down zone's volume record fails it by name.
+/// The zone rule's control: a pair drop in a down zone's volume record fails it by name. The drop has two effects,
+/// and the control names both: the one refused commit, and the detach requests the down zone's loop then sends for
+/// the ended entry the dropped pair no longer pins.
 #[test]
 #[ignore = "the zone rule's control of a pair drop; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
@@ -1114,6 +1223,13 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownPairDrop, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!(
+        (report.zones.down_writes, report.zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1123,7 +1239,8 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control pair-drop root 1: pass");
 }
 
-/// The zone rule's control: one detach request into a down zone, with no create, fails it by name.
+/// The zone rule's control: one detach request into a down zone, with no create, fails it by name, through the
+/// request count alone.
 #[test]
 #[ignore = "the zone rule's control of a detach into a down zone; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
@@ -1131,6 +1248,7 @@ fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownDetach, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!((report.zones.down_writes, report.zones.down_calls), (0, 0));
     assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
@@ -1212,18 +1330,24 @@ fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
     println!("fleet: scheduled zone-rule control detach-withheld root 1: pass");
 }
 
-/// The zone rule's classifier of one down-zone volume-record commit ([`zones::ends_one_leftover`]), over a record
-/// whose owner, standby and two other hosts each hold a live, paired entry. It names the host whose end the rule
-/// accepts for the one commit that moves one non-role host's live entry from `Attach` to `Ended` and changes nothing
-/// else. Every other commit is refused: the same end beside a dropped pair, a raised fence, another next sequence,
-/// another state, a second ended entry or an appended entry; the end of the owner's or the standby's entry; a move
-/// of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit that ends nothing; and
-/// one that moves an ended entry on. Over the versions of one record, [`zones::outage_commits`] judges each commit
-/// past the versions that stood when the outage opened and refuses a record the outage created.
+/// The zone rule's judgment of one down-zone volume-record commit, over a record whose owner, standby and two other
+/// hosts each hold a live, paired entry. Its classifier of an end ([`zones::ends_one_leftover`]) names the host whose
+/// end the rule accepts for the one commit that moves one non-role host's live entry from `Attach` to `Ended` and
+/// changes nothing else. It names no host for any other commit: the same end beside a dropped pair, a raised fence,
+/// another next sequence, another state, a second ended entry or an appended entry; the end of the owner's or the
+/// standby's entry; a move of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit
+/// that ends nothing; and one that moves an ended entry on. Over the versions of one record,
+/// [`zones::outage_commits`] judges each commit past the versions that stood when the outage opened and refuses a
+/// record the outage created. Beside the ends it accepts one more commit, the release [`zones::releases_one`] names:
+/// one ended entry marked gone with nothing else changed. It counts each release the outage holds and none that
+/// preceded it. An earlier commit dropped the released entry's pair, and the record's successor rule admits that
+/// drop and then the release; the zone rule refuses the drop where the outage holds it. Every other commit that
+/// marks an entry gone is refused and counted as no release: a release beside a raised fence or beside the drop of
+/// the entry's pair, the release of two entries in one commit, and a gone mark of a live entry.
 #[test]
 fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_other_commit() {
     use crate::failover::records::{
-        AttachmentEvent, ERA, EventKind, RecordedPair, VolumeRecord, VolumeState,
+        AttachmentEvent, ERA, EventKind, Record, RecordedPair, VolumeRecord, VolumeState,
     };
     use crate::failover::sim::{host, instance_of_host};
     let hosts = [host(1), host(2), host(3), host(4)];
@@ -1353,35 +1477,100 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
     dropped.pairs.retain(|pair| pair.host != leftover);
     let versions = [before.clone(), ended.clone(), both, dropped];
     let commits = |opened: usize| zones::outage_commits(opened, &versions, &roles);
-    assert_eq!(commits(1), (1, vec![leftover, other]));
+    assert_eq!(commits(1), (1, vec![leftover, other], 0));
     assert_eq!(
         commits(2),
-        (1, vec![other]),
+        (1, vec![other], 0),
         "the first end preceded the outage"
     );
-    assert_eq!(commits(3), (1, vec![]));
-    assert_eq!(commits(4), (0, vec![]), "no commit during the outage");
-    assert_eq!(commits(0), (2, vec![leftover, other]), "a created record");
+    assert_eq!(commits(3), (1, vec![], 0));
+    assert_eq!(commits(4), (0, vec![], 0), "no commit during the outage");
+    assert_eq!(
+        commits(0),
+        (2, vec![leftover, other], 0),
+        "a created record"
+    );
     assert_eq!(
         zones::outage_commits(0, &versions[..1], &roles),
-        (1, vec![])
+        (1, vec![], 0)
     );
-    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![]));
-    let gone = moved(&ended, leftover, EventKind::Gone);
-    let released = [before.clone(), ended.clone(), gone];
+    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![], 0));
+    // The release of an ended entry whose pair an earlier commit dropped. The record's successor rule admits the
+    // drop of a pair that pins an ended entry, and then the release of the entry no pair pins.
+    let mut unpaired = ended.clone();
+    unpaired.pairs.retain(|pair| pair.host != leftover);
+    assert_eq!(unpaired.succeeds(&ended), Ok(()));
+    let gone = moved(&unpaired, leftover, EventKind::Gone);
+    assert_eq!(gone.succeeds(&unpaired), Ok(()));
+    let released = [
+        before.clone(),
+        ended.clone(),
+        unpaired.clone(),
+        gone.clone(),
+    ];
+    // The release is accepted and counted where the outage holds it, whether or not the end preceded the outage.
+    let releases = |opened: usize| zones::outage_commits(opened, &released, &roles);
     assert_eq!(
-        zones::outage_commits(1, &released, &roles),
-        (0, vec![leftover]),
+        releases(3),
+        (0, vec![], 1),
         "the release of the ended entry"
     );
+    assert_eq!(
+        releases(1),
+        (1, vec![leftover], 1),
+        "the end and the release, and the pair's drop refused between them"
+    );
+    assert_eq!(releases(4), (0, vec![], 0), "the release preceded it too");
+    // Every other commit that marks an entry gone is refused once, with no end and no release.
+    let mut fenced = gone.clone();
+    fenced.fence += 1;
+    let mut dropping = moved(&ended, leftover, EventKind::Gone);
+    dropping.pairs.retain(|pair| pair.host != leftover);
+    let mut two_ended = moved(&unpaired, other, EventKind::Ended);
+    two_ended.pairs.retain(|pair| pair.host != other);
+    let one_gone = moved(&two_ended, leftover, EventKind::Gone);
+    let two_gone = moved(&one_gone, other, EventKind::Gone);
+    let live_gone = moved(&before, leftover, EventKind::Gone);
+    let marked: [(&str, &VolumeRecord, &VolumeRecord); 4] = [
+        ("a release beside a raised fence", &unpaired, &fenced),
+        ("a release beside its pair's drop", &ended, &dropping),
+        ("two releases in one commit", &two_ended, &two_gone),
+        ("a gone mark of a live entry", &before, &live_gone),
+    ];
+    for (what, prior, after) in marked {
+        let versions = [prior.clone(), after.clone()];
+        let judged = zones::outage_commits(1, &versions, &roles);
+        assert_eq!(judged, (1, vec![], 0), "{what}");
+    }
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
-/// passes the zone rule and the exact-ends witness. The loop plans an `End` tick for each of the other two entries, so
-/// the planned ticks differ from the three committed ends, and the run fails the witness by name.
+/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of each of the other two
+/// entries, so its two ticks differ from the three committed ends, and the run fails the witness by name.
 #[test]
 fn control_a_leftover_end_the_loop_planned_on_no_tick_fails_the_held_ends_witness() {
     let report = run(&Config::zone_paused(1).hostile(Plant::LeftoverEnd, 0))
+        .expect("a run inside the limits");
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 3));
+    assert_eq!(zones.leftover.len(), 3);
+    assert_eq!(zones.end_ticks.len(), 2, "{:?}", zones.end_ticks);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness ends-under-zone-hold missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// The held-ends witness's second control: one leftover entry that a survey of the open outage plans to end is ended
+/// by a write of the plant's own ahead of that survey's actuation. The entry passes the zone rule and the exact-ends
+/// witness, and the loop commits the ends of the other two alone, so its two ticks differ from the three committed
+/// ends, and the run fails the witness by name.
+#[test]
+fn control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness() {
+    let report = run(&Config::zone_paused(1).hostile(Plant::EndedElsewhere, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
     let zones = &report.zones;

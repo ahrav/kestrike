@@ -2,7 +2,7 @@
 //! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
 //! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
 
-use crate::oracle::guard_tests::{test_source, tokens, workspace};
+use crate::oracle::guard_tests::{sources_within, test_source, tokens, workspace};
 
 const READERS: [&str; 5] = [
     "crates/kestrike/src/bind/",
@@ -52,13 +52,11 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
     );
     assert_eq!(readers(sources), Vec::<String>::new());
     let planted = "crates/kestrike/src/index/planted.rs";
-    let plant = |text: &str| {
-        let mut held = sources.to_vec();
-        held.push((planted.to_owned(), text.to_owned()));
-        held
-    };
+    let plant = |text: &str| [(planted.to_owned(), text.to_owned())];
     for read in [
         "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }",
+        "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Attached }",
+        "fn f(r: &ShardRecord) -> bool { r.reach != Reach::Shared }",
         "use crate::failover::records::Reach;",
         "fn shared() -> crate::failover::Reach { todo!() }",
     ] {
@@ -82,4 +80,23 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
         "fn f() { Reach::Shared; }".to_owned(),
     );
     assert_eq!(readers(&[test]), Vec::<String>::new());
+}
+
+#[test]
+fn the_source_scan_reads_a_file_at_its_limit_and_refuses_one_byte_more() {
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "source-limit", 0o700);
+    std::fs::create_dir(dir.join("inner")).unwrap();
+    std::fs::write(dir.join("inner/fits.rs"), "fn a(){}").unwrap();
+    let mut found = Vec::new();
+    sources_within(&dir, &dir, 8, &mut found);
+    assert_eq!(found, [("inner/fits.rs".to_owned(), "fn a(){}".to_owned())]);
+    std::fs::write(dir.join("inner/over.rs"), "fn a(){} ").unwrap();
+    let refused =
+        std::panic::catch_unwind(|| sources_within(&dir, &dir, 8, &mut Vec::new())).unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(
+        message.starts_with("inner/over.rs: 9 bytes, above 8"),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -15,6 +15,10 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 pub(crate) const SECTORS: u64 = 1 << 27;
+/// SPDK's PCIe transport caps each command at 503 controller memory pages.
+/// The fixtures use 4,096-byte pages. A namespace's largest transfer is the
+/// smaller of this cap and the transfer MDTS admits.
+pub(crate) const PCIE_MAX_TRANSFER: u32 = 503 * 4096;
 
 /// The Identify fields a fixture sets beside its fixed firmware and version and its size.
 #[derive(Clone, Copy)]
@@ -103,7 +107,8 @@ pub(crate) const NVME_CD01: Fields = Fields {
     },
 };
 
-/// The `hdd` device at PCI ID `1d0f:cd02`.
+/// The `hdd` device at PCI ID `1d0f:cd02`. MDTS 9 admits 2,097,152 bytes;
+/// the namespace maximum is [`PCIE_MAX_TRANSFER`], the smaller of the two.
 pub(crate) const HDD_CD02: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79802",
@@ -122,7 +127,7 @@ pub(crate) const HDD_CD02: Fields = Fields {
     nabspf: 0,
     vendor: None,
     limits: TransferLimits {
-        namespace_max: 2_097_152,
+        namespace_max: PCIE_MAX_TRANSFER,
         boundary: 0,
         command: 262_144,
     },

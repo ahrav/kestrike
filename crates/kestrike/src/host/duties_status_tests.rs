@@ -575,30 +575,47 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
     });
 }
 
-/// What a churned tenure of the warm volume published: its exit, the entries of its statuses in order, and the
-/// duties' suffix signal on the turn their roll flag first read set.
+/// What a churned tenure published: its exit, the entries of its statuses in order, and the duties' suffix signal on
+/// the turn their roll flag first read set. `exiting` tells whether a planned exit ran after any turn, and `open` is
+/// the open's state when the tenure ended. `published` counts the churn's FILLs the storage acknowledged, and
+/// `refused` holds the refusals of the others.
 struct Churned {
     exit: Exit,
     entries: Vec<VolumeEntry>,
     raised_by: Option<crate::storage::checkpoint::SuffixDue>,
+    exiting: bool,
+    open: Open,
+    published: u32,
+    refused: Vec<crate::storage::FillPublishError>,
 }
 
-/// Runs a churned tenure of the warm volume until `limit` statuses carried an entry or the tenure ended. The owner
-/// FILLs and INVALIDATEs on every turn, so the suffix reaches the tenure's handoff bound and then the capacity its
-/// settled floor allows. `policy` is the duties' capture policy; `rolling` builds them through [`Duties::rolling`];
-/// `unnamed` writes the stored shard record with no standby before the tenure. Every status after the first that
-/// carries an entry carries one, so the entries are the statuses' whole history from the first.
+/// [`churned_over`] a fresh warm volume; `unnamed` writes the stored shard record with no standby before the tenure.
 fn churned(
     policy: Option<crate::storage::CapturePolicy>,
     rolling: bool,
     unnamed: bool,
     limit: usize,
 ) -> Churned {
-    use super::step_tests::{Churn, step_duties};
     let volume = warm_volume_certified(1);
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
+    churned_over(volume, policy, rolling, limit)
+}
+
+/// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
+/// `limit` statuses carried an entry or the tenure ended. Once the open reached `Opened` or stopped, the owner FILLs
+/// and INVALIDATEs on every turn, so the suffix reaches the tenure's handoff bound and then the capacity its settled
+/// floor allows. `policy` is the duties' capture policy; `rolling` builds them through [`Duties::rolling`]. Every
+/// status after the first that carries an entry carries one, so the entries are the statuses' whole history from the
+/// first.
+fn churned_over(
+    volume: (Shared, crate::storage::device::sim::Media),
+    policy: Option<crate::storage::CapturePolicy>,
+    rolling: bool,
+    limit: usize,
+) -> Churned {
+    use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
@@ -610,10 +627,12 @@ fn churned(
         let mut churn = Churn::new();
         let mut entries = Vec::new();
         let mut raised_by = None;
+        let mut exiting = false;
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                exiting |= duties.roll_active();
                 if duties.roll_due() && raised_by.is_none() {
                     raised_by = Some(duties.suffix_due());
                 }
@@ -630,7 +649,7 @@ fn churned(
                 if entries.len() >= limit {
                     return Some(Exit::Stopped);
                 }
-                if duties.open() == Open::Opened {
+                if matches!(duties.open(), Open::Opened | Open::Stopped) {
                     churn.step(owner, storage, now);
                 }
                 None
@@ -640,6 +659,10 @@ fn churned(
             exit: served.exit,
             entries,
             raised_by: raised_by.flatten(),
+            exiting,
+            open: duties.open(),
+            published: churn.published,
+            refused: churn.refused,
         }
     })
 }
@@ -647,8 +670,9 @@ fn churned(
 /// `handoff-due`: the suffix's handoff bound raises the duties' roll flag, and the entry copies it as `roll_due`.
 /// A tenure whose stored record names no standby cannot roll, so it keeps serving and every status from the bound on
 /// reads the row's control value through the row's window, which fires the row once. The same tenure with its standby
-/// named rolls at the bound: its statuses before the bound read the clean value, the roll ends the tenure
-/// `Rerun(Planned)` inside the window, and the row stays silent.
+/// named rolls at the bound, which its handoff signal raised: its sampled statuses read the clean value before the
+/// bound and the control value from it, the roll ends the tenure `Rerun(Planned)` inside the window, and the row
+/// stays silent.
 #[test]
 fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
@@ -658,6 +682,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         exit,
         entries: stuck,
         raised_by,
+        ..
     } = churned(policy(), true, true, 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
@@ -676,12 +701,25 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
     let Churned {
         exit,
         entries: rolled,
+        raised_by,
         ..
     } = churned(policy(), true, false, 2 * window + 4);
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
         "the named tenure rolls"
+    );
+    assert!(
+        raised_by.is_some_and(|due| due.handoff),
+        "the suffix's handoff signal rolled the named tenure: {raised_by:?}"
+    );
+    let bound = (rolled.iter()).position(|entry| entry.roll_due == Some(true));
+    let bound = bound.expect("a status of the named tenure reads roll_due raised");
+    assert!(
+        rolled[bound..]
+            .iter()
+            .all(|entry| entry.roll_due == Some(true)),
+        "roll_due stays raised until the roll ends the tenure: {rolled:?}"
     );
     let sampled = (rolled.iter()).find(|entry| entry.roll_due.is_some());
     let twin = controls::Twin {
@@ -697,7 +735,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
 /// suffix signal reads the publication due, and the entry copies it as `publication_due`. Duties with no capture
 /// policy cannot publish, so every status from then on reads the row's control value through the row's window, which
 /// fires the row once. The same churn under a capture policy publishes a checkpoint, whose settled floor clears the
-/// signal on a later status: the statuses after it read the clean value and the row stays silent.
+/// signal on a later status: that status and every one after it read the clean value, and the row stays silent.
 #[test]
 fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
@@ -733,6 +771,13 @@ fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
         cleared.is_some(),
         "the capture's Publish clears the signal: {published:?}"
     );
+    let cleared = raised.unwrap() + cleared.unwrap();
+    assert!(
+        published[cleared..]
+            .iter()
+            .all(|entry| entry.publication_due == Some(false)),
+        "the signal stays clear after the Publish: {published:?}"
+    );
     let twin = controls::Twin {
         fault: stuck.last().unwrap().publication_due,
         clean: published.last().unwrap().publication_due,
@@ -747,5 +792,186 @@ fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
         fired_on_entries("publication-stuck", &published),
         0,
         "{published:?}"
+    );
+}
+
+/// The roll and publication flags of `entry`, in the order `roll_due`, `roll_active`, `publication_due`.
+fn roll_flags(entry: &VolumeEntry) -> (Option<bool>, Option<bool>, Option<bool>) {
+    (entry.roll_due, entry.roll_active, entry.publication_due)
+}
+
+/// The deploy gate's first tick of a wave over color A in its table world, with the gate and the world. Host 1, the
+/// color's one host, stands by for shard 3, and the entry of that shard's owner reads `flags` as [`roll_flags`]
+/// orders them.
+fn standby_wave(
+    flags: (Option<bool>, Option<bool>, Option<bool>),
+) -> (
+    crate::failover::rollout::Gate,
+    crate::failover::rollout::tests::World,
+    crate::failover::rollout::TickOutcome,
+) {
+    use crate::failover::rollout::tests::{A, NEW, gate, release, solo, start, tick};
+    let mut world = solo();
+    let entry = world.entry(3);
+    (entry.roll_due, entry.roll_active, entry.publication_due) = flags;
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    (gate, world, first)
+}
+
+/// Rolling duties with no capture policy end no bound by themselves. Over a record that names a standby, the
+/// suffix's handoff bound raises their `roll_due` as it does under a capture policy, and ROLL-START then starts no
+/// roll: the tenure keeps serving, every status from the bound on reads `roll_due` raised and `roll_active` clear,
+/// and `handoff-due` fires once. A deploy gate whose report of that owner reads those flags refuses the restart of
+/// the standby's host `Roll` on every tick, past its progress bound; with `roll_due` alone read clear it admits the
+/// host's first shard on the first tick. The same churn under a capture policy rolls at the bound, so the stall
+/// belongs to the missing policy and not to the churn.
+#[test]
+fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
+ {
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
+    use crate::failover::rollout::tests::{admitted_pairs, bounds, tick};
+    use crate::failover::rollout::{Reason, State as Zone};
+    let window = window_of("handoff-due");
+    let limit = 2 * window + 4;
+    let Churned {
+        exit,
+        entries: stuck,
+        raised_by,
+        exiting,
+        ..
+    } = churned(None, true, false, limit);
+    assert!(!exiting, "no roll starts with no capture policy");
+    assert_eq!(
+        exit,
+        Exit::Stopped,
+        "the tenure serves until the fixture stops it"
+    );
+    assert!(
+        raised_by.is_some_and(|due| due.handoff),
+        "the suffix's handoff signal raised roll_due: {raised_by:?}"
+    );
+    let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
+    let raised = raised.expect("a status reads roll_due raised");
+    assert!(stuck.len() - raised >= window, "{stuck:?}");
+    for entry in &stuck[raised..] {
+        assert_eq!(
+            (entry.roll_due, entry.roll_active, entry.serving),
+            (Some(true), Some(false), Some(State::Serving)),
+            "the tenure serves at its bound and reports the roll due and none active: {stuck:?}"
+        );
+    }
+    assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
+
+    let due = roll_flags(stuck.last().unwrap());
+    let (mut gate, mut world, first) = standby_wave(due);
+    assert_eq!(
+        (first.state, first.reason, admitted_pairs(&first)),
+        (Zone::Held, Some(Reason::Roll), vec![]),
+        "the gate holds the standby's host on the owner's roll_due"
+    );
+    let step_us = bounds().progress_us() / 4;
+    for ticks in 1..=8 {
+        world.later(step_us);
+        let again = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (again.state, again.reason, admitted_pairs(&again)),
+            (Zone::Held, Some(Reason::Roll), vec![]),
+            "the hold stands {ticks} quarters of the progress bound later"
+        );
+    }
+    let (_, _, clear) = standby_wave((Some(false), due.1, due.2));
+    assert_eq!(
+        admitted_pairs(&clear),
+        [(1, 1)],
+        "the same report with roll_due clear admits the standby's host"
+    );
+
+    let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
+    let rolled = churned(Some(policy), true, false, limit);
+    assert!(
+        rolled.raised_by.is_some_and(|due| due.handoff),
+        "the same bound raised roll_due under a capture policy: {:?}",
+        rolled.raised_by
+    );
+    assert_eq!(
+        rolled.exit,
+        Exit::Rerun(Rerun::Planned),
+        "the same churn under a capture policy rolls"
+    );
+}
+
+/// A same-host restart of rolling duties with no capture policy lowers `roll_due` and leaves the bound. The first
+/// tenure stops at its handoff bound with the flag raised. The second runs over the same store and media, again with
+/// no capture policy: the capacity over the record's unmoved floor refuses its suffix reservation and its open
+/// stops, so no suffix step samples the signals. Every status of the second tenure reads `roll_due` and
+/// `publication_due` unavailable while the tenure serves, and the storage refuses every FILL `History` and
+/// acknowledges none. A deploy gate whose report of that owner reads those flags admits the restart of the standby's
+/// host. The third tenure holds a capture policy: its Publish raises the floor, the storage acknowledges the same
+/// churn's FILLs again, and the tenure rolls at its own bound.
+#[test]
+fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_acknowledges_no_fill()
+ {
+    use crate::failover::report::alarm_tests::window_of;
+    use crate::failover::rollout::tests::admitted_pairs;
+    use crate::storage::FillPublishError;
+    let limit = 2 * window_of("handoff-due") + 4;
+    let volume = warm_volume_certified(1);
+    let restarted =
+        |policy| churned_over((volume.0.clone(), volume.1.clone()), policy, true, limit);
+
+    let first = restarted(None);
+    assert_eq!(first.exit, Exit::Stopped);
+    assert_eq!(
+        first.entries.last().map(|entry| entry.roll_due),
+        Some(Some(true)),
+        "the first tenure stops at its bound with roll_due raised: {:?}",
+        first.entries
+    );
+    assert!(first.published > 0, "the first tenure acknowledged FILLs");
+
+    let second = restarted(None);
+    assert_eq!(second.exit, Exit::Stopped);
+    assert_eq!(
+        second.open,
+        Open::Stopped,
+        "the refused reservation stops the open of duties with no capture policy"
+    );
+    assert_eq!(second.entries.len(), limit);
+    for entry in &second.entries {
+        assert_eq!(
+            (roll_flags(entry), entry.serving),
+            ((None, Some(false), None), Some(State::Serving)),
+            "the restarted tenure serves with roll_due and publication_due unavailable: {:?}",
+            second.entries
+        );
+    }
+    assert_eq!(
+        second.published, 0,
+        "the bound stands: no FILL is acknowledged"
+    );
+    assert!(
+        !second.refused.is_empty()
+            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
+        "the storage refuses each FILL History: {:?}",
+        second.refused
+    );
+    let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));
+    assert_eq!(
+        admitted_pairs(&freed),
+        [(1, 1)],
+        "the gate admits the standby's host once the owner's flag reads unavailable"
+    );
+
+    let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
+    let third = restarted(Some(policy));
+    assert!(
+        third.published > 0,
+        "a Publish under a capture policy moves the bound, and FILLs are acknowledged again"
+    );
+    assert_eq!(
+        third.exit,
+        Exit::Rerun(Rerun::Planned),
+        "the capturing tenure rolls at its own bound"
     );
 }

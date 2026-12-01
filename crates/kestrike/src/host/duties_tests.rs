@@ -1238,12 +1238,11 @@ pub(super) fn on_the_lane_thread(store: &Locked) -> Result<usize, String> {
     }
 }
 
-/// A store that sends on `entered` and then raises `holding` from the thread that issues a request, then holds the
-/// request until `release` receives `()` or the last sender of `release` drops. The issuing thread panics if `release`
-/// stays connected and receives no signal for `limit`.
+/// A store that raises `holding` from the thread that issues a request, then holds the request until `release`
+/// receives `()` or the last sender of `release` drops. The issuing thread panics if `release` stays connected and
+/// receives no signal for `limit`.
 struct Gated {
     inner: Locked,
-    entered: mpsc::Sender<()>,
     holding: Arc<AtomicBool>,
     release: mpsc::Receiver<()>,
     limit: Duration,
@@ -1251,28 +1250,26 @@ struct Gated {
 
 impl Gated {
     fn hold(&self) {
-        // `entered` is sent first, so a wait that `holding` ends finds the entry already on the channel.
-        let _ = self.entered.send(());
         self.holding.store(true, Ordering::Release);
         let held = self.release.recv_timeout(self.limit);
         assert_ne!(held, Err(mpsc::RecvTimeoutError::Timeout), "a held request");
     }
 }
 
-/// Serves GETs over `duties`, whose store is a [`Gated`] one that reports each request on `entries`, and stops once
-/// `GETS` of them completed after the store's first request entered, dropping `release` to free the store. Returns
-/// the tenure's exit, whether a store request entered, and the count of those GETs.
+/// Serves GETs over `duties`, whose store is a [`Gated`] one that raises `held` at its first request, and stops once
+/// `GETS` of them completed after `held` rose, dropping `release` to free the store. Returns the tenure's exit,
+/// whether a store request entered, and the count of those GETs.
 fn gets_while_held(
     stage: &mut Stage<'_>,
-    (entries, release): (mpsc::Receiver<()>, mpsc::Sender<()>),
+    (held, release): (&AtomicBool, mpsc::Sender<()>),
     duties: impl FnMut(&mut TestOwner<'_>, u64) -> Option<Exit>,
 ) -> (Exit, bool, usize) {
     let mut pump = Gets::default();
     let mut release = Some(release);
-    let (mut holding, mut during) = (false, 0);
+    let mut during = 0;
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
-            holding = holding || entries.try_recv().is_ok();
+            let holding = held.load(Ordering::Acquire);
             if pump.pump(rounds, stop) && holding {
                 during += 1;
             }
@@ -1283,7 +1280,7 @@ fn gets_while_held(
         },
         duties,
     );
-    (served.exit, holding, during)
+    (served.exit, held.load(Ordering::Acquire), during)
 }
 
 const GETS: usize = 6;
@@ -1311,12 +1308,10 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
     staged(|mut stage| {
         let store = Locked::of(&stage.store);
         let storage = stage.storage;
-        let (entered, entries) = mpsc::channel();
         let (release, held) = mpsc::channel();
         let holding = Arc::new(AtomicBool::new(false));
         let gated = Gated {
             inner: store.clone(),
-            entered,
             holding: Arc::clone(&holding),
             release: held,
             limit: Duration::from_secs(60),
@@ -1331,7 +1326,7 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             )
             .unwrap();
             let mut duties = duties_over(lane);
-            let served = gets_while_held(&mut stage, (entries, release), |owner, now| {
+            let served = gets_while_held(&mut stage, (&holding, release), |owner, now| {
                 let exit = duties.turn(owner, now);
                 // Until the store holds the lane's first request, the turn ends once the lane thread has landed
                 // every job it holds, so the stage's turn bound counts the duties' steps.
@@ -1400,17 +1395,16 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
 fn a_store_call_on_the_owner_thread_answers_no_get_while_the_store_holds_it() {
     staged(|mut stage| {
         let store = Locked::of(&stage.store);
-        let (entered, entries) = mpsc::channel();
         let (release, held) = mpsc::channel();
+        let holding = Arc::new(AtomicBool::new(false));
         let gated = Gated {
             inner: store.clone(),
-            entered,
-            holding: Arc::default(),
+            holding: Arc::clone(&holding),
             release: held,
             limit: Duration::from_millis(50),
         };
         let mut client = Client::open(gated, SharedLog::default()).unwrap();
-        let served = gets_while_held(&mut stage, (entries, release), |_, _| {
+        let served = gets_while_held(&mut stage, (&holding, release), |_, _| {
             let _ = client.read::<ShardRecord>(Key::Shard(shard()));
             None
         });

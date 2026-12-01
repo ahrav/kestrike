@@ -56,7 +56,7 @@ pub use mark::{Step, Unwritten, publish, sync_directory};
 pub use number::Number;
 pub use operator::{Approval, Operator, read_operator};
 pub use preflight::{Gd2, Run, check_run, gd2_of};
-pub use record::{DELIVERED, Delivered, Interrupted, Record, SLICE, Signal, install};
+pub use record::{DELIVERED, Delivered, Interrupted, Record, SLICE, Signal, install, install_each};
 pub use replies::{
     Alarm, FailedCall, InstanceRecord, Status, caller_arn, launch_time, read_alarms, read_record,
     read_statuses,
