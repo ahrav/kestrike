@@ -1457,7 +1457,8 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v86-volume-record-names-shard";
 
-/// One tenure that restarted, loaded warm and opened its client session.
+/// One tenure that started, loaded from the source it carried and opened its client session: warm from the
+/// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Recovered {
     pub(crate) tenure: Tenure,
@@ -2705,6 +2706,10 @@ struct Cell {
     period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
+    /// Whether no tenure has served the cell's replacement volume yet: a first activation sets it as it installs the
+    /// replacement, and the first tenure whose client session opens there takes it and counts the replacement's cold
+    /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
+    cold_start_due: bool,
     fresh_refused: bool,
     /// The round, the replacement volume and the owner member of a fresh activation whose role read failed or whose
     /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
@@ -2895,6 +2900,7 @@ impl Cell {
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
             cold: false,
+            cold_start_due: false,
             fresh_refused: false,
             fresh_unread: None,
             planned: Vec::new(),
@@ -4732,7 +4738,7 @@ impl<'c> Fleet<'c> {
         match owners::incarnate(cell, self.round, ground.0, &mut client, sources) {
             owners::Incarnation::Tenure(tenure, control, now) => {
                 match self.rise(live, ground, (at, pair), (*tenure, control, now)) {
-                    Some(_) => self.serve_opened(live, at, Source::Named),
+                    Some(_) => self.serve_opened(live, at),
                     None => Ok(None),
                 }
             }
@@ -4752,21 +4758,16 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Runs the bootstrap of the tenure [`Fleet::rise`] put into `live[at]`, activates its load from `source` and opens
-    /// its client session, taking turns until each is done. Returns the tenure whose session opened; a load that did
-    /// not open reports a blocker and returns `None` with `live[at]` empty.
-    fn serve_opened(
-        &mut self,
-        live: &mut Live<'_>,
-        at: usize,
-        source: Source,
-    ) -> Result<Option<Tenure>, Stopped> {
+    /// Runs the bootstrap of the tenure [`Fleet::rise`] put into `live[at]`, activates its load ([`Fleet::opened`]) and
+    /// opens its client session, taking turns until each is done. Returns the tenure whose session opened; a load
+    /// that did not open reports a blocker and returns `None` with `live[at]` empty.
+    fn serve_opened(&mut self, live: &mut Live<'_>, at: usize) -> Result<Option<Tenure>, Stopped> {
         let tenure = live[at].as_ref().expect("the rising tenure").tenure;
         self.recovering = Some(at);
         self.turns_until(live, (at, "the bootstrap"), |serving| {
             serving.rising.is_none() && !serving.owner.readiness().initializing()
         })?;
-        if !self.opened(live, at, source) {
+        if !self.opened(live, at) {
             return Ok(None);
         }
         self.turns_until(live, (at, "the client session"), |serving| {
@@ -4776,14 +4777,24 @@ impl<'c> Fleet<'c> {
         Ok(Some(tenure))
     }
 
-    /// Activates the load from `source` of cell `at`'s tenure, whose bootstrap left its initializing states, arms its
-    /// serving duties and asks for its client session. Returns whether the load opened; one that did not reports a
-    /// blocker and its charge, and leaves `live[at]` empty.
-    fn opened(&mut self, live: &mut Live<'_>, at: usize, source: Source) -> bool {
+    /// Activates the load of cell `at`'s tenure, whose bootstrap left its initializing states, arms its serving
+    /// duties and asks for its client session. Returns whether the load opened; one that did not reports a blocker
+    /// and its charge, and leaves `live[at]` empty.
+    ///
+    /// The load's source is the one the tenure carries, as in the product, where a restart or takeover builds a
+    /// warm source exactly when the shard record it read names a checkpoint (`WarmSource::new`): a tenure that
+    /// carries one loads from it with no device write, and a tenure that carries none attaches cold. A fresh
+    /// activation's tenure carries none, and neither does a restart's or a takeover's over a replacement volume no
+    /// tenure has published a checkpoint on. `activate` checks the device's write count against that source.
+    fn opened(&mut self, live: &mut Live<'_>, at: usize) -> bool {
         let host = self.topology.members[self.cells[at].holder].host;
         let cell = &mut self.cells[at];
         let serving = live[at].as_mut().expect("the recovered tenure");
         let tenure = serving.tenure;
+        let source = match serving.restores {
+            Some(_) => Source::Named,
+            None => Source::Cold,
+        };
         let outcome = activate(&mut cell.world, serving, source);
         let short = match &serving.risen {
             Some(crate::host::serve::Rising::Short(exit)) => Some(exit.clone()),
