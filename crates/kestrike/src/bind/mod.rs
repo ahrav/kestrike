@@ -156,6 +156,8 @@ mod expected_identity_tests;
 mod fault_tests;
 #[cfg(test)]
 pub(crate) mod fixture;
+#[cfg(test)]
+mod fixture_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;

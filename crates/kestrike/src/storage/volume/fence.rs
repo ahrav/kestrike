@@ -142,9 +142,10 @@ pub enum GateRefusal {
     CommandFailed(GateStep),
     /// The serving machine withdrew, closed or reached its window's end while the gate ran, or rejected the boundary crossing of a passing gate.
     AuthorityLost,
-    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. A reservation-type parse failure of a type NVMe defines maps to `ReservationType`, and one of a reserved type value to `ReportUnreadable`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
+    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. A reservation-type parse failure of a type NVMe defines other than Exclusive Access (1, 3 to 6) maps to `ReservationType`, and one of any other type value to `ReportUnreadable`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
     ReportUnreadable,
-    /// The Report shows a reservation type other than 2 after the Acquire.
+    /// The Report shows no reservation (type 0), or a reservation of another type NVMe defines (1, 3 to 6), after the
+    /// Acquire.
     ReservationType,
     /// A pair other than this volume's own holds the reservation.
     ForeignHolder,
