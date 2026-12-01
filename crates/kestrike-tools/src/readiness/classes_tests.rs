@@ -67,11 +67,32 @@ fn listed(texts: impl IntoIterator<Item = Text>) -> Value {
     Value::Array(texts.into_iter().map(Value::String).collect())
 }
 
-fn called(row: &Value) -> Result<Value, Refusal> {
-    let (record, ctx) = inputs(row);
+fn arguments(row: &Value) -> Result<Vec<&Text>, String> {
+    let function = string(member(row, "function").expect("a row names its function"));
+    let count = match function.to_string().as_str() {
+        "check_classes" | "acceptance_cited" => 0,
+        "check_class" | "gameday_kind" => 1,
+        "one_home" => 2,
+        "check_citation" => 3,
+        other => return Err(format!("{} calls no function {other}", name(row))),
+    };
     let arguments: Vec<&Text> = member(row, "arguments")
         .map(|arguments| items(arguments).iter().map(string).collect())
         .unwrap_or_default();
+    if arguments.len() == count {
+        Ok(arguments)
+    } else {
+        Err(format!(
+            "{} passes {} arguments to {function}, which takes {count}",
+            name(row),
+            arguments.len()
+        ))
+    }
+}
+
+fn called(row: &Value) -> Result<Value, Refusal> {
+    let arguments = arguments(row).unwrap_or_else(|why| panic!("{why}"));
+    let (record, ctx) = inputs(row);
     match string(member(row, "function").expect("a row names its function"))
         .to_string()
         .as_str()
@@ -332,6 +353,35 @@ fn inputs_of(row: &Value) -> [Option<&Value>; 6] {
     .map(|key| member(row, key))
 }
 
+fn differing(row: &Value, control: &Value) -> usize {
+    inputs_of(row)
+        .iter()
+        .zip(inputs_of(control))
+        .filter(|(row, control)| **row != *control)
+        .count()
+}
+
+fn holds_to_its_control(row: &Value, passed: &mut BTreeSet<String>) {
+    let control = control(row);
+    assert_eq!(
+        differing(row, control),
+        1,
+        "{} differs from its control in one input",
+        name(row)
+    );
+    assert_eq!(
+        member(row, "function"),
+        member(control, "function"),
+        "{}",
+        name(row)
+    );
+    if passed.insert(name(control)) {
+        assert!(checked(control).is_ok(), "{} passes", name(control));
+    }
+}
+
+/// Each site is a line number of the reference program at the commit the rows file's head names as
+/// `recorded.commit`, the same list the stored recorder asserts.
 const SITES: [u64; 34] = [
     895, 896, 898, 907, 908, 912, 915, 916, 923, 924, 928, 930, 932, 934, 939, 940, 947, 950, 952,
     956, 959, 969, 973, 975, 978, 979, 981, 984, 986, 988, 990, 994, 996, 999,
@@ -340,28 +390,11 @@ const SITES: [u64; 34] = [
 #[test]
 fn each_rule_site_refuses_alone_beside_a_control_that_passes() {
     let mut lines = Vec::new();
+    let mut passed = BTreeSet::new();
     for row in rows().iter().filter(|row| member(row, "line").is_some()) {
         let refusal = checked(row).expect_err("a rule site refuses");
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
-        let control = control(row);
-        let differing = inputs_of(row)
-            .iter()
-            .zip(inputs_of(control))
-            .filter(|(site, control)| **site != *control)
-            .count();
-        assert_eq!(
-            differing,
-            1,
-            "{} differs from its control in one input",
-            name(row)
-        );
-        assert_eq!(
-            member(row, "function"),
-            member(control, "function"),
-            "{}",
-            name(row)
-        );
-        assert!(checked(control).is_ok(), "{} passes", name(control));
+        holds_to_its_control(row, &mut passed);
         lines.push(line_of(row).expect("a site names its line"));
     }
     lines.sort_unstable();
@@ -393,23 +426,35 @@ fn a_catalog_entry_that_reads_as_false_is_its_own_kind() {
 fn each_fault_fires_beside_a_control_that_passes() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| expected(row).get("fault").is_some())
+        .filter(|row| expected(row).get("fault").is_some() && member(row, "order").is_none())
         .collect();
-    assert_eq!(faults.len(), 36);
+    assert_eq!(faults.len(), 39);
+    let mut passed = BTreeSet::new();
     for row in faults {
         let refusal = checked(row).expect_err("a fault row refuses");
         assert_eq!(refusal.kind(), Kind::Fault, "{}", name(row));
-        assert!(
-            checked(control(row)).is_ok(),
-            "{} passes",
-            name(control(row))
-        );
+        holds_to_its_control(row, &mut passed);
     }
 }
 
 #[test]
+fn a_row_that_passes_a_function_too_many_arguments_is_refused_before_its_call() {
+    let mut row = row("the citation of a drill run under staging").clone();
+    assert!(arguments(&row).is_ok());
+    let mut extended = items(member(&row, "arguments").expect("the row's arguments")).to_vec();
+    extended.push(Value::String(Text::from("extra")));
+    let steps = Value::Array(vec![Value::Array(vec![
+        Value::String(Text::from("set")),
+        Value::Array(vec![Value::String(Text::from("arguments"))]),
+        Value::Array(extended),
+    ])]);
+    apply(&mut row, &steps);
+    assert!(arguments(&row).is_err());
+}
+
+#[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 249);
+    assert_eq!(rows().len(), 289);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -427,9 +472,6 @@ fn acceptance_cited_gives_the_recorded_pair_over_the_recorded_acceptance_record(
     let cycles = called(row("the citations with cycles holding no records")).expect("passes");
     let cited = items(members(&cycles).get("cited").expect("the cited ids"));
     assert!(!cited.iter().any(|id| *string(id) == CYCLES_RECORD));
-    let _outcome = checked(row(
-        "the citations with cycles holding a number among its records",
-    ));
 }
 
 const CYCLES_RECORD: &str = "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary";
@@ -484,42 +526,91 @@ fn recorded_refusal(row: &Value) -> String {
     }
 }
 
-#[test]
-fn of_two_rules_broken_the_one_the_script_checks_first_refuses() {
-    let rows = rows_with("order");
-    assert_eq!(rows.len(), 23);
-    for row in rows {
-        recorded_refusal(row);
+fn numbers(value: &Value) -> Vec<u64> {
+    match value {
+        Value::Integer(line) => vec![line.to_string().parse().expect("a line number")],
+        Value::Array(lines) => lines.iter().flat_map(numbers).collect(),
+        other => panic!("a line or a pair of lines, not {other:?}"),
     }
 }
 
+fn tags(key: &str) -> Vec<Vec<u64>> {
+    let mut tags: Vec<Vec<u64>> = rows_with(key)
+        .iter()
+        .map(|row| numbers(member(row, key).expect("a tagged row")))
+        .collect();
+    tags.sort();
+    tags
+}
+
+const ORDERS: [[u64; 2]; 35] = [
+    [896, 898],
+    [898, 907],
+    [898, 947],
+    [907, 908],
+    [907, 914],
+    [908, 915],
+    [908, 916],
+    [924, 928],
+    [928, 930],
+    [930, 932],
+    [932, 934],
+    [934, 939],
+    [939, 940],
+    [940, 888],
+    [940, 898],
+    [940, 947],
+    [950, 952],
+    [966, 969],
+    [966, 973],
+    [969, 973],
+    [969, 973],
+    [975, 978],
+    [978, 979],
+    [979, 981],
+    [981, 984],
+    [984, 924],
+    [984, 986],
+    [986, 988],
+    [988, 990],
+    [990, 994],
+    [994, 996],
+    [994, 1008],
+    [996, 999],
+    [996, 1008],
+    [999, 1008],
+];
+
+const LISTS: [u64; 10] = [939, 939, 981, 981, 984, 986, 988, 994, 996, 999];
+
+const WALKS: [u64; 9] = [898, 898, 915, 915, 932, 934, 975, 975, 990];
+
 #[test]
-fn a_list_in_a_sentence_keeps_the_order_the_script_writes() {
-    let rows = rows_with("listed");
-    assert_eq!(rows.len(), 10);
-    for row in rows {
+fn the_rows_file_tags_the_orders_lists_and_walks_the_recorder_wrote() {
+    assert_eq!(tags("order"), ORDERS.map(Vec::from).to_vec());
+    assert_eq!(tags("listed"), LISTS.map(|line| vec![line]).to_vec());
+    assert_eq!(tags("walked"), WALKS.map(|line| vec![line]).to_vec());
+    for row in rows_with("order") {
+        if member(row, "asserted").is_some() {
+            recorded_refusal(row);
+        } else {
+            assert!(expected(row).get("fault").is_some(), "{}", name(row));
+        }
+    }
+    for row in rows_with("listed") {
         assert!(recorded_refusal(row).contains("', '"), "{}", name(row));
     }
-}
-
-#[test]
-fn the_sources_and_the_kinds_of_a_row_are_walked_in_document_order() {
-    let rows = rows_with("walked");
-    assert_eq!(rows.len(), 4);
-    for row in rows {
+    for row in rows_with("walked") {
         recorded_refusal(row);
     }
-}
-
-#[test]
-fn a_delegated_row_passes_every_citation_but_its_own_through_one_home() {
     for named in [
         "isolated-live-owner cites a cycles run",
         "host-loss renamed after a record the acceptance record cites",
         "host-loss cites a package id of the acceptance record under model",
-        "host-loss cites a drill run, a cycles run and a package id under simulation",
+        "host-loss cites a drill run, a package id and a cycles run under simulation",
+        "host-loss cites a cycles run under store and a package id under model",
     ] {
-        checked(row(named)).expect_err("the row refuses");
+        recorded_refusal(row(named));
     }
 }
 
@@ -534,8 +625,25 @@ fn delegated_evidence_equals_its_own_citations_in_any_member_order() {
 }
 
 #[test]
-fn the_report_keeps_each_list_in_the_order_the_script_builds() {
-    checked(row("a report whose lists keep their own orders")).expect("the row passes");
+fn an_exclusion_of_every_kind_in_reverse_order_reads_as_in_the_order_of_the_kinds() {
+    assert_eq!(
+        checked(row(
+            "isolated-live-owner excludes every kind in reverse order"
+        )),
+        checked(row("the base record"))
+    );
+    for (reversed, ordered) in [
+        (
+            "isolated-live-owner-fleet excludes every kind in reverse order",
+            "isolated-live-owner-fleet excludes every kind",
+        ),
+        (
+            "observed-deposition delegated away and excluding every kind in reverse order",
+            "observed-deposition delegated away and excluding every kind",
+        ),
+    ] {
+        assert_eq!(checked(row(reversed)), checked(row(ordered)), "{reversed}");
+    }
 }
 
 /// The library's `repr` writes U+0378 as the code point, so each refusal holds U+0378 where the
@@ -543,27 +651,56 @@ fn the_report_keeps_each_list_in_the_order_the_script_builds() {
 #[test]
 fn a_code_point_unassigned_in_unicode_13_is_written_as_it_is() {
     let rows = rows_with("escaped");
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for row in rows {
         let refusal = checked(row).expect_err("the row refuses");
+        let Some(Value::String(recorded)) = expected(row).get("refusal") else {
+            panic!("{} records a refusal", name(row));
+        };
+        assert_ne!(&unescaped(row, recorded), recorded, "{}", name(row));
         assert!(
             refusal.sentence().to_string().contains('\u{378}'),
             "{}",
             name(row)
         );
-        assert!(
-            !refusal.sentence().to_string().contains("\\u0378"),
-            "{}",
-            name(row)
-        );
     }
+    let literal = checked(row(
+        "the citation of a drill run whose source kind lists an escape and an unassigned code point",
+    ))
+    .expect_err("the row refuses");
+    assert!(
+        literal
+            .sentence()
+            .to_string()
+            .contains("['\\\\u0378', 'x\u{378}']")
+    );
 }
+
+const ESCAPE: &str = "\\u0378";
 
 fn unescaped(row: &Value, sentence: &Text) -> Text {
     match member(row, "escaped").map(items) {
-        Some([escape, code]) => sentence.replace(string(escape), string(code)),
-        Some(other) => panic!("an escape and its code point, not {other:?}"),
         None => sentence.clone(),
+        Some([escape, code]) if *string(escape) == ESCAPE && *string(code) == "\u{378}" => {
+            let mut rest = sentence
+                .to_str()
+                .expect("the sentence of an escaped row is Unicode");
+            let mut written = String::new();
+            let mut backslashes = 0;
+            while let Some(next) = rest.chars().next() {
+                if backslashes % 2 == 0 && rest.starts_with(ESCAPE) {
+                    written.push('\u{378}');
+                    rest = &rest[ESCAPE.len()..];
+                    backslashes = 0;
+                    continue;
+                }
+                backslashes = if next == '\\' { backslashes + 1 } else { 0 };
+                written.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+            Text::from(written.as_str())
+        }
+        Some(other) => panic!("the escape of U+0378 and its code point, not {other:?}"),
     }
 }
 
