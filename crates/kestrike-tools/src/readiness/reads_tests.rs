@@ -4,39 +4,29 @@
 //! names one, and the two recorded results differ.
 
 use std::cell::Cell;
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
 
 const RECORDED: &str = include_str!("reads_recorded.json");
 
-/// Every row of `reads_recorded.json` names a case in `CASES`.
-const CASES: [&str; 13] = [
-    "a_runbook_or_optional_file_over_the_input_limit_is_refused_before_its_read",
-    "an_optional_pinned_file_reads_absent_only_when_no_entry_stands_at_its_path",
-    "a_runbook_whose_directory_becomes_a_link_as_it_is_opened_is_refused",
-    "a_runbook_directory_that_is_a_link_at_every_read_but_the_path_resolution_is_refused",
-    "a_runbook_file_is_named_in_its_own_spelling_inside_the_runbook_directory",
-    "each_state_of_a_root_reads_as_the_walk_finds_it",
-    "each_state_of_a_middle_component_reads_as_the_walk_finds_it",
-    "each_state_of_a_last_component_reads_as_the_walk_finds_it",
-    "an_empty_dot_or_dot_dot_component_is_other",
-    "a_component_is_encoded_at_its_own_open",
-    "each_refusal_fires_beside_its_control",
-    "an_absent_always_pinned_file_is_refused_as_unreadable",
-    "the_kept_behaviors_stand_as_the_script_has_them",
-];
+/// The longest wait for one call, past which a case opens each FIFO of its tree for writing and fails.
+const DEADLINE: Duration = Duration::from_secs(10);
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
     Ok(Value::Object(document)) => document,
@@ -57,15 +47,30 @@ fn items(value: &Value) -> &[Value] {
     }
 }
 
-fn text(value: &Value) -> &Text {
+fn string_of(value: &Value) -> &Text {
     match value {
-        Value::String(text) => text,
+        Value::String(string) => string,
         other => panic!("a text, not {other:?}"),
     }
 }
 
 fn plain(value: &Value) -> &str {
-    text(value).to_str().expect("the text holds no surrogate")
+    string_of(value)
+        .to_str()
+        .expect("the text holds no surrogate")
+}
+
+fn member<'a>(row: &'a Object, key: &str) -> &'a Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("the row holds the member {key}"))
+}
+
+fn flagged(row: &Object, key: &str) -> bool {
+    row.get(key) == Some(&Value::Bool(true))
+}
+
+fn name_of(row: &Object) -> &str {
+    plain(member(row, "name"))
 }
 
 fn rows() -> &'static [Value] {
@@ -80,25 +85,26 @@ fn named(name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("a row is named {name}"))
 }
 
-fn os(text: &Text) -> std::ffi::OsString {
-    text.to_os().expect("a recorded name has an encoding")
+fn os(string: &Text) -> OsString {
+    string.to_os().expect("a recorded name has an encoding")
 }
 
 fn decoded(bytes: &[u8]) -> Value {
     Value::String(Text::from_os(OsStr::from_bytes(bytes)))
 }
 
+/// `shown` returns the bytes' SHA-256 as `sha256:<hex>` when the row's `digest` is `true`, and their
+/// text otherwise.
+fn shown(row: &Object, bytes: &[u8]) -> Value {
+    if flagged(row, "digest") {
+        Value::String(Text::from(format!("sha256:{}", hexdigest(bytes))))
+    } else {
+        decoded(bytes)
+    }
+}
+
 fn mode(value: &Value) -> u32 {
     u32::from_str_radix(plain(value), 8).expect("a mode is octal")
-}
-
-fn member<'a>(row: &'a Object, key: &str) -> &'a Value {
-    row.get(key)
-        .unwrap_or_else(|| panic!("the row holds the member {key}"))
-}
-
-fn name_of(row: &Object) -> &str {
-    plain(member(row, "name"))
 }
 
 fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
@@ -127,6 +133,7 @@ fn fifo(at: &Path) {
 struct Tree {
     scratch: Scratch,
     folders: Vec<PathBuf>,
+    fifos: Vec<PathBuf>,
 }
 
 impl Drop for Tree {
@@ -142,42 +149,54 @@ impl Drop for Tree {
 fn built(row: &Object) -> Tree {
     let scratch = Scratch::new("readiness-reads");
     let tree = items(member(row, "tree"));
-    let mut folders = Vec::new();
+    let (mut folders, mut fifos) = (Vec::new(), Vec::new());
     for entry in tree {
         let entry = items(entry);
-        let at = scratch.0.join(os(text(&entry[1])));
+        let at = scratch.0.join(os(string_of(&entry[1])));
         match plain(&entry[0]) {
             "dir" => {
                 fs::create_dir(&at).expect("the directory is made");
                 folders.push(at);
             }
-            "file" => fs::write(&at, os(text(&entry[2])).as_bytes()).expect("the file is written"),
-            "link" => symlink(os(text(&entry[2])), &at).expect("the link is made"),
-            "fifo" => fifo(&at),
+            "file" => {
+                fs::write(&at, os(string_of(&entry[2])).as_bytes()).expect("the file is written")
+            }
+            "sized" => {
+                let size = match &entry[2] {
+                    Value::Integer(size) => size.to_string().parse().expect("a size fits a usize"),
+                    other => panic!("a size is an integer, not {other:?}"),
+                };
+                fs::write(&at, vec![b'x'; size]).expect("the file is written");
+            }
+            "link" => symlink(os(string_of(&entry[2])), &at).expect("the link is made"),
+            "fifo" => {
+                fifo(&at);
+                fifos.push(at);
+            }
             "socket" => drop(UnixListener::bind(&at).expect("the socket is bound")),
             kind => panic!("a tree holds no entry of kind {kind}"),
         }
     }
     for entry in tree.iter().rev().map(items) {
-        if matches!(plain(&entry[0]), "dir" | "file" | "fifo") {
+        if matches!(plain(&entry[0]), "dir" | "file" | "sized" | "fifo") {
             let mode = mode(entry.last().expect("an entry ends with its mode"));
             fs::set_permissions(
-                scratch.0.join(os(text(&entry[1]))),
+                scratch.0.join(os(string_of(&entry[1]))),
                 fs::Permissions::from_mode(mode),
             )
             .expect("the mode is set");
         }
     }
-    Tree { scratch, folders }
+    Tree {
+        scratch,
+        folders,
+        fifos,
+    }
 }
 
-fn refusal(refusal: Refusal) -> Value {
+fn refusal_value(refusal: Refusal) -> Value {
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
     object([("refusal", Value::String(refusal.sentence().clone()))])
-}
-
-fn bytes_or_null(data: Option<Vec<u8>>) -> Value {
-    data.map_or(Value::Null, |data| decoded(&data))
 }
 
 /// `called` returns the result of the function `row` names on `root`, in the shape of the row's
@@ -187,25 +206,32 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
         Value::Integer(limit) => limit.to_string().parse().expect("a limit fits a u64"),
         other => panic!("a limit is an integer, not {other:?}"),
     });
-    let path = || text(member(row, "path"));
+    let path = || string_of(member(row, "path"));
     let value = |value| object([("value", value)]);
+    let bytes_or_null = |data: Option<Vec<u8>>| data.map_or(Value::Null, |data| shown(row, &data));
     match plain(member(row, "function")) {
         "open_beneath" => match walked(root, path(), before, &File::metadata) {
             Ok(Reached::Opened(mut file, at)) => {
                 let mut data = Vec::new();
                 file.read_to_end(&mut data).expect("the opened file reads");
-                object([
-                    ("outcome", Value::String(Text::from("Opened"))),
-                    ("path", Value::String(Text::from_os(at.as_os_str()))),
-                    ("bytes", decoded(&data)),
-                ])
+                let outcome = Value::String(Text::from("Opened"));
+                let at = Value::String(Text::from_os(at.as_os_str()));
+                if row.get("bytes") == Some(&Value::Bool(false)) {
+                    object([("outcome", outcome), ("path", at)])
+                } else {
+                    object([
+                        ("outcome", outcome),
+                        ("path", at),
+                        ("bytes", shown(row, &data)),
+                    ])
+                }
             }
             Ok(Reached::Absent) => object([("outcome", Value::String(Text::from("Absent")))]),
             Ok(Reached::Other) => object([("outcome", Value::String(Text::from("Other")))]),
             Err(fault) => panic!("the walk of {} faults: {fault}", name_of(row)),
         },
-        "optional_file" => optional_file(root, plain(member(row, "path")), limit)
-            .map_or_else(refusal, |data| value(bytes_or_null(data))),
+        "optional_file" => optional_walked(root, plain(member(row, "path")), limit, before)
+            .map_or_else(refusal_value, |data| value(bytes_or_null(data))),
         "pinned_files" => {
             let pins: Vec<_> = items(member(row, "pins"))
                 .iter()
@@ -218,7 +244,7 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
                     other => panic!("a pin is a key, a path and a gate, not {other:?}"),
                 })
                 .collect();
-            pinned_files(root, &pins, limit).map_or_else(refusal, |files| {
+            pinned_files(root, &pins, limit).map_or_else(refusal_value, |files| {
                 value(Value::Array(
                     files
                         .into_iter()
@@ -230,58 +256,70 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
             })
         }
         "runbook_file" => {
-            let name = text(member(row, "runbook"));
+            let name = string_of(member(row, "runbook"));
             runbook_walked(name, path(), root, limit, before).map_or_else(
-                refusal,
+                refusal_value,
                 |(data, read)| {
                     value(Value::Array(vec![
-                        decoded(&data),
+                        shown(row, &data),
                         Value::String(Text::from(read)),
                     ]))
                 },
             )
         }
-        "readme_text" => readme_text(root, limit).map_or_else(refusal, |read| {
+        "readme_text" => readme_walked(root, limit, before).map_or_else(refusal_value, |read| {
             value(read.map_or(Value::Null, |read| Value::String(Text::from(read))))
         }),
         function => panic!("no function {function}"),
     }
 }
 
-/// `rooted` replaces `{root}` with `root` in every string value and keeps each object key.
-fn rooted(value: &Value, root: &Text) -> Value {
+/// `replaced` replaces `from` with `to` in every string value and keeps each object key.
+fn replaced(value: &Value, from: &Text, to: &Text) -> Value {
     match value {
-        Value::String(text) => Value::String(text.replace(&Text::from("{root}"), root)),
-        Value::Array(items) => Value::Array(items.iter().map(|item| rooted(item, root)).collect()),
+        Value::String(string) => Value::String(string.replace(from, to)),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| replaced(item, from, to)).collect())
+        }
         Value::Object(object) => {
-            let mut rooted_object = Object::new();
+            let mut replaced_object = Object::new();
             for (key, item) in object.iter() {
-                rooted_object.insert(key.clone(), rooted(item, root));
+                replaced_object.insert(key.clone(), replaced(item, from, to));
             }
-            Value::Object(rooted_object)
+            Value::Object(replaced_object)
         }
         other => other.clone(),
     }
 }
 
-/// For ` is no UTF-8 text: `, `stated` takes `<n>` from `in position <n>:` in `recorded` and expects
-/// `found` to equal `the bytes are not UTF-8 from byte <n>`. For ` is unreadable: `, it expects `found`
-/// to equal `<reason>` of `[Errno <code>] <reason>: '<path>'`.
-fn stated(marker: &str, recorded: &str, found: &str) {
-    if marker == " is no UTF-8 text: " {
-        let (_, rest) = recorded
-            .split_once(" in position ")
-            .expect("the codec names the position");
-        let (offset, _) = rest.split_once(':').expect("a colon ends the position");
-        assert_eq!(found, format!("the bytes are not UTF-8 from byte {offset}"));
-    } else {
-        let (_, rest) = recorded
-            .split_once("] ")
-            .expect("the error names its number");
-        let (reason, _) = rest.split_once(": '").expect("the error names its path");
-        assert_eq!(found, reason);
-    }
+/// For ` is no UTF-8 text: `, the recorded reason names the offset as `in position <n>:`, and the crate
+/// writes `the bytes are not UTF-8 from byte <n>`.
+fn utf8_reason(recorded: &str) -> String {
+    let (_, rest) = recorded
+        .split_once(" in position ")
+        .expect("the codec names the position");
+    let (offset, _) = rest.split_once(':').expect("a colon ends the position");
+    format!("the bytes are not UTF-8 from byte {offset}")
 }
+
+/// For ` is unreadable: `, the recorded reason is `[Errno <code>] <reason>: '<path>'`, and the crate
+/// writes `<reason>`.
+fn unreadable_reason(recorded: &str) -> String {
+    let (_, rest) = recorded
+        .split_once("] ")
+        .expect("the error names its number");
+    let (reason, _) = rest.split_once(": '").expect("the error names its path");
+    reason.to_owned()
+}
+
+type Worded = fn(&str) -> String;
+
+/// `STATED` pairs each refusal marker with a function that converts the script's reason after the
+/// marker to the crate's wording.
+const STATED: [(&str, Worded); 2] = [
+    (" is no UTF-8 text: ", utf8_reason),
+    (" is unreadable: ", unreadable_reason),
+];
 
 fn held(found: &Value, expected: &Value, name: &str) {
     let sentence = |value: &Value| match value {
@@ -291,13 +329,13 @@ fn held(found: &Value, expected: &Value, name: &str) {
         _ => None,
     };
     if let (Some(found_sentence), Some(recorded)) = (sentence(found), sentence(expected)) {
-        for marker in [" is no UTF-8 text: ", " is unreadable: "] {
+        for (marker, worded) in STATED {
             if let Some((head, tail)) = recorded.split_once(marker) {
                 let (found_head, found_tail) = found_sentence
                     .split_once(marker)
                     .unwrap_or_else(|| panic!("{name}: {found_sentence:?} holds {marker:?}"));
                 assert_eq!(found_head, head, "{name}");
-                stated(marker, tail, found_tail);
+                assert_eq!(found_tail, worded(tail), "{name}");
                 return;
             }
         }
@@ -306,16 +344,24 @@ fn held(found: &Value, expected: &Value, name: &str) {
 }
 
 /// `swapped` runs `row` with a hook that replaces `swap.folder` with a symlink to `swap.to` before the
-/// first open whose name matches the folder's or the file's. When `swap.every` is `true`, the hook puts
-/// the symlink in place before each matching open and the directory back before each other open and
-/// after the call.
+/// first open whose name matches the folder's or the file's, or the file's alone where `swap.on` is
+/// `file`. When `swap.every` is `true`, the hook puts the symlink in place before each matching open and
+/// the directory back before each other open and after the call.
 fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
-    let folder = root.join(os(text(member(swap, "folder"))));
+    let folder = root.join(os(string_of(member(swap, "folder"))));
     let original = root.join("original");
-    let elsewhere = root.join(os(text(member(swap, "to"))));
-    let every = *member(swap, "every") == Value::Bool(true);
-    let path = PathBuf::from(os(text(member(row, "path"))));
-    let names = [folder.file_name(), path.file_name()].map(|name| name.expect("a name"));
+    let elsewhere = root.join(os(string_of(member(swap, "to"))));
+    let every = flagged(swap, "every");
+    let path = row.get("path").map_or_else(
+        || PathBuf::from(README),
+        |path| PathBuf::from(os(string_of(path))),
+    );
+    let file = path.file_name().expect("the path names a file");
+    let names = if swap.get("on").is_some_and(|on| plain(on) == "file") {
+        vec![file]
+    } else {
+        vec![folder.file_name().expect("the folder has a name"), file]
+    };
     let linked = Cell::new(false);
     let link = |put: bool| {
         let is_link = fs::symlink_metadata(&folder).is_ok_and(|info| info.file_type().is_symlink());
@@ -339,25 +385,80 @@ fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
     found
 }
 
-/// `found_and_expected` returns the result from the row's tree first and its recorded result with
-/// `{root}` expanded second. When the effective user is 0 and `permission` is `true`, the recorded result
-/// is the control's.
+/// `bounded` runs `row` on its own thread and fails the case where the call runs past [`DEADLINE`],
+/// first attempting a nonblocking write-only open of each of `fifos` to release a reader waiting for a
+/// writer.
+fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _ = sender.send(called(row, &root, &|_| {}));
+    });
+    match receiver.recv_timeout(DEADLINE) {
+        Ok(found) => {
+            worker.join().expect("the call's thread ends");
+            found
+        }
+        Err(RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => panic!("{}: the call's thread sent no result", name_of(row)),
+        },
+        Err(RecvTimeoutError::Timeout) => {
+            for fifo in fifos {
+                let _ = OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(fifo);
+            }
+            panic!("{}: the call runs past {DEADLINE:?}", name_of(row));
+        }
+    }
+}
+
+/// `found_and_expected` returns the result from the row's tree first and its recorded result second,
+/// with `{root}` expanded in a row without `cwd`. A row with `cwd` and `root` names its root relative
+/// to the test's working directory, which is that member's directory of the repository. A row's
+/// `spelled` pairs replace a text of the recorded result with the crate's text for it. When the
+/// effective user is 0 and `permission` is `true`, the recorded result is the control's.
 fn found_and_expected(row: &'static Object) -> (Value, Value) {
     let tree = built(row);
-    let root = row.get("root").map_or_else(
-        || tree.scratch.0.clone(),
-        |root| tree.scratch.0.join(os(text(root))),
-    );
+    let root = match (row.get("cwd"), row.get("root")) {
+        (Some(cwd), Some(root)) => {
+            let here = std::env::current_dir().expect("the test has a working directory");
+            assert!(
+                here.ends_with(plain(cwd)),
+                "{}: the test runs in {cwd:?}",
+                name_of(row)
+            );
+            PathBuf::from(os(string_of(root)))
+        }
+        (None, Some(root)) => tree.scratch.0.join(os(string_of(root))),
+        (_, None) => tree.scratch.0.clone(),
+    };
     let found = match row.get("swap") {
         Some(swap) => swapped(row, &root, members(swap)),
-        None => called(row, &root, &|_| {}),
+        None => bounded(row, root.clone(), &tree.fifos),
     };
-    let recorded = if privileged() && row.get("permission") == Some(&Value::Bool(true)) {
+    let recorded = if privileged() && flagged(row, "permission") {
         member(named(plain(member(row, "control"))), "expected")
     } else {
         member(row, "expected")
     };
-    (found, rooted(recorded, &Text::from_os(root.as_os_str())))
+    let mut expected = if row.get("cwd").is_some() {
+        recorded.clone()
+    } else {
+        replaced(
+            recorded,
+            &Text::from("{root}"),
+            &Text::from_os(root.as_os_str()),
+        )
+    };
+    for pair in row.get("spelled").map_or(&[][..], items) {
+        let [from, to] = items(pair) else {
+            panic!("{}: a spelled pair holds two texts", name_of(row));
+        };
+        expected = replaced(&expected, string_of(from), string_of(to));
+    }
+    (found, expected)
 }
 
 fn checked(case: &str) {
@@ -394,7 +495,7 @@ fn every_row_names_a_case_and_every_case_has_rows() {
         assert!(
             rows()
                 .iter()
-                .any(|row| plain(member(members(row), "case")) == case),
+                .any(|row| plain(member(members(row), "case")) == *case),
             "{case} has rows"
         );
     }
@@ -419,81 +520,10 @@ fn the_recording_names_its_commit_and_interpreter() {
     assert!(plain(member(recorded, "command")).starts_with("python3 -I -B - "));
 }
 
-#[test]
-fn a_runbook_or_optional_file_over_the_input_limit_is_refused_before_its_read() {
-    checked("a_runbook_or_optional_file_over_the_input_limit_is_refused_before_its_read");
-}
-
-#[test]
-fn an_optional_pinned_file_reads_absent_only_when_no_entry_stands_at_its_path() {
-    checked("an_optional_pinned_file_reads_absent_only_when_no_entry_stands_at_its_path");
-}
-
-#[test]
-fn a_runbook_whose_directory_becomes_a_link_as_it_is_opened_is_refused() {
-    checked("a_runbook_whose_directory_becomes_a_link_as_it_is_opened_is_refused");
-}
-
-#[test]
-fn a_runbook_directory_that_is_a_link_at_every_read_but_the_path_resolution_is_refused() {
-    checked("a_runbook_directory_that_is_a_link_at_every_read_but_the_path_resolution_is_refused");
-}
-
-#[test]
-fn a_runbook_file_is_named_in_its_own_spelling_inside_the_runbook_directory() {
-    checked("a_runbook_file_is_named_in_its_own_spelling_inside_the_runbook_directory");
-}
-
-#[test]
-fn each_state_of_a_root_reads_as_the_walk_finds_it() {
-    checked("each_state_of_a_root_reads_as_the_walk_finds_it");
-}
-
-#[test]
-fn each_state_of_a_middle_component_reads_as_the_walk_finds_it() {
-    checked("each_state_of_a_middle_component_reads_as_the_walk_finds_it");
-}
-
-/// An absent last component is `Absent`; a link to a file, a dangling link, a directory, a FIFO, a
-/// socket and a file without read permission are `Other`, the FIFO with no wait for a writer.
-#[test]
-fn each_state_of_a_last_component_reads_as_the_walk_finds_it() {
-    checked("each_state_of_a_last_component_reads_as_the_walk_finds_it");
-}
-
-#[test]
-fn an_empty_dot_or_dot_dot_component_is_other() {
-    checked("an_empty_dot_or_dot_dot_component_is_other");
-}
-
-/// A component with a NUL byte, a surrogate that [`Text::to_os`] gives no encoding for or a name over
-/// 255 bytes is `Other`, and `Absent` where the root or a component ahead of it is absent; U+DC80 names
-/// the file whose name holds byte 0x80.
-#[test]
-fn a_component_is_encoded_at_its_own_open() {
-    checked("a_component_is_encoded_at_its_own_open");
-}
-
-#[test]
-fn each_refusal_fires_beside_its_control() {
-    checked("each_refusal_fires_beside_its_control");
-}
-
-#[test]
-fn an_absent_always_pinned_file_is_refused_as_unreadable() {
-    checked("an_absent_always_pinned_file_is_refused_as_unreadable");
-}
-
-#[test]
-fn the_kept_behaviors_stand_as_the_script_has_them() {
-    checked("the_kept_behaviors_stand_as_the_script_has_them");
-}
-
 /// A failed status read of the opened file is a fault that names the joined path.
 #[test]
 fn a_failed_status_of_the_opened_file_is_a_fault() {
-    let row = named("base");
-    let tree = built(row);
+    let tree = built(named("base"));
     let root = &tree.scratch.0;
     let failed = walked(root, &Text::from("a/f"), &|_| {}, &|_| {
         Err(io::Error::from_raw_os_error(libc::EIO))
@@ -512,4 +542,61 @@ fn a_failed_status_of_the_opened_file_is_a_fault() {
         matches!(read, Ok(Reached::Opened(..))),
         "the control reads: {read:?}"
     );
+}
+
+#[test]
+fn a_dot_dot_component_ends_the_walk_ahead_of_every_open() {
+    let tree = built(named("base"));
+    let opens = Cell::new(0);
+    let counted = |_: &Path| opens.set(opens.get() + 1);
+    let read = walked(
+        &tree.scratch.0,
+        &Text::from("a/../f"),
+        &counted,
+        &File::metadata,
+    );
+    assert!(matches!(read, Ok(Reached::Other)), "{read:?}");
+    assert_eq!(opens.get(), 0);
+    let read = walked(
+        &tree.scratch.0,
+        &Text::from("a/f"),
+        &counted,
+        &File::metadata,
+    );
+    assert!(matches!(read, Ok(Reached::Opened(..))), "{read:?}");
+    assert_eq!(opens.get(), 3);
+}
+
+macro_rules! cases {
+    ($($(#[$meta:meta])* $name:ident),+ $(,)?) => {
+        const CASES: &[&str] = &[$(stringify!($name)),+];
+        $(
+            $(#[$meta])*
+            #[test]
+            fn $name() {
+                checked(stringify!($name));
+            }
+        )+
+    };
+}
+
+cases! {
+    a_runbook_or_optional_file_over_the_input_limit_is_refused_before_its_read,
+    an_optional_pinned_file_reads_absent_only_when_no_entry_stands_at_its_path,
+    a_runbook_whose_directory_becomes_a_link_as_it_is_opened_is_refused,
+    a_runbook_directory_that_is_a_link_at_every_read_but_the_path_resolution_is_refused,
+    a_runbook_file_is_named_in_its_own_spelling_inside_the_runbook_directory,
+    each_state_of_a_root_reads_as_the_walk_finds_it,
+    each_state_of_a_middle_component_reads_as_the_walk_finds_it,
+    /// An absent last component is `Absent`; a link to a file, a dangling link, a directory, a FIFO, a
+    /// socket and a file without read permission are `Other`, the FIFO with no wait for a writer.
+    each_state_of_a_last_component_reads_as_the_walk_finds_it,
+    an_empty_dot_or_dot_dot_component_is_other,
+    /// A component with a NUL byte, a surrogate that [`Text::to_os`] gives no encoding for or a name over
+    /// 255 bytes is `Other`, and `Absent` where the root or a component ahead of it is absent; U+DC80 names
+    /// the file whose name holds byte 0x80.
+    a_component_is_encoded_at_its_own_open,
+    each_refusal_fires_beside_its_control,
+    an_absent_always_pinned_file_is_refused_as_unreadable,
+    the_kept_behaviors_stand_as_the_script_has_them,
 }

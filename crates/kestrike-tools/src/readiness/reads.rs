@@ -1,9 +1,9 @@
 //! The reads of a pinned file, a runbook and the runbooks' README beneath a repository's root. The walk
 //! opens each component of a path on the descriptor of the directory above it with `O_NOFOLLOW`, so a
-//! link at a component below the root ends the walk, and each caller reads the bytes through the file
-//! the walk opened.
+//! link at a component below the root ends the walk. Each caller of the walk reads the bytes through
+//! the file the walk opened. `pinned_files` reads an always-pinned file by its path.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use super::constants::{README, RUNBOOKS};
 use crate::chaos_replay::opened_at;
 use crate::hit_gate::{Form, Refusal, read_file, read_open};
+use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
 use crate::text::{Text, text};
 
@@ -32,10 +33,12 @@ pub enum Reached {
 }
 
 /// `open_beneath` opens the regular file that the relative `path`, cut at each `/`, names under `root`.
-/// It opens `root` as a directory, following a link there, then each component on the descriptor of the
-/// directory above it with `O_NOFOLLOW`: each middle component as a directory, the last with
-/// `O_NONBLOCK`, so a named pipe opens without waiting for a writer. A component is encoded by
-/// [`Text::to_os`] when the walk reaches its open. Each descriptor but the returned file is closed.
+/// It opens `root` in its pure form as a directory, following a link there, then each component on the
+/// descriptor of the directory above it with `O_NOFOLLOW`: each middle component as a directory, the last
+/// with `O_NONBLOCK`, so a named pipe opens without waiting for a writer. The walk retries interrupted
+/// opens and calls [`Text::to_os`] on each component just before opening it. The walk closes every
+/// descriptor except the file it returns. The returned path is the pure form of `root` joined with
+/// `path`, and `path` alone where that form is `.`.
 ///
 /// # Errors
 ///
@@ -59,16 +62,21 @@ fn walked(
     {
         return Ok(Reached::Other);
     }
-    before(root);
+    let spelled = PathBuf::from(OsString::from_vec(pure_bytes(root.as_os_str().as_bytes())));
+    before(&spelled);
     let mut folder: OwnedFd = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
-        .open(root)
+        .open(&spelled)
     {
         Ok(file) => file.into(),
         Err(error) => return Ok(missed(&error)),
     };
-    let mut joined = root.to_path_buf();
+    let mut joined = if spelled == Path::new(".") {
+        PathBuf::new()
+    } else {
+        spelled
+    };
     let count = parts.len();
     for (at, part) in parts.iter().enumerate() {
         let Some(name) = part
@@ -84,7 +92,7 @@ fn walked(
         } else {
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK
         };
-        folder = match opened_at(folder.as_fd(), &name, flags) {
+        folder = match opened_again(folder.as_fd(), &name, flags) {
             Ok(below) => below,
             Err(error) => return Ok(missed(&error)),
         };
@@ -128,6 +136,19 @@ fn missed(error: &io::Error) -> Reached {
     }
 }
 
+fn opened_again(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &CString,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
+    loop {
+        match opened_at(parent, name, flags) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            outcome => return outcome,
+        }
+    }
+}
+
 /// `optional_file` returns the bytes of the optional pinned file at the repository path `path` under
 /// `root`, or `None` where [`open_beneath`] reaches [`Reached::Absent`], an absent `root` included.
 ///
@@ -138,7 +159,17 @@ fn missed(error: &io::Error) -> Reached {
 /// returns any refusal of [`read_open`], which names the file `<path> PosixPath('<root>/<path>')` and
 /// reads at most `limit` bytes.
 pub fn optional_file(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>, Refusal> {
-    match open_beneath(root, &Text::from(path))? {
+    optional_walked(root, path, limit, &|_| {})
+}
+
+/// `optional_walked` reads as [`optional_file`] reads and calls `before` ahead of each open of the walk.
+fn optional_walked(
+    root: &Path,
+    path: &str,
+    limit: u64,
+    before: &dyn Fn(&Path),
+) -> Result<Option<Vec<u8>>, Refusal> {
+    match walked(root, &Text::from(path), before, &File::metadata)? {
         Reached::Absent => Ok(None),
         Reached::Other => Err(Refusal::refused(text!(
             "optional pinned file ",
@@ -218,16 +249,12 @@ fn runbook_walked(
         path,
         ", which is no "
     );
+    let outside = text!(named, "file under ", RUNBOOKS);
     if !path.starts_with(&Text::from(RUNBOOKS)) {
-        return Err(Refusal::refused(text!(named, "file under ", RUNBOOKS)));
+        return Err(Refusal::refused(outside));
     }
     let Reached::Opened(file, at) = walked(root, path, before, &File::metadata)? else {
-        return Err(Refusal::refused(text!(
-            named,
-            "file under ",
-            RUNBOOKS,
-            " in its own spelling"
-        )));
+        return Err(Refusal::refused(text!(outside, " in its own spelling")));
     };
     let data = read_open(file, &at, Form::Path, &text!("runbook ", name), Some(limit))?;
     let decoded = utf8(&data)
@@ -246,10 +273,19 @@ fn runbook_walked(
 /// and `limit`, and `malformed runbook index: docs/runbooks/failover/README.md is no UTF-8 text: the
 /// bytes are not UTF-8 from byte <offset>` for bytes that do not decode.
 pub fn readme_text(root: &Path, limit: u64) -> Result<Option<String>, Refusal> {
-    let refused = |rest: &str| Refusal::refused(text!("malformed runbook index: ", README, rest));
-    let (file, at) = match open_beneath(root, &Text::from(README))? {
+    readme_walked(root, limit, &|_| {})
+}
+
+/// `readme_walked` reads as [`readme_text`] reads and calls `before` ahead of each open of the walk.
+fn readme_walked(
+    root: &Path,
+    limit: u64,
+    before: &dyn Fn(&Path),
+) -> Result<Option<String>, Refusal> {
+    let refused = |rest: Text| Refusal::refused(text!("malformed runbook index: ", README, rest));
+    let (file, at) = match walked(root, &Text::from(README), before, &File::metadata)? {
         Reached::Absent => return Ok(None),
-        Reached::Other => return Err(refused(" is no file in its own spelling")),
+        Reached::Other => return Err(refused(Text::from(" is no file in its own spelling"))),
         Reached::Opened(file, at) => (file, at),
     };
     let data = read_open(
@@ -259,22 +295,17 @@ pub fn readme_text(root: &Path, limit: u64) -> Result<Option<String>, Refusal> {
         &Text::from("runbook README"),
         Some(limit),
     )?;
-    let decoded = utf8(&data).map_err(|reason| {
-        Refusal::refused(text!(
-            "malformed runbook index: ",
-            README,
-            " is no UTF-8 text: ",
-            reason
-        ))
-    })?;
-    Ok(Some(decoded.to_owned()))
+    String::from_utf8(data)
+        .map(Some)
+        .map_err(|error| refused(text!(" is no UTF-8 text: ", reason(error.utf8_error()))))
 }
 
-/// The text of `data`, or the reason it is no UTF-8: `the bytes are not UTF-8 from byte <offset>`, the
-/// offset counted from the first byte of `data`, a byte order mark included.
 fn utf8(data: &[u8]) -> Result<&str, String> {
-    std::str::from_utf8(data)
-        .map_err(|error| format!("the bytes are not UTF-8 from byte {}", error.valid_up_to()))
+    std::str::from_utf8(data).map_err(reason)
+}
+
+fn reason(error: std::str::Utf8Error) -> String {
+    format!("the bytes are not UTF-8 from byte {}", error.valid_up_to())
 }
 
 #[cfg(test)]
