@@ -17,6 +17,8 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+use crate::pre_push_checks::file_size;
+
 mod impls;
 mod judge;
 mod names;
@@ -537,10 +539,15 @@ fn a_queue_overflow_record_fails_the_count_and_a_host_without_inotify_skips_by_n
         let refused = Err(std::io::Error::from_raw_os_error(code));
         assert!(held("a case", refused).is_none(), "errno {code}");
     }
-    let absent = Opens::watch(&package().join("no-such-file")).map(|_| ());
-    let absent = absent.expect_err("an absent path takes no watch");
-    assert_eq!(absent.raw_os_error(), Some(libc::ENOENT));
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
     assert!(!unavailable(&absent));
+    match Opens::watch(&package().join("no-such-file")) {
+        Ok(_) => panic!("an absent path takes a watch"),
+        Err(error) if unavailable(&error) => {
+            eprintln!("the absent path is skipped: the host gives no inotify watch: {error}");
+        }
+        Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
+    }
 }
 
 fn admits_first(root: &str) -> bool {
@@ -784,24 +791,17 @@ fn limits(name: &str) -> (Option<u64>, Option<u64>) {
     (limit(), limit())
 }
 
-fn file_size_limited(command: &mut Command, bytes: u64, disposition: libc::sighandler_t) {
-    use std::os::unix::process::CommandExt;
-    let bound = libc::rlimit {
-        rlim_cur: bytes,
-        rlim_max: bytes,
-    };
-    // SAFETY: the closure runs in the child between fork and exec. It calls `signal` and
-    // `setrlimit`, two system calls that take no lock and allocate nothing, and reads `errno`.
-    unsafe {
-        command.pre_exec(move || {
-            let set = libc::signal(libc::SIGXFSZ, disposition) != libc::SIG_ERR
-                && libc::setrlimit(libc::RLIMIT_FSIZE, &bound) == 0;
-            match set {
-                true => Ok(()),
-                false => Err(std::io::Error::last_os_error()),
-            }
-        });
-    }
+/// `SIGXFSZ` has a core-dumping default action. A zero `RLIMIT_CORE` suppresses the core file the
+/// kernel writes directly for a child that ends by the signal; Linux ignores the limit when it
+/// pipes the dump to a handler.
+#[test]
+fn a_child_under_the_file_size_limit_holds_a_core_limit_of_0() {
+    let mut shell = Command::new("sh");
+    shell.args(["-c", "ulimit -c"]);
+    file_size::started(&mut shell, libc::SIG_DFL, Some(0));
+    let run = shell.output().expect("the shell starts");
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n", "{text}");
 }
 
 fn address_space_limited(command: &mut Command, bytes: u64) {
@@ -832,7 +832,7 @@ fn ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch: &Path, tool: &[&s
             .arg(package().join("../.."))
             .args(tool)
             .stdout(out.expect("the output file is made"));
-        file_size_limited(&mut limited, 0, disposition);
+        file_size::started(&mut limited, disposition, Some(0));
         let run = limited.output().expect("the tool starts");
         let written = read(&lines);
         fs::remove_file(&lines).expect("the output file is removed");

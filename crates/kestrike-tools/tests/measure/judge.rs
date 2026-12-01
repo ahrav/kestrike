@@ -702,7 +702,7 @@ fn a_file_size_limit_below_a_sparse_fixture_fails_its_case_by_name() {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     let case = "measure::judge::the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservation";
     child.args(["--exact", case, "--nocapture", "--test-threads", "1"]);
-    super::file_size_limited(&mut child, 1 << 20, libc::SIG_DFL);
+    super::file_size::started(&mut child, libc::SIG_DFL, Some(1 << 20));
     let run = crate::restart::bounded(child, std::time::Duration::from_secs(60));
     let shown = format!("{}{}", String::from_utf8_lossy(&run.stdout), stderr(&run));
     assert_eq!(run.status.code(), Some(101), "{shown}");
