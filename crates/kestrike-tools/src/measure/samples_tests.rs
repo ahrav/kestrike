@@ -920,6 +920,15 @@ fn an_open_loop_fill_with_no_earlier_miss_of_its_key_and_intent_is_refused_at_it
     both[line - 1] = steady;
     both[closes()[1] - 1] = closer(1, last.end - 1);
     assert_eq!(refused(&joined(&both)), (last_line, Problem::PastEnd));
+    let gets = rows_of(1).into_iter().filter(|(_, row)| row.op == "get");
+    let mut fills_alone = lines();
+    for (number, _) in gets.rev() {
+        fills_alone.remove(number - 1);
+    }
+    assert_eq!(
+        refused(&joined(&fills_alone)),
+        (opens()[1] + 1, Problem::UnansweredFill)
+    );
 }
 
 fn commanded(restart: [u64; 3], refill: [u64; 3]) -> String {
@@ -1492,5 +1501,10 @@ fn each_new_pair_of_competing_refusals_reports_the_one_checked_first() {
     assert_eq!(
         refused(&replaced(line, &early_and_late)),
         (line, Problem::EarlyIntent)
+    );
+    let reversed_and_early = row.timed(begin(0) + 10, begin(0) + 5, begin(0) - 1).line();
+    assert_eq!(
+        refused(&replaced(line, &reversed_and_early)),
+        (line, Problem::TimeOrder)
     );
 }
