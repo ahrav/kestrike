@@ -180,7 +180,17 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
                 );
                 stop(disk, registration);
             }
-            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
+            (DeviceKind::Nvme, Ok(disk)) => {
+                let log = calls();
+                assert_eq!(
+                    (count(&log, Call::GetFeature), count(&log, Call::Admin)),
+                    (0, 0),
+                    "{kind} {entry}: {log:?}"
+                );
+                assert!(log.contains(&Call::AllocQpair), "{kind} {entry}: {log:?}");
+                stop(disk, registration);
+            }
+            (DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
                 let log = calls();
                 assert_eq!(
                     (

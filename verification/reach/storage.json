@@ -672,6 +672,8 @@
 {"enum":"storage::volume::open::OpenReason","variant":"Identity","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Driver","sites":[["soak/acceptance.rs","step","call"]],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Attach","sites":[],"state":"unmeasured"},
+{"enum":"storage::volume::open::OpenReason","variant":"Area","sites":[],"state":"unmeasured"},
+{"enum":"storage::volume::open::OpenReason","variant":"Tile","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Profile","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Atomics","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Derive","sites":[],"state":"unmeasured"},
