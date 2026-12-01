@@ -1,4 +1,4 @@
-//! The attach requires [`Fenced`] before its first medium command, obtained from the fresh Report, the restart's fencing boundary or the Register, Acquire and Report gate.
+//! Before its first medium command, the attach requires [`Fenced`] from the fresh Report, restart Report #2, takeover Report #2, the Report at the Register, Acquire and Report gate, or the attached driver's single-reach statement.
 //!
 //! GATE-BEFORE-MEDIUM: before [`Fenced`] exists the volume submits only reservation commands. [`Fenced::restarted`] is the fencing boundary of the same-host restart sequence (`failover::restart`): it reads that sequence's Report #2, which follows the ready wait and the self Preempt-and-Abort, and a volume whose authority carries it passes the gate with no gate command. [`Fenced::fresh`] is the fencing boundary of the fresh first acquisition (`failover::fresh`): it reads that path's fresh Report, which follows the acknowledged `E` bump, the own Register and the own type-2 Acquire, and passes the gate the same way. [`Fenced::restarted`] is also the admission capability of the same-volume takeover (`failover::takeover`): it reads the Report that follows the acknowledged takeover compare-and-swap and the Preempt-and-Abort of the superseded holder's key, the predecessor's or a holder whose tenure the predecessor's line of takeovers superseded, and passes the gate the same way. [`Fenced::sole_registrant`] is the Register, Acquire and Report gate's constructor; that gate runs under a [`Machine::gated`](crate::failover::serving::Machine::gated) machine, which holds the tenure's token for the attach's own pair before the boundary, and a Report timeout or a clock fault before its Report renews a window ends the attach `Unfenced(AuthorityLost)`. It reads the Report this attach took after its own Register and its own type-2 Acquire succeeded, and mints only when the Report's registrant count is conclusive, the Report shows a type-2 reservation, exactly one record carries the own host ID, and that record's (host ID, key) pair is the one holder and the one registrant.
 //!
@@ -29,10 +29,10 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{NotSole, Pair, Report};
 use crate::failover::serving::State;
 
-/// The volume's admission of medium commands; the bootstrap holds one from the gate on. `own` is the pair the minting Report showed as the one holder of the type-2 reservation, with one record carrying its host ID. The fresh Report and the attach gate's Report also showed it as the one registrant; restart Report #2 and the takeover's Report #2 may list the volume record's recorded pairs as non-holding registrants.
+/// The volume's admission of medium commands for the pair `own`; the bootstrap holds one from the gate on. In a value minted from a Report, `own` is the pair that Report showed as the one holder of the type-2 reservation, with one record carrying its host ID. The fresh Report and the attach gate's Report also showed it as the one registrant; restart Report #2 and the takeover's Report #2 may list the volume record's recorded pairs as non-holding registrants. In a value minted by [`Fenced::single_reach`], `own` is the pair the attached driver's single-reach statement names.
 ///
-/// Production constructors mint [`Fenced`] from the fresh Report, restart Report #2, the takeover's Report #2, or
-/// the attach gate's Report under a machine holding the tenure's token. [`Disk::admit_medium`] uses that evidence to open medium commands
+/// Production constructors mint [`Fenced`] from the fresh Report, restart Report #2, the takeover's Report #2,
+/// the attach gate's Report when the machine holds the tenure's token, or the attached driver's single-reach statement. [`Disk::admit_medium`] uses [`Fenced`] to admit medium commands
 /// for the volume that owns it. Test builds also mint driver-only values.
 ///
 /// ```compile_fail,E0451
@@ -105,7 +105,7 @@ impl Fenced {
     }
 
     /// Mints the gate for `own` from `evidence`, a statement borrowed from the attached driver, when `own` is the
-    /// pair the statement names.
+    /// pair the statement names; any other pair returns `None`.
     pub(crate) fn single_reach(evidence: &SingleReach<'_>, own: Pair) -> Option<Self> {
         (evidence.own() == own).then_some(Self { own })
     }
@@ -148,7 +148,7 @@ pub(super) fn judge(
 
 #[cfg(test)]
 thread_local! {
-    /// Test builds pass a driver without reservation commands through the gate while this holds, its default; a test clears it to reach the `Unsupported` refusal.
+    /// With a pending value or a serving token, the test gate accepts a driver that states neither reservation limits nor single reach when the flag is set (the default). Clearing the flag makes the gate return `Unsupported` for that driver.
     pub(crate) static UNGATED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
@@ -173,7 +173,7 @@ pub(crate) fn gated() -> Ungated {
 /// Why the attach refused at its gate, with no medium command issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateRefusal {
-    /// The driver offers no reservation commands.
+    /// At the deciding gate step the driver states both reservation limits and single reach, or states neither.
     Unsupported,
     /// The table refused the Register, the Acquire or the Report for a reason other than a full queue or the device's loss, or the command completed without success; a Report whose status deposes the serving machine ends `AuthorityLost` instead.
     CommandFailed(GateStep),
@@ -189,7 +189,7 @@ pub enum GateRefusal {
     ForeignRegistrant,
     /// A record other than the own record carries this volume's own host ID: a second record, or the one such record under another key.
     DuplicateOwnRecord,
-    /// The own pair is not the holder.
+    /// The gate's Report shows a holder other than the own pair, or a single-reach driver's statement names a pair other than the pending value's or the serving token's.
     NotHolder,
 }
 
@@ -331,6 +331,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
+    /// Whether a gate step runs at this tick; `metadata_ready` and `metadata_step` both read this predicate. Before the fencing boundary, a step runs under a pending value or a serving token and decides the gate. With neither value, a step runs for a driver that states both reservation limits and single reach, or states neither, and ends that driver's gate `Unfenced(Unsupported)`; a driver that states exactly one of the two waits.
     pub(super) fn gate_admitted(&self) -> bool {
         self.authority_state() == State::PreBoundary
             && (self.authority.pending_fence.is_some()

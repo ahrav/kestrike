@@ -276,7 +276,10 @@ file in which a module of the path remains to be found, the model source
 included where the test stands in its inline modules: one that the token
 reader refuses ends the lookup with its line and the token reader's
 reason, which `check` lists as a `scope file` refusal and `run` prints as
-it exits 2. A file reached with no module of the path left is the model
+it exits 2. A file the lookup reads, a module file, `lib.rs` or the model
+source, that holds a carriage return with no line feed behind it ends
+the lookup the same way, with the line of that carriage return. A file
+reached with no module of the path left is the model
 source, returned with its declarations unread. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
@@ -361,7 +364,10 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a scoped file or a model source that is no Rust, once for
-  each file, with its line and the token reader's reason; a scoped file,
+  each file, with its line and the token reader's reason; a Rust source
+  whose tokens `check` reads and whose bytes hold a carriage return with
+  no line feed behind it, once for each file, with the line of the first
+  one, as the paragraph on line ends below states; a scoped file,
   or a module file read for its live declarations, that the token reader
   and the test-only reading lex differently, once,
   with the line of the first span or token that differs, or whose first
@@ -446,6 +452,27 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   `scope`, or an `id`, `path`, `find`, `replace`, `binding` or `scope`
   value of the wrong type.
 
+The compiler ends a line and a line comment at a line feed alone, so
+behind a carriage return with no line feed behind it a reading by line
+ends and the compiler can read different tokens. `check` refuses a Rust
+source that holds one wherever it reads the file's tokens: a scoped file;
+a root file, a module file or a path holder whose declarations the scope
+rule reads; each file the model source lookup reads, the model source
+included; and a source of the kernel package that the token reader
+accepts. The refusal names the file, the line of the first such carriage
+return counted by line feeds, and the reason `a carriage return with no
+line feed behind it`. A source under `crates/kestrike/src` that `check`
+reads no token of keeps its result: the search for path holders reads a
+file's whole text, comments included, and finds the same attributes under
+either line end. In a scoped file, a root file, a module file, a path
+holder and a file of the lookup, a carriage return and a line feed are
+read as a line feed ahead of every reading, so such a file reads as one
+whose lines end in a line feed. A source of the kernel package is read by
+the tokens as its bytes decode, and its include scan alone reads a
+carriage return and a line feed as a line feed. The catalog and the
+declarations are read with a carriage return and a line feed, and a lone
+carriage return, as a line feed.
+
 The token comparison reads each Rust source of the kernel package as its
 bytes decode, line ends and a byte order mark as they stand, once more with
 the token reader of the tools library. A macro invocation is a path, `!`
@@ -467,12 +494,12 @@ with `#!` and not `#![`, or gives `check` another name, is refused where
 the tokens credit its messages. A path attribute is `#`, an optional `!`
 and a bracket group opening with `path`, or with `cfg_attr` and an entry
 opening with `path` behind its first comma, at any depth, either name raw
-or not; it is compared by the line of its `#` counted by line feeds, the
-line the include scan reads it at in the text with each `\r\n` and lone
-`\r` read as a line feed (for the tokens, the first line again), the byte
+or not; it is compared by the line of its `#` counted by line feeds, the byte
 offset of its `#` in the source's text, and the
-text of its string literal, `no text` where it holds none; where the two
-lines differ, the sentence names the include scan's. Where one reading
+text of its string literal, `no text` where it holds none. A source with
+a carriage return that no line feed follows is refused ahead of the
+comparison, so the include scan, which reads each `\r\n` as a line feed,
+counts the tokens' lines. Where one reading
 alone holds an attribute the other lacks, the sentence counts each
 reading's attributes of that text on the line; where each holds one the
 other lacks, each such `#` draws a sentence with its own two counts. Each sentence of a source opens with the
@@ -490,11 +517,14 @@ compiles and the comparison does not key, such as a file under a
 attribute loads, can share a case's file name and pass. A package whose
 walk keys no source, such as one whose only files stand under `target`
 or carry no `.rs` name, is compared nowhere and draws no case sentence.
-A source the token reader refuses reaches no include scan: the shared
-include scanner and the include walk read its text as empty, and where
-any source is refused the package's files are listed without the walk's
-include step; its refusal stands for it. The report lists the
-token reader's refusal or the `check!` sentences of each source, then
+A source the token reader refuses, and one it accepts that holds a
+carriage return with no line feed behind it, reaches no include scan: the
+shared include scanner and the include walk read its text as empty, and
+where any source is refused the package's files are listed without the
+walk's include step; its refusal stands for it, the token reader's where
+both apply. The report lists the
+token reader's refusal, the carriage return's refusal or the `check!`
+sentences of each source, then
 the case sentences, ahead of every other refusal, and its path attribute
 sentences right behind those of the shared include scanner.
 
@@ -615,8 +645,9 @@ loom test is selected, or a read that fails, quoting Cargo's last lines.
 When a GenMC case is selected it refuses a copy whose declaration the
 copy's GenMC judge refuses on the unweakened sources:
 `check_transcription`, a binding whose kernel or production operation
-drifted or a declared file that is absolute, holds a `..` component or is
-a link out of the copy, or `check_correspondence`, a case that disagrees
+drifted or a declared file that is absolute, holds a `..` component, is
+a link out of the copy or holds a carriage return with no line feed
+behind it, or `check_correspondence`, a case that disagrees
 with the litmus tests it names. A plant then differs from the judged
 sources in its one site. It refuses, before a path is built from the name
 or a lane starts, a GenMC case whose name is no case name, and a loom test

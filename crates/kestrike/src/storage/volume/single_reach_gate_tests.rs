@@ -31,9 +31,15 @@ fn passes_then_formats(disk: SimDisk, control: &SimControl) {
         [0, 4096],
         "the probes follow the gate"
     );
+    assert_eq!(control.admissions(), 1, "the gate pass admits the medium");
     volume.format_from(fixture_format).expect("formats");
     assert_eq!(run(&mut volume, control), MetadataOutcome::Open);
     assert_eq!(writes(control), [0, 4096]);
+    assert_eq!(
+        control.admissions(),
+        1,
+        "the format and the open admit nothing further"
+    );
 }
 
 #[test]
@@ -180,6 +186,10 @@ fn both_statements_refuse_unsupported(authority: ServingAuthority) {
         MetadataOutcome::Unfenced(GateRefusal::Unsupported)
     );
     assert!(registry.borrow().log.is_empty(), "no Register is issued");
+    assert!(
+        registry.borrow().admissions.is_empty(),
+        "the refused gate admits nothing"
+    );
     assert_eq!(medium(&control), 0);
     assert_eq!(volume.readiness(), State::Withheld);
 }
@@ -199,6 +209,78 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
         MetadataOutcome::Unfenced(GateRefusal::Unsupported)
     );
     assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a_refusal() {
+    let (own, foreign) = (super::gate_fixture::own(), super::gate_fixture::foreign());
+    let (disk, control) = single_reach();
+    passes_then_formats(disk, &control);
+    let pending = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
+    let (not_holder, unsupported) = (GateRefusal::NotHolder, GateRefusal::Unsupported);
+    let cases = [
+        ("a pending value", pending(own), own, false, Ok(1)),
+        (
+            "neither",
+            ServingAuthority::fixture_standby(),
+            own,
+            false,
+            Ok(0),
+        ),
+        (
+            "another pair's pending value",
+            pending(foreign),
+            own,
+            false,
+            Err(not_holder),
+        ),
+        (
+            "another pair's token",
+            ServingAuthority::fixture(),
+            foreign,
+            false,
+            Err(not_holder),
+        ),
+        (
+            "an ended statement under a token",
+            ServingAuthority::fixture(),
+            own,
+            true,
+            Err(unsupported),
+        ),
+        (
+            "an ended statement under a pending value",
+            pending(own),
+            own,
+            true,
+            Err(unsupported),
+        ),
+    ];
+    for (case, authority, stated, ends, expected) in cases {
+        let _gated = gated();
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, control) = device_with(7, BUFFER);
+        control.state_single_reach(stated);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        if ends {
+            control.set_gone();
+        }
+        ticks(&mut volume, &control, 32);
+        let _ = volume.gate_step();
+        let refusal = match volume.metadata_outcome() {
+            MetadataOutcome::Unfenced(refusal) => Some(refusal),
+            _ => None,
+        };
+        assert_eq!(refusal, expected.err(), "{case}");
+        let admissions = expected.unwrap_or(0);
+        assert_eq!(control.admissions(), admissions, "{case}");
+        assert_eq!(volume.metadata.fenced.is_some(), admissions == 1, "{case}");
+        assert_eq!(medium(&control), 0, "{case}");
+    }
 }
 
 #[test]

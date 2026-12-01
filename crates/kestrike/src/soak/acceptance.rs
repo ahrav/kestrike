@@ -3,14 +3,13 @@
 use std::fmt::Display;
 use std::io::Write;
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
 use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
-use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::{Exhid, Key};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
@@ -53,11 +52,6 @@ pub(super) struct Stepped {
     pub(super) printed: Result<(), String>,
 }
 
-/// `KEY` encodes epoch 1 and incarnation 1.
-const KEY: u64 = 1 << 32 | 1;
-
-const DRAWS: usize = 4;
-
 pub(super) const CHANGED: &str =
     "mappings: the connect read another instance, boot or binding than the checked read";
 
@@ -66,20 +60,6 @@ pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
-}
-
-pub(super) fn drawn(
-    mut fill: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-) -> Result<Pair, String> {
-    let key = Key::decode(KEY).map_err(|error| format!("key: {error:?}"))?;
-    for _ in 0..DRAWS {
-        let mut bytes = [0; 16];
-        fill(&mut bytes).map_err(|error| format!("host identifier: {error:?}"))?;
-        if let Ok(exhid) = Exhid::new(bytes) {
-            return Ok(Pair { exhid, key });
-        }
-    }
-    Err(format!("host identifier: {DRAWS} draws read zero"))
 }
 
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
@@ -102,7 +82,6 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: drawn(os_entropy)?,
     };
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
@@ -123,7 +102,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         Ok(registration) => registration,
         Err(error) => return Err(released(format!("registration: {error:?}"), arena)),
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = Threaded::new(std::io::stdout(), SMOKE.patience);
     let mut stepped = step::<Spdk>(
         &host,
         &lock,
@@ -160,7 +139,7 @@ pub(super) fn step<N: Native>(
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
     limits: ReservationLimits,
-    out: &mut dyn Write,
+    out: &mut dyn Sink,
 ) -> Result<Stepped, String> {
     let refused = |printed| Stepped {
         judged: Judged::Refused,
@@ -265,8 +244,62 @@ pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(),
     ))
 }
 
-fn printed(out: &mut dyn Write, text: &dyn Display) -> Result<(), String> {
-    writeln!(out, "{text}")
-        .and_then(|()| out.flush())
+/// `print` returns once the write of `record` has ended or the sink's bound has passed.
+pub(super) trait Sink {
+    fn print(&mut self, record: String) -> std::io::Result<()>;
+}
+
+/// `Threaded` writes each record on a thread of its own and waits `patience` for the write to end. A write that
+/// outlasts `patience` keeps its thread, and the record can reach the writer after `print` has returned its error.
+pub(super) struct Threaded<W> {
+    writer: Option<W>,
+    patience: Duration,
+}
+
+impl<W> Threaded<W> {
+    pub(super) fn new(writer: W, patience: Duration) -> Self {
+        Self {
+            writer: Some(writer),
+            patience,
+        }
+    }
+}
+
+impl<W: Write + Send + 'static> Sink for Threaded<W> {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        let mut writer = (self.writer.take())
+            .ok_or_else(|| std::io::Error::other("an earlier write is still in flight"))?;
+        let (ended, end) = std::sync::mpsc::channel();
+        let writing = std::thread::Builder::new()
+            .name("acceptance-output".to_owned())
+            .spawn(move || {
+                let written = writer
+                    .write_all(record.as_bytes())
+                    .and_then(|()| writer.flush());
+                let _ = ended.send((written, writer));
+            })?;
+        match end.recv_timeout(self.patience) {
+            Ok((written, writer)) => {
+                self.writer = Some(writer);
+                let _ = writing.join();
+                written
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                std::mem::forget(writing);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("the write did not end within {:?}", self.patience),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = writing.join();
+                Err(std::io::Error::other("the writer ended with no result"))
+            }
+        }
+    }
+}
+
+fn printed(out: &mut dyn Sink, text: &dyn Display) -> Result<(), String> {
+    out.print(format!("{text}\n"))
         .map_err(|error| format!("standard output: {error}"))
 }

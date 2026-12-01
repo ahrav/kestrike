@@ -949,13 +949,13 @@ pub(crate) fn guard_bound(units: usize, limits: &super::LoadLimits, destinations
 /// A full slot whose rows all route to one destination, over 9 and over 69 destinations, and a slot of one entry per
 /// destination over 69, hold their guards' buffers within the charge [`guard_bound`] states for them: the bitmaps,
 /// key words and sort scratch every guard hands its runner after its seal, which the guards can hold at once, fit
-/// it, while the one guard's key words grow to twice its entries and each guard of one entry holds a vector's least
-/// capacity.
+/// it, while the one guard's key words, which the last of the full slot's 1025 data units doubles, stand just under
+/// twice its entries and each guard of one entry holds a vector's least capacity.
 #[test]
 fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() {
     for (count, destinations, spread) in [
-        (41 * 2000, 9, false),
-        (41 * 2000, 69, false),
+        (41 * 1025, 9, false),
+        (41 * 1025, 69, false),
         (69, 69, true),
     ] {
         let limits = super::LoadLimits {

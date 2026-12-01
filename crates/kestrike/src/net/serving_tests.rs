@@ -44,19 +44,13 @@ fn action_of(signal: libc::c_int) -> Action {
     }
 }
 
-/// Installs the process's own SIGTERM action again through the C library. The C library can add a restorer flag to an action it installs, as glibc does on x86_64, so after this call a later restore of the action reads back equal to it.
-fn reinstall_inherited() {
+/// Reinstalling the inherited action for `signal` includes any libc-added flags in the baseline for comparison after restoration. On x86_64, glibc adds a restorer flag.
+fn reinstall_inherited(signal: libc::c_int) {
     // SAFETY: reads the process's action and installs the same action; a zeroed `sigaction` is a valid out-parameter.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
-            0
-        );
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()),
-            0
-        );
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
+        assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
     }
 }
 
@@ -135,7 +129,7 @@ fn turn_ends_and_a_later_start_owns(
 #[test]
 fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
     crate::exact_child::run(ID, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (first, held) = live_serving_with_a_request(&inherited);
 
@@ -183,7 +177,7 @@ fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
 #[test]
 fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
     crate::exact_child::run(CONTROL, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (first, held) = live_serving_with_a_request(&inherited);
         for read in 0..2 {
@@ -214,7 +208,7 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
 #[test]
 fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() {
     crate::exact_child::run(REFUSED, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let refused = Serving::installed_on(libc::SIGKILL).map(drop);
         assert_eq!(
@@ -239,7 +233,8 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
 #[test]
 fn a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop() {
     crate::exact_child::run(SECOND, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
+        reinstall_inherited(libc::SIGUSR1);
         let (term, user) = (sigterm_action(), action_of(libc::SIGUSR1));
         let guard = Serving::installed_on(libc::SIGUSR1).unwrap();
         assert_ne!(

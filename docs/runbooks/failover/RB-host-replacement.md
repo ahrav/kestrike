@@ -3,17 +3,17 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
-| Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while it owns a shard whose record names no standby, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}` (the shard-record reads of steps 2 and 4, and the volume and census records of the capacity proof); `{config}` (its `standbys_per_host_max`, for the capacity proof); the handoff command's access for step 2, as [RB-handoff](RB-handoff.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor, and `{ec2_read_role}` for the readback of the stop. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}` (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
-| Verification | No shard record names the old host owner; once enrollment runs, none names it standby and the census lists no entry for it; the new host reads `active` in `{directory_file}`, its instance reads running in `describe-instance-status` and `live` under `verdicts` equals the number of hosts the directory lists short of `retired` (item 2 of the capacity proof gives the reading for a zone with another host down), and its report is accepted under its key, names a build era at or above `MIN_ERA` and reads headroom; where enrollment gave it a role, its entry for that shard reads standby or serving. |
+| Verification | No shard record names the old host owner; once enrollment runs, none names it standby and the census lists no entry for it; in a replacement, the new host reads `active` in `{directory_file}`, its instance reads running in `describe-instance-status` and `live` under `verdicts` equals the number of hosts of this zone that `{directory_file}` lists short of `retired` (item 2 of the capacity proof gives the count's scope and the reading where the equality fails), and its report is accepted under its key, names a build era at or above `MIN_ERA` and reads headroom; where enrollment gave it a role, its entry for that shard reads standby or serving. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action. |
 | Evidence | The directory versions and the shard records, in `{evidence_store}`. |
@@ -28,8 +28,14 @@
 - A `draining` host keeps its roles, and a survey that reads it `draining` starts no standby enrollment on it. A
   designation the loop planned on the survey before the drain edit can still name it standby in the tick that
   spans the edit; that role is recorded and escalated, and it keeps the drain open
-  ([RB-handoff](RB-handoff.md) step 5). A `retired` host reads `Lost` from its retirement, which is a host loss,
-  and the shards it still owns read as needing a fresh host (`need_of` in `failover/standbys.rs`).
+  ([RB-handoff](RB-handoff.md) step 5). A later tick gives it no standby role (DRAIN-YIELDS in
+  `failover/zone_loop/plan.rs`): step 1 states the rule. A
+  `retired` host reads `Lost` from its retirement, which is a host loss (`host_evidence` in
+  `failover/zone_loop/evidence.rs`). A shard it still owns then needs a fresh host where its record names no
+  standby, or names one the loop reads lost: a standby with a lost verdict, with no live attach of the active
+  volume, or with a live attach there that holds no enrolled pair (`need_of` in `failover/standbys.rs`). Where
+  the record names a standby with an enrolled live attach that does not read lost, the loop needs nothing for
+  the shard and enrolls no host for it: its recovery is left to that standby's takeover.
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). On this tree each of those steps takes `StandbyGate`, whose constructor is
@@ -39,12 +45,26 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions.
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5.
 - **Target proof:** the host's number and instance in `{directory_file}`.
 - **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
-- **Expected invariant:** the host takes no new role, save a standby role that a designation planned before the
-  edit gives it in the tick that spans the edit; that step records and escalates the role, and the drain stays open
-  while the record names the host standby.
+- **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
+  can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
+  drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
+  `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
+  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
+  plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
+  yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
+  entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
+  slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
+  host, or for the live named standby alone; the attach stays live with no end. At `E = 0` no host is
+  designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
+  names standby keeps that role and its census entry while it holds a live attach. That step's later passes
+  still record and escalate a standby role the host gained. And a standby role the host holds can become an
+  owner role: a host reads its role from the volume and shard records and reads no directory state (`role` in
+  `host/recover.rs`), so when that shard's owner is lost a nomination starts the draining host's takeover as it
+  starts any named standby's. That step's later passes read the zone's shard records again, and step 2 hands off
+  every shard the host came to own.
 - **Timeout:** one tick.
 - **Deviation:** as that step.
 - **Retry or reconcile:** none.
@@ -94,10 +114,16 @@
 
 - **Effect:** IRREVERSIBLE (the host number is retired for good), TWO-PERSON-REQUIRED
 - **Precondition:** step 2 left no shard record naming the old host owner; `{approver}` checked the reads. In a
-  replacement, the replacement host reports: a report issued after step 3, accepted under the report key step 3
-  wrote ([reading a host report](README.md#reading-a-host-report)); until it does, the old host stays, since the
-  directory's version alone does not show that the new host can take a role. In a decommission with no
-  replacement, step 3 is skipped and `{approver}` records the capacity decision in its place. In both cases
+  replacement, the replacement host reads live and reports capacity before this step's stop: its reports issued
+  after step 3 are accepted under the report key step 3 wrote
+  ([reading a host report](README.md#reading-a-host-report)). Its verdict reads live, read as item 2 of
+  [the capacity proof](#the-capacity-proof-of-step-4) reads it: a host's first accepted report sets the loop's
+  baseline only, and its verdict turns live on a later report of a higher sequence inside the fresh window,
+  beside an instance the control plane lists running (`host_evidence` in `failover/zone_loop/evidence.rs`). Its
+  report names a build era at or above `MIN_ERA`, and its `headroom.recovery` and `headroom.attachments` read
+  room. Until then the old host stays, since neither the directory's version nor one accepted report shows that
+  the new host can take a role. In a decommission with no replacement, step 3 is skipped and `{approver}` records
+  the capacity decision in its place. In both cases
   [the capacity proof](#the-capacity-proof-of-step-4) holds for each standby role the old host leaves, over the
   zone's remaining hosts, the replacement among them. A role with no host that passes it keeps the retirement
   blocked, in a replacement as in a decommission. No handoff targets the old host: the
@@ -105,9 +131,12 @@
   `TBD - BLOCKS EXECUTION`), none that was abandoned lacks its accounts
   ([RB-emergency-stop](RB-emergency-stop.md) step 4), and the controller sends none for a shard whose record names
   the old host standby until enrollment has replaced it. The controller's hold that keeps such handoffs unsent,
-  and its readback: `TBD - BLOCKS EXECUTION`; the gate accepts a `draining` target and refuses none. A transfer
-  request still in transit lets the shard's owner commit a record that names the old host owner after this step's
-  last read, and a `draining` host stays a transfer's target. For each
+  and its readback: `TBD - BLOCKS EXECUTION`; the gate accepts a `draining` target and refuses none. Every handoff
+  command the controller sent has its decision read before this step's stop: a command with no decision read
+  still waits in the loop's queue (`ZoneLoop::command` in `failover/zone_loop/deploy.rs`), the readback of the
+  gate's unreleased actions does not list it, and a later tick that still reads the old host's report fresh can
+  admit it toward the old host. A transfer request still in transit lets the shard's owner commit a record that
+  names the old host owner after this step's last read, and a `draining` host stays a transfer's target. For each
   shard whose record names the old host standby, its owner serves. The directory edit does not end that role: a
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
   named standby and takes the shard over on a nomination, which makes the retired host an owner. The role ends when
@@ -139,17 +168,20 @@
   `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
   which the reversible stop allows, and enter this step again. While they stay stopped, each shard that names the
   host standby runs without a standby that can act. The read after the stop names the old host owner of a shard: do
-  not retire it. Retired, the
-  loop would read that owner lost and need a fresh host for the shard (`need-fresh`). Undo the stop so that the
-  host's processes start again, hand the shard off by step 2 and repeat this step. A host whose instance reads
-  terminated cannot start again: its shard has a lost owner, which its standby's takeover or a fresh host
-  recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the host only once no record names it
-  owner.
+  not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
+  takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
+  (`need-fresh`). Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  this step. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
+  standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
+  host only once no record names it owner.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number; the machine may return under a new number.
 - **Evidence:** the version and the record reads.
 
 ## The capacity proof of step 4
+
+`TBD - BLOCKS EXECUTION` (#2594): a pass of this list does not show that the planner, which serves its queue in
+its own order and gives each shard the first host of its own ranking, finds a host for each role.
 
 Step 4 retires the old host only when, for each standby role the old host leaves, a remaining host passes every
 filter the planner applies to a standby candidate (`Zone::choose` in `failover/zone_loop/plan.rs`), in the
@@ -157,7 +189,11 @@ planner's order. While the old host stands by, the planner needs nothing for the
 only this list shows a bound before the edit; the enrollment that proves it afterwards reads
 `TBD - BLOCKS EXECUTION` on this tree, behind `StandbyGate`. The zone's counts (`cap`, `census` and the shard rows
 of `status.json`) do not show it alone, and neither does a report that was only read. Read the list on a document
-that reads `complete`: each shard the tick left unread counts against every host's role room. Read it on a
+whose four `complete` flags read true and on which no shard row reads `Unobserved`: each shard the tick left unread
+counts against every host's role room (`Zone::fits` in `failover/zone_loop/plan.rs`). A shard that holds a census
+slot and no shard record is unread while the store answered its read, so it leaves `complete.store` true and
+shows only as its row, `Unobserved` with the blocker `StoreUnavailable` (`ShardView::unread` in
+`failover/zone_loop/observe.rs`). Read it on a
 document whose `holds.warm_up` reads false: the hold is the zone's, and while it reads true the plan takes no
 step at all, a reservation and a designation included (`plan` in `failover/zone_loop/plan.rs`), so no role is
 proven under it for any candidate, with a live attach or without one. Wait for it to clear by the
@@ -172,21 +208,46 @@ For the shard of each role, the named host:
 
 1. reads `active` in `{directory_file}`;
 2. has a live verdict and is not the shard's owner. The planner counts a host only on a live verdict: a report
-   that advanced within the loop's freshness bound beside an instance the control plane lists running. A fresh
-   report beside a stopped instance reads `Conflict`, and a report gone stale beside an instance that is down or
-   impaired reads `Lost`. `status.json` gives the verdicts as counts (`verdicts`), not by host, and a count of
-   `conflict` and `unknown` at 0 does not show it, since a lost host is in neither. The reading that does: `live`
-   under `verdicts` equals the number of hosts the directory lists short of `retired`, so every such host, this
-   one included, reads live. Where another host is down and that equality fails, read this host's own inputs
-   instead: its report's sequence advances from one report to the next, and its instance reads running and its
-   status checks pass in
+   that advanced within the loop's freshness bound beside an instance the control plane lists running
+   (`host_evidence` in `failover/zone_loop/evidence.rs`). A fresh report beside a stopped instance reads
+   `Conflict`, and a report gone stale beside an instance that is down or impaired reads `Lost`. `status.json`
+   gives the verdicts as counts (`verdicts`), not by host, and a count of `conflict` and `unknown` at 0 does not
+   show it, since a lost host is in neither. The counts cover the hosts whose `zone` in `{directory_file}` is the
+   file's own, a retired one as lost, and no host the file lists for another zone (`Directory::zone_hosts` in
+   `failover/zone_loop/directory.rs`). The reading that does: `live` under `verdicts` equals the number of hosts
+   of this zone that `{directory_file}` lists short of `retired`, so
+   every such host, this one included, reads live. On the read right before the edit the old host is stopped and
+   still `draining`, so it is one of those hosts: a tick that lists its instance stopping or stopped reads it
+   `Conflict`, `Unknown` or `Lost`, never live, the equality then fails, and this host's own inputs are the
+   reading there. Where the equality fails, for the stopped old host or for another host that is down, read this
+   host's own inputs instead. The two newest reports the reconciler accepted from it
+   ([reading a host report](README.md#reading-a-host-report)), both since the reconciler's own last start and
+   under the report key the directory holds for it now, are of one boot and the later carries the higher
+   sequence, and the reconciler took that one in no longer before the document's tick than the loop's fresh
+   window (`report_period_us` times `fresh_periods` of `{config}`, 3 periods when the file leaves the default):
+   the first report after a start of the reconciler, or after a change of the host's report key, sets a baseline
+   only, and an advance older than the window gives no live verdict. Beside them its instance reads running and
+   its status checks pass in
    `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance id>`;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
-   planner's stuck set after `attach_stuck_us` (900 s), and no status field shows that set: do not count a host
-   whose attach of the volume is live and unenrolled;
+   planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
+   listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
+   `attach_stuck_us` from its first sighting, which is the first survey that finds the provider's listing showing
+   its instance, the attach `Closed`, or the shard's census entry naming another host or none. An unlisted entry
+   of the census entry's own host that is not `Closed` gets no sighting; while that host displaces a live named
+   standby, its entry counts `attach_stuck_us` from the first survey of that displacement
+   (`ZoneLoop::stuck` in `failover/zone_loop/actuate.rs`). `{config}` can set both times, and these are the
+   defaults. No status field shows that set: do not count a host whose attach of the volume is live and
+   unenrolled;
 4. sits in another partition and another color than the owner in `{directory_file}`;
-5. holds no device-failure hold for the shard's active volume in its report (an entry for that shard and volume
-   held at a device check, the state `hold-device` pages on);
+5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
+   `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
+   recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
+   `entries.recovery.check` reads `recorded-holder` and whose `entries.recovery.kind` is not `lineage`), one whose
+   withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
+   held after a bump whose reply is unknown. `hold-device` pages on nine of the checks only. A held entry outside
+   them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
+   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
    census entry that names it or a record that names it standby while the shard's census entry names another
@@ -213,5 +274,7 @@ For the shard of each role, the named host:
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
    beyond what the host owes. It owes one attach for each role this list has given it: each role this list gives
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
-   shard that names it and that its report does not yet list as a standby entry (`Census::pending`; read the
-   census record `standbys#<zone number>`). A host with room for one more attach takes one role of the list.
+   shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
+   the record's and the host's report lists that shard in the standby role on the record's active volume
+   (`Census::pending`; read the census record `standbys#<zone number>`). A host with room for one more attach
+   takes one role of the list.
