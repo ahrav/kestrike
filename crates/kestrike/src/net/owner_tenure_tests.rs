@@ -1120,6 +1120,177 @@ fn holder_age_tracks_serving_clock_at_encoding() {
     });
 }
 
+/// On `Basis::Report` a claim takes its report on one serving-clock reading and its read admission on a second.
+#[test]
+fn a_report_basis_claim_reads_the_serving_clock_twice() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Counted(Rc<Cell<u32>>);
+    impl crate::storage::ServingClock for Counted {
+        fn now_us(&self) -> Option<u64> {
+            self.0.set(self.0.get() + 1);
+            Some(20)
+        }
+    }
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let calls = Rc::new(Cell::new(0));
+        scene
+            .owner
+            .set_serving_clock(Box::new(Counted(Rc::clone(&calls))));
+        assert_eq!(
+            scene.owner.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the scene's window rests on a Report"
+        );
+        assert_eq!(scene.owner.ownership_claim(), Some((Validity::ALL, 20)));
+        assert_eq!(
+            calls.get(),
+            2,
+            "one reading for the report, one for the admission"
+        );
+    });
+}
+
+#[test]
+fn a_view_asserts_serving_without_a_report_age_only_on_the_record_basis() {
+    use crate::storage::{AuthorityReport, Basis};
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let token = token(&scene);
+        let judged = scene.owner.volume.authority_report();
+        assert_eq!(
+            (judged.basis, judged.report_age_us.is_some()),
+            (Some(Basis::Report), true),
+            "premise: the scene's window rests on a Report"
+        );
+        let claim = |report: AuthorityReport, admitted: bool| {
+            let body = scene.owner.ownership_view.body(token, report, admitted);
+            (body.validity.bits(), body.report_age_us)
+        };
+        assert_eq!(
+            claim(judged, true).0,
+            Validity::ALL,
+            "premise: the judged view asserts every bit"
+        );
+        let ageless = AuthorityReport {
+            report_age_us: None,
+            ..judged
+        };
+        assert_eq!(
+            claim(ageless, true),
+            (0, 0),
+            "a Report-basis window with no Report age asserts no bit"
+        );
+        let record = AuthorityReport {
+            basis: Some(Basis::Record),
+            ..ageless
+        };
+        assert_eq!(
+            claim(record, true),
+            (Validity::SERVING | Validity::LIVE, 0),
+            "a record-basis window that admits reads asserts SERVING and LIVE with REPORT clear"
+        );
+        assert_eq!(
+            claim(record, false),
+            (0, 0),
+            "a record-basis window that admits no read asserts no bit"
+        );
+    });
+}
+
+/// `OwnerView::anchor` to another volume clears the earlier volume's judgments: the serving judgment, the
+/// retirement flag and the own-volume read's state, layout and attach count. It keeps the accepted shard record and
+/// the time its checkpoint was first read. An anchor to the view's own volume changes nothing.
+#[test]
+fn an_anchor_to_another_volume_clears_the_earlier_volume_s_judgments_and_keeps_the_shard_record() {
+    let own = || VolumeId::new("vol-0a").unwrap();
+    let other = || VolumeId::new("vol-0f").unwrap();
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "premise: vol-0a is current"
+        );
+        let (shard, named_since) = {
+            let before = scene.owner.ownership_view.recorded().expect("a bound view");
+            assert_eq!(before.volume, own());
+            assert!(
+                before.state.is_some() && before.layout.is_some() && before.attaches.is_some(),
+                "premise: the own volume's read is held"
+            );
+            (before.shard.copied(), before.named_since)
+        };
+        assert!(shard.is_some(), "premise: an accepted shard record");
+        scene.owner.ownership_view.anchor(own());
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "an anchor to the own volume keeps the judgment"
+        );
+        scene.owner.ownership_view.anchor(other());
+        assert_eq!(view_bits(&scene), 0, "the serving judgment is cleared");
+        let after = scene.owner.ownership_view.recorded().expect("a bound view");
+        assert_eq!(after.volume, other());
+        assert_eq!(
+            (after.state, after.layout.is_none(), after.attaches),
+            (None, true, None),
+            "the earlier volume's read is cleared"
+        );
+        assert_eq!(
+            after.shard.copied(),
+            shard,
+            "the accepted shard record stays"
+        );
+        assert!(after.named_since == named_since);
+        let token = token(&scene);
+        let named = ShardRecord {
+            active: other(),
+            ..shard_at(token, token.generation.get(), token.epoch.get() / 2)
+        };
+        assert_eq!(observe_view(&mut scene, Some(named), None), None);
+        assert_eq!(
+            view_bits(&scene),
+            0,
+            "a shard read alone that names the new volume at the tenure finds no judgment to stand on"
+        );
+        let answered = volume_record("vol-0f", VolumeState::Active);
+        assert_eq!(observe_view(&mut scene, Some(named), Some(answered)), None);
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "the judgment follows the first observation whose volume read answers"
+        );
+    });
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let token = token(&scene);
+        let mut flipped = shard_at(token, token.generation.get() + 1, 0);
+        let (spare, host) = flipped.spare.take().unwrap();
+        (flipped.active, flipped.owner) = (spare, host);
+        let retired = volume_record("vol-0a", VolumeState::Retired);
+        observe(&mut scene, Some(flipped), Some(retired), token.exhid);
+        let state = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.volume.authority_report();
+            let body = scene.owner.ownership_view.body(token, report, false);
+            body.volume
+                .map(|volume| (volume.name.to_owned(), volume.state))
+        };
+        assert_eq!(
+            state(&scene),
+            Some(("vol-0a".into(), WireState::Retired)),
+            "premise: the view holds its own volume retired"
+        );
+        scene.owner.ownership_view.anchor(other());
+        assert_eq!(
+            state(&scene),
+            Some(("vol-0f".into(), WireState::Active)),
+            "the retirement flag is the earlier volume's"
+        );
+    });
+}
+
 #[test]
 fn wrong_owner_above_high_water() {
     let at = |generation: u64, epoch: u32, host: Exhid| Tenure {
@@ -1390,6 +1561,8 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
     .unwrap();
     let mut client = crate::net::owner_tests::client(0, &client_pool, &releases, client_end);
     client.session(0);
+    let bound = crate::failover::records::VolumeId::new("vol-0f").unwrap();
+    owner.observe_shard_view(bound, None, None, None, 0);
     for turn in 0..80 {
         client.poll(turn * 100);
         net.borrow_mut().advance(turn);
@@ -1402,6 +1575,13 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
         .expect("the crossing issues the token");
     assert_eq!(token.exhid, own);
     assert_eq!(owner.waiting, 1, "the HELLO's reply is queued");
+    assert_eq!(owner.window_basis(), Some(crate::storage::Basis::Report));
+    assert_ne!(owner.volume.tenure().active(), bound, "premise");
+    assert_eq!(
+        owner.ownership_view.recorded().map(|view| view.volume),
+        Some(bound),
+        "a Report-basis crossing keeps the volume the view's caller bound"
+    );
 }
 
 /// What keeps the owner from answering a question of [`each_question_of_an_adjacent_pair_counts_once_under_its_own_reason`].

@@ -115,7 +115,9 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
 /// enrollment would open an attach reads `enrolling` when the plan reserves its candidate, and under the operator's
 /// zone hold, where the plan leaves it `Enrolling` in phase `Unreserved` and issues no `Reserve`, it reads by its
-/// exposure, `within`, with an exception row of that reading.
+/// exposure, `within`, with an exception row of that reading. The reading is each shard's own: of two such shards
+/// under no hold, with a start window that admits one attach start, the plan reserves a candidate for shard 1 alone,
+/// so shard 1 reads `enrolling` and shard 2 reads `within`.
 #[test]
 fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
     use crate::failover::zone_loop::plan::Step;
@@ -150,6 +152,32 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
         (true, [0, 1, 0, 0, 0], vec![Standby::Enrolling])
     );
     assert_eq!(part(true), (false, [0, 0, 1, 0, 0], vec![Standby::Within]));
+    let mut fixture = roomy_fixture(4, 2);
+    fixture.zone.bounds = bounds_with(|config| config.attach_starts_per_window = 1);
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    assert!(!tick.survey.plan.holds.operator);
+    let phases: Vec<_> = (tick.survey.status.shards.iter())
+        .map(|row| match row.state {
+            ShardState::Enrolling { phase, .. } => (row.shard.get(), Some(phase)),
+            _ => (row.shard.get(), None),
+        })
+        .collect();
+    let unreserved = Some(EnrollPhase::Unreserved);
+    assert_eq!(phases, [(1, unreserved), (2, unreserved)]);
+    let reserved: Vec<_> = (tick.survey.plan.steps.iter())
+        .filter_map(|step| match step {
+            Step::Reserve { shard, .. } => Some(shard.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reserved, [1], "the start window admits one attach start");
+    assert_eq!(tick.part.standby, [0, 1, 1, 0, 0]);
+    let mut rows: Vec<_> = (tick.part.rows.iter())
+        .map(|row| (row.shard.get(), row.standby))
+        .collect();
+    rows.sort_by_key(|row| row.0);
+    assert_eq!(rows, [(1, Standby::Enrolling), (2, Standby::Within)]);
 }
 
 /// A shard with no candidate reads `within` while its exposure is inside the standby target and `past` beyond it.

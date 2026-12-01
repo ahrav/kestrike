@@ -367,6 +367,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_root_enters_the_cache_only_when_its_listing_agrees_with_the_bucket,
     ),
     (
+        "a_watch_short_of_its_cache_reserve_keeps_no_entry_and_reads_every_root",
+        a_watch_short_of_its_cache_reserve_keeps_no_entry_and_reads_every_root,
+    ),
+    (
         "a_root_is_judged_at_the_reading_after_its_status_download",
         a_root_is_judged_at_the_reading_after_its_status_download,
     ),
@@ -401,6 +405,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "the_watch_starts_only_after_listing_its_known_identities",
         the_watch_starts_only_after_listing_its_known_identities,
+    ),
+    (
+        "a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error",
+        a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error,
     ),
     (
         "a_host_record_listed_empty_or_cut_at_the_bound_is_read_again",
@@ -900,16 +908,25 @@ impl Case {
             .collect()
     }
 
-    fn wait_for(&self, what: &str, done: impl Fn(&Self) -> bool) {
+    /// Whether `done` came to hold within [`WAIT`], asked every 50
+    /// milliseconds.
+    fn waits(&self, done: impl Fn(&Self) -> bool) -> bool {
         let until = Instant::now() + WAIT;
         while !done(self) {
-            assert!(
-                Instant::now() < until,
-                "timed out waiting for {what}: {:#?}",
-                self.log()
-            );
+            if Instant::now() >= until {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+        true
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        assert!(
+            self.waits(done),
+            "timed out waiting for {what}: {:#?}",
+            self.log()
+        );
     }
 
     fn health(&self) -> Value {
@@ -6329,12 +6346,60 @@ impl Watching {
     }
 
     /// Waits until `count` cycles have printed their lines, and returns
-    /// the last one.
+    /// the last one. A wait that times out fails with [`Self::timed_out`].
     fn cycles(&self, case: &Case, count: usize) -> Value {
-        case.wait_for(&format!("{count} watch cycles"), |_| {
-            self.lines.lock().expect("the lines").len() >= count
-        });
+        assert!(
+            case.waits(|_| self.lines.lock().expect("the lines").len() >= count),
+            "{}",
+            self.timed_out(case, count)
+        );
         self.lines()[count - 1].clone()
+    }
+
+    /// The line a timed-out wait for `count` cycles fails with: the
+    /// timeout, the fakes' log and the watch's standard error. A watch
+    /// whose cycle fails prints its error there and no cycle line, so the
+    /// error names why the cycles never came.
+    fn timed_out(&self, case: &Case, count: usize) -> String {
+        format!(
+            "timed out waiting for {count} watch cycles: {:#?}\nthe watch's standard error:\n{}",
+            case.log(),
+            self.standard_error()
+        )
+    }
+
+    /// What the watch has written to its standard error and no earlier
+    /// call took, read without waiting for more. The read leaves the pipe
+    /// non-blocking, so a later wait for the watch's whole output can
+    /// fail: call this where the case ends. A pipe that cannot be made
+    /// non-blocking is left unread and named as such.
+    fn standard_error(&self) -> String {
+        use std::os::fd::{AsFd as _, AsRawFd as _};
+        let pipe = self
+            .running
+            .0
+            .as_ref()
+            .and_then(|child| child.stderr.as_ref())
+            .and_then(|pipe| pipe.as_fd().try_clone_to_owned().ok());
+        let Some(mut pipe) = pipe.map(fs::File::from) else {
+            return String::new();
+        };
+        let fd = pipe.as_raw_fd();
+        // SAFETY: `fd` is the open descriptor `pipe` owns, and both calls
+        // read or change its status flags only.
+        let nonblocking = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+        };
+        if !nonblocking {
+            return "the pipe could not be made non-blocking, so it is left unread".to_owned();
+        }
+        let mut bytes = Vec::new();
+        // The read ends at the end of the pipe when the watch has closed
+        // it, and with `WouldBlock` once it is empty while the watch holds
+        // it open. The bytes read before that error stay in `bytes`.
+        let _ = pipe.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// The cycle lines from index `before` on, once two lines past the
@@ -6382,19 +6447,37 @@ fn watch(case: &Case, state: &Path) -> Watching {
 }
 
 fn watch_every(case: &Case, state: &Path, interval: u64) -> Watching {
-    let interval = interval.to_string();
-    let mut child = case
-        .command(&[
-            "watch",
-            "--bucket",
-            "sims",
-            "--state",
-            state.to_str().expect("a text path"),
-            "--interval",
-            &interval,
-        ])
-        .spawn()
-        .expect("the watch starts");
+    watch_with(case, state, &["--interval", &interval.to_string()])
+}
+
+/// The `--cache-reserve` of a case that counts cache entries or cache
+/// reads: no reserve, below the free space of any file system, so the
+/// watch stores an entry wherever its bytes fit and removes none at a
+/// cycle's start, on a host with little free space as on one with much.
+const NO_RESERVE: u64 = 0;
+
+/// Starts a watch that cycles every second and keeps `reserve` bytes free
+/// beside its cache, in place of the default reserve, which the file
+/// system of a case's directory holds on some hosts and not on others.
+fn watch_reserving(case: &Case, state: &Path, reserve: u64) -> Watching {
+    watch_with(
+        case,
+        state,
+        &["--interval", "1", "--cache-reserve", &reserve.to_string()],
+    )
+}
+
+/// Starts `sim-host watch` on the case's bucket and `state` with `flags`.
+fn watch_with(case: &Case, state: &Path, flags: &[&str]) -> Watching {
+    let mut args = vec![
+        "watch",
+        "--bucket",
+        "sims",
+        "--state",
+        state.to_str().expect("a text path"),
+    ];
+    args.extend_from_slice(flags);
+    let mut child = case.command(&args).spawn().expect("the watch starts");
     let stdout = child.stdout.take().expect("the watch's output");
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&lines);
@@ -6504,7 +6587,7 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
     let b = keyed_root(&case, "i-0000000b", "bb", &build, &["k2"]);
     let c = keyed_root(&case, "i-0000000c", "cc", &build, &[]);
     let state = case.dir.join("watch");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     let first = watching.cycles(&case, 1);
     assert_eq!(
         (first["read"].clone(), first["cached"].clone()),
@@ -6678,7 +6761,7 @@ fn an_old_status_only_entry_refreshes_the_root_payload() {
             format!("{}\n{body}", sim_host::file::sha256(body.as_bytes())),
         )
         .unwrap();
-        let watching = watch(&case, &state);
+        let watching = watch_reserving(&case, &state, NO_RESERVE);
         let first = watching.cycles(&case, 1);
         assert_eq!(first["read"], 1, "format {format}");
         assert!(root_reads(&case, 0).contains(&format!("roots/{campaign}/findings.json")));
@@ -6711,7 +6794,7 @@ fn a_cache_that_cannot_be_read_or_written_reads_the_bucket() {
     let a = keyed_root(&case, "i-0000000a", "aa", &build, &["k1"]);
     keyed_root(&case, "i-0000000b", "bb", &build, &["k2"]);
     let state = case.dir.join("watch");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     watching.cycles(&case, 1);
     let expected = latest(&case)["document"].clone();
     let entry = state
@@ -6725,7 +6808,7 @@ fn a_cache_that_cannot_be_read_or_written_reads_the_bucket() {
     stop(watching.running);
     fs::remove_dir_all(state.join("cache")).expect("the cache is deleted");
     fs::write(state.join("cache"), b"").expect("a file where the cache belongs");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     let lines = [watching.cycles(&case, 1), watching.cycles(&case, 2)];
     assert_eq!(
         (lines[0]["read"].clone(), lines[1]["read"].clone()),
@@ -6735,7 +6818,7 @@ fn a_cache_that_cannot_be_read_or_written_reads_the_bucket() {
     assert_eq!(latest(&case)["document"], expected);
     stop(watching.running);
     fs::remove_file(state.join("cache")).expect("the file leaves");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     watching.cycles(&case, 1);
     fs::write(case.dir.join("aws.reverse"), "").expect("a reversed listing");
     watching.next_two(&case);
@@ -6758,7 +6841,7 @@ fn a_root_replaced_after_its_listing_enters_no_cache_entry() {
         vec![object("findings.json"), stale, object("suspects.jsonl")],
     );
     let state = case.dir.join("watch");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     watching.cycles(&case, 2);
     let gets: Vec<Value> = calls(&case, "aws")
         .into_iter()
@@ -6793,7 +6876,7 @@ fn a_root_replaced_after_its_listing_enters_no_cache_entry() {
     watching.running.kill();
     fs::write(cache_entry(&state, &a), b"{\"format\": 1, \"campaign\"")
         .expect("an entry cut by a kill");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     let line = watching.cycles(&case, 1);
     assert_eq!(
         line["read"], 1,
@@ -6822,7 +6905,7 @@ fn a_root_enters_the_cache_only_when_its_listing_agrees_with_the_bucket() {
     let run = |what: &str, asked: &str, admitted: bool| {
         let _ = fs::remove_file(cache_entry(&state, &a));
         let from = calls(&case, "aws").len();
-        let watching = watch(&case, &state);
+        let watching = watch_reserving(&case, &state, NO_RESERVE);
         let lines = [watching.cycles(&case, 1), watching.cycles(&case, 2)];
         let output = stop(watching.running);
         let second = if admitted { (0, 1) } else { (1, 0) };
@@ -6908,6 +6991,65 @@ fn a_root_enters_the_cache_only_when_its_listing_agrees_with_the_bucket() {
             && call["key"] == findings.as_str()
             && call["if_match"].is_string()
     }));
+}
+
+/// A watch whose cache reserve is above the free space of its state file
+/// system keeps no cache entry. Its first cycle removes the entries an
+/// earlier watch stored, every cycle reads each root from the bucket, and
+/// the document equals a full report. Each cycle prints the removal, which
+/// names the reserve, and one refusal for each root, which names twice the
+/// reserve, the free bytes an entry needs beside its own.
+fn a_watch_short_of_its_cache_reserve_keeps_no_entry_and_reads_every_root() {
+    let case = Case::new("watch-reserve");
+    let build = "9".repeat(64);
+    let a = keyed_root(&case, "i-0000000a", "aa", &build, &["k1"]);
+    let b = keyed_root(&case, "i-0000000b", "bb", &build, &[]);
+    let state = case.dir.join("watch");
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
+    let stored = watching.cycles(&case, 2);
+    stop(watching.running);
+    assert_eq!(stored["cached"], 2, "{stored}");
+    assert!(
+        cache_entry(&state, &a).exists() && cache_entry(&state, &b).exists(),
+        "the earlier watch stored both entries"
+    );
+    let free = sim_host::file::free_bytes(&state).expect("the free bytes of the state file system");
+    // Twice the reading and one byte: the watch would hold this reserve
+    // only on a file system whose free space more than doubled since.
+    let reserve = free.saturating_mul(2).saturating_add(1);
+    let watching = watch_reserving(&case, &state, reserve);
+    let lines = [watching.cycles(&case, 1), watching.cycles(&case, 2)];
+    let output = stop(watching.running);
+    for line in &lines {
+        assert_eq!(
+            (line["read"].clone(), line["cached"].clone()),
+            (json!(2), json!(0)),
+            "a cycle below the reserve folds no entry: {lines:?}"
+        );
+    }
+    let entries = fs::read_dir(state.join("cache"))
+        .expect("the cache directory stays")
+        .count();
+    assert_eq!(entries, 0, "no entry is kept and none is stored");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let removal = format!(
+        "sim-host watch: {} holds fewer than {reserve} free bytes; every cache entry is removed\n",
+        state.display()
+    );
+    assert!(
+        errors.matches(&removal).count() >= 2,
+        "each cycle starts below the reserve: {errors}"
+    );
+    let refusal = format!(
+        "-byte entry beside the {}-byte reserve\n",
+        reserve.saturating_mul(2)
+    );
+    assert!(
+        errors.matches(&refusal).count() >= 4,
+        "each cycle refuses the entry of each root: {errors}"
+    );
+    let (_, _, full, _) = report(&case, &[]);
+    assert_eq!(latest(&case)["document"], full);
 }
 
 fn written_ahead(document: &Value, campaign: &str) -> bool {
@@ -7018,7 +7160,7 @@ fn each_failure_identity_gets_one_record_created_once() {
     let key = "violation: one";
     let a = keyed_root(&case, "i-0000000a", "aa", &high, &[key]);
     let state = case.dir.join("watch");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     watching.cycles(&case, 1);
     let first = failure_record(&case, "p", key).expect("a record of the identity");
     let record: Value = serde_json::from_slice(&first).expect("the record parses");
@@ -7062,7 +7204,7 @@ fn each_failure_identity_gets_one_record_created_once() {
         .iter()
         .map(|name| case.object(&format!("events/{name}")))
         .collect::<Vec<_>>();
-    let restarted = watch(&case, &state);
+    let restarted = watch_reserving(&case, &state, NO_RESERVE);
     let line = restarted.cycles(&case, 1);
     assert_eq!(
         line["failures"], 0,
@@ -7070,7 +7212,7 @@ fn each_failure_identity_gets_one_record_created_once() {
     );
     stop(restarted.running);
     let calls_before = calls(&case, "aws").len();
-    let other = watch(&case, &case.dir.join("other-watch"));
+    let other = watch_reserving(&case, &case.dir.join("other-watch"), NO_RESERVE);
     let line = other.cycles(&case, 1);
     let output = stop(other.running);
     assert_eq!(line["failures"], 0, "{line}");
@@ -7515,7 +7657,7 @@ fn a_cycle_sweeps_staged_cache_files_before_its_reads() {
     let case = Case::new("watch-sweep");
     let a = keyed_root(&case, "i-0000000a", "aa", &"c".repeat(64), &[]);
     let state = case.dir.join("watch");
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     watching.cycles(&case, 1);
     stop(watching.running);
     let leftover = state
@@ -7524,7 +7666,7 @@ fn a_cycle_sweeps_staged_cache_files_before_its_reads() {
     fs::write(&leftover, b"part of an entry").expect("a staged leftover");
     fs::write(case.dir.join("aws.fail.list-prefix"), "hosts/").expect("a failing hosts/ listing");
     let from = calls(&case, "aws").len();
-    let watching = watch(&case, &state);
+    let watching = watch_reserving(&case, &state, NO_RESERVE);
     case.wait_for("two failed hosts/ listings", |case| {
         calls(case, "aws")[from..]
             .iter()
@@ -7853,4 +7995,33 @@ fn the_watch_starts_only_after_listing_its_known_identities() {
     let (refused, _) = exited(refused);
     assert_eq!(refused.status.code(), Some(2), "{refused:?}");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("more than 1048576 objects"));
+}
+
+/// A watch whose cycles fail prints its errors and no cycle line, and the
+/// line a timed-out wait for its cycles fails with holds those errors
+/// after the timeout and the fakes' log.
+fn a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error() {
+    let case = Case::new("watch-wait");
+    fs::write(case.dir.join("aws.fail.list-prefix"), "events/failure-").expect("a failing listing");
+    let watching = watch(&case, &case.dir.join("watch"));
+    case.wait_for("two failed listings", |case| {
+        calls(case, "aws")
+            .iter()
+            .filter(|call| call["prefix"] == "events/failure-")
+            .count()
+            >= 2
+    });
+    let line = watching.timed_out(&case, 1);
+    assert!(watching.lines().is_empty(), "a failed cycle prints no line");
+    let (timeout, errors) = line
+        .split_once("\nthe watch's standard error:\n")
+        .expect("the line names the watch's standard error");
+    assert!(
+        timeout.starts_with("timed out waiting for 1 watch cycles: ["),
+        "{line}"
+    );
+    assert!(
+        errors.starts_with("sim-host watch: listing events/failure-: "),
+        "the watch's first error follows: {line}"
+    );
 }

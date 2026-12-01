@@ -301,13 +301,14 @@ clears the store flag and reads the count null, and the hold can still end
 on that tick. An absent record of a shard's active, spare or
 later-generation replacement volume counts as an answer and leaves that
 shard `Unobserved` with source `Store`, an `Absent` error and the blocker
-`StoreUnavailable`, and stored bytes that do not decode count as an
-answer. A shard record, or a shard's own volume record or replacement
-receipt, whose stored bytes do not decode leaves that shard `Unobserved`
-with source `Store`, a `Codec` error and the blocker `StoreUnavailable`;
-`complete` omits `store` on that tick, and the read meets the store's part
-of the warm-up rule, while the settle time and the other sources still
-apply. A shard record is the exception at or below the version the store
+`StoreUnavailable`; `complete` omits `store` on that tick. Stored bytes
+that do not decode count as an answer too. A shard record, or a shard's
+own volume record or replacement receipt, whose stored bytes do not decode
+leaves that shard `Unobserved` with source `Store`, a `Codec` error and
+the blocker `StoreUnavailable`; `complete` omits `store` on that tick as
+well. Either read meets the store's part of the warm-up rule, while the
+settle time and the other sources still apply. A shard record is the
+exception at or below the version the store
 client's watermark holds for it, such as an older version a stale read
 returns, and the mark outlasts a restart, since `run` reloads the
 watermark: bytes there that do not decode are a
