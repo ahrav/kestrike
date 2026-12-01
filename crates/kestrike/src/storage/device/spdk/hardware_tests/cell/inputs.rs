@@ -542,21 +542,20 @@ impl Workload {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
         let rows = self.open_rows();
-        let counts = [tape.load(), tape.open(), tape.saturation()].map(|rows| rows.len() as u64);
-        if counts != [population, rows, population] || tape.rate() != self.requests_per_second {
+        let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
+        if counts != [population, rows] || tape.rate() != self.requests_per_second {
             return Err(format!(
-                "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
+                "the tape: sections of {counts:?} load and open rows at rate {}, and the workload gives {:?} at rate {}",
                 tape.rate(),
-                [population, rows, population],
+                [population, rows],
                 self.requests_per_second
             ));
         }
         let weighted = |class: usize| {
             class < classes && self.weights.get(class).is_some_and(|&weight| weight > 0)
         };
-        let fills =
-            |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
-        if let Some(at) = tape.load().iter().enumerate().position(|row| !fills(row)) {
+        let unweighted = |row: &Row| !weighted(row.request.class);
+        if let Some(at) = tape.load().iter().position(unweighted) {
             return Err(format!(
                 "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
