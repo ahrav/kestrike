@@ -276,6 +276,45 @@ fn a_promise_refuses_bootstrapping_below_live_and_closed_after_withdrawal_changi
     drop(builder);
 }
 
+/// A builder promised while the readiness word admitted promises places
+/// nothing once the word refuses a new promise, and takes the refusal that
+/// promise takes: `Closed` after a withdrawal at `Live`, and `Bootstrapping`
+/// at `Loading`, which an attach reaches after a promise at `Detached`.
+/// Each refused placement leaves no extent placed and the escrow, the free
+/// units, the slot ledger, the free set and the arena as they stood.
+#[test]
+fn a_placement_refuses_closed_after_withdrawal_and_bootstrapping_below_live_placing_nothing() {
+    use super::readiness::{Event, State};
+    let (withdrawn, loading) = (storage(1024), storage(1024));
+    withdrawn.readiness.apply(Event::Attach).unwrap();
+    withdrawn.readiness.apply(Event::LoadComplete).unwrap();
+    let begun = Event::BeginReplay {
+        matches: true,
+        rows: 0,
+    };
+    assert_eq!(withdrawn.readiness.apply(begun), Ok(State::Live));
+    let mut builder = promise(&withdrawn, TWO).unwrap();
+    assert_eq!(withdrawn.withdraw(), State::Withheld);
+    let held = (counts(&withdrawn), snapshot(&withdrawn));
+    assert_eq!(held.0.0, builder.remaining());
+    let closed = Some(PromiseError::Reserve(ReserveError::Closed));
+    assert_eq!(promise(&withdrawn, TWO).err(), closed);
+    assert_eq!(builder.place(&mut budget()).err(), closed);
+    assert_eq!((builder.placed(), builder.remaining()), (0, held.0.0));
+    assert_eq!((counts(&withdrawn), snapshot(&withdrawn)), held);
+    drop(builder);
+
+    let mut builder = promise(&loading, TWO).unwrap();
+    assert_eq!(loading.readiness.apply(Event::Attach), Ok(State::Loading));
+    let held = (counts(&loading), snapshot(&loading));
+    assert_eq!(held.0.0, builder.remaining());
+    let bootstrapping = Some(PromiseError::Reserve(ReserveError::Bootstrapping));
+    assert_eq!(promise(&loading, TWO).err(), bootstrapping);
+    assert_eq!(builder.place(&mut budget()).err(), bootstrapping);
+    assert_eq!((builder.placed(), builder.remaining()), (0, held.0.0));
+    assert_eq!((counts(&loading), snapshot(&loading)), held);
+}
+
 /// A one-extent object promises nothing; the reservation claims it.
 #[test]
 fn a_one_extent_object_promises_nothing() {
