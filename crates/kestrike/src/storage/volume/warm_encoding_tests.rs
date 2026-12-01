@@ -10,8 +10,8 @@ use crate::storage::recovery::{LoadRefusal, session_at};
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{OneBlock, attach_under};
 use crate::storage::warm_sim::{
-    append_suffix_as, attach_successor, block_unit, object_key, removal_of, shard_store, storage,
-    tenure_a_with, tick,
+    append_suffix_as, attach_successor, block_unit, object_key, removal_of, row_unit, shard_store,
+    storage, tenure_a_with, tick,
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 
@@ -38,6 +38,14 @@ struct Seen {
     warm: MetadataOutcome,
     removed: Option<Result<(), LookupError>>,
     cold: MetadataOutcome,
+    written: Written,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Written {
+    roots: [u16; 2],
+    unit_key: [u8; 8],
+    block_key: [u8; 8],
 }
 
 fn other(write: BlockWrite) -> BlockWrite {
@@ -51,6 +59,12 @@ fn recovered(area: BlockWrite, tail: Tail) -> Seen {
     let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
     let a = tenure_a_with(COUNT, content);
     let records = shard_store(a.named, false);
+    let held = |at: usize, range: std::ops::Range<usize>| {
+        a.media.borrow()[at + range.start..at + range.end].to_vec()
+    };
+    let version = |at: usize| u16::from_le_bytes(held(at, 8..10).try_into().unwrap());
+    let roots = [version(0), version(IO_UNIT)];
+    let unit_key = held(row_unit(a.named, 0) as usize * IO_UNIT, 16..24);
     let entry = (a.entries.iter())
         .find(|entry| entry.key == object_key(REMOVED))
         .expect("premise: the checkpoint holds the removed object");
@@ -72,6 +86,12 @@ fn recovered(area: BlockWrite, tail: Tail) -> Seen {
         }
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes);
     }
+    let block_key = appended.blocks[0].1[16..24].try_into().unwrap();
+    let written = Written {
+        roots,
+        unit_key: unit_key.try_into().unwrap(),
+        block_key,
+    };
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
@@ -114,6 +134,7 @@ fn recovered(area: BlockWrite, tail: Tail) -> Seen {
         warm,
         removed,
         cold,
+        written,
     }
 }
 
@@ -138,6 +159,19 @@ fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_the_next_at
 fn a_warm_load_over_a_suffix_block_of_its_own_encoding_opens_and_applies_the_remove() {
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let seen = recovered(area, Tail::Own);
+        let written = match area {
+            BlockWrite::Sealed => Written {
+                roots: [0x8005; 2],
+                unit_key: *b"IMGCKCS1",
+                block_key: *b"IMGCKDS1",
+            },
+            BlockWrite::Atomic => Written {
+                roots: [0x8004; 2],
+                unit_key: *b"IMGCKCK1",
+                block_key: *b"IMGCKDL1",
+            },
+        };
+        assert_eq!(seen.written, written, "{area:?}: the writers' encodings");
         assert_eq!(seen.warm, MetadataOutcome::Open, "{area:?}: {seen:?}");
         assert_eq!(
             seen.removed,

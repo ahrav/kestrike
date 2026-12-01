@@ -310,14 +310,31 @@ fn tenure_on(
         session,
         capture: 9,
     };
-    let write = dev.volume.metadata.area.block_write();
-    let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), write),
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::unlimited(),
-    )
-    .unwrap();
+    let mut cut = super::super::super::checkpoint::Cut::new();
+    for entry in &entries {
+        cut.push(entry, &EngineBudget::unlimited()).unwrap();
+    }
+    cut.save(Vec::new());
+    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+    let encode = super::super::checkpoint::Encode {
+        reservation,
+        cut,
+        input: 0,
+        budget: EngineBudget::unlimited(),
+        kept: Vec::new(),
+    };
+    let encoded = inline(|| {
+        dev.volume
+            .encode(encode)
+            .expect("the volume admits the encode");
+        (0..1000)
+            .find_map(|_| dev.volume.take_encoded())
+            .expect("the encode lands")
+    });
+    let mut stage = encoded
+        .expect("the encode runs")
+        .staged
+        .expect("the stage encodes");
     for unit in 0..stage.units().len() as u32 {
         dev.volume
             .stage_unit_write(&possible, &mut stage, unit)
