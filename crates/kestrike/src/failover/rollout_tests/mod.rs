@@ -40,6 +40,11 @@ pub(crate) enum Plant {
     ColorOnBasic,
     /// The canary releases its release's next action on basic evidence.
     CanaryOnBasic,
+    /// Every color after a release's first reads done, whatever the shards of its hosts hold.
+    LaterColorDone,
+    /// `grade` reads an admitted action healthy with full evidence once the record names its serving host owner
+    /// above the admitted attempt count, the host's report unread.
+    HealthyAtBump,
 }
 
 thread_local! {
@@ -70,8 +75,8 @@ pub(super) fn replaces(plant: Plant, differs: impl FnOnce() -> bool) -> bool {
 
 /// Whether a planted branch returned another verdict than its rule on this thread since [`with_plant`] last armed a
 /// plant. The reading covers the plants whose branches call [`replaces`]: `BothInFlight`, `UnrestartedIsHealthy`,
-/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic` and `CanaryOnBasic`. It stays false under `TimeoutFreesSlot`,
-/// `ColdOnMismatch` and `MissingReportIsHealthy`.
+/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone` and `HealthyAtBump`. It
+/// stays false under `TimeoutFreesSlot`, `ColdOnMismatch` and `MissingReportIsHealthy`.
 pub(crate) fn changed() -> bool {
     CHANGED.with(Cell::get)
 }
