@@ -224,8 +224,8 @@ pub(super) fn configure_binding<'l>(
     let expected = recorded_identity(binding).unwrap();
     // SAFETY: `Scripted` must treat the dangling handle as opaque and run callbacks on the calling thread; the
     // caller must mark `binding.bdf` attached before calling `configure_binding`.
-    // `configured` requires `disable_read_changed_ns_list_log_page` at 1 of a connect through the SPDK binding alone;
-    // `Scripted::process_admin_completions` serves scripted completions and scripted notices.
+    // `configured` requires `disable_read_changed_ns_list_log_page` at 1 where the admin poll runs SPDK's notice
+    // handler.
     unsafe {
         SpdkDisk::<Scripted>::configured(
             NonNull::dangling(),
