@@ -262,12 +262,8 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             boot,
         });
     }
-    let sysfs = host
-        .sys()
-        .join("block")
-        .join(&namespace)
-        .join("device/serial");
-    let serial = shown_attribute(host.sys(), &sysfs).ok_or("the serial is unreadable")?;
+    let serial = shown_attribute(host.sys(), &named.join("device/serial"));
+    let serial = serial.ok_or("the serial is unreadable")?;
     let controller =
         (host.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
