@@ -357,6 +357,14 @@ pub(crate) fn admitted_by(
 pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
     let names = [super::record::RECORD, super::record::SAMPLES];
     let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);
+    for name in stale.iter().chain(&names) {
+        match fs::symlink_metadata(state.join(name)) {
+            Ok(meta) if meta.is_file() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(format!("{name}: no regular file")),
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
     stale.iter().chain(&names).try_for_each(|stale| {
         let removed = state::remove(state, stale).map(drop);
         removed.map_err(|error| format!("{stale}: {:?}", error.kind()))

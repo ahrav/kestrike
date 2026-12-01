@@ -719,11 +719,16 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     assert!(dir.join("cell-identity").exists());
     assert_eq!(retired(dir, later), Ok(()));
     std::fs::create_dir(dir.join("cell-samples")).unwrap();
+    std::fs::write(dir.join("cell-record"), "an earlier run's record\n").unwrap();
+    mark(dir, earlier).unwrap();
     assert!(
         retired(dir, later)
             .unwrap_err()
             .starts_with("cell-samples: ")
     );
+    let kept = std::fs::read_to_string(dir.join("cell-record")).unwrap();
+    assert_eq!(kept, "an earlier run's record\n");
+    assert!(dir.join("cell-unstopped").exists());
 }
 
 #[test]
