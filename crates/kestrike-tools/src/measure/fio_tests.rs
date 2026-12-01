@@ -771,7 +771,7 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
     let refusal = Refusal::OverRate("read", 3_208_863, 3_145_728, "bytes");
     assert_eq!(
         refusal.to_string(),
-        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent"
+        "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and one request"
     );
 }
 
@@ -1030,28 +1030,64 @@ fn output_of(workload: &Workload) -> String {
 }
 
 #[test]
-fn a_rated_job_whose_rate_times_its_runtime_passes_u128_is_within_its_rate() {
+fn a_rated_section_may_pass_its_rate_by_one_request_and_no_more() {
     let workload = workload_with(&[
         (
             "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 9007199254740992",
+            "\"large_object_bytes\": 8192",
         ),
-        ("[4096, 1048576]", "[4096, 9007199254740992]"),
-        ("\"volume_gib\": 1", "\"volume_gib\": 8589934592"),
-        (
-            "\"requests_per_second\": 3",
-            "\"requests_per_second\": 1000000",
-        ),
+        ("[4096, 1048576]", "[4096, 8192]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"requests_per_second\": 3", "\"requests_per_second\": 1"),
+        ("\"steady_s\": 2", "\"steady_s\": 1"),
     ]);
     assert_eq!(output_of(&made()), OUTPUT);
-    let output = output_of(&workload);
-    let derived = judge(&workload, output.as_bytes());
-    assert!(derived.is_ok(), "{derived:?}");
-    let runtime = u128::from(u64::MAX);
-    let long = rated_job(&output, "read", "read", "io_bytes", 6_291_456, runtime);
-    assert_ne!(long, output);
-    let judged = judge(&workload, long.as_bytes());
+    let rate = option_of(&workload, "read", "rate");
+    assert_eq!(rate.as_deref(), Some("6144"));
+    let large = option_of(&workload, "read-large", "rate_iops");
+    assert_eq!(large.as_deref(), Some("1"));
+    let paced = output_of(&workload);
+    let paced = rated_job(&paced, "read-large", "read", "total_ios", 2, 1001);
+    let paced = rated_job(&paced, "write", "write", "io_bytes", 8192, 1001);
+    let one = rated_job(&paced, "read", "read", "io_bytes", 8192, 1001);
+    let judged = judge(&workload, one.as_bytes());
     assert!(judged.is_ok(), "{judged:?}");
+    let two = rated_job(&paced, "read", "read", "io_bytes", 16384, 1001);
+    assert_eq!(
+        judge(&workload, two.as_bytes()),
+        Err(Refusal::OverRate("read", 16367, 6144, "bytes"))
+    );
+    let three = rated_job(&one, "read-large", "read", "total_ios", 3, 1001);
+    assert_eq!(
+        judge(&workload, three.as_bytes()),
+        Err(Refusal::OverRate("read-large", 2, 1, "requests"))
+    );
+}
+
+#[test]
+fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
+    for (job, side, count, bound, runtime) in [
+        ("read", "read", "io_bytes", 7_409_300u128, 2002u128),
+        ("read-large", "read", "total_ios", 7, 2002),
+        ("write", "write", "io_bytes", 3_170_935, 2004),
+    ] {
+        let at = rated_job(OUTPUT, job, side, count, bound, runtime);
+        assert!(judge(&made(), at.as_bytes()).is_ok(), "{job} at {bound}");
+        let past = rated_job(OUTPUT, job, side, count, bound + 1, runtime);
+        assert!(
+            matches!(refused(&past), Refusal::OverRate(name, ..) if name == job),
+            "{job} at {bound} and one"
+        );
+    }
+}
+
+#[test]
+fn a_rate_bound_past_u128_is_above_every_count() {
+    let most = u128::from(u64::MAX);
+    assert!(!super::above(most, 0, u128::MAX / 100, most));
+    assert!(!super::above(most, u128::MAX / 1000, 1, 1));
+    assert!(super::above(most, 0, 1, 1000));
+    assert!(super::above(u128::MAX / 1000, 0, 1, 1000));
 }
 
 fn stamped(workload: &Workload, output: &str) -> String {

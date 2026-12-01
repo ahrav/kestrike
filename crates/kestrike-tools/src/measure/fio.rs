@@ -334,7 +334,7 @@ impl fmt::Display for Refusal {
             Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
-                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent"
+                "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and one request"
             ),
             Refusal::Jobs(count, expected) => {
                 write!(f, "jobs: {count} jobs where the job file holds {expected}")
@@ -388,6 +388,20 @@ fn one_device(name: &str) -> bool {
         .enumerate()
         .any(|(at, &byte)| byte == b':' && (at == 0 || bytes[at - 1] != b'\\'));
     !name.is_empty() && !separated
+}
+
+/// `above` is true where `count` units in `runtime` milliseconds exceed `rate` units a second
+/// plus 1 percent by more than `slack` units. fio paces whole requests, so a section's count can
+/// pass its rate by one request. A bound past `u128::MAX` is above every count.
+fn above(count: u128, slack: u128, rate: u128, runtime: u128) -> bool {
+    let bound = rate
+        .checked_mul(101)
+        .and_then(|by| by.checked_mul(runtime))
+        .and_then(|bound| bound.checked_add(slack.checked_mul(100_000)?));
+    match bound {
+        Some(bound) => count.checked_mul(100_000).is_none_or(|count| count > bound),
+        None => false,
+    }
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
@@ -534,9 +548,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             let found = job.options.iter().find(|(name, _)| *name == key);
             found.and_then(|(_, value)| value.parse::<u128>().ok())
         };
-        let (rate, field, unit) = match (option("rate"), option("rate_iops")) {
-            (Some(rate), _) => (rate, "io_bytes", "bytes"),
-            (None, Some(rate)) => (rate, "total_ios", "requests"),
+        let largest = split(workload).iter().map(|share| share.0).max();
+        let (rate, field, unit, slack) = match (option("rate"), option("rate_iops")) {
+            (Some(rate), _) => (rate, "io_bytes", "bytes", largest.unwrap_or(BLOCK)),
+            (None, Some(rate)) => (rate, "total_ios", "requests", 1),
             (None, None) => continue,
         };
         let word = match job
@@ -552,11 +567,14 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name));
         }
-        let count = integer(members, field, &path)? * 1000;
-        // A bound past `u128::MAX` is above every count.
-        let bound = rate.checked_mul(101).and_then(|by| by.checked_mul(runtime));
-        if bound.is_some_and(|bound| count * 100 > bound) {
-            return Err(Refusal::OverRate(job.name, count / runtime, rate, unit));
+        let count = integer(members, field, &path)?;
+        if above(count, slack, rate, runtime) {
+            return Err(Refusal::OverRate(
+                job.name,
+                count * 1000 / runtime,
+                rate,
+                unit,
+            ));
         }
     }
     let mut rates = Vec::new();
