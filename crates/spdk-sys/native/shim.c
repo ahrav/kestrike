@@ -61,6 +61,16 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 	return csts.raw;
 }
 
+/* The C compiler checks the wrapper's arguments against the installed declaration of spdk_nvme_ns_cmd_flush. */
+int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
+			       spdk_nvme_cmd_cb cb_fn, void *cb_arg);
+
+int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
+			       spdk_nvme_cmd_cb cb_fn, void *cb_arg)
+{
+	return spdk_nvme_ns_cmd_flush(ns, qpair, cb_fn, cb_arg);
+}
+
 #include "layout.inc"
 
 const struct spdk_sys_layout *spdk_sys_layout_table(size_t *count)

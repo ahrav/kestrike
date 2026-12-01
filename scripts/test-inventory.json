@@ -685,7 +685,7 @@
             "generated_tests::extended_report_header_defaults_to_zero",
             "generated_tests::reservation_commands_link_with_the_pinned_signatures",
             "generated_tests::get_feature_links_with_the_pinned_signature",
-            "generated_tests::flush_links_with_the_pinned_signature",
+            "shim_tests::the_flush_shim_links_with_its_declared_signature",
             "generated_tests::the_macro_closure_keeps_reached_definitions_every_undef_and_pragma_operands_in_place",
             "generated_tests::the_macro_closure_refuses_a_pasted_name_it_drops_and_keeps_one_it_reaches",
             "generated_tests::the_macro_closure_fails_closed_on_a_failed_preprocessor_an_empty_allowlist_and_a_counter",

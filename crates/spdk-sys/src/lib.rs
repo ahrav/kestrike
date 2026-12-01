@@ -114,6 +114,21 @@ mod bindings {
 
 pub use bindings::*;
 
+unsafe extern "C" {
+    /// The shim in `native/shim.c` calls `spdk_nvme_ns_cmd_flush`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must pass `ns` and `qpair` of the same live controller and access both on the calling thread.
+    /// `cb_arg` must stay valid until SPDK has run `cb_fn` for an accepted command.
+    pub fn spdk_sys_nvme_ns_cmd_flush(
+        ns: *mut spdk_nvme_ns,
+        qpair: *mut spdk_nvme_qpair,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut core::ffi::c_void,
+    ) -> core::ffi::c_int;
+}
+
 /// The native build this crate links: the SPDK and bundled DPDK versions
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header

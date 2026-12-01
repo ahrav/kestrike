@@ -41,6 +41,21 @@ fn the_golden_header_checksums_to_its_published_value() {
     assert_ne!(checksum(&altered), [0xb8, 0x61]);
 }
 
+#[test]
+// Passing `flush` to `black_box` requires the linker to resolve `spdk_sys_nvme_ns_cmd_flush`.
+fn the_flush_shim_links_with_its_declared_signature() {
+    use crate::{spdk_nvme_cmd_cb, spdk_nvme_ns, spdk_nvme_qpair, spdk_sys_nvme_ns_cmd_flush};
+    use core::ffi::{c_int, c_void};
+
+    let flush: unsafe extern "C" fn(
+        *mut spdk_nvme_ns,
+        *mut spdk_nvme_qpair,
+        spdk_nvme_cmd_cb,
+        *mut c_void,
+    ) -> c_int = spdk_sys_nvme_ns_cmd_flush;
+    let _ = core::hint::black_box(flush);
+}
+
 #[cfg(spdk_sys_asan)]
 const OVERFLOW_CHILD: &str =
     "shim_tests::an_overflow_child_reads_a_header_from_a_one_byte_allocation";
