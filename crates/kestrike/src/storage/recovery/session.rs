@@ -118,7 +118,7 @@ impl Session {
             epoch,
             shard: bumped.shard(),
             owner: bumped.owner(),
-            active: bumped.active(),
+            active: bumped.committed().value().active,
         })
     }
 
