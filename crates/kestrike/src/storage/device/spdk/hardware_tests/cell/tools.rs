@@ -5,8 +5,8 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -22,6 +22,49 @@ const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
+
+/// `Tools` holds the tools binary open with the digest taken through that descriptor. A child starts from the descriptor's `/proc/self/fd` path, which stays valid while the `Tools` lives.
+pub(crate) struct Tools {
+    file: File,
+    sha256: String,
+}
+
+impl Tools {
+    pub(crate) fn pinned(path: &Path) -> Option<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.mode() & 0o111 == 0 {
+            return None;
+        }
+        let sha256 = sha256_through(&file).ok()?;
+        let mut magic = [0u8; 4];
+        let executable = file.read_exact_at(&mut magic, 0).is_ok() && &magic == b"\x7fELF";
+        executable.then_some(Self { file, sha256 })
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+    }
+
+    pub(crate) fn unchanged(&self) -> Result<(), String> {
+        let mut file = &self.file;
+        let read = file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| sha256_through(file));
+        match read {
+            Ok(now) if now == self.sha256 => Ok(()),
+            _ => Err("the tools binary changed behind its digest".to_owned()),
+        }
+    }
+}
 
 fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -125,12 +168,12 @@ pub(crate) fn turn(
 
 /// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
 pub(crate) fn tool(
-    inputs: &Inputs,
+    (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
     (name, budget): (&str, u64),
     clock: Clock<'_>,
 ) -> Result<(i32, String), String> {
-    let (code, stage) = captured(inputs, words, (name, budget), clock)?;
+    let (code, stage) = captured((inputs, tools), words, (name, budget), clock)?;
     let mut bytes = Vec::new();
     (&stage)
         .take(budget.saturating_add(1))
@@ -145,7 +188,7 @@ pub(crate) fn tool(
 
 /// `captured` returns the child's exit code and a file positioned at the start of the child's standard output.
 fn captured(
-    inputs: &Inputs,
+    (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
     (name, budget): (&str, u64),
     (clock, limit_us): Clock<'_>,
@@ -170,7 +213,7 @@ fn captured(
     fs::remove_file(&staged).map_err(failed)?;
     let ended = io::pipe().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
-        let spawned = Command::new(&inputs.tools)
+        let spawned = Command::new(tools.path())
             .arg(&inputs.top)
             .args(words)
             .stdin(Stdio::null())
@@ -201,7 +244,7 @@ fn captured(
 }
 
 pub(crate) fn taped(
-    inputs: &Inputs,
+    (inputs, tools): (&Inputs, &Tools),
     (kind, workload_sha256): (&str, &str),
     (rows, budget): ([u64; 3], u64),
     clock: Clock<'_>,
@@ -215,7 +258,7 @@ pub(crate) fn taped(
         "--seed".as_ref(),
         seed.as_ref(),
     ];
-    let (code, stage) = captured(inputs, &words, (TAPE, budget), clock)?;
+    let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), clock)?;
     if code != 0 {
         return Err(format!("measure-tape exited {code}"));
     }
@@ -282,7 +325,7 @@ pub(crate) fn relayed(text: &str, kind: &str) -> Result<Vec<String>, String> {
 }
 
 pub(crate) fn judged(
-    inputs: &Inputs,
+    (inputs, tools): (&Inputs, &Tools),
     kind: &str,
     samples: &Path,
     clock: Clock<'_>,
@@ -298,7 +341,7 @@ pub(crate) fn judged(
     if let Some(targets) = &inputs.targets {
         words.extend(["--targets".as_ref(), targets.as_os_str()]);
     }
-    let (code, text) = tool(inputs, &words, (MEASURES, MEASURES_BYTES), clock)?;
+    let (code, text) = tool((inputs, tools), &words, (MEASURES, MEASURES_BYTES), clock)?;
     if code != 0 {
         return Err(format!("measure-judge exited {code}"));
     }

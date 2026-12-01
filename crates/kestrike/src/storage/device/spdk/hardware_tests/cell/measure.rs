@@ -1,7 +1,7 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
+use super::tools::{MEASURES, TAPE, Tools, judged, sha256_of, sha256_through, taped};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -978,35 +978,9 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
-/// `pinned` opens the tools binary once, takes its digest through that descriptor and rewrites `inputs.tools` to the descriptor's `/proc/self/fd` path. The path is valid only while the returned `File` is open.
-pub(crate) fn pinned(inputs: &mut Inputs) -> Result<(File, String), String> {
-    let named = || "KESTRIKE_CELL_TOOLS".to_owned();
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&inputs.tools)
-        .map_err(|_| named())?;
-    let meta = file.metadata().map_err(|_| named())?;
-    if !meta.is_file() || meta.mode() & 0o111 == 0 {
-        return Err(named());
-    }
-    let digest = sha256_through(&file).map_err(|_| named())?;
-    let mut magic = [0u8; 4];
-    if file.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
-        return Err(named());
-    }
-    inputs.tools = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    Ok((file, digest))
-}
-
-pub(crate) fn unchanged(mut tools: &File, digest: &str) -> Result<(), String> {
-    let read = tools
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| sha256_through(tools));
-    match read {
-        Ok(now) if now == digest => Ok(()),
-        _ => Err("the tools binary changed behind its digest".to_owned()),
-    }
+/// `pinned` opens the tools binary once and takes its digest through that descriptor. `inputs.tools` keeps the operator's path.
+pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
+    Tools::pinned(&inputs.tools).ok_or_else(|| "KESTRIKE_CELL_TOOLS".to_owned())
 }
 
 pub(crate) struct Checked {
@@ -1014,9 +988,7 @@ pub(crate) struct Checked {
     pub(crate) workload: Workload,
     pub(crate) plan: Plan,
     pub(crate) executable_sha256: String,
-    pub(crate) tools_sha256: String,
-    /// The open tools binary that `inputs.tools` names through `/proc/self/fd`.
-    tools: File,
+    pub(crate) tools: Tools,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1061,7 +1033,7 @@ fn collides(state: &Path, path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
-    let mut inputs = Inputs::read(var)?;
+    let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());
@@ -1095,7 +1067,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    let (tools, tools_sha256) = pinned(&mut inputs)?;
+    let tools = pinned(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
     }
@@ -1107,7 +1079,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         workload,
         plan,
         executable_sha256,
-        tools_sha256,
         tools,
         bytes,
         limit_us,
@@ -1127,7 +1098,6 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         workload,
         plan,
         executable_sha256,
-        tools_sha256,
         tools,
         bytes,
         limit_us,
@@ -1155,7 +1125,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
-        tools_sha256: Some(tools_sha256.clone()),
+        tools_sha256: Some(tools.sha256().to_owned()),
         workload_sha256: workload_sha256.clone(),
         wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
@@ -1192,12 +1162,12 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         }) {
         Ok(binding) => {
             let tape = taped(
-                &inputs,
+                (&inputs, &tools),
                 (&workload.kind, &workload_sha256),
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
             );
-            let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
+            let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
                 let of = Tenures {
@@ -1236,8 +1206,9 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let mut after = clock_us;
     let judge = || {
         let judge = || {
-            let lines = judged(&inputs, &workload.kind, &samples, (&mut now, limit_us))?;
-            let same = unchanged(&tools, &tools_sha256);
+            let judging = (&inputs, &tools);
+            let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
+            let same = tools.unchanged();
             if same.is_err() {
                 let _ = state::remove(&inputs.state, MEASURES);
             }

@@ -6,7 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 use super::inputs::Workload;
-use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, stand_in};
+use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::ended;
@@ -26,7 +26,12 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let words: [&OsStr; 1] = ["word".as_ref()];
     let run = |body: &str, budget: u64, limit: u64| {
         stand_in(&inputs, body);
-        tool(&inputs, &words, ("cell-out", budget), (&mut clock(), limit))
+        tool(
+            (&inputs, &sh()),
+            &words,
+            ("cell-out", budget),
+            (&mut clock(), limit),
+        )
     };
     assert_eq!(
         run("printf 0123456789", 10, u64::MAX),
@@ -84,7 +89,12 @@ fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
         Some(turns)
     };
     let words: [&OsStr; 1] = ["word".as_ref()];
-    let ended = tool(&inputs, &words, ("cell-out", 4096), (&mut clock, 4000));
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 4000),
+    );
     let over = Err("cell-out: printed more than 4096 bytes".to_owned());
     assert_eq!(ended, over);
     let written = kept.unwrap().metadata().unwrap().len();
@@ -153,7 +163,12 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     assert!(super::inputs::USAGE.contains("at 48 bytes a row: at most 4.5 GiB"));
     let run = |budget: u64| {
         let sized = (rows, budget);
-        taped(&inputs, ("made", &digest), sized, (&mut clock(), u64::MAX))
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            sized,
+            (&mut clock(), u64::MAX),
+        )
     };
     assert_eq!(run(TAPE.len() as u64), Ok(Tape::parse(TAPE).unwrap()));
     let short = TAPE.len() as u64 - 1;
@@ -178,7 +193,12 @@ fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
         let wide = format!("[{}]", "0".repeat(width - 2));
         std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
         let room = ([8, 9, 8], (TAPE.len() + width + 1) as u64);
-        taped(&inputs, ("made", &digest), room, (&mut clock(), u64::MAX))
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            room,
+            (&mut clock(), u64::MAX),
+        )
     };
     assert_eq!(run(4096), Err("line 3: a row".to_owned()));
     let above = "the tape: line 3 holds more than 4096 bytes";
@@ -198,7 +218,12 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     std::fs::write(&golden, declared).unwrap();
     stand_in(&inputs, &format!("cat {}", golden.display()));
     let sized = ([rows, 9, rows], 1 << 20);
-    let refused = taped(&inputs, ("made", &digest), sized, (&mut clock(), u64::MAX));
+    let refused = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        sized,
+        (&mut clock(), u64::MAX),
+    );
     let named = format!("line 2: no memory for the {rows} rows of section load");
     assert_eq!(refused, Err(named.clone()));
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };

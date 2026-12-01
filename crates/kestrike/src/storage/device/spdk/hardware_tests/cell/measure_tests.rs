@@ -16,7 +16,7 @@ use super::record::{Provenance, Released, ended, identity};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
-use super::tools::{judged, sha256_of, sha256_through, taped};
+use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
@@ -50,6 +50,10 @@ fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
+}
+
+pub(crate) fn sh() -> Tools {
+    Tools::pinned(Path::new("/bin/sh")).unwrap()
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
@@ -317,7 +321,13 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = digest();
-    let tape = taped(&inputs, ("made", &digest), ROWS, (&mut clock(), u64::MAX)).unwrap();
+    let tape = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    )
+    .unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let expected = format!(
@@ -327,16 +337,45 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     assert_eq!(words, expected);
 
     let other = "0".repeat(64);
-    assert!(taped(&inputs, ("made", &other), ROWS, (&mut clock(), u64::MAX)).is_err());
-    assert!(taped(&inputs, ("ebs", &digest), ROWS, (&mut clock(), u64::MAX)).is_err());
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &other),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("ebs", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
     inputs.seed = 5;
-    assert!(taped(&inputs, ("made", &digest), ROWS, (&mut clock(), u64::MAX)).is_err());
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
     inputs.seed = 6;
     stand_in(
         &inputs,
         &format!("cat {}/golden; exit 1", scratch.path().display()),
     );
-    let refused = taped(&inputs, ("made", &digest), ROWS, (&mut clock(), u64::MAX));
+    let refused = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    );
     assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
     let pid = scratch.path().join("pid");
     stand_in(
@@ -349,7 +388,13 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
         Some(if written || polls > 20_000 { 20 } else { 0 })
     };
-    let unfinished = taped(&inputs, ("made", &digest), ROWS, (&mut started, 20)).unwrap_err();
+    let unfinished = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut started, 20),
+    )
+    .unwrap_err();
     assert!(
         unfinished.contains("unfinished at the limit"),
         "{unfinished}"
@@ -429,7 +474,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
     );
     let samples = scratch.path().join("cell-samples");
-    let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
+    let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
     let run = Provenance {
         samples_sha256: stored,
         ..provenance()
@@ -491,7 +536,14 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
     stand_in(&candidate, "exit 0");
-    let judge = || judged(&candidate, "made", &samples, (&mut clock(), u64::MAX));
+    let judge = || {
+        judged(
+            (&candidate, &sh()),
+            "made",
+            &samples,
+            (&mut clock(), u64::MAX),
+        )
+    };
     let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
@@ -719,7 +771,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         format!("echo '{line}'; head -c 65536 /dev/zero"),
     ] {
         stand_in(&inputs, &body);
-        let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
+        let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
         assert_eq!(
@@ -1194,7 +1246,7 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
         &inputs,
         &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
     );
-    let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
+    let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),

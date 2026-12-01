@@ -13,9 +13,9 @@ use super::measure::{
     claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
     mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
     published, read_label, redrawn, retired, sealed, sealed_by, settled, shed, shown_attribute,
-    staged, stale_step, unchanged,
+    staged, stale_step,
 };
-use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
+use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::Refused;
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -330,7 +330,7 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
         }
         Some(if calls > 2 { 20 } else { 1 })
     };
-    let ended = tool(&inputs, &[], (STAGED, 1 << 20), (&mut clock, 20)).unwrap_err();
+    let ended = tool((&inputs, &sh()), &[], (STAGED, 1 << 20), (&mut clock, 20)).unwrap_err();
     assert!(ended.contains("at or past the limit"), "{ended}");
     let staged: Vec<String> = (std::fs::read_dir(scratch.path()).unwrap())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -338,7 +338,13 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
         .collect();
     assert_eq!(staged, Vec::<String>::new());
     std::fs::remove_file(scratch.path().join("words")).unwrap();
-    let late = tool(&inputs, &[], (STAGED, 1024), (&mut || Some(20), 20)).unwrap_err();
+    let late = tool(
+        (&inputs, &sh()),
+        &[],
+        (STAGED, 1024),
+        (&mut || Some(20), 20),
+    )
+    .unwrap_err();
     assert!(
         late.contains("the limit passed ahead of its start"),
         "{late}"
@@ -493,16 +499,17 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let link = scratch.path().join("tools");
     symlink("/bin/sh", &link).unwrap();
     inputs.tools = link.clone();
-    let (held, digest) = pinned(&mut inputs).unwrap();
+    let held = pinned(&inputs).unwrap();
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
-    assert_eq!(digest, shell);
+    assert_eq!(held.sha256(), shell);
+    assert_eq!(inputs.tools, link);
     std::fs::remove_file(&link).unwrap();
     symlink("/bin/false", &link).unwrap();
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let workload = Tape::parse(TAPE).unwrap().header.workload_sha256;
     let tape = taped(
-        &inputs,
+        (&inputs, &held),
         ("made", &workload),
         ([8, 9, 8], 1 << 20),
         (&mut clock(), u64::MAX),
@@ -512,7 +519,7 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
 
     inputs.tools = scratch.path().join("golden");
     assert_eq!(
-        pinned(&mut inputs).err().as_deref(),
+        pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
     let plain = scratch.path().join("plain");
@@ -520,29 +527,25 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
     inputs.tools = plain.clone();
     assert_eq!(
-        pinned(&mut inputs).err().as_deref(),
+        pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
-    inputs.tools = plain;
-    assert_eq!(pinned(&mut inputs).map(|(_, digest)| digest), Ok(shell));
+    let kept = pinned(&inputs).unwrap();
+    assert_eq!(kept.sha256(), shell);
+    assert_eq!(kept.unchanged(), Ok(()));
+    std::fs::write(&plain, "two").unwrap();
+    assert!(kept.unchanged().is_err());
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;
     assert_eq!(
-        pinned(&mut inputs).err().as_deref(),
+        pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
-    let grown = scratch.path().join("grown");
-    std::fs::write(&grown, "one").unwrap();
-    let read = File::open(&grown).unwrap();
-    let digest = sha256_through(&read).unwrap();
-    assert_eq!(unchanged(&read, &digest), Ok(()));
-    std::fs::write(&grown, "two").unwrap();
-    assert!(unchanged(&read, &digest).is_err());
     inputs.tools = scratch.path().to_owned();
     assert_eq!(
-        pinned(&mut inputs).err().as_deref(),
+        pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
 }
@@ -559,8 +562,11 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
-    assert_eq!((read.tools_sha256, read.executable_sha256), (shell, own));
-    assert!(read.inputs.tools.starts_with("/proc/self/fd"));
+    assert_eq!(
+        (read.tools.sha256(), read.executable_sha256),
+        (shell.as_str(), own)
+    );
+    assert_eq!(read.inputs.tools, Path::new("/bin/sh"));
 
     let padded = format!(
         "{}{}",
