@@ -8,6 +8,7 @@ use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
 use super::owner_tests::Scratch;
+use super::phases::Plan;
 use super::phases_tests::TAPE;
 use super::tape::Tape;
 
@@ -850,8 +851,7 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_BYTES: "));
 }
 
-#[test]
-fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
     let small = changed(
         "\"object_bytes\":[4096,1048576]",
         "\"object_bytes\":[4096,200000]",
@@ -866,22 +866,34 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
         "\"requests_per_second\":500",
         1,
     );
-    let heavy = Workload::parse(small.as_bytes()).unwrap();
     let small = small.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(small.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    let hits = (0..1500 - new).map(|at| (at % 8, 0));
+    let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+    let tape = taped(&[0; 8], 500, &opened, &[(7, 0); 8]);
+    (workload, plan, tape)
+}
+
+#[test]
+fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+    let (workload, plan, fitting) = single_extent(200);
     assert_eq!(plan.shape.large_objects(), Ok(0));
     assert_eq!(workload.held(&plan.shape), Ok(()));
+    let heavy = changed(
+        "\"object_bytes\":[4096,1048576]",
+        "\"object_bytes\":[4096,200000]",
+    );
+    let heavy = heavy.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":200000",
+        1,
+    );
+    let heavy = Workload::parse(heavy.as_bytes()).unwrap();
     let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
     assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
-    let (load, saturation) = ([0; 8], [(7, 0); 8]);
-    let opened = |new: u64| -> Vec<(u64, usize)> {
-        let hits = (0..1500 - new).map(|at| (at % 8, 0));
-        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
-    };
-    let fitting = workload.sized(&plan, &taped(&load, 500, &opened(200), &saturation));
-    assert_eq!(fitting.unwrap().shape.keys, 208);
-    let filling = workload.sized(&plan, &taped(&load, 500, &opened(1450), &saturation));
+    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 208);
+    let (workload, plan, filling) = single_extent(1450);
     let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
-    assert_eq!(filling, Err(refused.to_owned()));
+    assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
 }
