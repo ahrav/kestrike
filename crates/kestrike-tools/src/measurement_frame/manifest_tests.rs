@@ -180,9 +180,34 @@ fn autobins_other_than_the_boolean_true_stops_cargo_finding_binaries() {
 }
 
 #[test]
-fn a_package_that_is_no_table_keeps_autobins_and_gives_no_name() {
-    contrast("package_text", "own_name", Member::Inferred);
-    assert!(agreed("package_text_autobins").autobins());
+fn a_package_that_is_no_table_finds_no_binary_by_itself_and_gives_no_name() {
+    for control in ["empty", "package_table_autobins_true", "no_package_name"] {
+        assert!(agreed(control).autobins(), "{control}");
+    }
+    for name in [
+        "package_integer",
+        "package_text_alone",
+        "package_array_autobins_false",
+        "package_array_autobins_true",
+        "package_text_autobins",
+        "package_integer_bin_name",
+    ] {
+        let roots = agreed(name);
+        assert!(!roots.autobins(), "{name}");
+        assert!(
+            roots.named().is_empty() && roots.inferred().is_empty(),
+            "{name}"
+        );
+    }
+    let own = agreed("own_name");
+    assert!(own.autobins() && !own.inferred().is_empty());
+    for name in ["package_text", "package_array_named"] {
+        let roots = agreed(name);
+        assert!(!roots.autobins() && roots.inferred().is_empty(), "{name}");
+    }
+    let pathed = agreed("package_integer_bin_path");
+    assert!(!pathed.autobins() && pathed.inferred().is_empty());
+    assert_eq!(*pathed.named(), set(&["src/bin/ab.rs"]));
 }
 
 #[test]
