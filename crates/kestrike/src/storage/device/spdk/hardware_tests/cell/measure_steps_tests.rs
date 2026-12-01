@@ -717,7 +717,7 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
 
 #[test]
 fn a_refused_admission_leaves_the_stop_mark_of_an_earlier_boot() {
-    let _quiet = crate::bind::fixture::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -1059,7 +1059,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
 
 #[test]
 fn a_seal_without_the_owner_lock_leaves_another_commands_record_and_prints_exit_1() {
-    let _quiet = crate::bind::fixture::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let ran = whole(&scratch);
@@ -1188,7 +1188,7 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
     assert_eq!(attribute_within(scratch.path(), 4096), None);
     let pipe = scratch.path().join("pipe");
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = crate::bind::fixture::output_quiet(mkfifo.arg(&pipe)).unwrap();
+    let made = super::binding::output_quiet(mkfifo.arg(&pipe)).unwrap();
     assert!(made.status.success());
     assert_eq!(attribute_within(&pipe, 4096), None);
 
@@ -1218,7 +1218,7 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
 }
 
 fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
-    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use super::binding::{RecordStep, SCRIPT, Script, Scripted};
     let script = Script {
         outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
         reached: Vec::new(),
@@ -1234,7 +1234,7 @@ fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
 
 #[test]
 fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
-    let _quiet = crate::bind::fixture::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let first = identity(&inputs, "vol0abc", "nvme1n1");
