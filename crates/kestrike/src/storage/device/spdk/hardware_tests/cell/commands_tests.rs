@@ -7,7 +7,7 @@ use super::channel::SOCKET;
 use super::commands::{
     LIFECYCLE, Settle, admitted_start, answering, blank, ceased, custody_exit, custody_held,
     entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, released_by, ruled_by,
-    settle_of, settle_step, settled_by, stated, stopped, unit_env,
+    settle_of, settle_step, settled_by, stated, stopped, unit_env, within_state,
 };
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
@@ -413,11 +413,20 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
         std::fs::write(dir.join(name), b"an earlier measure's file\n").unwrap();
     }
     let (device, lock, next) = admitted_start(&base, euid(), |_| Ok(bindable(&base))).unwrap();
-    drop(lock);
-    assert_eq!((device, next), (bindable(&base), 2));
+    assert_eq!((&device, next), (&bindable(&base), 2));
     assert!(dir.join("cell-identity").is_file());
+    let host = super::measure_steps_tests::made_host(&dir.join("host"), "i-0123456789abcdef0", BOOT);
+    let binder = super::binding::Binder::new(host, dir.to_owned());
+    let mut now = counting();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let manifest = Record::sample().manifest();
+    let bound = super::measure::bind(&device, &manifest, &binder, lock, limit, &base);
+    assert!(bound.is_err(), "the fake host shows no volume");
+    let unasked = || -> bool { panic!("a bind that moved nothing asks no release") };
+    assert_eq!(prelaunch(bound, || Ok(()), unasked), Some(1));
     for name in ["cell-record", "cell-samples"] {
-        assert!(dir.join(name).is_file(), "{name}");
+        let kept = std::fs::read(dir.join(name)).unwrap();
+        assert_eq!(kept, b"an earlier measure's file\n", "{name}");
     }
 }
 
@@ -540,25 +549,33 @@ fn a_node_that_never_returns_reads_unopened_with_no_mappings_file() {
 }
 
 fn stopped_behind_a_stale_mapping(read: &'static str) -> (Result<i32, String>, String) {
-    let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
-    let mappings = Record::sample();
-    mappings.write(dir);
-    let pair = Some((mappings.pair().0.to_owned(), BOOT.to_owned()));
-    let step = settle_of(dir, pair);
+    let (step, exit, out) = stopped_behind(|dir| Record::sample().write(dir), read);
     assert_eq!(
         step,
         Settle::Read,
         "the mappings file is of an earlier boot"
     );
+    (exit, out)
+}
+
+fn stopped_behind(
+    place: fn(&std::path::Path),
+    read: &'static str,
+) -> (Settle, Result<i32, String>, String) {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    place(dir);
+    let pair = Some((Record::sample().pair().0.to_owned(), BOOT.to_owned()));
+    let step = settle_of(dir, pair);
+    let settle = step.clone();
     let mut units = Fake {
         live: Vec::new(),
         stopped: Vec::new(),
         lingering: 0,
     };
     let (mut clock, mut node_clock) = (counting(), counting());
-    let unasked = || -> Released { panic!("a stale mappings file asks no release") };
+    let unasked = || -> Released { panic!("a mapping of no current boot asks no release") };
     let mut out = Vec::new();
     let release = |limit| {
         let node = || Some(read.to_owned());
@@ -568,7 +585,7 @@ fn stopped_behind_a_stale_mapping(read: &'static str) -> (Result<i32, String>, S
         )
     };
     let exit = stopped(&base, &mut units, &mut clock, release);
-    (exit, String::from_utf8(out).unwrap())
+    (settle, exit, String::from_utf8(out).unwrap())
 }
 
 #[test]
@@ -585,4 +602,45 @@ fn stop_behind_a_stale_mapping_and_a_foreign_node_exits_1_and_prints_the_read() 
         assert_eq!(exit, Ok(1), "{read}");
         assert!(out.contains(&format!(r#""kernel_read":"{read}""#)), "{out}");
     }
+}
+
+#[test]
+fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
+    let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
+    let (step, exit, out) = stopped_behind(place, "ok");
+    assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
+    assert_eq!(exit, Ok(1));
+    assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
+}
+
+#[test]
+fn a_workload_or_manifest_inside_the_state_directory_is_refused() {
+    let scratch = Scratch::new();
+    let (state, outside) = (scratch.path().join("state"), scratch.path().join("inputs"));
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("workload.json"), b"{}").unwrap();
+    assert!(
+        !within_state(&state, &outside.join("workload.json")),
+        "no state directory"
+    );
+    std::fs::create_dir(&state).unwrap();
+    assert!(!within_state(&state, &outside.join("workload.json")));
+    for name in [
+        "cell-start.1",
+        "cell-tenure.1",
+        "mappings",
+        "cell-start.1.tmp",
+    ] {
+        std::fs::write(state.join(name), b"{}").unwrap();
+        assert!(within_state(&state, &state.join(name)), "{name}");
+        let link = outside.join(format!("{name}.link"));
+        std::os::unix::fs::symlink(state.join(name), &link).unwrap();
+        assert!(within_state(&state, &link), "a link to {name}");
+    }
+    let entry = outside.join("to-state");
+    std::os::unix::fs::symlink(&state, &entry).unwrap();
+    assert!(
+        within_state(&state, &entry.join("cell-start.2")),
+        "an absent name under it"
+    );
 }

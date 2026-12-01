@@ -179,7 +179,7 @@ pub(crate) fn admitted_start(
 }
 
 /// `stop`'s step for the mappings file it reads under the owner lock.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settle {
     /// A binding from the current boot requires a release attempt.
     Release,
@@ -204,7 +204,28 @@ pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
             let held = super::binding::held(&lock, (&instance, &boot))?;
             Ok(held.map(|(_, current)| current))
         });
+    if let Ok(Some(false)) = held {
+        eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
+    }
     settle_step(held)
+}
+
+/// `within_state` reports whether `path`, as its entry or as the file it resolves to, lies under the state directory
+/// `state`.
+pub(crate) fn within_state(state: &Path, path: &Path) -> bool {
+    let Ok(state) = std::fs::canonicalize(state) else {
+        return false;
+    };
+    let entry = (path
+        .parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok()))
+    .zip(path.file_name())
+    .map(|(parent, name)| parent.join(name));
+    let target = std::fs::canonicalize(path).ok();
+    [entry, target]
+        .into_iter()
+        .flatten()
+        .any(|resolved| resolved.starts_with(&state))
 }
 
 fn settled(
@@ -559,6 +580,16 @@ fn start_command(var: Var<'_>) -> i32 {
         micros(libc::CLOCK_REALTIME),
     );
     let read = Exercise::read(var).and_then(|exercise| {
+        let (state, given) = (&exercise.base.state, ["WORKLOAD", "WC_MANIFEST"]);
+        let paths = [&exercise.workload, &exercise.base.wc_manifest];
+        if let Some((short, _)) =
+            (given.iter().zip(paths)).find(|(_, path)| within_state(state, path))
+        {
+            return Err(format!(
+                "{}: a path outside the state directory",
+                Reader::name(short)
+            ));
+        }
         exercise.loaded()?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, 0)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
