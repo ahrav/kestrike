@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kestrike::failover::records::{CoveragePage, Host, Namespace, ShardRecord, VolumeId};
+use kestrike::failover::records::{CoveragePage, Host, Namespace, Reach, ShardRecord, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
 use kestrike::net::ownership::{Shard, ShardGeneration};
@@ -113,6 +113,9 @@ fn record() -> ShardRecord {
         namespace: Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap(),
         ancestry: Default::default(),
         standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
