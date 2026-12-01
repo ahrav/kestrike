@@ -125,7 +125,9 @@ fn looked_up(name: &str) -> bool {
 
 /// The reads and resolved anchors of one check. By path, `reads` holds the resolved target and the
 /// bytes of the one read of that source; by path and symbol, `anchors` holds the bytes each anchor
-/// resolved in. [`anchored_source`] fills both where the path and the symbol are texts.
+/// resolved in. [`anchored_source`] fills both where the path and the symbol are texts. Every call
+/// that uses a given `Seen` must use the same `Sources`, since `Seen` keys its caches by path and by
+/// `(path, symbol)`.
 #[derive(Debug, Default)]
 pub struct Seen {
     reads: HashMap<Text, (Option<PathBuf>, Arc<[u8]>)>,
@@ -159,13 +161,14 @@ const STEPS: Steps<'static> = Steps {
 /// resolves a [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
 /// `anchored_source` checks the file size before reading once through the descriptor. For an
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, [`resolve`]
-/// uses the supplied bytes and target, and reads parent module files to place a Rust source.
+/// uses the supplied bytes and target, and reads parent module files to place a Rust source. The root
+/// of `sources` is absolute and resolved, as [`repository_path`] requires.
 ///
 /// # Errors
 ///
 /// `anchored_source` reports the following conditions in order with [`Refusal::refused`] under the
-/// runbook index: the resolved target's root-relative path differs from `path`; the walk reaches an
-/// absent entry or a nonregular file; [`resolve`] gives a problem; [`source_text`] gives
+/// runbook index: the resolved target's root-relative path differs from `path`; [`open_beneath`]
+/// gives [`Reached::Absent`] or [`Reached::Other`]; [`resolve`] gives a problem; [`source_text`] gives
 /// [`Decoding::Undecodable`], or [`Decoding::Codec`] with the sentence `<owner> is STALE: its <kind>
 /// source <path> declares the encoding <name>, which this check does not decode`. The read's refusal
 /// and the faults of the walk, the read and [`resolve`] pass to the caller as they stand.
@@ -233,30 +236,24 @@ fn anchored(
             )
         })?;
     }
-    match source_text(&shown, &data) {
-        Decoding::Decodes => {}
-        Decoding::Undecodable => need_index(false, || {
-            text!(
-                owner,
-                " is STALE: its ",
-                kind,
-                " source ",
-                &shown,
-                " does not decode as its language reads it"
-            )
-        })?,
-        Decoding::Codec(name) => need_index(false, || {
-            text!(
-                owner,
-                " is STALE: its ",
-                kind,
-                " source ",
-                &shown,
-                " declares the encoding ",
-                name,
-                ", which this check does not decode"
-            )
-        })?,
+    let tail = match source_text(&shown, &data) {
+        Decoding::Decodes => None,
+        Decoding::Undecodable => Some(Text::from(" does not decode as its language reads it")),
+        Decoding::Codec(name) => Some(text!(
+            " declares the encoding ",
+            name,
+            ", which this check does not decode"
+        )),
+    };
+    if let Some(tail) = tail {
+        return Err(refused(text!(
+            owner,
+            " is STALE: its ",
+            kind,
+            " source ",
+            &shown,
+            tail
+        )));
     }
     if let Some(key) = key {
         seen.anchors.insert(key, Arc::clone(&data));
@@ -294,10 +291,7 @@ fn first_read(
         },
     )?;
     let Reached::Opened(file, at) = open_beneath(root, named)? else {
-        return Err(Refusal::refused(text!(
-            "malformed ",
-            RUNBOOK_INDEX,
-            ": ",
+        return Err(refused(text!(
             owner,
             " ",
             kind,
@@ -460,12 +454,23 @@ fn texts<'t>(items: impl IntoIterator<Item = &'t Text>) -> String {
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
 /// section cites; a citing line that no listed section of that file holds. It propagates each fault
-/// of [`anchored_source`] and each refusal and fault of [`source_citations`].
+/// of [`anchored_source`] and each refusal and fault of [`source_citations`]. A cited path with no
+/// listed anchor is a [`Refusal::fault`], which the refusal of an unanchored citing line precedes.
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
     seen: &mut Seen,
     sources: &mut Sources,
+) -> Result<Sections, Refusal> {
+    sections_with(sections, readme, seen, sources, &STEPS)
+}
+
+fn sections_with(
+    sections: &Value,
+    readme: Option<&str>,
+    seen: &mut Seen,
+    sources: &mut Sources,
+    steps: &Steps<'_>,
 ) -> Result<Sections, Refusal> {
     let Some(listed) = listed(sections) else {
         return Err(refused(text!(
@@ -521,7 +526,7 @@ pub fn check_sections(
     for (anchor, pairs) in &listed {
         let owner = text!(README, " section ", anchor.repr());
         for &(path, symbol) in pairs {
-            let data = anchored(&owner, "source", path, symbol, seen, sources, &STEPS)?;
+            let data = anchored(&owner, "source", path, symbol, seen, sources, steps)?;
             digests.insert(python::str_of(path), Text::from(python::hexdigest(&data)));
         }
     }

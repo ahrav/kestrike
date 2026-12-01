@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Decoding, STEPS, Sections, Seen, Steps, action_with, anchored, anchored_source, bound_sources,
-    check_action, check_sections, read_limited, source_text,
+    check_action, check_sections, read_limited, sections_with, source_text,
 };
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
@@ -46,18 +46,18 @@ pub(crate) fn python(path: &Path, log: &Path, declared: &[&str]) {
     );
 }
 
-pub(crate) struct StandIns {
+pub(crate) struct ModuleStandIns {
     pub(crate) cargo: OsString,
     pub(crate) python: OsString,
     pub(crate) log: PathBuf,
 }
 
-/// `stand_ins` writes the three stand-ins into `directory`, each appending its name to the log there
-/// as it starts. `cargo` names `lister` as the built lister. `lister` prints a `module` row for each
+/// `module_stand_ins` writes the three stand-ins into `directory`, each appending its name to the log
+/// there as it starts. `cargo` names `lister` as the built lister. `lister` prints a `module` row for each
 /// line matching `^mod [a-z_]*;$`, `production` for the plain line and `gated` for the same line
 /// prefixed with `#[cfg(test)] `, and a production `item` row for each line's head matching
 /// `^pub [a-z]* [A-Za-z]*`. [`python`] creates the Python stand-in with `declared`.
-pub(crate) fn stand_ins(directory: &Path, declared: &[&str]) -> StandIns {
+pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleStandIns {
     let (cargo, lister, python_path) = (
         directory.join("cargo"),
         directory.join("lister"),
@@ -86,14 +86,14 @@ pub(crate) fn stand_ins(directory: &Path, declared: &[&str]) -> StandIns {
         ),
     );
     python(&python_path, &log, declared);
-    StandIns {
+    ModuleStandIns {
         cargo: cargo.into_os_string(),
         python: python_path.into_os_string(),
         log,
     }
 }
 
-fn built(root: &Path, tools: &StandIns) -> Sources {
+fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
     tracked_tree::sources(root)
         .with_cargo(tools.cargo.clone())
         .with_python(tools.python.clone())
@@ -201,7 +201,7 @@ fn rooted(value: &Value, root: &Path) -> Value {
 struct Planted {
     scratch: Scratch,
     root: PathBuf,
-    tools: StandIns,
+    tools: ModuleStandIns,
 }
 
 /// `planted` writes the files of the row's tree, with the row's overrides, under a fresh scratch
@@ -225,7 +225,12 @@ fn planted(row: &Row) -> Planted {
         let path = root.join(path.to_os().expect("a tree's path has an encoding"));
         fs::create_dir_all(path.parent().expect("a file has a directory"))
             .expect("the file's directory is made");
-        fs::write(&path, bytes_of(content)).expect("the file is written");
+        match documents_support::text_of(Some(content)).and_then(|text| text.strip_prefix("<link:"))
+        {
+            Some(target) => std::os::unix::fs::symlink(target.trim_end_matches('>'), &path)
+                .expect("the link is made"),
+            None => fs::write(&path, bytes_of(content)).expect("the file is written"),
+        }
     }
     tracked_tree::tracked_tree(&root);
     let Some(Value::Array(declared)) = tree.get("declared") else {
@@ -235,7 +240,7 @@ fn planted(row: &Row) -> Planted {
         .iter()
         .map(|line| word(Some(line), row.tree))
         .collect();
-    let tools = stand_ins(&scratch.0, &declared);
+    let tools = module_stand_ins(&scratch.0, &declared);
     Planted {
         scratch,
         root,
@@ -322,6 +327,8 @@ struct Seam {
     looks: Option<&'static str>,
     reads: Cell<usize>,
     looked: Cell<usize>,
+    first: std::cell::RefCell<Option<PathBuf>>,
+    root: PathBuf,
 }
 
 impl Seam {
@@ -339,11 +346,20 @@ impl Seam {
             looks: held("looks").map(|looks| word(Some(looks), "a look")),
             reads: Cell::new(0),
             looked: Cell::new(0),
+            first: std::cell::RefCell::new(None),
+            root: root.to_path_buf(),
         }
     }
 
     fn read(&self, file: fs::File, at: &Path, what: &Text, limit: u64) -> Result<Vec<u8>, Refusal> {
         let data = read_limited(file, at, what, limit)?;
+        if let (Some(other), Some(first)) = (self.looks, self.first.borrow().as_deref())
+            && first == at
+            && !first.ends_with(other)
+        {
+            fs::remove_file(first).expect("the first look's file is removed");
+            std::os::unix::fs::symlink(self.root.join(other), first).expect("the link is made");
+        }
         if self.source.as_deref() != Some(at) {
             return Ok(data);
         }
@@ -360,7 +376,11 @@ impl Seam {
         match (self.looks, self.looked.get()) {
             (Some("missed"), 1) => Err(crate::text::text!("path ", path, " does not resolve")),
             (Some("missing"), 1) => Ok(root.join(path.to_os().expect("a path has an encoding"))),
-            (Some(other), 1) => repository_path(root, &Text::from(other)),
+            (Some(_), 1) => {
+                let found = repository_path(root, path);
+                *self.first.borrow_mut() = found.as_ref().ok().cloned();
+                found
+            }
             _ => repository_path(root, path),
         }
     }
@@ -422,13 +442,15 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
                 .collect::<Result<Vec<_>, Refusal>>()
                 .map(Value::Array)
         }
-        "check_sections" => check_sections(
-            member(&args, "sections"),
-            readme_of(args.get("readme")),
-            &mut seen,
-            sources,
-        )
-        .map(|found| sections_value(&found)),
+        "check_sections" => {
+            let (sections, readme) = (member(&args, "sections"), readme_of(args.get("readme")));
+            if row.seam.is_some() {
+                sections_with(sections, readme, &mut seen, sources, steps)
+            } else {
+                check_sections(sections, readme, &mut seen, sources)
+            }
+            .map(|found| sections_value(&found))
+        }
         "bound_sources" => {
             let readme = readme_of(args.get("readme"));
             let found_readme = args
@@ -470,7 +492,7 @@ fn decoding(row: &Row) -> Value {
 }
 
 /// `expected` is the outcome the row's function owes: the row's stated difference where it holds one,
-/// and the script's recorded result otherwise, with `<root>` read as `root`.
+/// and the row's recorded `result` otherwise, with `<root>` read as `root`.
 fn expected(row: &Row, root: &Path) -> (&'static str, Value) {
     let Value::Object(outcome) = rooted(row.differs.unwrap_or(row.result), root) else {
         panic!("{}: an outcome is an object", row.name);
@@ -524,7 +546,10 @@ fn checked(rows: &[&Row]) {
             continue;
         }
         let planted = trees
-            .entry(format!("{} {:?}", row.tree, row.files))
+            .entry(match row.seam.and_then(|seam| seam.get("looks")) {
+                Some(_) => row.name.to_owned(),
+                None => format!("{} {:?}", row.tree, row.files),
+            })
             .or_insert_with(|| planted(row));
         let mut sources = built(&planted.root, &planted.tools);
         let (got, reads) = evaluated(row, &planted.root, &mut sources);
@@ -608,7 +633,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 184);
+    assert_eq!(rows.len(), 202);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
     checked(&rows.iter().collect::<Vec<_>>());
 }
@@ -658,7 +683,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 103);
+    assert_eq!(paired, 118);
 }
 
 const SITES: [(&str, &str); 16] = [
@@ -830,7 +855,8 @@ fn an_action_anchor_in_test_code_reads_stale() {
 }
 
 /// The anchor held twice starts the Python stand-in once; its control, a second symbol of the same
-/// source, starts it twice. Both read the source once.
+/// source, starts it twice. Both read the source once. With a fresh `Seen` for each call, the held
+/// anchor triggers one source read per call.
 #[test]
 fn an_anchor_held_twice_is_read_once_and_resolved_once() {
     let rows = rows();
@@ -850,6 +876,39 @@ fn an_anchor_held_twice_is_read_once_and_resolved_once() {
             "{name}"
         );
     }
+    let row = named(&rows, "an anchor held twice gives one read and one resolve");
+    let planted = planted(row);
+    let mut sources = built(&planted.root, &planted.tools);
+    let seam = Seam::new(row.seam, &planted.root);
+    let (read, locate) = (
+        |file, at: &Path, what: &Text, limit| seam.read(file, at, what, limit),
+        |root: &Path, path: &Text| seam.locate(root, path),
+    );
+    let steps = Steps {
+        limit: seam.limit,
+        read: &read,
+        locate: &locate,
+    };
+    let (owner, path, symbol) = (
+        Text::from("runbook demo"),
+        text_value("scripts/tool.py"),
+        text_value("def check"),
+    );
+    for _ in 0..2 {
+        let mut seen = Seen::default();
+        anchored(
+            &owner,
+            "action",
+            &path,
+            &symbol,
+            &mut seen,
+            &mut sources,
+            &steps,
+        )
+        .expect("the anchor resolves");
+    }
+    assert_eq!(seam.reads.get(), 2);
+    assert_eq!(starts(&planted.tools.log), ["python", "python"]);
 }
 
 #[test]
@@ -880,6 +939,47 @@ fn each_recorded_fault_passes_on_beside_its_control() {
     }
     assert_eq!(held.len(), 8);
     checked(&held);
+    for key in ["path", "symbol", "sha256"] {
+        let row = named(&rows, &format!("an action without its {key} is a fault"));
+        let planted = planted(row);
+        let (got, _) = evaluated(
+            row,
+            &planted.root,
+            &mut built(&planted.root, &planted.tools),
+        );
+        let refusal = got.expect_err("an action without a member is a fault");
+        assert!(
+            refusal
+                .sentence()
+                .to_string()
+                .ends_with(&format!(" holds no {key}")),
+            "{refusal:?}"
+        );
+    }
+    let row = named(&rows, "a fault of the citations' decoding passes on");
+    let planted = planted(row);
+    let (got, _) = evaluated(
+        row,
+        &planted.root,
+        &mut built(&planted.root, &planted.tools),
+    );
+    let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
+    let anchored = [
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
+        Text::from("scripts/hit-gate.py"),
+    ];
+    let direct = super::source_citations(
+        readme,
+        &anchored,
+        "docs/runbooks/failover",
+        &mut built(&planted.root, &planted.tools),
+    )
+    .expect_err("the decoding faults");
+    let refusal = got.expect_err("the decoding's fault passes on");
+    assert_eq!(
+        (refusal.kind(), refusal.sentence()),
+        (direct.kind(), direct.sentence())
+    );
 }
 
 fn base_planted() -> Planted {
@@ -991,7 +1091,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
             .expect("the directory is made");
         fs::copy(&from, &to).expect("the source is copied");
     }
-    let tools = stand_ins(&untracked.0, &["def read_open"]);
+    let tools = module_stand_ins(&untracked.0, &["def read_open"]);
     let readme = readme_of(row.args.get("readme")).expect("the case's README is a text");
     let sections = member(row.args, "sections");
     let Value::Array(listed) = sections else {
