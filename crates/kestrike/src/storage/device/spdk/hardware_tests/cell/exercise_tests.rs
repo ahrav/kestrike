@@ -1041,7 +1041,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file,
-        fallback: false,
+        fallback: owner_file && open == Opened::Cold,
         unproven: false,
         stop: None,
         cut: None,
@@ -1107,10 +1107,26 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "a wall clock of another type"
     );
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
-    for name in ["cell-start.007", "cell-start.+7", "cell-start."] {
+    std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
+    std::fs::write(dir.join("cell-open"), "").unwrap();
+    assert_eq!(last_start(dir).unwrap(), 0, "a staged name and another name");
+    cycle.publish("start", 1, &start_record(base, 1, BOOT, (5, None, Some(6))));
+    for name in [
+        "cell-start.007",
+        "cell-start.+7",
+        "cell-start.",
+        "cell-start.0",
+        "cell-start.18446744073709551616",
+        "cell-start.7.tmp.tmp",
+    ] {
         std::fs::write(dir.join(name), "").unwrap();
+        assert!(last_start(dir).is_err(), "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
     }
-    assert_eq!(last_start(dir).unwrap(), 0);
+    std::fs::write(dir.join("cell-open.01"), "").unwrap();
+    assert!(clean(dir, 3, &third, base).is_err(), "a malformed open name");
+    std::fs::remove_file(dir.join("cell-open.01")).unwrap();
+    assert_eq!(last_start(dir).unwrap(), 1);
 }
 
 #[test]
@@ -1443,6 +1459,11 @@ fn a_start_with_no_open_record_ends_the_search_for_a_clean_stop() {
     let first = cycle.filled(&mut rig, End::Clean);
     assert!(clean(cycle.dir(), 2, &first, &cycle.base).unwrap());
     let start = start_record(&cycle.base, 2, BOOT, (cycle.clock.get(), None, None));
+    let other = start_record(&cycle.base, 4, BOOT, (cycle.clock.get(), None, None));
+    for unread in [String::new(), other] {
+        cycle.publish("start", 2, &unread);
+        assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err(), "{unread:?}");
+    }
     cycle.publish("start", 2, &start);
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }

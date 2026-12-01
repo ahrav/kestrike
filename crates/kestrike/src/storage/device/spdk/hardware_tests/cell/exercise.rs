@@ -159,31 +159,38 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-/// `ordinals` returns ordinals from canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order,
-/// and returns `InvalidData` for a directory, symlink, or special file with a canonical name.
+/// `ordinals` returns the ordinals of the canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order. A name under the reserved prefix `cell-<kind>.` is a positive decimal ordinal with no leading zero, or such an ordinal with the publisher's `.tmp` suffix, which `ordinals` passes over; any other name under the prefix, and a directory, symlink or special file at a canonical name, returns `InvalidData`.
 fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
+    let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut ordinals = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix(&prefix))
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
-        let Some(ordinal) = ordinal else {
+        let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
             continue;
         };
+        if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
+            continue;
+        }
+        let ordinal = canonical(rest)
+            .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
         if !entry.file_type()?.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is no regular file", record_name(kind, ordinal)),
-            ));
+            return Err(invalid(format!(
+                "{} is no regular file",
+                record_name(kind, ordinal)
+            )));
         }
         ordinals.push(ordinal);
     }
     Ok(ordinals)
+}
+
+fn canonical(digits: &[u8]) -> Option<u64> {
+    let plain = digits.first().is_some_and(|first| (b'1'..=b'9').contains(first))
+        && digits.iter().all(u8::is_ascii_digit);
+    plain.then(|| std::str::from_utf8(digits).ok()?.parse().ok()).flatten()
 }
 
 pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
@@ -324,7 +331,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
         match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => {}
             Some(_) => return Ok(end_status(dir, before)? == Some(0)),
-            None => return Ok(false),
+            None => return started(dir, before, base).map(|_| false),
         }
     }
     Ok(false)
