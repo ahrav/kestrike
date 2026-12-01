@@ -1549,32 +1549,38 @@ fn the_oldest_stale_claim_stands_and_a_new_tenure_starts_a_new_dwell() {
 /// takes: an impaired volume or a retirement request, with the standby's live attach of the active volume, counts it
 /// `unknown` and not by the exposure the unjudged standby leaves open. The live twin reads `named`, and the same
 /// shard with its standby's attach ended, or live with no enrolled pair, reads by its exposure: the plan gives that
-/// shard a need whatever the standby's host and the owner read; with the pair enrolled it reads `unknown`.
+/// shard a need whatever the standby's host and the owner read, also beside an owner that holds a live attach and
+/// reads live, where the missing pair alone counts the standby lost; with the pair enrolled it reads `unknown`.
 #[test]
 fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     // The record names `named` standby: host 12 holds a live attach with an enrolled pair, host 15 a live attach
-    // with none and host 13 an ended entry. The tick feeds the owner under `owner` and host 15, or else host 12,
-    // under `verdict`.
-    let read = |state: ShardState, owner: HostEvidence, verdict: HostEvidence, named: u64| {
-        let fed = if named == 15 { 15 } else { 12 };
-        let hosts = [host_view(11, owner, None), host_view(fed, verdict, None)];
-        let open = verdict != HostEvidence::Live || named != 12;
-        let mut status = row(1, state, open.then_some(9));
-        status.overdue = open;
-        let mut records = records(1, v3(), vec![]);
-        records.record.active = records.active.volume;
-        records.record.standby = Some(host(named));
-        let part = build(
-            &hosts,
-            &[(status, Some(records))],
-            &mut Memory::default(),
-            &wide(),
-            5,
-        );
-        let at = part.standby.iter().position(|&n| n == 1).unwrap();
-        assert_eq!(part.standby.iter().sum::<u32>(), 1);
-        STANDBYS[at]
-    };
+    // with none and host 13 an ended entry. `owner` gives the owner's host, 11 with no live attach of the active
+    // volume or 12, and its verdict. The tick feeds the owner and host 15, or else host 12, under `verdict`.
+    let read =
+        |state: ShardState, owner: (u64, HostEvidence), verdict: HostEvidence, named: u64| {
+            let fed = if named == 15 { 15 } else { 12 };
+            let hosts = [
+                host_view(owner.0, owner.1, None),
+                host_view(fed, verdict, None),
+            ];
+            let open = verdict != HostEvidence::Live || named != 12;
+            let mut status = row(1, state, open.then_some(9));
+            status.overdue = open;
+            let mut records = records(1, v3(), vec![]);
+            records.record.active = records.active.volume;
+            records.record.owner = host(owner.0);
+            records.record.standby = Some(host(named));
+            let part = build(
+                &hosts,
+                &[(status, Some(records))],
+                &mut Memory::default(),
+                &wide(),
+                5,
+            );
+            let at = part.standby.iter().position(|&n| n == 1).unwrap();
+            assert_eq!(part.standby.iter().sum::<u32>(), 1);
+            STANDBYS[at]
+        };
     let active = v3();
     assert!(active.live(host(12)).is_some() && active.enrolled(host(12)).is_some());
     assert!(active.live(host(13)).is_none());
@@ -1586,24 +1592,31 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     );
     for state in [ShardState::VolumeImpaired, ShardState::RetirementRequested] {
         for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
-            let enrolled = read(state, live, verdict, 12);
+            let enrolled = read(state, (11, live), verdict, 12);
             assert_eq!(enrolled, Standby::Unknown, "{state:?} {verdict:?}");
-            let unenrolled = read(state, live, verdict, 15);
+            let unenrolled = read(state, (11, live), verdict, 15);
             assert_eq!(unenrolled, Standby::Past, "{state:?} {verdict:?}: no pair");
+            // Host 12 owns with a live attach and reads live, so the missing pair alone counts host 15 lost.
+            let attached = read(state, (12, live), verdict, 15);
+            assert_eq!(
+                attached,
+                Standby::Past,
+                "{state:?} {verdict:?}: no pair beside an owner with a live attach"
+            );
         }
-        assert_eq!(read(state, live, live, 12), Standby::Named);
-        let ended = read(state, live, unknown, 13);
+        assert_eq!(read(state, (11, live), live, 12), Standby::Named);
+        let ended = read(state, (11, live), unknown, 13);
         assert_eq!(ended, Standby::Past, "{state:?}: an ended standby");
-        // The fixture's owner holds no live attach of the active volume, so it counts lost under either verdict.
+        // Host 11 holds no live attach of the active volume, so it counts lost under either verdict.
         for owner in [lost, live] {
-            let pairless = read(state, owner, unknown, 15);
+            let pairless = read(state, (11, owner), unknown, 15);
             assert_eq!(
                 pairless,
                 Standby::Past,
                 "{state:?} {owner:?}: no enrolled pair"
             );
         }
-        let enrolled = read(state, lost, unknown, 12);
+        let enrolled = read(state, (11, lost), unknown, 12);
         assert_eq!(enrolled, Standby::Unknown, "{state:?}: an enrolled pair");
     }
 }
