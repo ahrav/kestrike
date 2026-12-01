@@ -17,6 +17,8 @@ use crate::storage::{
 
 pub(crate) const SERIAL: &str = "vol0simulated";
 
+pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
+
 pub(crate) struct Sim<'a> {
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
@@ -36,6 +38,8 @@ pub(crate) struct Sim<'a> {
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
     pub(crate) stop_refuses: bool,
     pub(crate) stop_refused_at: Option<u32>,
+    /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
+    pub(crate) watch: Option<Watch>,
 }
 
 impl<'a> Sim<'a> {
@@ -57,6 +61,7 @@ impl<'a> Sim<'a> {
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
+            watch: None,
         }
     }
 
@@ -83,8 +88,15 @@ impl<'a> Sim<'a> {
         }
         let capped =
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
+        self.watched(Some(&control));
         self.control = Some(control);
         Ok(capped)
+    }
+
+    fn watched(&mut self, control: Option<&SimControl>) {
+        if let Some(watch) = &mut self.watch {
+            watch(control);
+        }
     }
 }
 
@@ -114,6 +126,7 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.watched(None);
         drop(volume);
         self.control = None;
         self.stops += 1;
@@ -185,6 +198,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.watched(None);
         drop(disk);
         self.control = None;
         self.stops += 1;

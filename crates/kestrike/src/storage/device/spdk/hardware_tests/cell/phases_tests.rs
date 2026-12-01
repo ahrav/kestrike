@@ -189,8 +189,8 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 }
 
-struct Watch {
-    ran: Ran,
+pub(crate) struct Watch {
+    pub(crate) ran: Ran,
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
@@ -645,29 +645,37 @@ fn a_refill_past_its_cap_cuts_the_run() {
     assert_eq!(ran.opens.len(), 3);
 }
 
-#[test]
-fn a_fill_of_refill_that_is_not_acked_cuts_the_run_in_its_phase() {
+pub(crate) fn refill_gone(scratch: &Scratch) -> (Watch, Watch) {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
-    let kept = whole.ran.samples.text();
-    let (_, _, phases) = form(kept);
+    let (_, _, phases) = form(whole.ran.samples.text());
     let first = (phases[4].rows.iter().map(|row| row.start_us).min()).unwrap();
     let gone = Faults {
         gone_from_us: Some(first),
         ..Faults::default()
     };
-    let watch = watched(&plan(), TAPE, &Scratch::new(), gone);
-    assert_eq!(watch.ran.cut.as_deref(), Some("fill error"));
+    let watch = watched(&plan(), TAPE, scratch, gone);
+    (whole, watch)
+}
+
+#[test]
+fn a_refill_whose_fills_fail_writes_each_row_and_closes_its_phase() {
+    let (whole, watch) = refill_gone(&Scratch::new());
+    let kept = whole.ran.samples.text();
+    assert_eq!(watch.ran.cut, None);
     let text = watch.ran.samples.text();
     let opening = kept.find("{\"phase\":\"refill\"").unwrap();
     assert_eq!(text[..opening], kept[..opening]);
-    let (_, _, cut) = form(text);
-    assert_eq!(names(&cut), PHASES);
-    let refill = &cut[4];
-    assert!(refill.end_us.is_none() && !watch.ran.samples.whole());
-    assert!(!refill.of("fill", "error").is_empty(), "{text}");
-    let last = refill.rows.last().unwrap();
-    assert_eq!((last.op.as_str(), last.outcome.as_str()), ("fill", "error"));
-    assert!(refill.rows.len() < 8, "{text}");
+    let (_, _, ran) = form(text);
+    assert_eq!(names(&ran), PHASES);
+    let refill = &ran[4];
+    assert!(refill.end_us.is_some() && watch.ran.samples.whole());
+    let failed = refill.of("fill", "error");
+    assert!(!failed.is_empty(), "{text}");
+    let mut keys: Vec<u64> = refill.rows.iter().map(|row| row.key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..8).collect::<Vec<u64>>(), "{text}");
+    let first_failed = (refill.rows.iter()).position(|row| row.outcome == "error");
+    assert!(first_failed.unwrap() + 1 < refill.rows.len(), "{text}");
     assert_eq!(watch.starts, watch.stops);
 }
 
@@ -941,9 +949,11 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
     let mut plan = plan();
     plan.shape.keys = 3;
     let watch = watched(&plan, TAPE, &scratch, Faults::default());
-    assert_eq!(watch.ran.cut.as_deref(), Some("fill refused"));
     let text = watch.ran.samples.text();
     let (_, _, phases) = form(text);
+    let refused = phases[0].rows.last().unwrap().key;
+    let cut = format!("load: fill of key {refused} refused");
+    assert_eq!(watch.ran.cut, Some(cut));
     assert_eq!(names(&phases), ["load"]);
     let load = &phases[0];
     assert!(load.end_us.is_none() && !watch.ran.samples.whole());

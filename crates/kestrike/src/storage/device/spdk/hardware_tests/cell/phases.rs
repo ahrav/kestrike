@@ -37,7 +37,7 @@ pub(crate) struct Ran {
 #[derive(Clone, Copy, Default)]
 struct Span {
     cap_us: Option<u64>,
-    filling: bool,
+    filling: Option<&'static str>,
 }
 
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
@@ -211,8 +211,8 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         }
         (plan.shape.prefix()).map_err(|refused| Cut::new(format!("shape {refused}")))?;
         let steady = (plan.rate * plan.steady_s) as usize;
-        let fill = Span {
-            filling: true,
+        let whole = Span {
+            filling: Some("load"),
             ..Span::default()
         };
         self.now()?;
@@ -221,7 +221,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let storages = Storages::default();
         let (tenure, _) = self.open(&storages, None)?;
         let (tenure, _) = self.begin(tenure, "load")?;
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, fill)?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, whole)?;
 
         let (tenure, begin_us) = self.begin(tenure, "steady")?;
         let rows = &tape.open[..steady];
@@ -262,7 +262,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, cap) = self.live(tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
-            ..fill
+            ..Span::default()
         };
         let tenure = self.timed(tenure, &tape.load, Mode::Closed, span)?;
         stop(self.rig, tenure)?;

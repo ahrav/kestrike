@@ -573,30 +573,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    (file, layout, attach): (&OwnerFile, Layout, &mut dyn FnMut() -> Result<(), Refused>),
+    (entries, attach): (usize, &mut dyn FnMut() -> Result<(), Refused>),
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
-    let named = file.captured.named;
-    if layout.prefix_unit(named.slot, 0).is_none()
-        || !(1..=layout.slot_units).contains(&named.units)
-        || file.captured.entries > layout.entries as usize
-    {
-        return Ok(Err("OwnerFile".to_owned()));
-    }
-    if u64::from(named.capture) != layout.units {
-        return Ok(Err("Layout".to_owned()));
-    }
-    let record = ShardRecord {
-        generation: authority.session().generation(),
-        checkpoint: Some(file.captured.named),
-        cut: 0,
-        ancestry: Ancestry::default(),
-        ..crate::storage::store_tests::record()
-    };
-    let Some(source) = WarmSource::new(&record, layout, authority.session(), &fenced(&[])) else {
-        return Ok(Err("Unnamed".to_owned()));
-    };
     attach()?;
-    let mut volume = rig.try_attach(storage, warmed(authority, source))?;
+    let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
         if volume.readiness().initializing() {
@@ -612,7 +592,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         label(&outcome)
     } else if warm.first_damage.is_some() {
         "Damage".to_owned()
-    } else if warm.installed != file.captured.entries as u64 {
+    } else if warm.installed != entries as u64 {
         "Installed".to_owned()
     } else if !live(&mut volume) {
         "Replay".to_owned()
@@ -623,6 +603,38 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         Ok(()) => Ok(Err(refusal)),
         stop => Err(Refused::new(refusal).behind(stop)),
     }
+}
+
+fn loadable(
+    shape: &Shape,
+    layout: Layout,
+    file: &OwnerFile,
+    authority: &ServingAuthority,
+) -> Result<WarmSource, &'static str> {
+    let named = file.captured.named;
+    if file.session >= authority.session().get() {
+        return Err("Session");
+    }
+    if shape.guard().ok().flatten().is_none() {
+        return Err("Guard");
+    }
+    if layout.prefix_unit(named.slot, 0).is_none()
+        || !(1..=layout.slot_units).contains(&named.units)
+        || file.captured.entries > layout.entries as usize
+    {
+        return Err("OwnerFile");
+    }
+    if u64::from(named.capture) != layout.units {
+        return Err("Layout");
+    }
+    let record = ShardRecord {
+        generation: authority.session().generation(),
+        checkpoint: Some(named),
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..crate::storage::store_tests::record()
+    };
+    WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
 }
 
 fn standing<'a, R: CellRig<'a>>(
@@ -673,44 +685,44 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
         let layout = shape.layout().map_err(|_| Refused::new("shape"))?;
+        (shape.prefix()).map_err(|error| Refused::new(format!("shape {error}")))?;
+        let cap = rig.cap();
+        if cap != shape.bytes {
+            return Err(Refused::new(format!("shape capacity {cap}")));
+        }
         let mut authority = rig.authority()?;
         let note = |record: &mut OpenRecord, authority: &ServingAuthority| {
             record.session = Some(authority.session().get());
             record.generation = Some(authority.session().generation().get());
         };
         note(&mut record, &authority);
-        let earlier = |file: &OwnerFile| file.session < authority.session().get();
-        let warming = matches!(&standing, Some(Ok(file)) if earlier(file))
-            .then(|| shape.guard().ok().flatten().is_some());
-        let mut storage = storages.slot(&storages.first, (shape, warming == Some(true)))?;
-        match standing {
-            None => {}
-            Some(Ok(_)) if warming == Some(false) => {
-                record.fallback = true;
-                record.reason_code = "Guard".to_owned();
-            }
-            Some(Ok(file)) if warming == Some(true) => {
-                match warm(rig, storage, authority, (&file, layout, &mut attach))? {
-                    Ok(volume) => {
-                        record.open = Opened::Warm;
-                        record.reason_code = label(&MetadataOutcome::Open);
-                        return Ok(Tenure::new(dir, layout, volume));
-                    }
-                    Err(code) => record.reason_code = code,
+        let mut load = None;
+        if let Some(found) = &standing {
+            let source = (found.as_ref().map_err(|code| *code))
+                .and_then(|file| Ok((loadable(shape, layout, file, &authority)?, file)));
+            match source {
+                Ok((source, file)) => load = Some((source, file.captured.entries)),
+                Err(code) => {
+                    record.fallback = true;
+                    record.reason_code = code.to_owned();
                 }
-                record.fallback = true;
-                authority = rig.authority()?;
-                note(&mut record, &authority);
-                storage = storages.slot(&storages.fallback, (shape, false))?;
             }
-            Some(Ok(_)) => {
-                record.fallback = true;
-                record.reason_code = "Session".to_owned();
+        }
+        let mut storage = storages.slot(&storages.first, (shape, load.is_some()))?;
+        if let Some((source, entries)) = load {
+            let loading = warmed(authority, source);
+            match warm(rig, storage, loading, (entries, &mut attach))? {
+                Ok(volume) => {
+                    record.open = Opened::Warm;
+                    record.reason_code = label(&MetadataOutcome::Open);
+                    return Ok(Tenure::new(dir, layout, volume));
+                }
+                Err(code) => record.reason_code = code,
             }
-            Some(Err(code)) => {
-                record.fallback = true;
-                record.reason_code = code.to_owned();
-            }
+            record.fallback = true;
+            authority = rig.authority()?;
+            note(&mut record, &authority);
+            storage = storages.slot(&storages.fallback, (shape, false))?;
         }
         state::retire(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
         let volume = cold(rig, storage, authority, &mut attach)?;
