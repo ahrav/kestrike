@@ -2616,11 +2616,11 @@ fn a_cut_draws_each_sector_of_a_landing_by_its_place_in_the_write() {
         let draw = Draw::of(seed, run.writes[0].ordinal);
         run.control.cut(seed);
         let media = run.control.device(0, CAPACITY as usize);
-        for index in 0..LEN as usize / SECTOR {
+        for (index, &changed) in changed.iter().enumerate() {
             let at = LEN as usize + index * SECTOR;
             let (old, new) = (&seeded[at..at + SECTOR], &expected[at..at + SECTOR]);
             let (class, garbage) = draw.sector(index, false);
-            let expected = if !changed[index] || class == OLD {
+            let expected = if !changed || class == OLD {
                 old
             } else if class == NEW {
                 new
@@ -2631,7 +2631,7 @@ fn a_cut_draws_each_sector_of_a_landing_by_its_place_in_the_write() {
                 media[at..at + SECTOR] == *expected,
                 "seed {seed}: sector {index} lands by its place in the write"
             );
-            if changed[index] {
+            if changed {
                 classes.insert(class);
             }
         }
@@ -2723,9 +2723,9 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
             after[4096..] == landed[4096..],
             "seed {seed}: the landing is written back"
         );
-        for index in 0..4096 / SECTOR {
+        for (index, &changed) in changed.iter().enumerate().take(4096 / SECTOR) {
             let at = index * SECTOR..(index + 1) * SECTOR;
-            if changed[index] {
+            if changed {
                 assert!(
                     after[at.clone()] == landed[at],
                     "seed {seed}: sector {index} keeps the landing's bytes"
