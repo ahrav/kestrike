@@ -1228,7 +1228,15 @@ fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
         failed_reading: Some(reading_of(&whole, command_us)),
         ..Faults::default()
     };
-    for (plan, faults, named) in [(late, Faults::default(), "limit"), (plan(), clock, "clock")] {
+    let equal = Plan {
+        limit_us: command_us,
+        ..plan()
+    };
+    for (plan, faults, named) in [
+        (late, Faults::default(), "limit"),
+        (equal, Faults::default(), "limit"),
+        (plan(), clock, "clock"),
+    ] {
         let cut = watched(&plan, TAPE, &Scratch::new(), faults);
         assert_eq!(cut.ran.cut.as_deref(), Some(named));
         assert_eq!(
@@ -1285,4 +1293,55 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
     let both = unwritten(Cut::new("limit"), Err(rows));
     assert_eq!(both.what, "limit; samples: no memory for the rows");
     assert_eq!(unwritten(Cut::new("limit"), Ok(())).what, "limit");
+}
+
+#[test]
+fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit_start_no_attach() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let text = whole.ran.samples.text();
+    let (_, _, phases) = form(text);
+    let restart = &phases[3];
+    assert_eq!(
+        whole.attached_at.len(),
+        4,
+        "a warm attempt and its cold fallback"
+    );
+    assert_eq!(restart.command_us, Some(whole.attached_at[1]));
+
+    let late = Plan {
+        limit_us: whole.attached_at[2],
+        ..plan()
+    };
+    let cut = watched(&late, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut.ran.cut.as_deref(), Some("limit"));
+    assert_eq!(cut.attached_at, whole.attached_at[..2]);
+    assert_eq!(cut.starts, cut.stops);
+    let (_, _, begun) = form(cut.ran.samples.text());
+    let last = begun.last().unwrap();
+    assert_eq!(
+        (last.name.as_str(), last.command_us, last.end_us),
+        ("restart", restart.command_us, None)
+    );
+
+    let opening = format!("{{\"phase\":\"restart\",\"begin_us\":{}", restart.begin_us);
+    let before = text.find(&opening).unwrap();
+    let line = text[before..].find('\n').unwrap() + 1;
+    let short = Plan {
+        samples_limit: (before + line - 1) as u64,
+        ..plan()
+    };
+    let cut = watched(&short, TAPE, &Scratch::new(), Faults::default());
+    let named = format!("samples: the file would pass {} bytes", before + line - 1);
+    assert_eq!(cut.ran.cut, Some(named));
+    assert_eq!(cut.attached_at, whole.attached_at[..1]);
+    assert_eq!(cut.ran.samples.text(), &text[..before]);
+    assert_eq!(cut.starts, cut.stops);
+
+    let exact = Plan {
+        samples_limit: (before + line) as u64,
+        ..plan()
+    };
+    let cut = watched(&exact, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut.attached_at[..2], whole.attached_at[..2]);
+    assert_eq!(cut.ran.samples.text(), &text[..before + line]);
 }
