@@ -2510,6 +2510,20 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
     assert_eq!(std::fs::read(removed.join("watermark")).unwrap(), b"kept");
     retiring(dir, &removed);
+    std::fs::write(removed.join("notes.tmp"), b"kept").unwrap();
+    let cut = remove_store_with(dir, &free).unwrap_err();
+    assert_eq!(
+        cut.what,
+        "soak-store holds notes.tmp, which is no record of the store"
+    );
+    for name in ["watermark", "notes.tmp"] {
+        assert_eq!(
+            std::fs::read(removed.join(name)).unwrap(),
+            b"kept",
+            "{name}"
+        );
+    }
+    std::fs::remove_file(removed.join("notes.tmp")).unwrap();
     remove_store_with(dir, &free).unwrap();
     assert!(!removed.exists());
     assert_eq!(state::read(dir, RETIRING).unwrap(), None);
