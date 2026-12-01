@@ -87,7 +87,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. When the check reports a changed item,
+  without the hook, run them yourself. On a host that is not Linux the hook
+  prints a line for each and runs neither, so run
+  `bash scripts/tool.sh model-links check` on a Linux host before the push.
+  When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
   `bash scripts/tool.sh model-links -h`, which states what a pass shows and what

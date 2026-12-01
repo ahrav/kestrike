@@ -2011,8 +2011,11 @@ require:
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
   removes or renames the registry runs the check at every tip, which refuses
-  the tree. A failed start, a recorded signal and a host that is not Linux
-  end the row as they end the receipt replay's;
+  the tree. A failed start and a recorded signal end the row as they end the
+  receipt replay's. On a host that is not Linux the hook prints a line for
+  each links row and runs neither, and no CI job runs the check, so a writer
+  there runs `bash scripts/tool.sh model-links check` on a Linux host before
+  the push;
 - the links check's Rust cases,
   `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
