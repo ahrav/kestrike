@@ -511,10 +511,13 @@ pub(crate) fn redrawn<T>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
     Clean,
+    /// A teardown step failed behind a proven driver stop, which permits release.
     Unfinished(String),
+    /// An unproven driver stop blocks release.
     Unproven(String),
 }
 
+/// `advanced` draws until a session above `last` is returned, for at most `tries` draws, and stops at the first refused draw.
 pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: usize) -> bool {
     for _ in 0..tries {
         match draw() {
@@ -777,6 +780,7 @@ pub(crate) fn sealed_by(
     ended
 }
 
+/// `sealed` requires the caller to hold the state directory's owner lock for publication. When `locked` is false, the record reads exit 1 with `unsynced`.
 pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
     let name = super::record::RECORD;
     let retire = || {
@@ -890,6 +894,7 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
+/// `pinned` opens the tools binary once, takes its digest through that descriptor and rewrites `inputs.tools` to the descriptor's `/proc/self/fd` path. The path is valid only while the returned `File` is open.
 pub(crate) fn pinned(inputs: &mut Inputs) -> Result<(File, String), String> {
     let named = || "KESTRIKE_CELL_TOOLS".to_owned();
     let file = OpenOptions::new()
@@ -926,6 +931,7 @@ pub(crate) struct Checked {
     pub(crate) plan: Plan,
     pub(crate) executable_sha256: String,
     pub(crate) tools_sha256: String,
+    /// The open tools binary that `inputs.tools` names through `/proc/self/fd`.
     tools: File,
     bytes: Vec<u8>,
     limit_us: u64,
