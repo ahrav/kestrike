@@ -389,3 +389,55 @@ fn lone_return_gives_the_line_of_the_first_carriage_return_no_line_feed_follows(
     }
     assert_eq!(LONE_RETURN, "a carriage return with no line feed behind it");
 }
+
+#[test]
+fn partition_cuts_at_the_first_separator_as_python_partitions_a_string() {
+    let rows: [(&str, &str, u8, &str, &str); 9] = [
+        ("'a:b'.partition(':')", "a:b", b':', "a", "b"),
+        ("':ab'.partition(':')", ":ab", b':', "", "ab"),
+        ("'ab:'.partition(':')", "ab:", b':', "ab", ""),
+        ("'a:b:c'.partition(':')", "a:b:c", b':', "a", "b:c"),
+        ("'a::b'.partition(':')", "a::b", b':', "a", ":b"),
+        ("'abc'.partition(':')", "abc", b':', "abc", ""),
+        ("''.partition(':')", "", b':', "", ""),
+        (
+            "'\u{e9}:\u{fc}'.partition(':')",
+            "\u{e9}:\u{fc}",
+            b':',
+            "\u{e9}",
+            "\u{fc}",
+        ),
+        (
+            "'s_membership/recovery'.partition('/')",
+            "s_membership/recovery",
+            b'/',
+            "s_membership",
+            "recovery",
+        ),
+    ];
+    for (expression, whole, separator, before, behind) in rows {
+        let (head, tail) = Text::from(whole).partition(separator);
+        assert_eq!(
+            (head.to_str(), tail.to_str()),
+            (Some(before), Some(behind)),
+            "{expression}"
+        );
+    }
+    let cut = text(&[0x61, 0xdc80, 0x3a, 0xd800]).partition(b':');
+    assert_eq!(
+        cut,
+        (text(&[0x61, 0xdc80]), text(&[0xd800])),
+        "lone surrogates on both sides"
+    );
+    assert_eq!(
+        Text::from("a:b:c").rpartition(b':'),
+        (Text::from("a:b"), Text::from("c")),
+        "rpartition cuts at the last separator"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the separator is one ASCII byte")]
+fn partition_refuses_a_separator_that_is_no_ascii_byte() {
+    let _ = Text::from("\u{e9}").partition(0xc3);
+}
