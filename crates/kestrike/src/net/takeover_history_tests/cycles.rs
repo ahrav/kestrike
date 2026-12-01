@@ -33,7 +33,8 @@
 //!
 //! The verdicts are separate. Safety is the client judgment over the whole history, the tenure-ordered checker's rules
 //! outside the `Restart` obligation, and the harness's check that no covered version is served. In a run that tore a
-//! row unit or recorded one torn ([`Plant::RecordedTear`]), safety also fails when, after a recovery whose load
+//! row unit or recorded one torn ([`Plant::RecordedTear`], [`Plant::TearBesideFlip`]), safety also fails when, after a
+//! recovery whose load
 //! opened, the route fingerprint of an object with its row on that unit names a resident slot, whatever any GET
 //! serves. When the oracle's
 //! judgment raised no violation and was conclusive, safety also carries the ownership monitor's verdict over the run's
@@ -505,7 +506,7 @@ pub(crate) struct Composed {
     pub(crate) torn: u32,
 }
 
-/// A checkpoint row unit the run tore or recorded as torn under [`Plant::RecordedTear`].
+/// A checkpoint row unit the run tore or recorded as torn under [`Plant::RecordedTear`] or [`Plant::TearBesideFlip`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Torn {
     /// The device unit containing the checkpoint rows.
@@ -791,7 +792,6 @@ struct Run<'c> {
     uncovered: BTreeSet<u8>,
     /// The captured objects an acknowledged INVALIDATE covers.
     covered: BTreeSet<u8>,
-    /// The device units a flip or tear damaged, each held until a landing repairs it.
     damaged: BTreeSet<u32>,
     /// The device units that hold the checkpoint's slot rows.
     rows: BTreeSet<u32>,
@@ -894,7 +894,8 @@ impl Run<'_> {
         });
     }
 
-    /// The first resident entry of an object whose row lies on a unit the run tore, as its object number, the
+    /// The first resident entry of an object whose row lies on a unit the run tore or recorded torn, as its object
+    /// number, the
     /// resident slot's cache version and the unit. A key is resident when its route's fingerprint names a slot of
     /// `resident`, the resident slots of `serving`'s storage.
     fn exposed(
