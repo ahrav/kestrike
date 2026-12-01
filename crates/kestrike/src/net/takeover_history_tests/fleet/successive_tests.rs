@@ -3998,14 +3998,6 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
             .push((page, (1, 0)));
     };
     let unread = |r: &mut Report| r.degraded.successive.deposed[0].requests[0].1 = (0, 1);
-    let elsewhere = |r: &mut Report| {
-        let at = shard(r);
-        let mut activations = r.evidence.activations.iter_mut();
-        let first = activations
-            .find(|(of, ..)| *of == at)
-            .expect("the first activation");
-        first.2 = crate::failover::records::Host::new(H5).expect("a host");
-    };
     // The tenure of the shard's first activation alone, two attempts above the boot tenure of the seeded record.
     let first_tenure = |r: &mut Report| {
         let at = shard(r);
@@ -4022,16 +4014,6 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
         let second = activations.nth(1).expect("the second activation");
         assert_eq!(second.2.get(), H3);
         second.2 = crate::failover::records::Host::new(H5).expect("a host");
-    };
-    let third = |r: &mut Report| {
-        let at = shard(r);
-        let mut activations = r.evidence.activations.iter().filter(|(of, ..)| *of == at);
-        let (_, tenure, host) = *activations.nth(1).expect("the second activation");
-        let next = Tenure {
-            a: tenure.a + 2,
-            ..tenure
-        };
-        r.evidence.activations.push((at, next, host));
     };
     let conflicted = |r: &mut Report| r.degraded.successive.deposed[0].conflicted = 1;
     let shortened = |r: &mut Report| {
@@ -4068,10 +4050,10 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
         ("reported", &reported),
         ("other page", &other_page),
         ("unread", &unread),
-        ("elsewhere", &elsewhere),
+        ("elsewhere", &first_elsewhere),
         ("first tenure", &first_tenure),
         ("successor elsewhere", &successor_elsewhere),
-        ("third", &third),
+        ("third", &third_activation),
         ("conflicted", &conflicted),
         ("shortened", &shortened),
         ("between", &between),
@@ -4120,6 +4102,27 @@ fn s0_takeover(r: &mut Report) -> &mut Incarnation {
     let mut incarnations = r.degraded.restarts.incarnations.iter_mut();
     let taken = incarnations.find(|of| of.shard == shard && of.takeover);
     taken.expect("s0's takeover")
+}
+
+/// s0's first activation alone on H5, another host than the seeded owner's.
+fn first_elsewhere(r: &mut Report) {
+    let shard = s0(r);
+    let mut activations = r.evidence.activations.iter_mut();
+    let first = activations.find(|(of, ..)| of.get() == shard);
+    let first = first.expect("s0's first activation");
+    first.2 = crate::failover::records::Host::new(H5).expect("a host");
+}
+
+/// A third activation of s0, one attempt above its second and on that activation's host.
+fn third_activation(r: &mut Report) {
+    let shard = s0(r);
+    let mut activations = (r.evidence.activations.iter()).filter(|(of, ..)| of.get() == shard);
+    let (at, tenure, host) = *activations.nth(1).expect("s0's second activation");
+    let next = Tenure {
+        a: tenure.a + 2,
+        ..tenure
+    };
+    r.evidence.activations.push((at, next, host));
 }
 
 /// s0's takeover on its boot host H0, with its store actor, its returned target, the record versions at its attempt
@@ -4242,22 +4245,89 @@ fn a_deposing_takeover_by_the_boot_host_by_an_unnamed_host_or_at_the_deposed_fen
 /// `Unrun`: s0's takeover on its boot host H0, while the record it read names the seeded standby and while that
 /// record names H0 standby; a record at the count the takeover read that names the takeover's host owner and no
 /// standby; a last record at that count of another generation; and a takeover from the seeded count, which
-/// returns the boot tenure's own attempt and so the deposed tenure's fence.
+/// returns the boot tenure's own attempt and so the deposed tenure's fence. The witness reads the shard's
+/// activations in order, the boot tenure's on the seeded owner's host, then the successor's, and no third, so s0's
+/// first activation on another host and a third activation of s0 each read it `Unrun` too.
 #[test]
 fn a_deposing_takeover_of_the_isolated_cell_by_the_boot_host_or_by_an_unnamed_host_reads_deposed_offered_unrun()
  {
     let isolated = passing(&Config::successive(1, Cell::Isolated));
     let boot_host = |r: &mut Report| on_boot_host(r, false);
     let boot_host_named = |r: &mut Report| on_boot_host(r, true);
-    let alterations: [Named<'_>; 5] = [
+    let alterations: [Named<'_>; 7] = [
         ("boot host", &boot_host),
         ("boot host named standby", &boot_host_named),
         ("owner read", &owner_read),
         ("other generation", &other_generation),
         ("at the deposed fence", &from_the_seeded_count),
+        ("elsewhere", &first_elsewhere),
+        ("third", &third_activation),
     ];
     let counted = not_unrun(&isolated, hosts::DEPOSED_OFFERED, &alterations);
     assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-offered witness reads each deposed tenure and the takeover that deposed it by four more bindings,
+/// each broken alone in a report of the live isolated cell. Three read `deposed-offered` `Unrun`: s0's observation
+/// labeled one attempt below its boot tenure, whose fence stays below the successor's; s0's takeover logged as a
+/// restart, with every record version at the count it read naming its host owner, as a restart's own read does;
+/// and s0's second activation one attempt above the tenure its takeover returned. The fourth reads the witness
+/// unreached and fails the named-standby rule ahead of it: the versions of s0's record at the count its takeover
+/// wrote under another owner, so that no version names the target the takeover returned.
+#[test]
+fn a_deposed_tenure_below_its_boot_or_a_successor_no_recorded_takeover_returned_reads_deposed_offered_unreached()
+ {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let below_boot = |r: &mut Report| r.degraded.successive.deposed[0].tenure.a -= 2;
+    let as_restart = |r: &mut Report| {
+        owner_read(r);
+        s0_takeover(r).takeover = false;
+    };
+    let activated_above = |r: &mut Report| {
+        let shard = s0(r);
+        let activated = r.evidence.activations.iter_mut();
+        let mut activated = activated.filter(|(at, ..)| at.get() == shard);
+        activated.nth(1).expect("s0's second activation").1.a += 2;
+    };
+    let alterations: [Named<'_>; 3] = [
+        ("below the boot tenure", &below_boot),
+        ("as a restart", &as_restart),
+        ("activated above", &activated_above),
+    ];
+    let counted = not_unrun(&isolated, hosts::DEPOSED_OFFERED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+    let mut unwritten = isolated.clone();
+    let to = s0_takeover(&mut unwritten).to;
+    let h5 = crate::failover::records::Host::new(H5).expect("H5");
+    let written = s0_record(&mut unwritten).iter_mut();
+    for version in written.filter(|version| version.attempts == to) {
+        assert_ne!(version.owner, h5);
+        version.owner = h5;
+    }
+    assert!(unreached(&unwritten, hosts::DEPOSED_OFFERED));
+    let rule = hosts::expected(&unwritten).rule();
+    assert_eq!(rule, Some(hosts::UNNAMED_SUCCESSOR));
+}
+
+/// The live isolated cell activates two tenures of each of H0's three shards, shards 1, 2 and 3: the shard's boot
+/// tenure on the seeded owner's host, and then one successor on another host. The deposed-offered witness reads
+/// exactly that order and count.
+#[test]
+fn each_shard_of_the_isolated_owner_activates_its_boot_tenure_and_then_one_successor_elsewhere() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    for shard in [1, 2, 3] {
+        let of_shard = (isolated.evidence.activations.iter()).filter(|(at, ..)| at.get() == shard);
+        let activated: Vec<_> = of_shard
+            .map(|(_, tenure, host)| (*tenure, host.get()))
+            .collect();
+        let boot = oracles::seeded_boot_of(&isolated, shard).expect("a seeded boot tenure");
+        let [first, (next, host)] = activated[..] else {
+            panic!("shard {shard}: two activations, not {activated:?}");
+        };
+        assert_eq!(first, boot, "shard {shard}");
+        assert!(boot.0.a < next.a, "shard {shard}: {activated:?}");
+        assert_ne!(host, boot.1, "shard {shard}");
+    }
 }
 
 /// The deposed-fenced witness requires the one exit each deposed tenure's duties named, `Exit::Deposed`. Each of
