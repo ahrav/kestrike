@@ -1,6 +1,6 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism, Observation,
-    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, attaches_kind, mechanism,
+    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, attaches_kind, attaches_row, mechanism,
 };
 use std::mem::offset_of;
 
@@ -123,6 +123,15 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
         assert_eq!(attaches_kind(kind), !form(kind, EBS).unsupplied(), "{kind}");
     }
     assert!(attaches_kind(DeviceKind::Ebs));
+    for supply in SUPPLIES {
+        let mut row = FULL;
+        row[supply.index()] = None;
+        assert_eq!(
+            (attaches_row(row), under(row, &facts(EBS)).unsupplied()),
+            (false, true),
+            "a row with a mechanism for every supply but {supply:?} does not attach, and its record is unsupplied"
+        );
+    }
 }
 
 #[test]

@@ -674,8 +674,10 @@ impl Scenario {
 
     /// Whether the scenario's loss leaves a need the loop reserves a census slot for, which F4's reservation witness
     /// reads. The third-host cell is one: the loop names s2's third standby after boot, on a slot it reserves once H5
-    /// took s2 over. In a scenario outside the list the witness is not required: where the loop names no standby
-    /// after boot, the boot census already lists every named standby.
+    /// took s2 over. The drawn cycles are another: after a round that loses a host or moves a shard to its standby,
+    /// the loop names a standby on a slot it reserves, and a run whose rounds leave it none to name, as host restarts
+    /// alone do, reads the witness unrun. In a scenario outside the list the witness is not required: where the loop
+    /// names no standby after boot, the boot census already lists every named standby.
     pub(crate) fn reserves(self) -> bool {
         matches!(
             self,
@@ -691,6 +693,7 @@ impl Scenario {
                 | Self::AttachClosed
                 | Self::Racing
                 | Self::Crash(_)
+                | Self::Cycles
                 | Self::PlaneOutage
                 | Self::StoreOutage
                 | Self::StoreLatency
@@ -735,7 +738,7 @@ impl Scenario {
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
-            Self::Cycles => !matches!(verdict, "fence before admission" | "untouched shards"),
+            Self::Cycles => verdict != "untouched shards",
             Self::Wave { .. } | Self::WaveCase(_) => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
@@ -2663,6 +2666,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::ZonePaused => {
             let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
+            // The script pauses member 0, so the leftover entries are that host's, one on each shard the layout
+            // seeds it as owner of. The set comes from the run's shape and from no row of the report, so a report
+            // whose rows name another owner does not move it.
+            let shape = &report.config.shape;
+            let host = shape.host_of(0).map(Host::get);
+            let paused: BTreeSet<(u32, u64)> = (0..shape.shards as usize)
+                .filter_map(|at| shape.seeded(at))
+                .filter(|placement| placement.owner == 0)
+                .filter_map(|placement| Some((placement.shard.get(), host?)))
+                .collect();
             // Each committed end has one planned `End` tick of its shard and host, and the hold held on every tick.
             let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
                 .map(|&(shard, host, ..)| (shard, host))
@@ -2673,7 +2686,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let held = !planned.is_empty()
                 && planned == committed
                 && zones.end_ticks.iter().all(|tick| tick.3);
-            let exact = !ends.is_empty() && ends == leftover && zones.down_ends.len() == ends.len();
+            let exact = !ends.is_empty()
+                && ends == leftover
+                && zones.down_ends.len() == ends.len()
+                && leftover == paused
+                && zones.leftover.len() == leftover.len();
             let every = |count: usize| count > 0 && count == zones.leftover.len();
             let mut witnesses = vec![
                 (zones.returned, AZ_DOWN),
@@ -3567,8 +3584,9 @@ impl<'c> Fleet<'c> {
 
     /// The volumes attached to `member`'s instance that it serves through no bound tenure. In a reconciler scenario
     /// they are the zone double's attachment listings that name the instance, outside the volumes the host serves; a
-    /// volume the zone double does not list is not attached. A host scenario attaches no volume after seeding, so its
-    /// count is the seeded attaches of the cells the host does not serve.
+    /// volume the zone double does not list is not attached, and the read stops on a missing double of the member's
+    /// zone. A host scenario attaches no volume after seeding, so its count is the seeded attaches of the cells the
+    /// host does not serve.
     pub(super) fn attached_unbound(&self, member: usize, live: &Live<'_>) -> Option<u64> {
         let of = self.topology.members[member];
         let served: Vec<crate::failover::records::VolumeId> = (0..self.cells.len())
@@ -3581,7 +3599,7 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| cell.attached().contains(&member));
             return Some(unbound.count() as u64);
         }
-        let double = self.zones.iter().find(|double| double.zone == of.zone)?;
+        let double = &self.zones[self.double_at(of.zone)];
         let unbound = (double.volumes.iter())
             .filter(|listed| !served.contains(&listed.volume))
             .filter(|listed| {

@@ -241,6 +241,21 @@ impl Text {
         &self.0
     }
 
+    /// `partition` returns the text before the first `separator` and the text after it, or the whole text and
+    /// an empty text when `separator` is absent.
+    ///
+    /// # Panics
+    ///
+    /// `partition` panics if `separator` is not ASCII. A byte of 0x80 or more stands inside the encoding of a
+    /// code point, and an ASCII byte is a whole code point.
+    pub fn partition(&self, separator: u8) -> (Self, Self) {
+        assert!(separator.is_ascii(), "the separator is one ASCII byte");
+        match self.0.iter().position(|&byte| byte == separator) {
+            Some(at) => (self.slice(0, at), self.slice(at + 1, self.0.len())),
+            None => (self.clone(), Self::new()),
+        }
+    }
+
     /// `rpartition` returns the text before the last `separator` and the text after it, or an empty text and
     /// the whole text when `separator` is absent.
     ///

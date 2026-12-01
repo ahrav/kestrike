@@ -63,7 +63,7 @@
     "failover::standbys::population_kani::verification::a_release_from_one_entry_drops_only_a_settled_entry": 7,
     "failover::standbys::population_kani::verification::a_release_from_two_entries_drops_only_a_settled_entry_and_keeps_every_other": 7,
     "failover::standbys::population_kani::verification::a_release_from_three_entries_drops_only_a_settled_entry_and_keeps_every_other": 7,
-    "failover::detect::window_kani::verification::a_gap_adds_no_failure_evidence_a_duplicate_changes_nothing_and_gray_exit_requires_progress": 8,
+    "failover::detect::window_kani::verification::a_gap_adds_no_failure_evidence_a_duplicate_changes_nothing_and_gray_exit_requires_progress": 9,
     "failover::detect::window_kani::verification::an_observed_window_with_a_healthy_heartbeat_neither_sets_nor_keeps_a_declared_suspicion": 7,
     "net::client_namespace_kani::verification::a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first": 4,
     "failover::rollout_kani::verification::an_admission_keeps_the_flight_within_both_caps_and_every_owner_apart_from_its_standby": 10
