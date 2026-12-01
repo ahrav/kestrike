@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
-use kestrike::failover::records::{Host, Namespace, Record, ShardRecord, VolumeId};
+use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
@@ -163,6 +163,9 @@ fn shard_record() -> ShardRecord {
         namespace: NAMESPACE,
         ancestry: Default::default(),
         standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 

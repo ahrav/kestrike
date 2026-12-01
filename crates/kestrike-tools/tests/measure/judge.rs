@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use kestrike_tools::measure::workload::Workload;
 
-use super::{BINARY, Scratch, golden, package, read};
+use super::{BINARY, Scratch, golden, package, read, tool};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -172,10 +172,125 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
 }
 
 #[test]
+fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
+    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 7);
+    assert!(
+        lines
+            .lines()
+            .all(|line| line.starts_with("MEASURE {\"target\": \"made.raw-"))
+    );
+}
+
+#[test]
+fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
+    let scratch = Scratch::new();
+    let mut flushed = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(flushed.matches(from).count(), 1, "{from}");
+        flushed = flushed.replacen(from, to, 1);
+    }
+    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let output = path("fio-flush-mixed.out");
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-measures-flush-mixed.txt")));
+    let job = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
+    let job = String::from_utf8(job.stdout).expect("UTF-8");
+    assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
+    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+}
+
+#[test]
+fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
+    let workload = path("workload.json");
+    let run = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job.fio")));
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    assert!(!text.contains("filename") && !text.contains("size="));
+}
+
+#[test]
+fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(made, flushed);
+    let workload = scratch.file("flush.json", flushed.as_bytes());
+    let run = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job-flush.fio")));
+    let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
+    let with = String::from_utf8(run.stdout).expect("UTF-8");
+    assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(with.matches("iodepth=1\n").count(), 2);
+    let digest = |text: &str| {
+        let workload = Workload::read(text.as_bytes()).expect("the workload reads");
+        workload.sha256().to_owned()
+    };
+    let stamp = format!("description=workload_sha256={}\n", digest(&flushed));
+    assert_eq!(with.matches(&stamp).count(), 6);
+    let unflushed = with
+        .replace("fsync=1\nend_fsync=1\n", "")
+        .replacen("iodepth=1\n", "iodepth=2\n", 2)
+        .replace(&digest(&flushed), &digest(&made));
+    assert_eq!(unflushed, plain);
+}
+
+#[test]
+fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let other = made.replacen("\"kind\": \"made\"", "\"kind\": \"other\"", 1);
+    assert_ne!(made, other);
+    let workload = scratch.file("other.json", other.as_bytes());
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        &path("fio.json"),
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let reason = "job prefill: its options are not the job file's";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let own = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
+    let own = own.replace(
+        golden_workload().sha256(),
+        Workload::read(other.as_bytes())
+            .expect("the workload reads")
+            .sha256(),
+    );
+    let output = scratch.file("other-fio.json", own.as_bytes());
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout).expect("UTF-8");
+    assert_eq!(
+        lines.matches("MEASURE {\"target\": \"other.raw-").count(),
+        7
+    );
+}
+
+#[test]
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
     let two = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}, {"target": "made.hit-throughput"}
+        {"target": "made.origin-load"}, {"target": "made.hit-throughput"}
     ]}"#;
     let two = scratch.file("two.json", two.as_bytes());
     let run = samples(&["--targets", &two]);
@@ -187,11 +302,55 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
         .collect();
     assert_eq!(targets, ["made.hit-throughput", "made.origin-load"]);
     assert!(stderr(&run).contains("\"made.refill-time\": left out"));
-    assert!(!stderr(&run).contains("raw-read-p50"));
     let empty = scratch.file("empty.json", br#"{"kind": "made", "targets": []}"#);
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+}
+
+#[test]
+fn a_target_the_word_does_not_compute_is_passed_over() {
+    let scratch = Scratch::new();
+    let mixed = r#"{"kind": "made", "targets": [
+        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}
+    ]}"#;
+    let mixed = scratch.file("mixed.json", mixed.as_bytes());
+    let run = samples(&["--targets", &mixed]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.starts_with("MEASURE {\"target\": \"made.origin-load\""));
+    assert!(!stderr(&run).contains("made.raw-"), "{}", stderr(&run));
+    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let args = [
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        &output,
+        "--targets",
+        &mixed,
+    ];
+    let run = judge(&args);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.starts_with("MEASURE {\"target\": \"made.raw-read-p50\""));
+    let text = stderr(&run);
+    assert!(text.contains("\"made.raw-read-p90\": left out"), "{text}");
+    assert!(!text.contains("made.refill-time"), "{text}");
+}
+
+#[test]
+fn fio_job_to_a_pipe_with_no_reader_exits_3() {
+    let writer = super::unread_pipe();
+    let workload = path("workload.json");
+    let run = super::command(&["fio-job", "--workload", &workload])
+        .stdout(std::process::Stdio::from(writer))
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(3));
+    assert!(stderr(&run).contains("not written whole"));
 }
 
 #[test]
@@ -267,6 +426,20 @@ fn a_refused_input_exits_1_with_no_line() {
             "targets: the key is missing",
         ),
         (
+            judge(&[
+                "fio",
+                "--workload",
+                &workload,
+                "--output",
+                &path("samples.jsonl"),
+            ]),
+            "bytes behind",
+        ),
+        (
+            judge(&["fio", "--workload", &workload, "--output", "/dev/null"]),
+            "no regular file",
+        ),
+        (
             judge(&["samples", "--workload", &workload, "--samples", "/dev/null"]),
             "no regular file",
         ),
@@ -289,9 +462,9 @@ fn a_refused_input_exits_1_with_no_line() {
 }
 
 #[test]
-fn a_usage_fault_exits_2_with_no_output() {
+fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     let (workload, file) = (path("workload.json"), path("samples.jsonl"));
-    let cases: [&[&str]; 8] = [
+    let cases: [&[&str]; 9] = [
         &[],
         &["judge", "--workload", &workload],
         &["samples", "--workload", &workload],
@@ -307,6 +480,7 @@ fn a_usage_fault_exits_2_with_no_output() {
         ],
         &["samples", "--workload", &workload, "--output", &file],
         &["fio", "--workload", &workload, "--samples", &file],
+        &["fio", "--workload", &workload, "--output"],
         &["samples", "--workload", &workload, "--samples"],
     ];
     for args in cases {
@@ -318,7 +492,88 @@ fn a_usage_fault_exits_2_with_no_output() {
             text.contains("usage: measure-judge samples"),
             "{args:?}: {text}"
         );
+        for sentence in [
+            "intended issue of an operation that starts late",
+            "holds no wait for a free slot of the queue depth",
+            "refuses an output whose jobs hold another digest or none",
+            "write at requests_per_second times rates.miss_share",
+            "its rate plus 1 percent and its slack",
+            "The slack is two largest blocks for a byte rate over a split",
+            "a count of syncs outside its count of writes less one",
+            "writes + floor(bytes / (span - least + 1)) syncs",
+            "a section runs below its cap where the device is slower",
+            "counted up to its seconds plus 1 ms",
+            "whose job_runtime is below its seconds less 1 ms",
+            "a timed side whose bytes do not fit its",
+            "truncates the file it is given under --output",
+            "the four split sections of the job file hold bs_unaligned=1, and fio writes the line \
+             'fio: bs_unaligned may not work with raw io' into that file once for each of them, \
+             ahead of the JSON",
+            "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
+             other text ahead of the JSON",
+            "DEVICE and every directory of its path exist before fio",
+            "hold randseed=137, so a pass that begins again continues the draw",
+            "a rate job whose side holds no bandwidth sample",
+            "less than its rate less 1 percent and its slack",
+            "below its job_runtime by",
+            "the file that fio writes under --output",
+            "no identity of the device behind it",
+            "the job file makes no file at an absent path",
+            "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
+            "which hold only windows in which a byte completed",
+            "both write jobs then run at depth 1",
+            "offsets past that take a smaller size of the split",
+            "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
+             their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
+             check admits.",
+            "a split block above 1/1024 of the span",
+            "could hold more than 1 in 100 of a size the span's end forced",
+            "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
+            "one block for a byte rate over one size, and one request for a rate in requests",
+            "The under-rate bound refuses nothing where rate times seconds is below its slack",
+            "(lat_ns.max, with the sync's under raw_flush) and 1 percent of its seconds",
+            "a timed side whose runtime is 0, above its job_runtime plus 1 ms",
+            "a side that reports a short or dropped transfer, or whose undriven side reports a request",
+            "a prefill whose requests do not give the span in 1 MiB blocks",
+            "a timed job whose driven side moved no request",
+            "a count of latency samples other than its requests",
+            "lacks one of the three percentiles or holds them out of order",
+            "a side of one latency sample holds one value in its three percentiles",
+            "for a split a total other than a sum of exactly as many of the split's sizes as the \
+             side has requests",
+            "a split of three or more sizes whose table for the check of a byte total would hold \
+             more than 4,194,304 entries",
+            "The table holds (D - 1) * E + 1 entries",
+            "Every split of two sizes is taken.",
+            "reports a lat_ns whose min is above its max, whose mean is more than 1 ns below its min \
+             or more than 1 ns above its max",
+            "or whose max is above N times the mean less N - 1 times the min",
+            "a mean in another form than digits, a point and six digits is refused",
+            "A latency maximum the judge uses as a grace is held to N times the mean less the \
+             minimum above the minimum, so on a side of many samples a runtime can be stretched \
+             inside that bound with three members of the summary changed; the check does not \
+             authenticate an output",
+            "its fio version reads exactly fio-3.32",
+            "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
+            "lat_ns.mean is read in the six decimals that fio prints",
+            "whose undriven side reports a request or a latency sample",
+            "a completion of 0 bytes is not told from fio's totals",
+            "were measured on fio 3.32, and an output of another release is refused",
+            "a sync or a sync latency sample where it holds no fsync",
+            "a count of sync latency samples other than its syncs",
+            "The job file writes the whole span of DEVICE, the prefill first; its data is lost.",
+        ] {
+            let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+            assert!(flat.contains(sentence), "{sentence}: {text}");
+        }
     }
+    let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
+    assert!(run.stdout.is_empty());
+    assert_eq!(run.status.code(), Some(2));
+    assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
+    let reserved =
+        "the workload file's buffer is the one allocation whose refusal the tool detects";
+    assert!(stderr(&run).contains(reserved), "{}", stderr(&run));
     let text = stderr(&judge(&[]));
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
@@ -328,6 +583,8 @@ fn a_usage_fault_exits_2_with_no_output() {
         "Exit 3 where a write of the lines or the duplication of standard output returns an error",
         "These statuses hold for the faults the tool detects.",
         "an allocation the allocator refuses ends the process by a signal",
+        "The reservations of an input file's buffer and of the table for a split's byte total are \
+         the allocations whose refusal the tool detects, as exit 1.",
         "first-recovered-hit reads restart_span_s on its line",
     ] {
         assert!(flat.contains(sentence), "{sentence}: {text}");
@@ -343,6 +600,7 @@ fn the_usage_text_states_each_byte_limit() {
     for limit in [
         "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
         "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+        "an fio output up to 16 MiB",
     ] {
         assert!(flat.contains(limit), "{limit}: {text}");
     }
@@ -492,4 +750,132 @@ fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_and_exits_3_where_i
         &tool,
         "not written whole",
     );
+}
+
+#[test]
+fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
+    let scratch = Scratch::new();
+    let fifo = super::fifo(&scratch.0, "workload.fifo");
+    let case = "a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it";
+    let Some(mut opens) = super::held(case, super::Opens::watch(&fifo)) else {
+        return;
+    };
+    let named = fifo.to_str().expect("UTF-8").to_owned();
+    let command = super::command(&["fio-job", "--workload", &named]);
+    let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+    let opened = opens.taken();
+    opens.control(&fifo);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert!(
+        stderr(&run).contains("the path names no regular file"),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(opened, 0, "the run opened the fifo");
+}
+
+#[test]
+fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let skewed = made.replacen("\"weights\": [0, 1]", "\"weights\": [1, 200]", 1);
+    assert_ne!(made, skewed);
+    let workload = scratch.file("skewed.json", skewed.as_bytes());
+    let reason = "class 0 of weight 1 and 4096 bytes take no whole percent of the split";
+    let runs = [
+        tool(&["fio-job", "--workload", &workload]),
+        judge(&[
+            "fio",
+            "--workload",
+            &workload,
+            "--output",
+            &path("fio.json"),
+        ]),
+    ];
+    for run in runs {
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    }
+}
+
+#[test]
+fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filter() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
+    let reversed = made.replacen("\"bw_min\" : 633553", "\"bw_min\" : 655361", 1);
+    assert_ne!(made, reversed);
+    let output = scratch.file("reversed.json", reversed.as_bytes());
+    let one = scratch.file(
+        "one.json",
+        br#"{"kind": "made", "targets": [{"target": "made.raw-read-p50"}]}"#,
+    );
+    let workload = path("workload.json");
+    let plain = ["fio", "--workload", &workload, "--output", &output];
+    let filtered = [&plain[..], &["--targets", &one]].concat();
+    for args in [&plain[..], &filtered[..]] {
+        let run = judge(args);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        let reason = "job write-rate: bw_min is above bw_max";
+        assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    }
+}
+
+#[test]
+fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
+    use std::io::Read;
+    let case = "a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it";
+    let scratch = Scratch::new();
+    let (made, golden_samples) = (path("workload.json"), path("samples.jsonl"));
+    let args = |word: &str, file: &str| -> Vec<String> {
+        let args: [&str; 5] = match word {
+            "samples" => ["samples", "--workload", &made, "--samples", file],
+            "workload" => ["samples", "--workload", file, "--samples", &golden_samples],
+            _ => ["fio", "--workload", &made, "--output", file],
+        };
+        args.map(str::to_owned).into()
+    };
+    let judged = |word: &str, file: &str| {
+        let args = args(word, file);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        judge(&args)
+    };
+    for (word, limit) in [
+        ("samples", 1u64 << 33),
+        ("workload", 1 << 20),
+        ("fio", 1 << 24),
+    ] {
+        let past = scratch.sparse(&format!("past-{word}"), limit + 1);
+        let watch = super::Opens::of(Path::new(&past), libc::IN_ACCESS);
+        let Some(mut reads) = super::held(case, watch) else {
+            return;
+        };
+        let run = judged(word, &past);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        let reason = format!("the file is longer than {limit} bytes");
+        assert!(stderr(&run).contains(&reason), "{}", stderr(&run));
+        assert_eq!(reads.taken(), 0, "{word}: the run read the file");
+        let mut byte = [0_u8; 1];
+        let control = std::fs::File::open(&past).and_then(|mut file| file.read(&mut byte));
+        assert_eq!(control.expect("the control reads the file"), 1);
+        assert_eq!(
+            reads.taken(),
+            1,
+            "{word}: the watch counts the control's read"
+        );
+    }
+    for (word, limit) in [("workload", 1u64 << 20), ("fio", 1 << 24)] {
+        let edge = scratch.sparse(&format!("edge-{word}"), limit);
+        let watch = super::Opens::of(Path::new(&edge), libc::IN_ACCESS);
+        let Some(mut reads) = super::held(case, watch) else {
+            return;
+        };
+        let run = judged(word, &edge);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));
+        assert!(reads.taken() >= 1, "{word}: a file at its limit is read");
+    }
 }
