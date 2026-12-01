@@ -806,9 +806,10 @@ before any serve; this bounds what they require. A
 RESET root removes the saved state its device held, so an enrollment over a
 device with valid roots would serve nothing of a lower generation: with
 `Draw`'s blank-device guard removed `Safety` still holds. The
-`OtherDevice` refusal rests on the definition of `RefuseOther`; three
-witnesses reach it, one under no label, one under a pending label and one
-under a committed label, and a witness shows that a refusal is reachable,
+`OtherDevice` refusal rests on the definition of `RefuseOther`; four
+witnesses reach it, one under no label, one under a pending label, one
+under a committed label and one on a device that holds saved state of a
+lower generation, and a witness shows that a refusal is reachable,
 not that every such open refuses. The model
 is not enrolled in [the model links registry](../verification/models/links.json),
 so its pairing with code is unchecked. The
@@ -830,11 +831,11 @@ decider that loses with the record one generation and one version past its
 read, which is the loser of two deciders on one read version (`Lose`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
-alone. Each violation case, witness or mutation, declares in its `ends`
-entry in [check.py](check.py) the action that takes its counterexample's
-last step, and the runner refuses a counterexample that ends with another
-action. The parentheses above give each witness's action, and the table's
-last column gives each mutation's:
+alone. Each violation case, witness or mutation, declares in the `ends`
+field of its case in [check.py](check.py) the action that takes its
+counterexample's last step, and the runner refuses a counterexample that
+ends with another action. The parentheses above give each witness's action,
+and the table's last column gives each mutation's:
 
 | Case | Rule removed | Violates | Last step |
 |---|---|---|---|
