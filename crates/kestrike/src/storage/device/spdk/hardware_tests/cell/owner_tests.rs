@@ -14,7 +14,7 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
-use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{BufferArena, DeviceStatus, Operation, ReadEvent, ServingAuthority, Storage};
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -2845,7 +2845,11 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let end = retired(&marks);
     assert!(at(&marks[..end], None), "{marks:?}");
     assert_eq!(marks[end], Mark::Driver { owner: false }, "{marks:?}");
-    let Mark::Stop { store: kept, writes } = marks[end + 1] else {
+    let Mark::Stop {
+        store: kept,
+        writes,
+    } = marks[end + 1]
+    else {
         panic!("a record step between the driver and its stop: {marks:?}");
     };
     assert!(kept && writes > 0, "{marks:?}");
@@ -2882,5 +2886,88 @@ fn a_warm_tenure_dispatches_no_invalidation_behind_a_failed_removal() {
             assert_eq!(behind, (feed + advance, true), "key {key}");
             stop(&mut rig, tenure).unwrap();
         }
+    }
+}
+
+fn drained<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    mut each: impl FnMut(),
+) -> Vec<(u64, Outcome)> {
+    let (mut ended, mut all) = (Vec::new(), Vec::new());
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        each();
+        ops.step(&mut ended);
+        all.append(&mut ended);
+    }
+    assert_eq!(ops.in_flight(), 0, "{all:?}");
+    all.sort_unstable_by_key(|&(id, _)| id);
+    all
+}
+
+#[test]
+fn a_granted_fill_revoked_in_flight_returns_its_record_to_the_same_seam() {
+    failed_in_flight(true);
+}
+
+#[test]
+fn a_granted_fill_whose_write_fails_returns_its_record_to_the_same_seam() {
+    failed_in_flight(false);
+}
+
+fn failed_in_flight(revoked: bool) {
+    use crate::storage::device::sim::{Fault, Stage};
+    let records = u64::from(shape().concurrency);
+    let keys: Vec<u64> = (0..records).map(|at| 2 * at).collect();
+    let fresh = 2 * records;
+    {
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        let control = rig.control().unwrap().clone();
+        let classes = shape().classes;
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+        for (id, &key) in keys.iter().enumerate() {
+            assert_eq!(ops.start(id as u64, request(Op::Fill, key)), None);
+        }
+        let mut faulted = 0;
+        let ended = if revoked {
+            for (id, &key) in keys.iter().enumerate() {
+                let id = records + id as u64;
+                assert_eq!(ops.start(id, request(Op::Invalidate, key)), None);
+            }
+            drained(&mut ops, || {})
+        } else {
+            drained(&mut ops, || {
+                for token in control.ready(Stage::Execute) {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted += 1;
+                }
+            })
+        };
+        assert_eq!(faulted >= keys.len(), !revoked, "{faulted} writes failed");
+        for id in 0..records {
+            assert_eq!(ended[id as usize], (id, Outcome::Error), "{ended:?}");
+        }
+
+        let again = [keys[0], fresh];
+        for (id, &key) in again.iter().enumerate() {
+            let started = ops.start(10 + id as u64, request(Op::Fill, key));
+            assert_eq!(started, None, "revoked {revoked}: key {key}");
+        }
+        let ended = drained(&mut ops, || {});
+        let acked = [(10, Outcome::Acked), (11, Outcome::Acked)];
+        assert_eq!(ended, acked, "revoked {revoked}");
+        for (id, &key) in again.iter().enumerate() {
+            assert_eq!(ops.start(20 + id as u64, request(Op::Get, key)), None);
+        }
+        let ended = drained(&mut ops, || {});
+        assert_eq!(ended, [(20, Outcome::Hit), (21, Outcome::Hit)]);
+        drop(ops);
+        stop(&mut rig, tenure).unwrap();
     }
 }
