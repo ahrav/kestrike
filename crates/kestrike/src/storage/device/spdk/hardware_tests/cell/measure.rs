@@ -133,10 +133,10 @@ fn well_formed(boot: &[u8]) -> bool {
     boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
-pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
+fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
     match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
-        None => Ok(()),
+        None => Ok(false),
         Some(held) if held == boot.as_bytes() => Err(
             "a driver's stop was unproven in this boot: reboot the host before the next bind"
                 .to_owned(),
@@ -147,8 +147,13 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
         Some(_) if !well_formed(boot.as_bytes()) => Err(format!(
             "{UNSTOPPED} stands and the host's boot id is malformed: reboot the host before the next bind"
         )),
-        Some(_) => state::remove(state, UNSTOPPED).map(drop).map_err(failed),
+        Some(_) => Ok(true),
     }
+}
+
+/// `marked` preserves the stop mark. When a mark exists, `marked` returns an error if the stored ID matches `boot` or either ID is malformed.
+pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
+    stale_mark(state, boot).map(drop)
 }
 
 pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
@@ -265,14 +270,15 @@ pub(crate) fn admitted_by(
     }
 }
 
-pub(crate) fn retired(state: &Path) -> Result<(), String> {
+pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
     let names = [
         super::record::RECORD,
         super::record::SAMPLES,
         MEASURES,
         TAPE,
     ];
-    names.iter().try_for_each(|stale| {
+    let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);
+    stale.iter().chain(&names).try_for_each(|stale| {
         let removed = state::remove(state, stale).map(drop);
         removed.map_err(|error| format!("{stale}: {:?}", error.kind()))
     })
@@ -968,7 +974,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         released,
         teardown,
         unstopped,
-    } = match retired(&inputs.state)
+    } = match retired(&inputs.state, &device.boot)
         .map_err(|why| (why, standing_of(device.step)))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {

@@ -100,6 +100,8 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     }
     mark(&state, pair.1).unwrap();
     assert_eq!(marked(&state, later), Ok(()));
+    assert!(state.join("cell-unstopped").exists());
+    assert_eq!(retired(&state, later), Ok(()));
     assert!(!state.join("cell-unstopped").exists());
     assert_eq!(probed(&inputs, &host, &lock).unwrap().step, Binding::Reuse);
     drop(lock);
@@ -677,14 +679,54 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
         std::fs::write(dir.join(stale), "an earlier run's file\n").unwrap();
     }
     std::fs::write(dir.join("cell-identity"), "kept\n").unwrap();
-    assert_eq!(retired(dir), Ok(()));
-    for stale in names {
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    mark(dir, earlier).unwrap();
+    let unstopped = retired(dir, earlier).unwrap_err();
+    assert!(unstopped.contains("reboot the host"), "{unstopped}");
+    for stale in names.iter().chain(&["cell-unstopped"]) {
+        assert!(dir.join(stale).exists(), "{stale}");
+    }
+    assert_eq!(retired(dir, later), Ok(()));
+    for stale in names.iter().chain(&["cell-unstopped"]) {
         assert!(!dir.join(stale).exists(), "{stale}");
     }
     assert!(dir.join("cell-identity").exists());
-    assert_eq!(retired(dir), Ok(()));
+    assert_eq!(retired(dir, later), Ok(()));
     std::fs::create_dir(dir.join("cell-measures")).unwrap();
-    assert!(retired(dir).unwrap_err().starts_with("cell-measures: "));
+    assert!(
+        retired(dir, later)
+            .unwrap_err()
+            .starts_with("cell-measures: ")
+    );
+}
+
+#[test]
+fn a_refused_admission_leaves_the_stop_mark_of_an_earlier_boot() {
+    let _quiet = crate::bind::fixture::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let inputs = inputs(&state);
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    let host = made_host(scratch.path(), "i-0123456789abcdef0", later);
+    mark(&state, earlier).unwrap();
+    let user = owner(&state);
+    let unread = freed(|| admit(&inputs, user, |lock| probed(&inputs, &host, lock)));
+    let unread = unread.err().unwrap();
+    assert_eq!(unread, "KESTRIKE_CELL_DEVICE: the serial is unreadable");
+    let short = Device {
+        size: inputs.bytes + 4095,
+        ..device(&inputs, Binding::Bind)
+    };
+    let sized = |_: &OwnerLock| marked(&state, later).map(|()| short.clone());
+    let refused = freed(|| admit(&inputs, user, sized)).err().unwrap();
+    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    let held = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
+    assert_eq!(held, earlier);
+    assert!(!state.join("cell-identity").exists());
 }
 
 #[test]
@@ -937,6 +979,8 @@ fn a_stop_mark_is_removed_only_between_two_boot_ids_of_the_written_form() {
         assert_eq!(std::fs::read(&marker).unwrap(), earlier.as_bytes());
     }
     assert_eq!(marked(dir, later), Ok(()));
+    assert_eq!(std::fs::read(&marker).unwrap(), earlier.as_bytes());
+    assert_eq!(retired(dir, later), Ok(()));
     assert!(!marker.exists());
     assert_eq!(marked(dir, "the boot behind a reboot"), Ok(()));
 }
