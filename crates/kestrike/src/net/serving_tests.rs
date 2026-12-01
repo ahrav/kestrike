@@ -102,8 +102,10 @@ fn on_standard_error<R>(
     result
 }
 
-/// `AT_SIGPIPE` holds the SIGTERM handler observed at SIGPIPE delivery. `usize::MAX` marks initialization, reset, or a failed `sigaction` query.
-static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The first SIGPIPE handler invocation to replace `UNSET` in `AT_SIGPIPE` records its SIGTERM query result until reset. `QUERY_FAILED` marks a failed query.
+static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(UNSET);
+const UNSET: usize = usize::MAX;
+const QUERY_FAILED: usize = usize::MAX - 1;
 
 extern "C" fn record_sigterm_handler(_: libc::c_int) {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition without changing it.
@@ -111,10 +113,10 @@ extern "C" fn record_sigterm_handler(_: libc::c_int) {
         let mut action: libc::sigaction = std::mem::zeroed();
         match libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action) {
             0 => action.sa_sigaction,
-            _ => usize::MAX,
+            _ => QUERY_FAILED,
         }
     };
-    AT_SIGPIPE.store(handler, Ordering::Relaxed);
+    let _ = AT_SIGPIPE.compare_exchange(UNSET, handler, Ordering::Relaxed, Ordering::Relaxed);
 }
 
 fn recording_at_sigpipe() -> MaybeUninit<libc::sigaction> {
@@ -345,7 +347,7 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
                     .write(b"x")
                     .err()
                     .and_then(|error| error.raw_os_error());
-                AT_SIGPIPE.store(usize::MAX, Ordering::Relaxed);
+                AT_SIGPIPE.store(UNSET, Ordering::Relaxed);
                 (refusal, Serving::start(LIMIT))
             });
             let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
