@@ -163,8 +163,8 @@ fn read_closing(
     read
 }
 
-/// `contents` reads the bytes twice from offset 0, and reads the metadata before the first read
-/// and after the second. It refuses the read as changed if the two reads differ in length or in
+/// `contents` reads the bytes twice, first from the descriptor's current offset and then from
+/// offset 0 after a rewind, and reads the metadata before the first read and after the second. It refuses the read as changed if the two reads differ in length or in
 /// a byte, if size, mtime, or ctime differs between the two metadata reads, or if the read holds
 /// fewer bytes than the lesser of the reported size and one byte past `MAPPINGS_BYTES`.
 /// A ctime change alone refuses the read even where the file's bytes stay the same; an unlink of

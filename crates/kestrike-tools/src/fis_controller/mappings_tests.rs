@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Seek};
+use std::io::{self, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record};
 use crate::fixtures::close;
 use crate::json::{self, Value};
+use crate::rust_text::code;
 
 fn scratch() -> PathBuf {
     let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
@@ -90,18 +91,6 @@ fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
         "the descriptor's offset at metadata check {asked}"
     );
     Ok(())
-}
-
-/// `members` reads file metadata directly and returns size, mtime seconds, mtime nanoseconds, ctime
-/// seconds, and ctime nanoseconds in that order.
-fn members(metadata: &fs::Metadata) -> [i128; 5] {
-    [
-        i128::from(metadata.len()),
-        i128::from(metadata.mtime()),
-        i128::from(metadata.mtime_nsec()),
-        i128::from(metadata.ctime()),
-        i128::from(metadata.ctime_nsec()),
-    ]
 }
 
 /// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
@@ -197,7 +186,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
                 }
                 writer.set_modified(whole + if asked == 1 { Duration::ZERO } else { offset })?;
                 let seen = file.metadata()?;
-                checks.push(members(&seen));
+                checks.push(seen.clone());
                 Ok(seen)
             };
             let got = read_closing(&path, one, close).map_err(|error| error.to_string());
@@ -205,20 +194,25 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
             let [first, second] = checks.as_slice() else {
                 panic!("the read makes two metadata checks");
             };
-            let [size, seconds, nanoseconds, ctime, ctime_nsec]: [bool; 5] =
-                std::array::from_fn(|at| first[at] != second[at]);
             assert_eq!(
-                [size, seconds, nanoseconds],
+                [
+                    second.len() != first.len(),
+                    second.mtime() != first.mtime(),
+                    second.mtime_nsec() != first.mtime_nsec(),
+                ],
                 expected,
                 "the {arm} arm changes its member alone of the size and the modification time"
             );
-            if !ctime && !ctime_nsec {
+            if (second.ctime(), second.ctime_nsec()) == (first.ctime(), first.ctime_nsec()) {
                 isolated = true;
                 break;
             }
         }
         if !isolated {
-            eprintln!("the {arm} arm isolated its member in none of 64 attempts");
+            let notice = format!("the {arm} arm isolated its member in none of 64 attempts\n");
+            io::stderr()
+                .write_all(notice.as_bytes())
+                .expect("the notice reaches standard error");
         }
     }
     fs::write(&path, EBS).expect("the mappings file is written");
@@ -598,6 +592,17 @@ fn a_refusal_past_the_cap_by_pair_lines_states_the_counts_of_the_lines() {
         refusal(&pairs),
         "the mappings record 1 nvme.kind and 8 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
     );
+    let mixed = [
+        b"nvme.volume=vol-0123456789abcdef0\n".as_slice(),
+        "nvme.kind=ebs\n".repeat(4).as_bytes(),
+        "nvme.pci=1d0f:8061\n".repeat(5).as_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&mixed),
+        "the mappings record 4 nvme.kind and 5 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "nine values with neither key at eight lines"
+    );
 }
 
 /// The refusal displays `0xff` as U+FFFD in either `nvme.kind` or `nvme.pci`.
@@ -647,41 +652,63 @@ const BINDER_MAPPINGS: &str = include_str!("../../../kestrike/src/bind/mappings.
 
 const DATAGRAM: &str = include_str!("../../../kestrike/src/net/datagram.rs");
 
+const NET: &str = include_str!("../../../kestrike/src/net/mod.rs");
+
 /// `MAPPINGS_BYTES` must match the bound the binder builds from its own `NEXT_HOP_BYTES` and
 /// `net::datagram::MAX_PEERS`.
 #[test]
 fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
-    let (hop, rest) = (34_usize, 20_u32);
+    macro_rules! peers {
+        ($width:ident) => {
+            (stringify!($width), usize::from($width::MAX))
+        };
+    }
+    let (hop, rest, (width, peers)) = (34_usize, 20_u32, peers!(u16));
+    let (binder_code, datagram_code) = (code(BINDER_MAPPINGS), code(DATAGRAM));
     let binder = "crates/kestrike/src/bind/mappings.rs";
     for (source, file, declaration) in [
         (
-            BINDER_MAPPINGS,
+            &binder_code,
             binder,
             "use crate::net::MAX_PEERS;".to_owned(),
         ),
         (
-            BINDER_MAPPINGS,
+            &binder_code,
             binder,
             format!("const NEXT_HOP_BYTES: u64 = {hop};"),
         ),
         (
-            BINDER_MAPPINGS,
+            &binder_code,
             binder,
             format!(
                 "pub(crate) const MAPPINGS_BYTES: u64 = MAX_PEERS as u64 * NEXT_HOP_BYTES + (1 << {rest});"
             ),
         ),
         (
-            DATAGRAM,
+            &datagram_code,
             "crates/kestrike/src/net/datagram.rs",
-            "pub const MAX_PEERS: usize = u16::MAX as usize;".to_owned(),
+            format!("pub const MAX_PEERS: usize = {width}::MAX as usize;"),
         ),
     ] {
         assert_eq!(
-            source.lines().filter(|line| *line == declaration).count(),
+            source
+                .lines()
+                .filter(|line| line.trim_end() == declaration)
+                .count(),
             1,
-            "{file} holds the line `{declaration}` once"
+            "{file} holds the line `{declaration}` once outside comments and literals"
         );
     }
-    assert_eq!(MAPPINGS_BYTES, usize::from(u16::MAX) * hop + (1 << rest));
+    let net = code(NET);
+    let exports = net
+        .split("pub use datagram::{")
+        .skip(1)
+        .filter_map(|after| after.split_once('}'))
+        .filter(|(group, _)| group.split(',').any(|item| item.trim() == "MAX_PEERS"))
+        .count();
+    assert_eq!(
+        exports, 1,
+        "crates/kestrike/src/net/mod.rs re-exports `MAX_PEERS` of `datagram` once under its own name"
+    );
+    assert_eq!(MAPPINGS_BYTES, peers * hop + (1 << rest));
 }
