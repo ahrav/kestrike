@@ -2117,6 +2117,11 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
         assert_eq!(std::fs::read(store.join(name)).unwrap(), b"kept", "{name}");
     }
     std::fs::remove_file(store.join("shard-notes")).unwrap();
+    let long = format!("shard-{}", "9".repeat(200));
+    std::fs::write(store.join(&long), b"kept").unwrap();
+    assert!(remove_store_with(dir, &free).is_err(), "a number past u64");
+    assert_eq!(std::fs::read(store.join(&long)).unwrap(), b"kept");
+    std::fs::remove_file(store.join(&long)).unwrap();
     std::fs::create_dir(&removed).unwrap();
     retiring(dir, &store);
     assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
