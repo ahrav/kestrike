@@ -520,10 +520,10 @@ fn a_latency_job_whose_side_moved_no_request_is_refused() {
         ("write-rate", "write", 628),
     ] {
         assert_eq!(sampled(OUTPUT, job, side, requests), OUTPUT, "{job}");
-        let more = sampled(OUTPUT, job, side, requests + 1);
-        assert_eq!(refused(&more), Refusal::Samples(job), "{job}");
-        let fewer = sampled(OUTPUT, job, side, requests - 1);
-        assert!(judge(&made(), fewer.as_bytes()).is_ok(), "{job}");
+        for other in [requests - 1, requests + 1] {
+            let output = sampled(OUTPUT, job, side, other);
+            assert_eq!(refused(&output), Refusal::Samples(job), "{job}");
+        }
     }
     for (job, side) in [
         ("prefill", "write"),
@@ -533,9 +533,11 @@ fn a_latency_job_whose_side_moved_no_request_is_refused() {
         let renamed = percentile(OUTPUT, job, side, "90.000000", "\"1.000000\" : 1");
         let absent = Refusal::Percentile(job, "90.000000");
         assert_eq!(refused(&renamed), absent, "{job}");
-        let unsampled = sampled(&renamed, job, side, 0);
-        assert!(judge(&made(), unsampled.as_bytes()).is_ok(), "{job}");
     }
+    assert_eq!(
+        Refusal::Samples("read").to_string(),
+        "job read: lat_ns.N is not the count of its side's requests"
+    );
 }
 
 #[test]
@@ -955,7 +957,7 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
         let raised = whole(&above, job, "job_runtime", 4003);
         let raised = member(&raised, job, side, "runtime", 4004);
         assert_eq!(refused(&raised), over, "{job} with both runtimes doubled");
-        let late = member(&within, job, side, "runtime", 1000);
+        let late = member(&within, job, side, "runtime", 1985);
         let judged = judge(&made(), late.as_bytes());
         assert!(
             judged.is_ok(),
@@ -1697,7 +1699,7 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
     let stands = moved(RESTARTED, "write-rate", "write", 8759, 3_210_854_400);
     let stands = member(&stands, "write-rate", "sync", "total_ios", 8760);
     assert_eq!(stands, RESTARTED, "the run began its pass again twice");
-    for (syncs, held) in [(8759, false), (8760, true), (8761, true), (8762, false)] {
+    for (syncs, held) in [(8757, false), (8758, true), (8761, true), (8762, false)] {
         let output = member(RESTARTED, "write-rate", "sync", "total_ios", syncs);
         let judged = judge(&workload, output.as_bytes());
         match held {
@@ -1709,7 +1711,7 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
     for (writes, bytes, low, high) in [
         (3000u128, span - 245_760, 2999u128, 3000u128),
         (3000, span - 245_760 + 4096, 2999, 3001),
-        (6000, 2 * span, 6000, 6002),
+        (6000, 2 * span, 5999, 6002),
     ] {
         let edge = moved(RESTARTED, "write-rate", "write", writes, bytes);
         for (syncs, held) in [
@@ -1829,5 +1831,48 @@ fn a_side_the_job_does_not_drive_reports_no_request() {
     assert_eq!(
         Refusal::Idle("read").to_string(),
         "job read: a side the job does not drive reports requests"
+    );
+}
+
+#[test]
+fn a_flushed_pass_that_ends_at_the_span_by_its_draws_gains_no_sync() {
+    let workload = flushed_mixed();
+    let wrapped = moved(FLUSHED, "write-rate", "write", 132_072, 1_081_933_824);
+    for (syncs, held) in [
+        (132_070, false),
+        (132_071, true),
+        (132_073, true),
+        (132_074, false),
+    ] {
+        let output = member(&wrapped, "write-rate", "sync", "total_ios", syncs);
+        let judged = judge(&workload, output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "{syncs} syncs: {judged:?}"),
+            false => assert_eq!(judged, Err(Refusal::Sync("write-rate")), "{syncs} syncs"),
+        }
+    }
+}
+
+#[test]
+fn a_side_whose_runtime_is_below_its_jobs_by_over_one_percent_of_its_seconds_is_refused() {
+    let inflated = member(OUTPUT, "read-rate", "read", "runtime", 1);
+    assert_eq!(refused(&inflated), Refusal::Behind("read-rate"));
+    for (job, side, total, tolerance) in [
+        ("read", "read", 2001u128, 20u128),
+        ("read-large", "read", 2001, 20),
+        ("write", "write", 2003, 20),
+        ("read-rate", "read", 1002, 10),
+        ("write-rate", "write", 1000, 10),
+    ] {
+        assert_eq!(whole(OUTPUT, job, "job_runtime", total), OUTPUT, "{job}");
+        let at = member(OUTPUT, job, side, "runtime", total - tolerance);
+        let judged = judge(&made(), at.as_bytes());
+        assert!(judged.is_ok(), "{job} at its tolerance: {judged:?}");
+        let below = member(OUTPUT, job, side, "runtime", total - tolerance - 1);
+        assert_eq!(refused(&below), Refusal::Behind(job), "{job}");
+    }
+    assert_eq!(
+        Refusal::Behind("read").to_string(),
+        "job read: runtime is below job_runtime by more than 1 percent of its seconds"
     );
 }

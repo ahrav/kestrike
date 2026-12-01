@@ -323,6 +323,7 @@ pub enum Refusal {
     Counts(&'static str, u128, u128),
     Windows(&'static str),
     Idle(&'static str),
+    Behind(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -351,7 +352,11 @@ impl fmt::Display for Refusal {
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
             Refusal::Samples(job) => write!(
                 f,
-                "job {job}: lat_ns holds no sample or more samples than requests"
+                "job {job}: lat_ns.N is not the count of its side's requests"
+            ),
+            Refusal::Behind(job) => write!(
+                f,
+                "job {job}: runtime is below job_runtime by more than 1 percent of its seconds"
             ),
             Refusal::Order(job) => {
                 write!(f, "job {job}: the percentiles do not rise from 50 to 99")
@@ -591,18 +596,20 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime > total + 1 {
             return Err(Refusal::Overrun(job.name));
         }
+        if runtime + seconds * 10 < total {
+            return Err(Refusal::Behind(job.name));
+        }
         if requests == 0 {
             return Err(Refusal::NoBytes(job.name));
         }
         if option("fsync").is_some() {
             let (sync, path) = side(job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
-            let (fewest, most) = match whole_passes {
-                true => (0, 0),
-                false => (bytes.saturating_sub(1) / span, bytes / (span - least + 1)),
+            let most = match whole_passes {
+                true => 0,
+                false => bytes / (span - least + 1),
             };
-            let low = (requests + fewest).saturating_sub(1);
-            if syncs < low || syncs > requests + most {
+            if syncs + 1 < requests || syncs > requests + most {
                 return Err(Refusal::Sync(job.name));
             }
         }
@@ -632,15 +639,8 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     ] {
         let (members, side_path) = side(job, word)?;
         let (latency, path) = child(members, "lat_ns", &side_path)?;
-        let samples = integer(latency, "N", &path)?;
-        if samples > integer(members, "total_ios", &side_path)? {
+        if integer(latency, "N", &path)? != integer(members, "total_ios", &side_path)? {
             return Err(Refusal::Samples(job));
-        }
-        if samples == 0 {
-            match measures.is_empty() {
-                true => continue,
-                false => return Err(Refusal::Samples(job)),
-            }
         }
         let mut nanos = Vec::with_capacity(QUANTILES.len());
         for key in QUANTILES {

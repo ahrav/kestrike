@@ -24,9 +24,9 @@ rate it does not count from the intended issue of an operation that starts late,
 holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
 alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1, and
 measure-judge fio requires each of them to report a count of syncs from its count of writes less
-one up to that count. Where a pass of the writes ends short of the span's end (a size of the split
-is no multiple of its least size, or the span is no multiple of that size), fio counts one more
-sync at each restarted pass, and the judge admits from writes + floor((bytes - 1) / span) - 1 to
+one up to that count. Where a pass of the writes can end short of the span's end (a size of the
+split is no multiple of its least size, or the span is no multiple of that size), fio counts one
+more sync at each pass that ends so, and the judge admits up to
 writes + floor(bytes / (span - least + 1)) syncs.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
@@ -47,10 +47,11 @@ section that moved more than its rate plus 1 percent and one request over its jo
 up to its seconds plus 1 ms.
 Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
-less 1 ms or whose side's runtime is 0 or above its job_runtime plus 1 ms, a job with a side that
+less 1 ms or whose side's runtime is 0, above its job_runtime plus 1 ms or below its job_runtime by
+more than 1 percent of its seconds, a job with a side that
 reports a short transfer or whose undriven side reports a request, a prefill whose requests do not
-give the span in 1 MiB blocks, a latency job whose side moved no request or reports more latency samples
-than requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
+give the span in 1 MiB blocks, a job whose driven side moved no request where it is timed or reports a count of
+latency samples other than its requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
 of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
 requests: requests times the
 block for a section of one block size, and a multiple of 4,096 bytes from requests times the least
