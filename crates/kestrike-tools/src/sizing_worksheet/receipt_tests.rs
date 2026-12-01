@@ -281,6 +281,14 @@ fn arrangement(row: &Object) -> Value {
             };
             parts.insert("receipt", receipt);
             let texts = object(member(&RECORDED, "records"));
+            if let Some(edits) = edit(row, "records") {
+                for (kind, _) in object(edits).iter() {
+                    assert!(
+                        KINDS.iter().any(|known| *kind == *known),
+                        "a record kind, not {kind:?}"
+                    );
+                }
+            }
             let mut records = Object::new();
             for kind in KINDS {
                 let written =
@@ -615,7 +623,13 @@ fn each_library_outcome_is_a_difference_from_the_script() {
             script.get("raised").is_some(),
             "{case:?}"
         );
-        let cut = match text(member(library, "difference")).to_string().as_str() {
+        let marker = text(member(library, "difference")).to_string();
+        assert_eq!(
+            marker == "fault",
+            library.get("fault").is_some(),
+            "{case:?}"
+        );
+        let cut = match marker.as_str() {
             "fault" => continue,
             "parse" => " is not JSON: ",
             "read" => " is unreadable: ",
@@ -627,10 +641,18 @@ fn each_library_outcome_is_a_difference_from_the_script() {
             let at = sentence.find(cut)?;
             Some(sentence[..at + cut.len()].to_owned())
         };
-        let held = head(text(member(library, "problem")));
+        let tail = |sentence: &Text| {
+            let sentence = sentence.to_string();
+            sentence.rfind("']").map(|at| sentence[at..].to_owned())
+        };
+        let library_sentence = text(member(library, "problem"));
+        let held = head(library_sentence);
         assert!(held.is_some(), "{case:?} holds {cut:?}");
         if let Some(Value::String(sentence)) = script.get("problem") {
             assert_eq!(head(sentence), held, "{case:?} differs behind {cut:?}");
+            if marker == "repr" {
+                assert_eq!(tail(sentence), tail(library_sentence), "{case:?}");
+            }
         }
     }
 }
