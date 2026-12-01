@@ -436,7 +436,7 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
 }
 
 #[test]
-fn a_fence_minted_for_one_attach_admits_nothing_on_a_later_attach_of_the_same_pair() {
+fn a_later_attach_whose_bump_is_unacknowledged_receives_no_authority_and_its_medium_stays_closed() {
     use crate::storage::device::{CommandToken, DeviceRange, Disk, DmaRange, RefusalReason};
     let record = single(crate::failover::restart::tests::shard_record(3), instance());
     let store = restart_store(record);
@@ -472,7 +472,7 @@ fn a_fence_minted_for_one_attach_admits_nothing_on_a_later_attach_of_the_same_pa
     assert_eq!(
         read.map_err(|refusal| refusal.reason),
         Err(RefusalReason::NotVerified),
-        "the earlier attach's fence opens nothing on the later attach"
+        "the later attach's medium stays closed"
     );
     assert_eq!(
         control.refused(crate::storage::device::sim::Origin::Model),
