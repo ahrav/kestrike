@@ -230,6 +230,12 @@ pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
     let store = crate::storage::store::sim::Shared::new();
     let mut client = crate::storage::store_tests::client(&store);
     client.create_shard(record).expect("the naming record");
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        reach: crate::failover::records::Reach::Instance,
+        spare: None,
+        standby: None,
+        ..record
+    });
     Renewal::new(&mut client)
         .read(volume, 0)
         .expect("a naming read");

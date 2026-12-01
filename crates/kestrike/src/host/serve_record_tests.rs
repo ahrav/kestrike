@@ -113,6 +113,7 @@ impl World {
     }
 
     fn over(store: Shared) -> Self {
+        crate::failover::takeover::tests::rewrite(&store, single_reach);
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
@@ -963,9 +964,18 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     })
 }
 
+fn single_reach(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: crate::failover::records::Reach::Instance,
+        spare: None,
+        standby: None,
+        ..record
+    }
+}
+
 fn holding(record: &ShardRecord) -> Shared {
     let mut store = Shared::new();
-    let outcome = store.write(&key(), &Write::Create(record.encode()));
+    let outcome = store.write(&key(), &Write::Create(single_reach(*record).encode()));
     assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
     store
 }
@@ -2016,4 +2026,54 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
         );
         assert_eq!(owner.readiness(), Readiness::Replaying);
     });
+}
+
+fn renews_after_crossing(edit: impl FnOnce(ShardRecord) -> ShardRecord) -> Option<u64> {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        crate::failover::takeover::tests::rewrite(&world.store, edit);
+        world.clock.set(world.now() + STEP);
+        assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+        window_start(&owner)
+    })
+}
+
+fn shared(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
+        ..record
+    }
+}
+
+#[test]
+fn a_naming_read_of_a_shared_record_renews_no_record_basis_window() {
+    let empty = |record: ShardRecord| ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot: 0,
+            session: crate::net::ownership::session_of(record.generation.get() as u32, 1),
+            capture: 1,
+            units: 0,
+        }),
+        ..shared(record)
+    };
+    assert_eq!(
+        renews_after_crossing(shared),
+        None,
+        "a matching naming read of shared reach renews no window"
+    );
+    assert_eq!(
+        renews_after_crossing(empty),
+        None,
+        "a matching naming read of shared reach with a zero-unit checkpoint renews no window"
+    );
+    assert!(
+        renews_after_crossing(|record| record).is_some(),
+        "the same naming read of single reach renews the window"
+    );
 }

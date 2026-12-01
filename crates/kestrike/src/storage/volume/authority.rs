@@ -1235,7 +1235,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
-        if !naming.names(self.tenure()) {
+        let shared = !naming.single_reach() && self.window_basis() == Some(super::Basis::Record);
+        if !naming.names(self.tenure()) || shared {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }
