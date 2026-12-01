@@ -169,6 +169,7 @@ fn hex_bytes(value: &Value) -> Vec<u8> {
         .map(|at| {
             hexed
                 .get(at..at + 2)
+                .filter(|pair| pair.bytes().all(|byte| byte.is_ascii_hexdigit()))
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
                 .unwrap_or_else(|| panic!("{hexed:?} is hexadecimal bytes"))
         })
@@ -186,6 +187,7 @@ fn long_cited(head: &Value, unit: &Value, count: &Value, tail: &Value) -> Value 
         .to_string()
         .parse()
         .unwrap_or_else(|why| panic!("{why}"));
+    assert!(count <= 100_000, "a long text of {count} units");
     let mut content = part(head).to_owned();
     for at in 0..count {
         content.push_str(&part(unit).replace("{}", &at.to_string()));
@@ -979,7 +981,8 @@ fn fields_that_join_to_one_text_give_one_digest() {
     let (paired, split) = result(
         "a path and a pair give the digest of a path that holds their fields joined by NUL bytes",
     );
-    assert_eq!((held, &joined), (paired, &split));
+    assert_eq!(held, &joined);
+    assert_eq!(paired, &split);
     assert_eq!(joined, split);
     assert!(matches!(joined, Value::String(_)), "{joined:?}");
 }
