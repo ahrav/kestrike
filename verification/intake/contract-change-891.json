@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-891",
+  "kind": "contract-change",
+  "pull_request": 891,
+  "changed": "The transition and invariant of tenure-writers-advance-verified gain the two label writes, label_pending and label_committed: each refuses Target for another (g, owner, E), E = 0 or a record of Shared reach, the pending write also for a committed label and the commit for a label other than its ID pending, and each keeps (g, owner, E) and changes only the label. The records single-reach-label-enrollment-order (catalog E1) and single-reach-label-decides-every-open (catalog E2) are added beside reset-roots-leave-no-older-root-selectable.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-enrollment-order",
+    "reason": "A single-reach device is bound to its saved state by a label every open compares; the extended record states the two label writers of the computed-writer family."
+  }
+}
