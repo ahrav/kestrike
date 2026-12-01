@@ -23,7 +23,17 @@ pub const NAME: &str = "measure-tape";
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 
-const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
+const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
+A workload file is read up to 1 MiB; a larger file is refused with exit 1.
+Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
+outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
+than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, with standard output empty. Exit 3
+where a write of the tape or the duplication of standard output returns an error; standard output
+may then hold part of the tape.
+These statuses hold for the faults the tool detects. A signal's default action ends the run with no
+exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The tool streams its
+rows, so standard output may hold part of the tape when a signal ends the run.";
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();

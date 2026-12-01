@@ -640,6 +640,76 @@ fn a_usage_fault_exits_2_with_no_output() {
     let run = tool(&["tape", "--seed", SEED, "--workload", "--seed"]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("\"--workload\" takes a value"), "{text}");
+    for sentence in [
+        "Exit 0 once the tape is written whole.",
+        "These statuses hold for the faults the tool detects.",
+        "an allocation the allocator refuses ends the process by a signal",
+        "standard output may hold part of the tape when a signal ends the run",
+    ] {
+        assert!(text.contains(sentence), "{sentence}: {text}");
+    }
+}
+
+fn ignores(signal: i32) -> bool {
+    let status = fs::read_to_string("/proc/self/status").expect("the process status reads");
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status holds SigIgn");
+    let ignored = u64::from_str_radix(ignored.trim(), 16).expect("a hexadecimal mask");
+    ignored >> (signal - 1) & 1 == 1
+}
+
+fn limited(scratch: &Path, tool_args: &[&str]) -> (Output, Vec<u8>) {
+    let lines = scratch.join("lines.txt");
+    let mut out = fs::OpenOptions::new();
+    let out = out.write(true).create_new(true).open(&lines);
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", "ulimit -f 0 && exec \"$@\"", "sh", BINARY])
+        .arg(package().join("../.."))
+        .args(tool_args)
+        .stdout(out.expect("the output file is made"));
+    let run = limited.output().expect("the shell starts");
+    let written = read(&lines);
+    fs::remove_file(&lines).expect("the output file is removed");
+    (run, written)
+}
+
+/// The run inherits the test process's disposition of `SIGXFSZ`: the default action ends the run
+/// by the signal, and an ignored signal turns the write into an error and status 3.
+fn ends_at_the_file_size_limit(run: &Output, note: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    let text = String::from_utf8_lossy(&run.stderr);
+    match ignores(libc::SIGXFSZ) {
+        true => {
+            assert_eq!(run.status.code(), Some(3), "{text}");
+            assert!(text.contains(note), "{text}");
+        }
+        false => {
+            assert_eq!(run.status.signal(), Some(libc::SIGXFSZ), "{text}");
+            assert_eq!(run.status.code(), None);
+        }
+    }
+}
+
+#[test]
+fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_or_exits_3_where_it_is_ignored() {
+    let scratch = scratch();
+    let workload = golden("workload.json");
+    let workload = workload.to_str().expect("UTF-8");
+    let args = [
+        "measure-tape",
+        "tape",
+        "--workload",
+        workload,
+        "--seed",
+        SEED,
+    ];
+    let (run, written) = limited(&scratch, &args);
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    ends_at_the_file_size_limit(&run, "the tape is not written whole");
+    assert!(written.is_empty());
 }
 
 fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
