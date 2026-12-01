@@ -127,13 +127,22 @@ impl Samples {
             let (op, outcome) = (op.word(), outcome.word());
             return Err(Cut::new(format!("samples: a row of {op} {outcome}")));
         }
+        let short = |_| Cut::new("samples: no memory for a row");
+        self.staged.try_reserve(1).map_err(short)?;
         self.admit(row_bytes(&sample))?;
         self.staged.push(sample);
         Ok(())
     }
 
-    pub(crate) fn rows(&mut self) {
-        for sample in self.staged.drain(..) {
+    pub(crate) fn staged_bytes(&self) -> usize {
+        self.staged.capacity() * std::mem::size_of::<Sample>()
+    }
+
+    pub(crate) fn rows(&mut self) -> Result<(), Cut> {
+        let owed = (self.bytes as usize).saturating_sub(self.text.len());
+        let short = |_| Cut::new("samples: no memory for the rows");
+        self.text.try_reserve(owed).map_err(short)?;
+        for sample in std::mem::take(&mut self.staged) {
             let _ = writeln!(
                 self.text,
                 "[{},{},{},\"{}\",{},{},\"{}\"]",
@@ -147,10 +156,11 @@ impl Samples {
             );
         }
         debug_assert_eq!(self.text.len() as u64, self.bytes);
+        Ok(())
     }
 
     pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
-        self.rows();
+        self.rows()?;
         if let Some(phase) = self.open {
             self.line(&format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}"))?;
             self.open = None;

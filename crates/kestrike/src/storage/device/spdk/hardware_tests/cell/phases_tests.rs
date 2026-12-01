@@ -986,7 +986,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         let before = samples.text().len();
         let row = sample(number, op, outcome);
         samples.take(row).unwrap();
-        samples.rows();
+        samples.rows().unwrap();
         let written = &samples.text()[before..];
         assert_eq!(written.len() as u64, row_bytes(&row), "{written}");
         assert!(written.len() <= LINE_LIMIT + 1);
@@ -1014,7 +1014,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
             bare.text().len() + 30
         )
     );
-    samples.rows();
+    samples.rows().unwrap();
     assert_eq!(samples.text().lines().count(), 2);
 
     for (op, outcome) in [
@@ -1030,7 +1030,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         let refused = samples.take(sample(7, op, outcome)).unwrap_err();
         let pair = format!("samples: a row of {} {}", op.word(), outcome.word());
         assert_eq!(refused.what, pair);
-        samples.rows();
+        samples.rows().unwrap();
         assert_eq!(samples.text().len(), before);
     }
 }
@@ -1178,4 +1178,35 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
     assert_eq!(owner.as_deref(), Some("stands\n"));
     assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+}
+
+#[test]
+fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
+    let header = Header {
+        kind: "made".to_owned(),
+        seed: 6,
+        workload_sha256: "ab".to_owned(),
+    };
+    let mut samples = Samples::bounded(u64::MAX);
+    samples.header(&header, "r").unwrap();
+    for phase in ["load", "steady"] {
+        samples.begin(phase, 1, None).unwrap();
+        assert_eq!(samples.staged_bytes(), 0);
+        for key in 0..1_000 {
+            let row = Sample {
+                intended_us: 1,
+                start_us: 1,
+                end_us: 2,
+                op: super::ops::Op::Fill,
+                key,
+                bytes: 4096,
+                outcome: super::ops::Outcome::Acked,
+            };
+            samples.take(row).unwrap();
+        }
+        assert!(samples.staged_bytes() >= 1_000 * std::mem::size_of::<Sample>());
+        samples.end(3).unwrap();
+        assert_eq!(samples.staged_bytes(), 0);
+    }
+    assert_eq!(samples.text().lines().count(), 1 + 2 * 1_002);
 }

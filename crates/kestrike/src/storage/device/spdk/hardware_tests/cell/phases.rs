@@ -153,7 +153,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         );
         drop(ops);
         let ended = ran.and_then(|end_us| samples.end(end_us));
-        samples.rows();
+        let ended = ended.and(samples.rows());
         self.live(tenure, ended).map(|(tenure, ())| tenure)
     }
 
