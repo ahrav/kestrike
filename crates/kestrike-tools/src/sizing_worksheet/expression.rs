@@ -13,8 +13,8 @@
 //! Spaces, tabs and form feeds separate tokens. A line break is LF, CR or CRLF. Inside parentheses, and
 //! after a backslash, a line break joins the next line to the current one. Otherwise, the tokens occupy
 //! one line. Each preceding or following line holds only blanks, a comment, or a backslash that joins
-//! the next line. On the first token's line, and on a final line after the tokens that ends the text
-//! without a line break, every space and tab precedes the line's last form feed. A backslash
+//! the next line. Ahead of the first token on its line, and on a final line after the tokens that ends
+//! the text without a line break, every space and tab precedes the line's last form feed. A backslash
 //! immediately precedes a line break, and the text continues after that break. A `#` where a token may
 //! start opens a comment containing printable ASCII, tabs and form feeds up to the line break. At most
 //! [`MAX_OPEN`] parentheses are open at once.
@@ -145,20 +145,21 @@ enum Stop {
 impl Expression {
     /// # Errors
     ///
-    /// A refusal through [`malformed`]: `an expression holds more than 2048 characters` for a text of
+    /// `read` returns a refusal of kind [`crate::hit_gate::Kind::Refused`] whose sentence starts
+    /// `malformed sizing worksheet: `: `an expression holds more than 2048 characters` for a text of
     /// more than [`MAX_EXPRESSION`] code points. Otherwise, at the first token the grammar rejects, the
-    /// refusal says the expression `calls something other than ceil(x)` where that token starts a call
-    /// other than `ceil` of one positional argument, and `is not arithmetic of names and (1, 2)`
-    /// elsewhere, and names the expression by [`Text::repr`].
+    /// refusal says the expression `calls something other than ceil(x)` at the places the module
+    /// comment lists, and `is not arithmetic of names and (1, 2)` elsewhere, `(f)(a)` included, and
+    /// names the expression by [`Text::repr`].
     pub fn read(text: &Text) -> Result<Self, Refusal> {
-        if text.len() > MAX_EXPRESSION {
+        let codes: Vec<u32> = text.code_points().take(MAX_EXPRESSION + 1).collect();
+        if codes.len() > MAX_EXPRESSION {
             return Err(malformed(&text!(
                 "an expression holds more than ",
                 MAX_EXPRESSION,
                 " characters"
             )));
         }
-        let codes: Vec<u32> = text.code_points().collect();
         let mut reader = Reader::new(&codes);
         reader.expression().map_err(|departure| {
             let rest = match departure {
@@ -185,7 +186,8 @@ impl Expression {
     /// 0.0. `ceil` keeps the partial derivatives of its argument and gives the argument's ceiling plus
     /// 0.0. Each operator is one `f64` operation in the order its partial derivative states, where a
     /// side that lacks a name counts 0.0 for it: `a + b` with `da + db`, `a - b` with `da - db`,
-    /// `a * b` with `da * b + a * db`, and `q = a / b` with `(da - q * db) / b`.
+    /// `a * b` with `da * b + a * db`, and `q = a / b` with `(da - q * db) / b`. A partial is NaN or
+    /// infinite beside a finite value where an infinite operand meets a side's 0.0.
     ///
     /// # Errors
     ///
@@ -252,6 +254,7 @@ impl Node for Operand {
                 if value.is_infinite() {
                     return Err(Stop::Overflow);
                 }
+                // Adding 0.0 turns the ceiling -0.0 of a value in (-1, 0] into 0.0.
                 Ok((value.ceil() + 0.0, partials))
             }
         }
@@ -518,6 +521,11 @@ impl Lexer<'_> {
                 self.open -= 1;
                 Token::Close
             }
+            '+' | '-' | '*' | '/' if self.ascii(self.at + 1) == Some('=') => Token::Other,
+            '-' if self.ascii(self.at + 1) == Some('>') => Token::Other,
+            '*' if self.ascii(self.at + 1) == Some('*') && self.ascii(self.at + 2) == Some('=') => {
+                Token::Other
+            }
             '+' => Token::Plus,
             '-' => Token::Minus,
             '*' => Token::Star,
@@ -526,6 +534,7 @@ impl Lexer<'_> {
             '=' if self.ascii(self.at + 1) == Some('=') => Token::Other,
             '=' => Token::Equals,
             '\'' | '"' if !self.string(self.at) => Token::Other,
+            '[' | '{' if self.open == MAX_OPEN => Token::Other,
             '~' | '[' | '{' | '\'' | '"' => Token::Foreign,
             _ => Token::Other,
         };
@@ -773,7 +782,7 @@ impl<'a> Reader<'a> {
                 if self.next() != Token::Close {
                     return Err(Departure::Other);
                 }
-                if is_ceil(&sum) && *self.peek(0) == Token::Open {
+                if *self.peek(0) == Token::Open && is_ceil(&sum) {
                     self.call()
                 } else {
                     Ok(Operand::Group(Box::new(sum)))

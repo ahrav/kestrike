@@ -67,8 +67,23 @@ fn provenance(document: &Object) -> Result<(), String> {
             _ => return Err(field.to_owned()),
         }
     }
+    let commit = text(member(recorded, "commit")).to_string();
+    if commit.len() != 40
+        || !commit
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("commit".to_owned());
+    }
     match recorded.get("libc") {
-        Some(Value::Array(release)) if release.len() == 2 => Ok(()),
+        Some(Value::Array(release))
+            if release.len() == 2
+                && release
+                    .iter()
+                    .all(|part| matches!(part, Value::String(part) if !part.is_empty())) =>
+        {
+            Ok(())
+        }
         _ => Err("libc".to_owned()),
     }
 }
@@ -84,6 +99,25 @@ fn the_recorded_document_names_its_commit_interpreter_machine_and_command() {
         kept.remove(field);
         stripped.insert("recorded", Value::Object(kept));
         assert!(provenance(&stripped).is_err(), "a document without {field}");
+    }
+    for (field, value) in [
+        ("commit", Value::String(Text::from("407bacd5"))),
+        (
+            "libc",
+            Value::Array(vec![
+                Value::String(Text::from("glibc")),
+                Value::String(Text::new()),
+            ]),
+        ),
+    ] {
+        let mut changed = recorded.clone();
+        changed.insert(field, value);
+        let mut document = Object::new();
+        document.insert("recorded", Value::Object(changed));
+        assert!(
+            provenance(&document).is_err(),
+            "a document with a short {field}"
+        );
     }
     let mut later = Object::new();
     later.insert("names", Value::Array(Vec::new()));
@@ -121,6 +155,11 @@ fn each_recorded_text_gives_the_recorded_names_or_sentence() {
         let given = text(member(row, "text"));
         let script = object(member(row, "script"));
         let got = names(given);
+        assert!(
+            script.get("names").is_some()
+                || (line(script).is_some() && script.get("sentence").is_some()),
+            "{given:?} records the script's names or its line and sentence"
+        );
         let Some(library) = row.get("library").map(object) else {
             match (script.get("names"), &got) {
                 (Some(expected), Ok(found)) => {
@@ -173,12 +212,12 @@ fn the_rows_of_the_library_s_own_sentence_and_of_each_stated_difference_are_coun
     let expected = [
         ("derive differs 213", 1),
         ("derive differs 219", 2),
-        ("differs 182", 7),
-        ("differs 191", 11),
+        ("differs 182", 8),
+        ("differs 191", 15),
         ("differs order", 10),
         ("differs repr", 1),
-        ("line 184", 149),
-        ("line 198", 44),
+        ("line 184", 160),
+        ("line 198", 46),
     ];
     let expected: BTreeMap<String, usize> = expected
         .iter()
@@ -196,6 +235,10 @@ fn env(inputs: &Object) -> BTreeMap<Text, Value> {
 
 fn bits(value: &Value) -> u64 {
     let digits = text(value).to_string();
+    assert!(
+        digits.len() == 16 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "16 hexadecimal digits, not {digits:?}"
+    );
     u64::from_str_radix(&digits, 16).expect("16 hexadecimal digits")
 }
 
@@ -228,8 +271,16 @@ fn assert_outcome(given: &Text, got: &Result<Derived, crate::hit_gate::Refusal>,
                 );
             }
         }
-        Ok(Derived::Unbounded) => assert!(outcome.get("unbounded").is_some(), "{given:?}"),
-        Ok(Derived::Overflow) => assert!(outcome.get("overflow").is_some(), "{given:?}"),
+        Ok(Derived::Unbounded) => assert_eq!(
+            outcome.get("unbounded"),
+            Some(&Value::Bool(true)),
+            "{given:?}"
+        ),
+        Ok(Derived::Overflow) => assert_eq!(
+            outcome.get("overflow"),
+            Some(&Value::Bool(true)),
+            "{given:?}"
+        ),
         Err(refusal) => {
             let class = text(member(outcome, "fault")).to_string();
             assert_eq!(refusal.kind(), Kind::Fault);
@@ -272,6 +323,19 @@ fn each_recorded_evaluation_gives_the_recorded_outcome_by_bits() {
         let given = text(member(row, "text"));
         let expression = Expression::read(given).expect("a recorded evaluation reads");
         let got = expression.derive(&env(object(member(row, "inputs"))));
+        let script = object(member(row, "script"));
+        let kinds = ["value", "unbounded", "overflow", "fault"];
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|kind| script.get(kind).is_some())
+                .count(),
+            1,
+            "{given:?} records one outcome of the script"
+        );
+        if script.get("value").is_some() {
+            object(member(script, "partials"));
+        }
         let outcome = match row.get("library") {
             Some(library) => {
                 assert!(row.get("differs").is_some(), "{given:?}");
@@ -517,6 +581,17 @@ fn a_fault_names_its_input_or_the_ceiling_of_a_nan() {
             "ceil(a)",
             vec![("a", Value::Float(f64::NAN))],
             "the ceiling of a NaN has no integer value",
+        ),
+        ("b + a", vec![], "input 'b' has no value"),
+        (
+            "a + b",
+            vec![("a", Value::Float(1.0))],
+            "input 'b' has no value",
+        ),
+        (
+            "b * a",
+            vec![("b", Value::Null)],
+            "input 'b' holds null, no number",
         ),
     ];
     for (given, inputs, sentence) in cases {
