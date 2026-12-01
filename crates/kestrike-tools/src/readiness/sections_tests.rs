@@ -10,12 +10,34 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python;
 use crate::readiness::documents_support::{self, admitted, text, text_of};
+use crate::text::Text;
 
 const VALUES: &str = include_str!("sections_recorded.json");
 const ABSENT: &str = "the README does not hold";
+const RELEASE: &str = "3.9.25";
+const COMMAND: &str = "python3 -I -B - < record.py, the recording program the pull request that adds \
+                       this file gives, run in the checkout's top level at the commit";
+
+/// `sections_admitted` returns the object from [`admitted`] if `recorded.python` equals [`RELEASE`]
+/// and `recorded.command` equals [`COMMAND`]. Otherwise, it returns `Err`.
+fn sections_admitted(values: &str) -> Result<Object, String> {
+    let values = admitted(values)?;
+    let Some(Value::Object(named)) = values.get("recorded") else {
+        return Err("a values file holds an object recorded".to_owned());
+    };
+    for (key, expected) in [("python", RELEASE), ("command", COMMAND)] {
+        if text_of(named.get(key)) != Some(expected) {
+            return Err(format!(
+                "the values file names another {key}: {:?}",
+                named.get(key)
+            ));
+        }
+    }
+    Ok(values)
+}
 
 static RECORDED: LazyLock<Object> =
-    LazyLock::new(|| admitted(VALUES).unwrap_or_else(|why| panic!("{why}")));
+    LazyLock::new(|| sections_admitted(VALUES).unwrap_or_else(|why| panic!("{why}")));
 
 fn number(number: usize) -> Value {
     Value::Integer(number.into())
@@ -129,43 +151,108 @@ fn digest(data: &Value, sections: &Value, named: &Value) -> Value {
     faulted(rested_digest(data.as_bytes(), &sections, &sources(named)).map(|found| text(&found)))
 }
 
+fn cites_groups(input: &str) -> Vec<Vec<Option<&str>>> {
+    CITES
+        .captures_iter(input)
+        .map(|found| {
+            (1..found.len())
+                .map(|group| found.get(group).map(|part| part.as_str()))
+                .collect()
+        })
+        .collect()
+}
+
+fn hex_bytes(value: &Value) -> Vec<u8> {
+    let hexed = text_of(Some(value)).unwrap_or_else(|| panic!("hexadecimal bytes, not {value:?}"));
+    (0..hexed.len())
+        .step_by(2)
+        .map(|at| {
+            hexed
+                .get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .unwrap_or_else(|| panic!("{hexed:?} is hexadecimal bytes"))
+        })
+        .collect()
+}
+
+fn long_cited(head: &Value, unit: &Value, count: &Value, tail: &Value) -> Value {
+    fn part(value: &Value) -> &str {
+        text_of(Some(value)).unwrap_or_else(|| panic!("a part of a text, not {value:?}"))
+    }
+    let Value::Integer(count) = count else {
+        panic!("a count, not {count:?}");
+    };
+    let count: usize = count
+        .to_string()
+        .parse()
+        .unwrap_or_else(|why| panic!("{why}"));
+    let mut content = part(head).to_owned();
+    for at in 0..count {
+        content.push_str(&part(unit).replace("{}", &at.to_string()));
+    }
+    content.push_str(part(tail));
+    faulted(cited_anchors(&content).map(|cited| {
+        let listed: String = cited
+            .iter()
+            .map(|anchor| format!("+{}:{anchor}\n", anchor.len()))
+            .collect();
+        Value::Array(vec![
+            number(cited.len()),
+            text(&python::hexdigest(listed.as_bytes())),
+        ])
+    }))
+}
+
 fn used(used: &str, input: &str) -> Value {
+    let arity = || panic!("the arguments {input:?} of the use {used} are of another count");
     match used {
         "cited_anchors" => {
             faulted(cited_anchors(input).map(|cited| texts(cited.iter().map(String::as_str))))
         }
         "sectioned" => Value::Bool(sectioned(input)),
         "section_spans" => Value::Array(spans_value(input)),
-        "cited_sections" => {
-            let arguments = arguments(input);
-            sections_value(cited_sections(
-                &anchors(arguments.first()),
-                readme_of(&arguments[1]),
-            ))
-        }
-        "rested_digest" => {
-            let arguments = arguments(input);
-            digest(&arguments[0], &arguments[1], &arguments[2])
-        }
+        "cited_sections" => match arguments(input).as_slice() {
+            [cited, readme] => {
+                sections_value(cited_sections(&anchors(Some(cited)), readme_of(readme)))
+            }
+            _ => arity(),
+        },
+        "rested_digest" => match arguments(input).as_slice() {
+            [data, sections, named] => digest(data, sections, named),
+            _ => arity(),
+        },
+        "rested_bytes" => match arguments(input).as_slice() {
+            [data, Value::Array(sections), named] => {
+                let sections: Vec<Vec<u8>> = sections.iter().map(hex_bytes).collect();
+                faulted(
+                    rested_digest(&hex_bytes(data), &sections, &sources(named))
+                        .map(|found| text(&found)),
+                )
+            }
+            _ => arity(),
+        },
+        "long_cited" => match arguments(input).as_slice() {
+            [head, unit, count, tail] => long_cited(head, unit, count, tail),
+            _ => arity(),
+        },
         "unresolved" => text(unresolved(Some(input), ABSENT)),
         "cites" => Value::Array(
-            CITES
-                .captures_iter(input)
-                .map(|found| {
+            cites_groups(input)
+                .into_iter()
+                .map(|groups| {
                     Value::Array(
-                        (1..found.len())
-                            .map(|group| {
-                                found
-                                    .get(group)
-                                    .map_or(Value::Null, |part| text(part.as_str()))
-                            })
+                        groups
+                            .into_iter()
+                            .map(|part| part.map_or(Value::Null, text))
                             .collect(),
                     )
                 })
                 .collect(),
         ),
         "fragments" => texts(fragments(input)),
-        other => Value::Bool(used_bool(other, input)),
+        other => Value::Bool(
+            used_bool(other, input).unwrap_or_else(|| panic!("no form has the use {other}")),
+        ),
     }
 }
 
@@ -212,38 +299,91 @@ fn runbook_holds(row: &Object) {
     );
 }
 
+/// `carried_kind` returns the `kind` of `row` if that kind is known and the row's keys, each a
+/// text, are exactly that kind's keys with `case` and `kind`. Otherwise, it returns `Err`.
+fn carried_kind(row: &Object) -> Result<&str, String> {
+    let kind = text_of(row.get("kind")).ok_or_else(|| format!("{row:?} holds a kind"))?;
+    let keys: &[&str] = match kind {
+        "runbook" => &[
+            "runbook",
+            "readme",
+            "cited_anchors",
+            "sections",
+            "missing",
+            "sectioned",
+            "rested",
+            "unresolved",
+        ],
+        "sections" => &["cited", "readme", "sections", "missing"],
+        "readme" => &["readme", "sectioned", "spans"],
+        "digest" => &["data", "sections", "rested"],
+        other => return Err(format!("a carried row of no kind {other:?}")),
+    };
+    let mut held = BTreeSet::new();
+    for (key, _) in row.iter() {
+        let key = key
+            .to_str()
+            .ok_or_else(|| format!("the key {key:?} of {row:?} is text"))?;
+        held.insert(key);
+    }
+    let expected: BTreeSet<&str> = ["case", "kind"].iter().chain(keys).copied().collect();
+    if held != expected {
+        return Err(format!("the keys of {row:?}"));
+    }
+    Ok(kind)
+}
+
+/// `carried_inputs` builds a deduplication key from `kind` and the inputs of `row` in a fixed order,
+/// with the cited anchors of a `sections` row as a sorted set.
+fn carried_inputs(row: &Object, kind: &str) -> String {
+    let inputs = match kind {
+        "runbook" => vec![
+            member(row, "runbook").clone(),
+            member(row, "readme").clone(),
+        ],
+        "sections" => vec![
+            texts(anchors(row.get("cited")).iter().map(String::as_str)),
+            member(row, "readme").clone(),
+        ],
+        "readme" => vec![member(row, "readme").clone()],
+        _ => vec![member(row, "data").clone(), member(row, "sections").clone()],
+    };
+    format!("{kind} {:?}", Value::Array(inputs))
+}
+
+/// `distinct_carried` counts the rows of `rows` whose case is `case`. It returns `Err` if two of them
+/// have the same key from [`carried_inputs`].
+fn distinct_carried(rows: &[Value], case: &str) -> Result<usize, String> {
+    let mut held = BTreeSet::new();
+    for row in rows {
+        let Value::Object(row) = row else {
+            return Err(format!("a carried row is an object, not {row:?}"));
+        };
+        if text_of(row.get("case")) != Some(case) {
+            continue;
+        }
+        let kind = carried_kind(row)?;
+        if !held.insert(carried_inputs(row, kind)) {
+            return Err(format!("a carried row stands twice: {row:?}"));
+        }
+    }
+    Ok(held.len())
+}
+
 /// Each row the carried case `case` recorded gives the script's values, and the count of rows is `count`.
 fn carried_holds(case: &str, count: usize) {
-    let mut held = BTreeSet::new();
-    for row in rows_of("carried") {
+    let rows = rows_of("carried");
+    assert_eq!(distinct_carried(rows, case), Ok(count), "{case}");
+    for row in rows {
         let Value::Object(row) = row else {
             panic!("a carried row is an object, not {row:?}");
         };
         if text_of(row.get("case")) != Some(case) {
             continue;
         }
-        let keys: &[&str] = match text_of(row.get("kind")) {
-            Some("runbook") => &[
-                "runbook",
-                "readme",
-                "cited_anchors",
-                "sections",
-                "missing",
-                "sectioned",
-                "rested",
-                "unresolved",
-            ],
-            Some("sections") => &["cited", "readme", "sections", "missing"],
-            Some("readme") => &["readme", "sectioned", "spans"],
-            Some("digest") => &["data", "sections", "rested"],
-            _ => &[],
-        };
-        let held_keys: BTreeSet<&str> = row.iter().filter_map(|(key, _)| key.to_str()).collect();
-        let expected: BTreeSet<&str> = ["case", "kind"].iter().chain(keys).copied().collect();
-        assert_eq!(held_keys, expected, "the keys of {row:?}");
-        match text_of(row.get("kind")) {
-            Some("runbook") => runbook_holds(row),
-            Some("sections") => {
+        match carried_kind(row) {
+            Ok("runbook") => runbook_holds(row),
+            Ok("sections") => {
                 let found =
                     cited_sections(&anchors(row.get("cited")), readme_of(member(row, "readme")));
                 let expected = vec![
@@ -252,7 +392,7 @@ fn carried_holds(case: &str, count: usize) {
                 ];
                 assert_eq!(sections_value(found), Value::Array(expected), "{row:?}");
             }
-            Some("readme") => {
+            Ok("readme") => {
                 let readme =
                     text_of(row.get("readme")).unwrap_or_else(|| panic!("{row:?} holds a README"));
                 assert_eq!(
@@ -262,7 +402,7 @@ fn carried_holds(case: &str, count: usize) {
                 );
                 assert_eq!(&spans_value(readme)[0], member(row, "spans"), "{row:?}");
             }
-            Some("digest") => {
+            Ok(_) => {
                 let found = digest(
                     member(row, "data"),
                     member(row, "sections"),
@@ -270,14 +410,58 @@ fn carried_holds(case: &str, count: usize) {
                 );
                 assert_eq!(&found, member(row, "rested"), "{row:?}");
             }
-            other => panic!("a carried row of no kind {other:?}"),
+            Err(why) => panic!("{why}"),
         }
-        assert!(
-            held.insert(format!("{row:?}")),
-            "a carried row stands twice: {row:?}"
-        );
     }
-    assert_eq!(held.len(), count, "{case}");
+}
+
+#[test]
+fn a_carried_row_read_twice_or_keyed_by_no_text_is_refused() {
+    let rows = rows_of("carried");
+    let case = "an_explicit_anchor_behind_a_marker_labels_the_heading_below_it";
+    let mut sections = rows.iter().filter_map(|row| match row {
+        Value::Object(row)
+            if text_of(row.get("case")) == Some(case)
+                && text_of(row.get("kind")) == Some("sections") =>
+        {
+            Some(row)
+        }
+        _ => None,
+    });
+    let (Some(kept), Some(replaced)) = (sections.next(), sections.next()) else {
+        panic!("the case {case} holds two rows of cited sections");
+    };
+    let mut reordered = Object::new();
+    for (key, value) in kept.iter().collect::<Vec<_>>().into_iter().rev() {
+        let value = match (key.to_str(), value) {
+            (Some("cited"), Value::Array(cited)) => {
+                Value::Array(cited.iter().rev().cloned().collect())
+            }
+            _ => value.clone(),
+        };
+        reordered.insert(key.clone(), value);
+    }
+    let swapped: Vec<Value> = rows
+        .iter()
+        .map(|row| match row {
+            Value::Object(row) if row == replaced => Value::Object(reordered.clone()),
+            other => other.clone(),
+        })
+        .collect();
+    assert_eq!(swapped.len(), rows.len());
+    assert_eq!(distinct_carried(rows, case), Ok(13));
+    let why = distinct_carried(&swapped, case).err().unwrap_or_default();
+    assert!(why.contains("stands twice"), "{why}");
+
+    let mut keyed = kept.clone();
+    keyed.insert(
+        Text::from_code_points([0xd800])
+            .unwrap_or_else(|| panic!("a lone surrogate is a code point")),
+        Value::Null,
+    );
+    let why = carried_kind(&keyed).err().unwrap_or_default();
+    assert!(why.contains("is text"), "{why}");
+    assert_eq!(carried_kind(kept), Ok("sections"));
 }
 
 #[test]
@@ -371,7 +555,7 @@ fn the_values_are_recorded_by_the_release_and_the_command_at_the_documents_commi
 
 #[test]
 fn a_values_file_that_names_another_recording_is_refused() {
-    assert!(admitted(VALUES).is_ok());
+    assert!(sections_admitted(VALUES).is_ok());
     let digest = python::hexdigest(include_bytes!("documents_recorded.json"));
     let named = format!("\"{}\"", documents_support::DOCUMENTS_FILE);
     for (key, recorded, other) in [
@@ -383,10 +567,16 @@ fn a_values_file_that_names_another_recording_is_refused() {
             "0000000000000000000000000000000000000000",
         ),
         ("script", documents_support::head("script"), "0000"),
+        ("python", "\"3.9.25\"", "\"3.9.24\""),
+        (
+            "command",
+            "python3 -I -B - < record.py",
+            "python3 -I -B - < other.py",
+        ),
     ] {
         assert!(VALUES.contains(recorded), "{key}");
         let changed = VALUES.replacen(recorded, other, 1);
-        let why = admitted(&changed).err().unwrap_or_default();
+        let why = sections_admitted(&changed).err().unwrap_or_default();
         assert!(why.contains(&format!("another {key}")), "{key}: {why}");
     }
 }
@@ -455,7 +645,7 @@ fn the_readme_keeps_its_form_and_gives_the_recorded_spans() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(rows.len(), 319);
+    assert_eq!(rows.len(), 390);
     let mut names = BTreeSet::new();
     for row in &rows {
         assert!(names.insert(row.name), "the row {} stands twice", row.name);
@@ -472,7 +662,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 144);
+    assert_eq!(documents_support::pairs_hold(&rows), 180);
 }
 
 #[test]
@@ -518,18 +708,111 @@ fn listed(used: &str, input: &str) -> String {
                 .map(|found| vec![Some(found)])
                 .collect(),
         ),
-        "cites" => encoded(
-            CITES
-                .captures_iter(input)
-                .map(|found| {
-                    (1..found.len())
-                        .map(|group| found.get(group).map(|part| part.as_str()))
-                        .collect()
-                })
-                .collect(),
-        ),
+        "cites" => encoded(cites_groups(input)),
         other => panic!("a corpus of lists has no use {other}"),
     }
+}
+
+/// Each form's corpus: its use, its alphabet's count of tokens, its length, and `true` where its
+/// results are lists recorded as digests of chunks, `false` where they are truth values recorded as
+/// bits.
+const CORPORA: [(&str, usize, usize, bool); 8] = [
+    ("worded", 8, 6, false),
+    ("lifted", 9, 5, false),
+    ("underline", 6, 6, false),
+    ("anchors_only", 9, 5, false),
+    ("cited", 5, 4, false),
+    ("word", 7, 4, false),
+    ("fragments", 12, 5, true),
+    ("cites", 12, 5, true),
+];
+
+enum Recorded<'v> {
+    Bits(&'v str),
+    Chunks(Vec<&'v str>),
+}
+
+struct Declared<'v> {
+    used: &'v str,
+    alphabet: Vec<&'v str>,
+    length: usize,
+    recorded: Recorded<'v>,
+}
+
+/// `declared` returns `Err` when `entry` lacks a `use` matching a form in [`CORPORA`], when its
+/// count of tokens or its length differs from that form's, when the text count exceeds 2^20, when
+/// `count × longest token byte length × length` exceeds 2^26 or overflows, or when its keys differ
+/// from the form's shape: `bits` for truth values, `chunk` of 4,096 and `chunks` for lists.
+fn declared(entry: &Object) -> Result<Declared<'_>, String> {
+    let used = text_of(entry.get("use")).ok_or_else(|| format!("{entry:?} holds a use"))?;
+    let &(_, tokens, pinned, lists) = CORPORA
+        .iter()
+        .find(|(form, ..)| *form == used)
+        .ok_or_else(|| format!("the corpus of {used} is no form's"))?;
+    let Some(Value::Array(alphabet)) = entry.get("alphabet") else {
+        return Err(format!("{used}: the entry holds an alphabet"));
+    };
+    let Some(Value::Integer(length)) = entry.get("length") else {
+        return Err(format!("{used}: the entry holds a length"));
+    };
+    let length: usize = length
+        .to_string()
+        .parse()
+        .map_err(|why| format!("{used}: {why}"))?;
+    if alphabet.len() != tokens || length != pinned {
+        return Err(format!(
+            "{used}: {} tokens to {length}, where the corpus holds {tokens} to {pinned}",
+            alphabet.len()
+        ));
+    }
+    let alphabet: Vec<&str> = alphabet
+        .iter()
+        .map(|token| text_of(Some(token)).ok_or_else(|| format!("a token, not {token:?}")))
+        .collect::<Result<_, _>>()?;
+    let count = (0..=length).try_fold(0usize, |sum, count| {
+        sum.checked_add(alphabet.len().checked_pow(u32::try_from(count).ok()?)?)
+    });
+    let longest = alphabet.iter().map(|token| token.len()).max().unwrap_or(0);
+    let bytes = count.and_then(|count| count.checked_mul(longest)?.checked_mul(length));
+    if !count.is_some_and(|count| count <= 1 << 20) || !bytes.is_some_and(|bytes| bytes <= 1 << 26)
+    {
+        return Err(format!(
+            "{used}: the texts of {length} tokens are too many or too long"
+        ));
+    }
+    let keys: BTreeSet<&str> = entry.iter().filter_map(|(key, _)| key.to_str()).collect();
+    let shape: BTreeSet<&str> = if lists {
+        ["use", "alphabet", "length", "chunk", "chunks"].into()
+    } else {
+        ["use", "alphabet", "length", "bits"].into()
+    };
+    if keys != shape || keys.len() != entry.len() {
+        return Err(format!("{used}: the keys of {entry:?}"));
+    }
+    let recorded = if lists {
+        if entry.get("chunk") != Some(&number(4096)) {
+            return Err(format!("{used}: the chunk is 4,096 results"));
+        }
+        let Some(Value::Array(chunks)) = entry.get("chunks") else {
+            return Err(format!("{used}: the entry holds chunks"));
+        };
+        Recorded::Chunks(
+            chunks
+                .iter()
+                .map(|chunk| text_of(Some(chunk)).ok_or_else(|| format!("a digest, not {chunk:?}")))
+                .collect::<Result<_, _>>()?,
+        )
+    } else {
+        Recorded::Bits(
+            text_of(entry.get("bits")).ok_or_else(|| format!("{used}: the bits are text"))?,
+        )
+    };
+    Ok(Declared {
+        used,
+        alphabet,
+        length,
+        recorded,
+    })
 }
 
 #[test]
@@ -537,101 +820,111 @@ fn each_form_gives_the_script_s_result_on_every_text_of_its_corpus() {
     let Some(Value::Array(corpus)) = RECORDED.get("corpus") else {
         panic!("the values file holds a list corpus");
     };
-    assert_eq!(corpus.len(), 8);
-    let mut uses: BTreeSet<&str> = [
-        "worded",
-        "lifted",
-        "underline",
-        "anchors_only",
-        "cited",
-        "word",
-        "fragments",
-        "cites",
-    ]
-    .into();
+    let mut uses: BTreeSet<&str> = CORPORA.iter().map(|(used, ..)| *used).collect();
     for entry in corpus {
         let Value::Object(entry) = entry else {
             panic!("a corpus is an object, not {entry:?}");
         };
-        let used = text_of(entry.get("use")).unwrap_or_else(|| panic!("{entry:?} holds a use"));
-        assert!(
-            uses.remove(used),
-            "the corpus of {used} is no form's or stands twice"
-        );
-        let Some(Value::Array(alphabet)) = entry.get("alphabet") else {
-            panic!("{entry:?} holds an alphabet");
-        };
-        let alphabet: Vec<&str> = alphabet
-            .iter()
-            .map(|token| text_of(Some(token)).unwrap_or_else(|| panic!("a token, not {token:?}")))
-            .collect();
-        let Some(Value::Integer(length)) = entry.get("length") else {
-            panic!("{entry:?} holds a length");
-        };
-        let length: usize = length
-            .to_string()
-            .parse()
-            .unwrap_or_else(|why| panic!("{why}"));
-        let count = (0..=length).try_fold(0usize, |sum, count| {
-            sum.checked_add(alphabet.len().checked_pow(u32::try_from(count).ok()?)?)
-        });
-        assert!(
-            count.is_some_and(|count| count <= 1 << 20),
-            "{used}: {} tokens to {length}",
-            alphabet.len()
-        );
-        let texts = texts_of(&alphabet, length);
-        if let Some(bits) = text_of(entry.get("bits")) {
-            let found: Vec<bool> = texts.iter().map(|input| used_bool(used, input)).collect();
-            let hexed: String = found
-                .chunks(4)
-                .map(|bits| {
-                    let nibble = bits.iter().enumerate().fold(0u32, |nibble, (at, &bit)| {
-                        nibble | u32::from(bit) << (3 - at)
-                    });
-                    char::from_digit(nibble, 16).unwrap_or('?')
-                })
-                .collect();
-            assert_eq!(hexed, bits, "{used}");
-        } else {
-            assert_eq!(entry.get("chunk"), Some(&number(4096)), "{used}");
-            let Some(Value::Array(chunks)) = entry.get("chunks") else {
-                panic!("{entry:?} holds chunks");
-            };
-            let found: Vec<String> = texts
-                .chunks(4096)
-                .map(|inputs| {
-                    python::hexdigest(
-                        inputs
-                            .iter()
-                            .map(|input| listed(used, input))
-                            .collect::<String>()
-                            .as_bytes(),
-                    )
-                })
-                .collect();
-            let expected: Vec<&str> = chunks
-                .iter()
-                .map(|chunk| {
-                    text_of(Some(chunk)).unwrap_or_else(|| panic!("a digest, not {chunk:?}"))
-                })
-                .collect();
-            assert_eq!(found, expected, "{used}");
+        let declared = declared(entry).unwrap_or_else(|why| panic!("{why}"));
+        let used = declared.used;
+        assert!(uses.remove(used), "the corpus of {used} stands twice");
+        let texts = texts_of(&declared.alphabet, declared.length);
+        match declared.recorded {
+            Recorded::Bits(bits) => {
+                let found: Vec<bool> = texts
+                    .iter()
+                    .map(|input| {
+                        used_bool(used, input)
+                            .unwrap_or_else(|| panic!("a corpus of truth values has no use {used}"))
+                    })
+                    .collect();
+                let hexed: String = found
+                    .chunks(4)
+                    .map(|bits| {
+                        let nibble = bits.iter().enumerate().fold(0u32, |nibble, (at, &bit)| {
+                            nibble | u32::from(bit) << (3 - at)
+                        });
+                        char::from_digit(nibble, 16).unwrap_or('?')
+                    })
+                    .collect();
+                assert_eq!(hexed, bits, "{used}");
+            }
+            Recorded::Chunks(expected) => {
+                let found: Vec<String> = texts
+                    .chunks(4096)
+                    .map(|inputs| {
+                        python::hexdigest(
+                            inputs
+                                .iter()
+                                .map(|input| listed(used, input))
+                                .collect::<String>()
+                                .as_bytes(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(found, expected, "{used}");
+            }
         }
     }
     assert!(uses.is_empty(), "forms with no corpus: {uses:?}");
 }
 
-fn used_bool(used: &str, input: &str) -> bool {
-    match used {
+#[test]
+fn a_corpus_past_its_size_or_of_the_other_shape_is_refused() {
+    let Some(Value::Array(corpus)) = RECORDED.get("corpus") else {
+        panic!("the values file holds a list corpus");
+    };
+    let entry = |used: &str| {
+        corpus
+            .iter()
+            .find_map(|entry| match entry {
+                Value::Object(entry) if text_of(entry.get("use")) == Some(used) => {
+                    Some(entry.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the values file holds the corpus of {used}"))
+    };
+    let refused = |entry: &Object, why: &str| {
+        let found = declared(entry).err().unwrap_or_default();
+        assert!(found.contains(why), "{found}");
+    };
+    for (used, ..) in CORPORA {
+        assert!(declared(&entry(used)).is_ok(), "{used}");
+    }
+    let mut shrunk = entry("worded");
+    shrunk.insert("length", number(5));
+    refused(&shrunk, "where the corpus holds");
+    let mut deep = entry("worded");
+    deep.insert("alphabet", texts(["#"]));
+    deep.insert("length", number(1_000_000));
+    refused(&deep, "where the corpus holds");
+    let mut empty = entry("worded");
+    empty.insert("alphabet", texts([]));
+    empty.insert("length", number(1));
+    refused(&empty, "where the corpus holds");
+    let long = "a".repeat(1 << 10);
+    let mut wide = entry("worded");
+    wide.insert("alphabet", texts([long.as_str(); 8]));
+    refused(&wide, "too many or too long");
+    let mut both = entry("fragments");
+    both.insert("bits", Value::Null);
+    refused(&both, "the keys of");
+    let mut chunked = entry("worded");
+    chunked.insert("chunk", Value::Null);
+    refused(&chunked, "the keys of");
+}
+
+fn used_bool(used: &str, input: &str) -> Option<bool> {
+    Some(match used {
         "worded" => WORDED.is_match(input),
         "lifted" => LIFTED.is_match(input),
         "underline" => UNDERLINE.is_match(input),
         "anchors_only" => ANCHORS_ONLY.is_match(input),
         "cited" => CITED.is_match(input),
         "word" => WORD.is_match(input),
-        other => panic!("a corpus of truth values has no use {other}"),
-    }
+        _ => return None,
+    })
 }
 
 #[test]
@@ -658,20 +951,71 @@ fn unresolved_gives_the_caller_s_words_unless_the_readme_is_out_of_form() {
 
 #[test]
 fn rested_digest_hashes_bytes_that_are_no_utf_8() {
-    let digest = |sections: &[Vec<u8>], sources: &[Source]| {
-        rested_digest(b"\xff", sections, sources).unwrap_or_else(|why| panic!("{why}"))
+    let rows = documents_support::rows(&RECORDED);
+    let raw: Vec<_> = rows
+        .iter()
+        .filter(|row| row.used == "rested_bytes")
+        .collect();
+    assert_eq!(raw.len(), 3);
+    for row in raw {
+        let arguments = arguments(row.input);
+        let data = hex_bytes(&arguments[0]);
+        assert!(std::str::from_utf8(&data).is_err(), "{}", row.name);
+        assert_eq!(&used(row.used, row.input), row.result, "{}", row.name);
+    }
+}
+
+#[test]
+fn fields_that_join_to_one_text_give_one_digest() {
+    let rows = documents_support::rows(&RECORDED);
+    let result = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .map(|row| (row.result, used(row.used, row.input)))
+            .unwrap_or_else(|| panic!("the values file holds the row {name:?}"))
     };
-    assert_eq!(
-        digest(&[], &[]),
-        "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89"
+    let (held, joined) =
+        result("a path that holds NUL bytes gives the digest of a path and a pair of its fields");
+    let (paired, split) = result(
+        "a path and a pair give the digest of a path that holds their fields joined by NUL bytes",
     );
-    assert_eq!(
-        digest(&[b"\x80".to_vec()], &[]),
-        "6366b90d7dd170665945f24a0191b58ef1fbf1856ccbda340595333865fb713a"
+    assert_eq!((held, &joined), (paired, &split));
+    assert_eq!(joined, split);
+    assert!(matches!(joined, Value::String(_)), "{joined:?}");
+}
+
+#[test]
+fn rested_digest_reports_the_first_fault_in_source_order() {
+    let lone = Text::from_code_points([u32::from('p'), 0xd800])
+        .unwrap_or_else(|| panic!("a lone surrogate is a code point"));
+    let fault = |sources: &[Source]| {
+        let refusal = rested_digest(b"a", &[b"b".to_vec()], sources)
+            .err()
+            .unwrap_or_else(|| panic!("{sources:?} gives a fault"));
+        assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+        refusal.to_string()
+    };
+    let bad_path: Source = (lone.clone(), Vec::new(), "zz".into());
+    let found = fault(std::slice::from_ref(&bad_path));
+    assert!(
+        found.contains(&lone.repr()) && !found.contains("zz"),
+        "{found}"
     );
-    let source: Source = ("p".into(), vec![("x".into(), "f".into())], "00".into());
-    assert_eq!(
-        digest(&[b"\x80".to_vec()], &[source]),
-        "039494e67232a74b4fb030859f3c3690a7259acc64867cc24fe94e8cda2dace4"
+    let bad_pair: Source = ("p".into(), vec![("x".into(), lone.clone())], "zz".into());
+    let found = fault(&[bad_pair]);
+    assert!(
+        found.contains(&lone.repr()) && !found.contains("zz"),
+        "{found}"
+    );
+    let bad_digest: Source = ("q".into(), Vec::new(), "0g".into());
+    let found = fault(&[bad_digest.clone(), bad_path.clone()]);
+    assert!(
+        found.contains("0g") && !found.contains(&lone.repr()),
+        "{found}"
+    );
+    let found = fault(&[bad_path, bad_digest]);
+    assert!(
+        found.contains(&lone.repr()) && !found.contains("0g"),
+        "{found}"
     );
 }
