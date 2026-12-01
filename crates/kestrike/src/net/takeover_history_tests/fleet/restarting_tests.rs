@@ -1052,6 +1052,10 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
             oracles::RESTART_UNJUDGED,
             "a restart cell lacks the incarnations or the closed store window its judgment reads, or holds a store window over its owner that its script does not name",
         ),
+        (
+            oracles::UNCOUNTED,
+            "a dependency-fault window lacks the counts its judgment reads",
+        ),
     ];
     for (rule, text) in texts {
         assert_eq!(rule, text);
@@ -1319,17 +1323,18 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     (waiting.sent, waiting.commands) = (Vec::new(), Vec::new());
     twice.degraded.restarts.incarnations.push(waiting);
     assert_eq!(judged(&twice), Some(oracles::RESTART_LATENCY));
-    // A count past the ceiling fails before any sum reads it.
+    // A count one past the ceiling fails the uncounted rule before any sum reads it. Each later sum holds that count
+    // without overflow, so with no ceiling the judgments answer this report by the latency rule and not by a panic.
     let mut vast = latency.clone();
     let row = vast.degraded.restarts.incarnations[0].sent[0];
     let more = crate::storage::store::sim::Sent {
-        reads: u64::MAX,
+        reads: oracles::COUNT_CEILING + 1,
         ..Default::default()
     };
     (vast.degraded.restarts.incarnations[0].sent).push((row.0, more));
     assert_eq!(judged(&vast), Some(oracles::UNCOUNTED));
-    // The host rules build the cell's witnesses ahead of the ceiling, and the witnesses sum the same rows: a sum
-    // past `u64` reads its incarnation as one that did not run its arm, and the run's count failure stands.
+    // The host rules build the cell's witnesses ahead of the ceiling, and the witnesses sum the same rows checked:
+    // this row passes no sum over `u64`, so they read the incarnation by its counts, and the count failure stands.
     assert_eq!(hosts::expected(&vast).rule(), Some(oracles::UNCOUNTED));
     let mut undeferred = latency;
     if let Ending::Tenure { deferred, .. } =
@@ -3676,6 +3681,10 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
 
     let planted = run(&config.hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
+    assert_eq!(
+        oracles::UNSETTLED,
+        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+    );
     assert_eq!(
         planted.verdicts.settles,
         Verdict::Fail(oracles::UNSETTLED, "shard 6".to_owned()),

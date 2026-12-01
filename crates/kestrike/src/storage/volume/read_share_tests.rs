@@ -1032,6 +1032,164 @@ fn a_read_first_refused_with_room_in_the_share_submits_while_a_read_is_admitted_
     );
 }
 
+/// A read that waits with no mark through a tick that fills the share keeps the command the next turn's terminals call frees, ahead of a read admitted later in that turn.
+/// Two queued `QueueFull` refusals each refuse one first submit with the one command free, so both reads wait with no mark; the tick's waiting pass submits the first, which fills the share, and makes no attempt of the second.
+#[test]
+fn a_read_admitted_after_the_terminals_call_frees_a_full_share_waits_behind_an_unmarked_waiting_read()
+ {
+    let storage = storage_shared(4, 1);
+    let arena = arena_with(4, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let records: Vec<_> = (0..3)
+        .map(|at| record(at * 10, 0, CHUNK, SESSION, at + 1))
+        .collect();
+    for placed in &records {
+        place(&storage, &control, placed);
+    }
+    control.refuse_next(queue_full());
+    control.refuse_next(queue_full());
+    let first = volume
+        .read_raw(&records[0].read, u64::MAX)
+        .expect("admitted");
+    let second = volume
+        .read_raw(&records[1].read, u64::MAX)
+        .expect("admitted");
+    assert_eq!(
+        (
+            volume.report().reads_refused,
+            volume.report().reads_submitted,
+            volume.waiting.members(),
+            volume.waiting.share()
+        ),
+        (2, 0, 2, false),
+        "each queued refusal refused one first submit with the one command free"
+    );
+    let mut out = Vec::with_capacity(16);
+    volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            volume.report().reads_submitted,
+            volume.share_full(),
+            volume.waiting.members(),
+            volume.waiting.shares(second.slot)
+        ),
+        (1, true, 1, false),
+        "the waiting pass submitted the first read, which filled the share, and made no attempt of the second"
+    );
+    control.tick(8);
+    volume.poll_terminals(0, &out);
+    assert!(
+        !volume.share_full(),
+        "the first read's terminal freed the share"
+    );
+    let later = volume
+        .read_raw(&records[2].read, u64::MAX)
+        .expect("admitted");
+    assert_eq!(
+        (volume.report().reads_submitted, volume.waiting.members()),
+        (1, 2),
+        "the later read waits behind the read that waited through the full share"
+    );
+    volume.poll_storage_prepared(0, &mut out);
+    assert_eq!(dones(&mut out), [(first, ReadStatus::Complete)]);
+    assert_eq!(volume.report().reads_submitted, 2);
+    assert_eq!(
+        volume.waiting.next(0, volume.reads.len()),
+        Some(later.slot),
+        "the tick submitted the waiting read {second:?}"
+    );
+}
+
+/// A read that waits with no mark takes a command within two freed commands of a long read that is granted at each of its terminals, in the owner's order: the terminals, the grant, the tick.
+/// The long read's next command fills the share of one command in each tick's scan, after which the waiting pass makes no attempt; the terminals call that finds the share full marks the waiting read, so the long read's next command joins the waiting set behind it and the waiting pass serves the two in slot order from its cursor.
+#[test]
+fn an_unmarked_waiting_read_submits_within_two_freed_commands_of_a_long_read_granted_at_each_terminal()
+ {
+    let storage = storage_shared(2, 1);
+    let arena = arena_with(4, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = record(0, 0, 6 * CHUNK, SESSION, 1);
+    let short = record(40, 0, CHUNK, SESSION, 2);
+    place(&storage, &control, &long);
+    place(&storage, &control, &short);
+    let op = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    control.tick(8);
+    let mut out = Vec::with_capacity(16);
+    volume.poll_terminals(0, &out);
+    control.refuse_next(queue_full());
+    let waiting = volume.read_raw(&short.read, u64::MAX).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    volume.poll_storage_prepared(0, &mut out);
+    out.clear();
+    assert_eq!(
+        (
+            volume.report().reads_submitted,
+            volume.share_full(),
+            volume.waiting.members(),
+            volume.waiting.shares(waiting.slot)
+        ),
+        (2, true, 1, false),
+        "the long read's next command filled the share and the short read waits with no mark"
+    );
+    for _ in 0..2 {
+        control.tick(8);
+        volume.poll_terminals(0, &out);
+        assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+        volume.poll_storage_prepared(0, &mut out);
+        out.clear();
+    }
+    assert_eq!(
+        volume.waiting.next(0, volume.reads.len()),
+        Some(op.slot),
+        "the short read {waiting:?} took one of the two freed commands and the long read waits for its next"
+    );
+    assert_eq!(
+        (volume.report().reads_submitted, volume.waiting.members()),
+        (4, 1)
+    );
+}
+
+/// A tick that takes the terminal of a full share itself gives the freed command to a read that waits with no mark, ahead of a kept grant's next command that the same tick reaches in its scan.
+/// The tick finds every command of the share held before it takes the terminal, which marks the waiting read, so the long read's next command joins the waiting set behind it and the waiting pass submits the first of the two from its cursor.
+#[test]
+fn an_unmarked_waiting_read_takes_the_command_a_tick_frees_from_a_full_share_ahead_of_a_kept_grant()
+{
+    let storage = storage_shared(2, 1);
+    let arena = arena_with(4, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = record(0, 0, 6 * CHUNK, SESSION, 1);
+    let short = record(40, 0, CHUNK, SESSION, 2);
+    place(&storage, &control, &long);
+    place(&storage, &control, &short);
+    control.refuse_next(queue_full());
+    let waiting = volume.read_raw(&short.read, u64::MAX).expect("admitted");
+    let op = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    assert_eq!(
+        (
+            volume.report().reads_submitted,
+            volume.share_full(),
+            volume.waiting.members(),
+            volume.waiting.shares(waiting.slot)
+        ),
+        (1, true, 1, false),
+        "the long read holds the one command with a kept grant and the short read waits with no mark"
+    );
+    control.tick(8);
+    let mut out = Vec::with_capacity(16);
+    let tick = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (tick.terminals, tick.submitted, volume.waiting.members()),
+        (1, 1, 1),
+        "the tick took the long read's terminal and one of the two reads took the freed command"
+    );
+    assert_eq!(
+        volume.waiting.next(0, volume.reads.len()),
+        Some(op.slot),
+        "the waiting pass submitted the short read {waiting:?}, the first from its cursor"
+    );
+}
+
 /// A read that reaches its next command in the tick's scan while another read waits for the share joins the waiting set, and the waiting pass gives the freed command to the first of the two from its cursor.
 #[test]
 fn a_kept_grant_in_the_scan_waits_behind_a_read_that_waits_for_the_share() {

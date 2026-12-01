@@ -7047,7 +7047,8 @@ fn promised(storage: &Storage<TestPlatform>) -> crate::storage::PlacingFill<'_, 
     placing
 }
 
-/// Where a closed owner answered a placement promised before its close.
+/// Where a placement promised before fill admission closed, by the owner's
+/// close or by a withdrawal, was answered after it.
 #[derive(Debug, PartialEq, Eq)]
 enum Answered {
     /// The placement call refused, with no extent placed.
@@ -7093,7 +7094,7 @@ fn answered_after_close<'s>(
     assert_eq!(
         reserved_keys(storage),
         claims,
-        "the closed owner's answer keeps no additional-key claim: {answer:?}"
+        "the answer keeps no additional-key claim: {answer:?}"
     );
     answer
 }
@@ -7166,6 +7167,27 @@ fn a_placement_completed_before_the_owner_closes_is_refused_closed_by_its_shard_
         let mut placing = promised(scene.storage);
         assert_eq!(placing.place(&mut WorkBudget::new(1 << 20)), Ok(true));
         let _ = scene.owner.close(scene.turn * 100);
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
+            Answered::Hold(Err(crate::storage::FillReserveError::Closed))
+        );
+    });
+}
+
+/// A placement completed before `Storage::withdraw` is refused its shard hold
+/// after it: nothing closes the owner and the storage's cutoff stays unset, so
+/// the readiness word at `Withheld` alone refuses, and `reserve_storage`
+/// refuses `Closed` with the additional-key claims as they stood.
+#[test]
+fn a_placement_completed_before_a_withdrawal_is_refused_closed_by_its_shard_hold() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |scene| {
+        let mut placing = promised(scene.storage);
+        assert_eq!(placing.place(&mut WorkBudget::new(1 << 20)), Ok(true));
+        assert_eq!(
+            scene.storage.withdraw(),
+            crate::storage::Readiness::Withheld
+        );
+        assert!(!scene.storage.is_closed());
         assert_eq!(
             answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
             Answered::Hold(Err(crate::storage::FillReserveError::Closed))
