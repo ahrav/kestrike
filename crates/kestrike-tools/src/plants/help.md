@@ -147,9 +147,9 @@ A plant's result, in this order:
   `confirm` leaves jobs queued; the suspect's seed ran on the unpatched head
   and did not pass (`sim run` exits 1 or 4 with a worker result), or its seed
   check did not run: its manifest differs from the confirmed job's, or `sim
-  run` exits another code or prints no result; a confirmed suspect whose seed
-  passes on the unpatched head is a panic in a test source (the reason names
-  the first such suspect); the root holds `alarm`,
+  run` exits another code or prints no result; a confirmed panic in a test
+  source passes both replay tests and its seed passes on the unpatched head
+  (the reason names the first such suspect); the root holds `alarm`,
   `no_pass`, `unreached` or `no_window` (the record names
   the key); `confirm` makes no finding of a suspect; the root holds any other
   suspect, in any profile, or `suspects.jsonl` lists one; a profile stays

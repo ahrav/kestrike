@@ -460,15 +460,17 @@ also fails on the unpatched head, the plant's record lists it under
 verdict. A suspect whose profile, run and seed also have a `replay differs`
 line in the root gives no catch, since its seed does not determine its run;
 it leaves the plant with no verdict unless another suspect's seed catches.
-A confirmed `panic` in a test source catches no plant, whose seed passes on
-the unpatched head or not. The runner reads a test source from the path in
-the panic's key alone: a directory `tests` or one that ends `_tests`, or a
-file `tests.rs` or one that ends `_tests.rs`, anywhere in the whole path,
-a directory above the checkout included. Such a panic whose seed passes on
-the head leaves the plant with no verdict unless a `violation` or a panic at
-a production path catches; with no differing replay, failing seed or
-unchecked seed ahead of it, the reason names the first such panic. A panic
-inside an
+A confirmed `panic` in a test source catches no plant, whether its seed
+passes on the unpatched head or not. The runner reads a test source from the
+path in the panic's key alone: a directory `tests` or one that ends `_tests`,
+or a file `tests.rs` or one that ends `_tests.rs`, anywhere in the whole
+path, a directory above the checkout included. Where such a panic's seed
+passes on the head, the plant has no verdict unless a `violation` or a panic
+whose key names no test source catches; a key that holds no path, such as
+`panic: an unknown location` or `other`, names no test source. With no
+differing replay, failing seed or unchecked seed of any listed suspect,
+whatever its place in the list, the reason names the first such panic in
+`suspects.jsonl`. A panic inside an
 inline test module of a production file stands at a production path and
 catches, and a check of a history, an oracle or the harness that fires as a
 panic in a test-named source catches nothing.
