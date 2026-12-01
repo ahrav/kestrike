@@ -65,8 +65,8 @@ pub(super) struct Capture {
     pub(super) budget: EngineBudget,
     pub(super) pass: Pass,
     /// The earliest turn time of the next start: one view period after a refused start or after a pass that ended
-    /// unpublished while it served a due publication, and `u64::MAX` once a poisoned capture mutex, a closed storage
-    /// or a halted tenure refuses every later start.
+    /// unpublished while it served a due publication, and `u64::MAX` once a poisoned capture mutex, a closed or
+    /// drained storage or a halted tenure refuses every later start.
     pub(super) start_at: u64,
     pub(super) refused: u64,
     pub(super) abandoned: u64,

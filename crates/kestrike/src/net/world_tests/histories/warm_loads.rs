@@ -7,12 +7,15 @@
 //!   the storage closes and drains, and a second pass is attempted after the
 //!   drain and published when its start succeeds. The storage refuses that
 //!   start `Drained`, so the successor loads the first pass's checkpoint and
-//!   the suffix after it. `wl1-closed-without-pass` runs the same steps with
-//!   no pass after the drain. The control `wl1-drain-unmarked-pass-lost`
-//!   clears the drain's mark before the attempt through `forget_drain`, a
-//!   test function of `storage/volume/warm_sim_tests.rs`. The storage then
-//!   admits the start, the pass cuts a membership without the drained keys
-//!   and publishes, and the successor's load omits keys 1 to 3.
+//!   the suffix after it. The history marks its witness of the attempt on
+//!   that refusal alone. `wl1-closed-without-pass` runs the same steps with
+//!   no pass after the drain. The control
+//!   `wl1-drain-unmarked-pass-lost` clears the drain's mark before the
+//!   attempt through `forget_drain`, a test function of
+//!   `storage/volume/warm_sim_tests.rs` that reports whether a mark stood.
+//!   The storage then admits the start, the pass cuts a membership without
+//!   the drained keys and publishes, and the successor's load omits keys 1
+//!   to 3.
 //! - `wl2-fill-in-pass-lost`: the first pass starts, then key 2 is filled
 //!   and published while that pass is in flight. The unrecorded insertion
 //!   releases the pass, `publish_raced` ends it and publishes one
@@ -20,8 +23,9 @@
 //!   publishes key 2 before the pass starts. The control
 //!   `wl2-join-unmarked-fill-lost` clears the mark the fill left on the pass
 //!   through `forget_join`, a test function of
-//!   `storage/volume/warm_sim_tests.rs`. The storage then proves that pass,
-//!   whose cut omits key 2, and the successor's load omits key 2.
+//!   `storage/volume/warm_sim_tests.rs` that reports whether the pass held
+//!   that mark. The storage then proves that pass, whose cut omits key 2,
+//!   and the successor's load omits key 2.
 //! - Each `wl1` and `wl2` control is its passing sibling with one key's
 //!   restore row withheld from the judgment: key 3 for
 //!   `wl1-without-pass-judged-unrestored` and key 1 for
@@ -33,7 +37,8 @@
 //!   published, and the loss mark of each published key. The violation of
 //!   `wl2-join-unmarked-fill-lost` counts only when the run records that the
 //!   fill's mark was cleared, that the pass it raced published, and the loss
-//!   mark of key 2.
+//!   mark of key 2. Each of the two cleared marks is recorded only when the
+//!   mark stood before the control cleared it.
 //!
 //! The `wl1` and `wl2` histories then close the first owner, relaunch it
 //! warm, GET each published key from the successor and judge the restore
@@ -186,7 +191,7 @@ pub(super) const PASS_STARTED: &str = "a capture pass started";
 pub(super) const PASS_PUBLISHED: &str = "the capture pass published";
 pub(super) const SUFFIX_OPENED: &str = "the tenure's suffix opened";
 const SUFFIX_LANDED: &str = "every suffix block landed";
-const AFTER_DRAIN: &str = "a pass after the drain was attempted";
+const AFTER_DRAIN: &str = "the start after the drain refused Drained";
 const ATTEMPT_ENDED: &str = "the attempted pass ended";
 const UNMARKED_STARTED: &str = "a pass started with the drain unmarked";
 const UNMARKED_PUBLISHED: &str = "the pass after the drain published";
@@ -462,7 +467,9 @@ fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 /// A control: publishes key 2 while the pass is in flight and clears the
-/// mark its unrecorded insertion left on that pass, the planted defect.
+/// mark its unrecorded insertion left on that pass, the planted defect. A
+/// pass that held no such mark ends the run Unsuccessful under
+/// `JOIN_UNMARKED`.
 fn publish_2_unmarked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     if publish_key(world, now, 2, KEY_2) == 0 {
         return 0;
@@ -475,34 +482,42 @@ fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 3, KEY_3)
 }
 
-fn started(world: &mut Mixed<'_, '_, '_>) -> bool {
+/// Starts a capture pass and keeps it as the history's pass. A refused
+/// start returns the storage's refusal and leaves the history's pass as it
+/// stood.
+fn started(world: &mut Mixed<'_, '_, '_>) -> Result<(), CaptureError> {
     let entries = warm_state(world).layout.entries as usize;
-    let Ok(counter) = world.storage().start_capture(entries, true, 1024) else {
-        return false;
-    };
+    let counter = world.storage().start_capture(entries, true, 1024)?;
     warm_state(world).pass = Some(Pass {
         counter,
         ..Pass::default()
     });
-    true
+    Ok(())
 }
 
 pub(super) fn start_pass(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let formed = started(world);
+    let formed = started(world).is_ok();
     premised(world, formed, PASS_STARTED)
 }
 
-/// Attempts a pass after the drain; a refused start leaves no pass for the
-/// next step to publish.
+/// Attempts a pass after the drain. The refusal `Drained` marks
+/// `AFTER_DRAIN` and leaves no pass for the next step to publish. An
+/// admitted pass marks nothing and runs on to `publish_attempted` and the
+/// restore judgment, which records the loss of a key its cut omits. Any
+/// other refusal ends the run Unsuccessful under `AFTER_DRAIN`.
 fn attempt_pass(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    started(world);
-    mark(world, AFTER_DRAIN)
+    match started(world) {
+        Err(CaptureError::Drained) => mark(world, AFTER_DRAIN),
+        Ok(()) => 1,
+        Err(_) => premised(world, false, AFTER_DRAIN),
+    }
 }
 
 /// A control: clears the mark the close's drain set, the planted defect, and
-/// starts the pass the storage then admits.
+/// starts the pass the storage then admits. A drain that left no mark, or a
+/// refused start, ends the run Unsuccessful under `UNMARKED_STARTED`.
 fn start_unmarked(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let unmarked = forget_drain(world.storage()) && started(world);
+    let unmarked = forget_drain(world.storage()) && started(world).is_ok();
     premised(world, unmarked, UNMARKED_STARTED)
 }
 
@@ -703,7 +718,7 @@ fn publish_raced(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         Advanced::Published => mark(world, PASS_PUBLISHED),
         Advanced::Released if !replacement => {
             let ended = finish_test_capture(world.storage(), counter).is_ok();
-            if !(ended && started(world)) {
+            if !(ended && started(world).is_ok()) {
                 return premised(world, false, PASS_PUBLISHED);
             }
             let pass = warm_state(world)

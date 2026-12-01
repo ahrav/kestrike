@@ -282,9 +282,10 @@ impl Drop for Pinned {
 }
 
 /// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
-/// fail if the FIFO open blocks. Behind the timeout the case gives the FIFO a writer for ten seconds
-/// and then takes it away, and joins the worker only once the worker has answered, so a worker that
-/// blocks in its open or in its read fails the case and does not hold it.
+/// fail if the FIFO open blocks. If the initial wait times out, the test opens a FIFO writer until the
+/// worker answers or ten seconds elapse, then closes the writer and waits up to ten more seconds. The
+/// test joins the worker only once the worker has answered, so a worker that blocks in its open or in
+/// its read fails the test; a worker still blocked after the final timeout stays detached.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     use std::os::unix::fs::DirBuilderExt;
