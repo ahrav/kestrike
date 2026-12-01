@@ -1760,7 +1760,18 @@ fn every_report_parse_refusal_maps_to_its_sole_registrant_refusal() {
             NotSole::DuplicateOwnRecord,
         ),
         (ReportError::OwnHostIdKey, NotSole::DuplicateOwnRecord),
+        // A type NVMe defines other than Exclusive Access (1, 3 to 6) shows the reservation held under that type.
         (ReportError::ReservationType(1), NotSole::ReservationType),
+        (ReportError::ReservationType(3), NotSole::ReservationType),
+        (ReportError::ReservationType(4), NotSole::ReservationType),
+        (ReportError::ReservationType(5), NotSole::ReservationType),
+        (ReportError::ReservationType(6), NotSole::ReservationType),
+        // None (0) and Exclusive Access (2), which the parser reads as types and never refuses, and the values NVMe
+        // reserves (7 to 255) are no observation of the reservation, so none of them is retirement evidence.
+        (ReportError::ReservationType(0), NotSole::Unreadable),
+        (ReportError::ReservationType(2), NotSole::Unreadable),
+        (ReportError::ReservationType(7), NotSole::Unreadable),
+        (ReportError::ReservationType(255), NotSole::Unreadable),
         (ReportError::Inconclusive { regctl: 9 }, NotSole::Excess),
         (ReportError::OutputShort, NotSole::Unreadable),
         (ReportError::Unchecked, NotSole::Unreadable),
