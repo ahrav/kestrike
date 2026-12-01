@@ -119,6 +119,9 @@ fn a_campaign_naming_no_policy_is_exploratory() {
     let receipt = c.reported();
     assert_eq!(verdict(&receipt), "exploratory");
     assert!(members(&campaign().reported()).get("cells").is_some());
+    let mut policy_alone = campaign();
+    policy_alone.fields().remove("policy");
+    assert_eq!(verdict(&policy_alone.reported()), "exploratory");
     for kind in KINDS {
         assert_eq!(at(&receipt, kind), &Value::Null);
     }
@@ -511,6 +514,10 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
         });
         assert!(
             unlogged.ends_with(", which the revision log does not hold"),
+            "{unlogged}"
+        );
+        assert!(
+            unlogged.starts_with(&format!("the campaign names {kind} ")),
             "{unlogged}"
         );
     }
@@ -2112,7 +2119,7 @@ fn a_refusal_of_the_records_check_ends_the_report_ahead_of_the_campaigns_shape()
 }
 
 #[test]
-fn the_public_report_takes_the_held_read_binding_and_reader_of_production() {
+fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     let mut c = campaign();
     let judged = format!(
         r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{COMMIT}", "runs": []}}"#,
@@ -2154,7 +2161,18 @@ fn a_revision_contrast_may_cite_a_target_and_a_class_contrast_may_hold_blocks() 
         v.insert("baseline", baseline());
         v.insert("target", target.clone());
     }));
-    assert!(members(at(&receipt, "comparison")).get("ticket").is_some());
+    let cited = reasons(at(at(&receipt, "comparison"), "ticket"));
+    let uncited = "the revision contrast cites no campaign artifact and cell";
+    lacks(&cited, uncited);
+    assert!(
+        cited.iter().any(|reason| reason.contains("'t'")),
+        "{cited:?}"
+    );
+    let receipt = taken(reported_with(&mut c, |v| {
+        v.insert("contrast", word("revision"));
+        v.insert("baseline", baseline());
+    }));
+    holds(&reasons(at(at(&receipt, "comparison"), "ticket")), uncited);
     let receipt = taken(reported_with(&mut c, |v| {
         v.insert("contrast", word("class"));
         v.insert("blocks", parsed("[]"));
@@ -2176,13 +2194,13 @@ fn derived(aa: Option<&'static str>, drift: Vec<&str>) -> crate::measurement_fra
 fn each_derived_control_reads_its_outcome_beside_its_declared_one() {
     use crate::measurement_frame::controls::controls;
     let mut c = campaign();
-    let (found, unjudged) =
-        controls(&c.value, &derived(Some("null"), vec!["a", "b"])).expect("judged");
+    let (found, unjudged) = controls(&c.value, &derived(Some("null"), vec![])).expect("judged");
     let credited = "control aa derived 'null' from values the campaign driver declares, which no \
                     judge on this revision derives from their evidence";
     assert_eq!(found[0], credited);
     assert_eq!(unjudged[0], credited);
-    assert_eq!(found[5], "control calibration-drift is unreached: a; b");
+    let (joined, _) = controls(&c.value, &derived(Some("null"), vec!["a", "b"])).expect("judged");
+    assert_eq!(joined[5], "control calibration-drift is unreached: a; b");
     let (found, unjudged) = controls(&c.value, &derived(Some("other"), vec![])).expect("judged");
     assert_eq!(
         found[0],
@@ -2233,6 +2251,7 @@ fn a_cells_key_takes_its_own_n_max_and_an_undeclared_hosts_family() {
     assert_eq!(field(&keys[1], 10), Value::Null);
     assert_eq!(field(&keys[1], 7), word("model"));
     assert_eq!(field(&keys[2], 3), word("undeclared"));
+    assert_eq!(field(&keys[0], 3), word("Graviton"));
     assert_eq!(field(&keys[2], 10), integer(1));
 }
 
