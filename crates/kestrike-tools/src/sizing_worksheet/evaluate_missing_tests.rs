@@ -10,7 +10,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{IDENTITY, NO_PATCH, RecordKind, Records, pin};
-use crate::python::hexdigest;
+use crate::python::{hexdigest, round};
 use crate::sizing_worksheet::COUNTS;
 use crate::sizing_worksheet::check_support::{self, word};
 use crate::sizing_worksheet::evaluate_support::{
@@ -484,10 +484,13 @@ fn refused(result: Result<Value, Refusal>) -> Refusal {
     refusal
 }
 
+/// `almost` holds `first` and `second` to seven decimal places, the default of the self-test's
+/// `assertAlmostEqual`: equal values pass, and otherwise their absolute difference, rounded to
+/// seven digits by `round`, must be zero.
 fn almost(first: f64, second: f64, what: &str) {
-    let rounded = ((first - second).abs() * 1e7).round_ties_even();
+    let rounded = round(&Value::Float((first - second).abs()), 7);
     assert!(
-        first == second || rounded == 0.0,
+        first == second || rounded == Some(Value::Float(0.0)),
         "{what}: {first} and {second} differ at 7 places"
     );
 }
