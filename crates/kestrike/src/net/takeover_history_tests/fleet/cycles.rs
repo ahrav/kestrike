@@ -1606,8 +1606,16 @@ fn failed_runs(failed: &[String], lines: &[String]) -> String {
 /// The roots of the drawn cycles under a link delay ([`delayed_discovery`]).
 pub(crate) const DELAY_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
 
+/// The kinds the drawn cycles under a link delay draw from ([`delayed_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::LinkDelay`].
+pub(crate) const DELAY_KINDS: Kinds = Kinds::DRAWN.with(Kind::LinkDelay);
+
 /// The roots of the drawn cycles under windows of device errors ([`errored_discovery`]).
 pub(crate) const ERROR_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
+
+/// The kinds the drawn cycles under windows of device errors draw from ([`errored_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::DeviceError`].
+pub(crate) const ERROR_KINDS: Kinds = Kinds::DRAWN.with(Kind::DeviceError);
 
 /// Whether a run's drawn link delays were in force: each of the `delays` drawn rounds of [`Kind::LinkDelay`] held a
 /// delay on some pair of hosts for [`LINK_ROUNDS`] host rounds at least, its own rounds counted apart, and the run sent
@@ -1625,7 +1633,7 @@ pub(crate) fn delayed(delays: usize, delay: &Delay) -> bool {
     }
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::LinkDelay`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`DELAY_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, and its drawn link delays must have been in force
 /// ([`delayed`]). Under a link delay the untouched-shards check can read unrun, since the delayed rounds move the
 /// windows its neighbour GETs must fall in, so these runs witness no pass of it; every other fleet check judges them.
@@ -1642,7 +1650,7 @@ pub(crate) fn delayed_discovery(
     let (mut runs, mut delays, mut total) = (0, 0, Delay::default());
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::LinkDelay),
+            drawn: DELAY_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
@@ -1685,7 +1693,7 @@ pub(crate) fn delayed_discovery(
     Ok(lines)
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::DeviceError`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`ERROR_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, which holds the witness that each run that drew windows of
 /// device errors failed a device command in one ([`errored`]). The windows move the rounds of the requests the
 /// untouched-shards check needs, so these runs witness no pass of it. Returns one line a run and a closing line with
@@ -1702,7 +1710,7 @@ pub(crate) fn errored_discovery(
     let (mut runs, mut windows, mut commands) = (0, 0, 0);
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::DeviceError),
+            drawn: ERROR_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
@@ -1746,8 +1754,9 @@ pub(crate) fn lost_and_released(drawn: &[u32], volumes: &super::volumes::VolumeL
 /// The roots of the drawn cycles on two reconcilers a zone ([`reconciled_discovery`]).
 pub(crate) const RECONCILER_ROOTS: std::ops::RangeInclusive<u64> = 1..=2;
 
-/// What a run on two reconcilers a zone shows of its reconcilers: the reconcilers that ticked, the drawn reconciler
-/// faults, and those faults that reached their reconciler alone ([`Reconciled::reaches`]).
+/// What a run on two reconcilers a zone shows of its reconcilers: the reconcilers that ticked, each counted by a
+/// tick that names its zone under its actor (`oracles::of_loop`), the drawn reconciler faults, and those faults that
+/// reached their reconciler alone ([`Reconciled::reaches`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Reconciled {
     pub(crate) ticking: usize,
@@ -1757,13 +1766,14 @@ pub(crate) struct Reconciled {
 
 impl Reconciled {
     /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds` of a topology of
-    /// `members` hosts. Each drawn round's episodes take the next script positions, so a drawn reconciler fault's
-    /// window carries the position its round's episodes start at.
+    /// `shape`, whose reconcilers' actors follow its members'. Each drawn round's episodes take the next script
+    /// positions, so a drawn reconciler fault's window carries the position its round's episodes start at.
     pub(crate) fn of(
         degraded: &super::degraded::DegradedLog,
         kinds: &[Drawn],
-        members: u32,
+        shape: &super::Shape,
     ) -> Self {
+        let members = shape.members();
         let (mut faults, mut reached, mut episode) = (0, 0, 0);
         for &(kind, target) in kinds {
             let at = episode;
@@ -1775,9 +1785,12 @@ impl Reconciled {
             };
             faults += 1;
             let named = members + target as u32 - 1;
-            reached += usize::from(Self::reaches(degraded, (at, action), named));
+            reached += usize::from(Self::reaches(degraded, (at, action), named, shape));
         }
-        let actors: BTreeSet<u32> = degraded.ticks.iter().map(|tick| tick.actor).collect();
+        // A reconciler ticked where the log holds a tick of its zone's loops under its actor.
+        let looped =
+            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(shape, tick, tick.zone));
+        let actors: BTreeSet<u32> = looped.map(|tick| tick.actor).collect();
         Self {
             ticking: actors.len(),
             faults,
@@ -1787,7 +1800,8 @@ impl Reconciled {
 
     /// Whether the drawn reconciler fault of script position `episode` and store action `action` reached reconciler
     /// `named` alone: exactly one window holds that position, of that action and listing `named` alone; it healed;
-    /// another reconciler of `named`'s zone ticked in its rounds `fired..healed`; an outage stopped a request of
+    /// `named`'s first tick is a tick of its zone's loops and another reconciler `shape` runs in that zone ticked
+    /// as one in the window's rounds `fired..healed` (`oracles::of_loop`); an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
     /// round in force. A charge is a row of one round or more: a row that charged no round defers no tick, so it
@@ -1796,6 +1810,7 @@ impl Reconciled {
         degraded: &super::degraded::DegradedLog,
         (episode, action): (usize, Action),
         named: u32,
+        shape: &super::Shape,
     ) -> bool {
         use super::faults::Reach;
         let ticks = &degraded.ticks;
@@ -1812,15 +1827,17 @@ impl Reconciled {
         if window.action != action || window.reach != Reach::Listed(vec![named]) {
             return false;
         }
+        use super::oracles::{loop_zone, of_loop};
         let Some(zone) = (ticks.iter())
             .find(|tick| tick.actor == named)
             .map(|tick| tick.zone)
+            .filter(|zone| loop_zone(shape, named) == Some(*zone))
         else {
             return false;
         };
         let peers: BTreeSet<u32> = (ticks.iter())
             .filter(|tick| {
-                tick.zone == zone
+                of_loop(shape, tick, zone)
                     && tick.actor != named
                     && (window.fired..healed).contains(&tick.round)
             })
@@ -1895,8 +1912,7 @@ pub(crate) fn reconciled_discovery(
                 continue;
             }
         };
-        let members = shape.hosts * u32::from(shape.zones);
-        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, members);
+        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &shape);
         if !reconciled.complete(&shape) {
             failed.push(format!("root {root}: {reconciled:?}"));
             continue;

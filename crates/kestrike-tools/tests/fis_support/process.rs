@@ -282,7 +282,7 @@ impl Fixture {
         scratch.file(
             "mappings",
             format!(
-                "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n",
+                "format={}\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
                 mappings_format()
             )
             .as_bytes(),
