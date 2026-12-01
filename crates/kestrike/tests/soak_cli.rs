@@ -484,7 +484,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
                         "the pipe's read end stayed open for ten seconds"
                     ),
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(std::time::Duration::from_millis(10));
             };
             assert_eq!(
                 refusal.raw_os_error(),
