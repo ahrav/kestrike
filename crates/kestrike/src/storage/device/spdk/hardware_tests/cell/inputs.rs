@@ -172,6 +172,8 @@ pub(crate) struct Workload {
     population_objects: u64,
     concurrency: u32,
     requests_per_second: u64,
+    /// Whether `rates.miss_share` holds a digit other than zero, so the tape's open section may read a new key.
+    misses: bool,
     steady_s: u64,
     saturation_s: u64,
     restart_span_s: u64,
@@ -285,6 +287,7 @@ impl Workload {
         if !digits.is_some_and(share) {
             return Err(miss_share.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits"));
         }
+        let misses = digits.is_some_and(|digits| digits.bytes().any(|digit| digit != b'0'));
         raw_flush.boolean()?;
 
         let [steady, saturation, restart_span, refill_cap] =
@@ -351,6 +354,7 @@ impl Workload {
             population_objects,
             concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
             requests_per_second,
+            misses,
             steady_s,
             saturation_s,
             restart_span_s,
@@ -434,11 +438,14 @@ impl Workload {
                 self.requests_per_second
             ));
         }
+        let weighted = |class: usize| {
+            class < classes && self.weights.get(class).is_some_and(|&weight| weight > 0)
+        };
         let fills =
-            |(at, row): (usize, &Row)| row.request.key == at as u64 && row.request.class < classes;
+            |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
         if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
             return Err(format!(
-                "the tape: load row {at} is not the fill of key {at} in a class"
+                "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
         }
         let filled = |request: &Request| {
@@ -450,11 +457,11 @@ impl Workload {
         let mut misses = 0u64;
         for (at, row) in tape.open.iter().enumerate() {
             let new = population.checked_add(misses) == Some(row.request.key);
-            if new && row.request.class < classes {
+            if new && self.misses && weighted(row.request.class) {
                 misses += 1;
             } else if !filled(&row.request) {
                 return Err(format!(
-                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key",
+                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
                     row.request.key, row.request.class
                 ));
             }

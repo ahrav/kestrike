@@ -162,7 +162,7 @@ fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
         .unwrap();
     assert_eq!(none, plan);
     let mut one = hits.clone();
-    one[4] = (8, 0);
+    one[4] = (8, 1);
     let sized = workload
         .sized(&plan, &taped(&load, 3, &one, &saturation))
         .unwrap();
@@ -350,7 +350,8 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
 
 #[test]
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
-    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let mixed = changed("\"weights\":[0,1]", "\"weights\":[1,1]");
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
     let (load, saturation) = ([1, 0, 1, 1, 1, 1, 1, 1], [(7, 1); 8]);
     let hits: Vec<(u64, usize)> = (0..9)
@@ -388,6 +389,53 @@ fn a_tape_of_other_rows_than_the_workloads_is_refused() {
     let saturation = "the tape: saturation row 5 ";
     assert!(refused(&|tape| tape.saturation[5].request.key = 8).starts_with(saturation));
     assert!(refused(&|tape| tape.saturation[5].request.class = 0).starts_with(saturation));
+}
+
+#[test]
+fn a_tape_row_of_a_class_with_no_weight_or_a_new_key_under_no_miss_share_is_refused() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
+    let mut missing = hits.clone();
+    missing[4] = (8, 1);
+    let whole = taped(&load, 3, &missing, &saturation);
+    assert_eq!(workload.sized(&plan, &whole).unwrap().shape.keys, 9);
+
+    let mut unweighted = load;
+    unweighted[2] = 0;
+    let reads: Vec<(u64, usize)> = (0..9)
+        .map(|at| (at % 8, usize::from(at % 8 != 2)))
+        .collect();
+    let loaded = workload.sized(&plan, &taped(&unweighted, 3, &reads, &saturation));
+    let named = "the tape: load row 2 is not the fill of key 2 in a class with a weight";
+    assert_eq!(loaded, Err(named.to_owned()));
+    let mut drawn = hits.clone();
+    drawn[4] = (8, 0);
+    let opened = workload.sized(&plan, &taped(&load, 3, &drawn, &saturation));
+    let open = "the tape: open row 4 reads key 8 in class 0, ";
+    assert!(opened.unwrap_err().starts_with(open));
+
+    for (share, keys) in [
+        ("0", None),
+        ("0.0", None),
+        ("0.000000000", None),
+        ("0.000000001", Some(9)),
+        ("0.5", Some(9)),
+    ] {
+        let text = changed("\"miss_share\":0.25", &format!("\"miss_share\":{share}"));
+        let workload = Workload::parse(text.as_bytes()).unwrap();
+        let sized = workload.sized(&plan, &whole);
+        match keys {
+            Some(keys) => assert_eq!(sized.unwrap().shape.keys, keys, "{share}"),
+            None => {
+                let open = "the tape: open row 4 reads key 8 in class 1, ";
+                assert!(sized.unwrap_err().starts_with(open), "{share}");
+            }
+        }
+        let filled = workload.sized(&plan, &taped(&load, 3, &hits, &saturation));
+        assert_eq!(filled, Ok(plan.clone()), "{share}");
+    }
 }
 
 #[test]
