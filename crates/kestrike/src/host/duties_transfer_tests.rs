@@ -3552,11 +3552,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(
-                    crate::storage::store_tests::shard(),
-                    volume.volume,
-                    c_host()
-                )
+                .detachable(&record_of(&store), volume.volume, c_host())
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"

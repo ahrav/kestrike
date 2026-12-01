@@ -72,20 +72,13 @@ fn instance() -> InstanceId {
     InstanceId::new(INSTANCE).unwrap()
 }
 
-struct Held {
-    shard: Vec<u8>,
-    volume: Vec<u8>,
-}
+struct Held(Vec<u8>);
 
 impl Store for Held {
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        let value = match key {
-            Key::Shard(_) => self.shard.clone(),
-            _ => self.volume.clone(),
-        };
+    fn read(&mut self, _: &Key) -> Result<Option<Item>, Unavailable> {
         Ok(Some(Item {
             version: Version::FIRST,
-            value,
+            value: self.0.clone(),
         }))
     }
 
@@ -134,8 +127,17 @@ fn reconciler(kind: EventKind) -> Reconciler<Held, Unmarked> {
         shard: None,
     };
     let key = Key::Volume(volume());
-    let owning = ShardRecord {
-        shard: shard(),
+    let held = Held(record.encoded(&key).unwrap());
+    Reconciler::new(store::Client::open(held, Unmarked).unwrap())
+}
+
+fn host() -> Host {
+    Host::new(7).unwrap()
+}
+
+fn owning() -> ShardRecord {
+    ShardRecord {
+        shard: Shard::new(7).unwrap(),
         generation: ShardGeneration::new(3).unwrap(),
         active: volume(),
         owner: Host::new(11).unwrap(),
@@ -151,25 +153,12 @@ fn reconciler(kind: EventKind) -> Reconciler<Held, Unmarked> {
         reach: Reach::Shared,
         label: None,
         binding: None,
-    };
-    let held = Held {
-        shard: owning.encoded(&Key::Shard(shard())).unwrap(),
-        volume: record.encoded(&key).unwrap(),
-    };
-    Reconciler::new(store::Client::open(held, Unmarked).unwrap())
-}
-
-fn host() -> Host {
-    Host::new(7).unwrap()
-}
-
-fn shard() -> Shard {
-    Shard::new(7).unwrap()
+    }
 }
 
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(shard(), volume(), host())
+        .detachable(&owning(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -1226,7 +1215,7 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
-        .relisted(shard(), volume(), host())
+        .relisted(&owning(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),

@@ -21,8 +21,10 @@
 //!   a shard record of
 //!   `Instance` or `Attached` reach, each before any write.
 //!   [`Reconciler::end_attach`] returns it directly behind its shard read, ahead of its volume read.
-//!   [`Reconciler::detachable`], [`Reconciler::relisted`] and [`Reconciler::release_attach`] read the shard record
-//!   first and return it there, ahead of the volume read.
+//!   [`Reconciler::detachable`], [`Reconciler::relisted`] and [`Reconciler::release_attach`] return
+//!   [`ReconcileError::SingleReach`] ahead of the volume read when the shard record their caller read has
+//!   `Instance` or `Attached` reach. A successor keeps its record's reach, so a record read earlier in the tick
+//!   gives the stored reach.
 //!   [`Reconciler::release`] returns it behind its census read and its shard read, before any write.
 //!   [`Reconciler::abandon`], [`Reconciler::create_replacement`] and [`Reconciler::create_attempt`] return it
 //!   behind their receipt read and their shard read; a create's hold write for `others > 0` precedes that read.
@@ -864,11 +866,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn detachable(
         &mut self,
-        shard: Shard,
+        record: &ShardRecord,
         volume: VolumeId,
         host: Host,
     ) -> Result<Detachable, ReconcileError> {
-        self.reclaims(shard, volume)?;
+        reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let (seq, instance) = detach_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Detachable {
@@ -891,11 +893,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn relisted(
         &mut self,
-        shard: Shard,
+        record: &ShardRecord,
         volume: VolumeId,
         host: Host,
     ) -> Result<Relisted, ReconcileError> {
-        self.reclaims(shard, volume)?;
+        reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let (seq, instance) = relist_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
@@ -933,12 +935,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub fn release_attach(
         &mut self,
         _gate: &StandbyGate,
-        shard: Shard,
+        record: &ShardRecord,
         witness: &Detachable,
         listings: &[Listing<'_>],
         timing: Settle,
     ) -> Result<(), ReconcileError> {
-        self.reclaims(shard, witness.volume)?;
+        reclaims(record, witness.volume)?;
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
@@ -975,15 +977,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let next = moved(held, seq, EventKind::Gone).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
-        Ok(())
-    }
-
-    fn reclaims(&mut self, shard: Shard, volume: VolumeId) -> Result<(), ReconcileError> {
-        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        shared(record.value())?;
-        if record.value().active != volume {
-            return Err(ReconcileError::Conflict);
-        }
         Ok(())
     }
 
@@ -1968,6 +1961,14 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.active == volume
         && tenure.owner != host
         && tenure.attempts > 0
+}
+
+fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
+    shared(record)?;
+    if record.active != volume {
+        return Err(ReconcileError::Conflict);
+    }
+    Ok(())
 }
 
 /// Returns [`ReconcileError::SingleReach`] for a record of `Instance` or `Attached` reach.

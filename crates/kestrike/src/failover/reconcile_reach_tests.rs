@@ -676,7 +676,7 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(sid(), record().active, host(SPARE))
+        .detachable(&shard_held(&store), record().active, host(SPARE))
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -693,13 +693,10 @@ fn settled_listings(store: &Shared, witness: &Detachable) -> Vec<String> {
 }
 
 #[test]
-fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
+fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
     let gate = StandbyGate::qualified();
     let active = record().active;
-    let reads = [
-        Request::Read(Key::Shard(sid())),
-        Request::Read(Key::Volume(active)),
-    ];
+    let reads = [Request::Read(Key::Volume(active))];
     for gone in [false, true] {
         for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
             let context = format!("{reach:?} gone {gone}");
@@ -709,7 +706,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
             let before = all_commits(&store);
 
             let recorder = Recorder::new(&store);
-            let detach = recorded(&recorder).detachable(sid(), active, host(SPARE));
+            let detach = recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE));
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -719,12 +716,12 @@ fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
             let requests = recorder.take();
             assert_eq!(
                 requests,
-                reads[..2 - usize::from(single)],
+                reads[..1 - usize::from(single)],
                 "detachable {context}"
             );
 
             let recorder = Recorder::new(&store);
-            let relist = recorded(&recorder).relisted(sid(), active, host(SPARE));
+            let relist = recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE));
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -734,7 +731,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
             let requests = recorder.take();
             assert_eq!(
                 requests,
-                reads[..2 - usize::from(single)],
+                reads[..1 - usize::from(single)],
                 "relisted {context}"
             );
 
@@ -750,8 +747,13 @@ fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
                 },
             ];
             let recorder = Recorder::new(&store);
-            let release =
-                recorded(&recorder).release_attach(&gate, sid(), &witness, &listings, SETTLE);
+            let release = recorded(&recorder).release_attach(
+                &gate,
+                &shard_held(&store),
+                &witness,
+                &listings,
+                SETTLE,
+            );
             let requests = recorder.take();
             if single {
                 assert_eq!(
@@ -759,13 +761,13 @@ fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
                     Err(ReconcileError::SingleReach),
                     "release {context}"
                 );
-                assert_eq!(requests, reads[..1], "release {context}");
+                assert_eq!(requests, [], "release {context}");
                 assert_eq!(all_commits(&store), before, "{context}");
                 assert_eq!(stored_volume(&store, active), held, "{context}");
                 continue;
             }
             assert_eq!(release, Ok(()), "release {context}");
-            assert_eq!(requests[..2], reads, "release {context}");
+            assert_eq!(requests[..1], reads, "release {context}");
             assert_eq!(
                 all_commits(&store),
                 before + usize::from(!gone),
