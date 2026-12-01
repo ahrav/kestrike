@@ -1,5 +1,6 @@
 //! The cases start a stand-in `python3`, a `bash` script in posix mode in a directory that is the
-//! whole `PATH`; `bash` because the answers' descriptor can have a number of two digits, which a
+//! whole `PATH`, but for the two cases that run the question under `/usr/bin/python3` through an `sh`
+//! stand-in; `bash` because the answers' descriptor can have a number of two digits, which a
 //! POSIX `sh` cannot redirect. It prints one line on each of its descriptors 1 and 2, which are the
 //! standard error its case gave, moves the answers' descriptor to its descriptor 1, and writes its
 //! process id, its own record of `/proc` and its arguments beside itself. A body then prints the file
@@ -1285,10 +1286,11 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
     assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }
 
-/// The judge of the cases under the host's interpreter: it requires the runner to have finished loading,
-/// marks its own load beside its file, reads a cited file with a strict UTF-8 reader and returns that
-/// text unchanged from both `code_text` and `masked_literals`.
-const HOST_JUDGE: &str = "import sys\n\
+/// The judge of the cases under the host's interpreter: its first statement marks its start beside its
+/// file, it requires the runner to have finished loading, marks its own load, reads a cited file with a
+/// strict UTF-8 reader and returns that text unchanged from both `code_text` and `masked_literals`.
+const HOST_JUDGE: &str = "open(__file__ + '.started', 'w').close()\n\
+     import sys\n\
      if not getattr(sys.modules['model_links_runner'], 'LOADED', False):\n\
      \x20   raise RuntimeError('the runner is not loaded')\n\
      open(__file__ + '.ran', 'w').close()\n\
@@ -1399,7 +1401,10 @@ fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
         panic!("the question loads the runner and then the judge");
     };
     assert_eq!(links.close(), Ok(()));
-    assert!(host.root().join("scripts/judge-verus.py.ran").exists());
+    for marker in ["started", "ran"] {
+        let marker = host.root().join(format!("scripts/judge-verus.py.{marker}"));
+        assert!(marker.exists(), "{}", marker.display());
+    }
     let host = Host::new(
         "links-host-refused",
         "raise RuntimeError('the runner as it stands')\n",
@@ -1413,5 +1418,5 @@ fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
         }
         other => panic!("the start answers with the runner's load: {other:?}"),
     }
-    assert!(!host.root().join("scripts/judge-verus.py.ran").exists());
+    assert!(!host.root().join("scripts/judge-verus.py.started").exists());
 }

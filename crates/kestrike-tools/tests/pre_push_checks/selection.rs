@@ -227,8 +227,8 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
 }
 
 /// With no comparison base, the planner always selects `SelectTests`, `Admit` and `Reconcile`. It
-/// selects `Links` when the tip holds the links registry, and each check whose file the tip holds, the
-/// replay only beside the contract.
+/// selects `Links` when the tip holds the links registry or the links tool, and each check whose file
+/// the tip holds, the replay only beside the contract.
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     if child().is_some() {

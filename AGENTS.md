@@ -81,7 +81,8 @@ block device.
   enrolls, a file one of its rows names, `tla/check.py`,
   `scripts/judge-verus.py` or `scripts/judge-rc11.py`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module
-  under `crates/kestrike-tools/src/links/`, its unit cases, the tool root
+  under `crates/kestrike-tools/src/links/`, its unit cases in
+  `crates/kestrike-tools/src/links_tests.rs`, the tool root
   `crates/kestrike-tools/src/tools/model_links/` or the cases under
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.

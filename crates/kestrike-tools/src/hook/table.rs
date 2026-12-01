@@ -48,7 +48,8 @@ const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
-/// The root of the links tool, whose presence at a tip without the registry runs the links check.
+/// The root of the links tool, whose presence at a tip with no comparison base and no registry runs the
+/// links check.
 const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
 /// The module of the links tool's cases, whose presence at a tip without a base runs the links cases.
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
@@ -313,7 +314,8 @@ pub(super) fn host_stop_own(path: &str) -> bool {
     at_or_under(&HOST_STOP_OWN, path)
 }
 
-pub(super) fn links_own(path: &str) -> bool {
+/// A change to a path for which `links_own` holds runs the links cases at any tip.
+fn links_own(path: &str) -> bool {
     at_or_under(&LINKS_OWN, path) || path == LINKS_UNIT_CASES
 }
 

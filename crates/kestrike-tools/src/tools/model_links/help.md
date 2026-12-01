@@ -4,12 +4,12 @@ Usage:
   model-links check [--root DIR]
 
 The registry is `verification/models/links.json` under the tree root. `DIR` names the root; without
-it the root is the checkout the tool runs from. The root is resolved with each link followed and a
-missing part kept as written. The registry's `models` list enrolls each model by repository path with
-the row kinds it enrolls; `action` is the one kind. Its `rows` list maps one item of one enrolled
-model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a non-empty list of
-`{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code site, and a
-`note` with the reviewer's reasoning.
+it the root is the checkout whose `scripts/tool.sh` starts the tool. The root is resolved with each
+link followed and a missing part kept as written. The registry's `models` list enrolls each model by
+repository path with the row kinds it enrolls; `action` is the one kind. Its `rows` list maps one item
+of one enrolled model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a
+non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code
+site, and a `note` with the reviewer's reasoning.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
 - an enrolled model whose path is other than `tla/<file>`, the directory `tla/check.py` reads its
@@ -69,15 +69,18 @@ be read or does not match this shape; a registry that does not enroll `tla/Lifec
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; a failed load of the runner or the judge; a runner or judge whose
 functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
-ignored. Model and anchor paths must resolve inside the tree root. The registry, `tla/check.py` and
-`scripts/judge-verus.py` are trusted inputs, read and executed at their fixed paths under the root
-by one `python3 -I -B` child found on `PATH`, and the judge loads `scripts/judge-rc11.py` beside
-its own resolved file. The check uses no network, evidence directory or clock.
+ignored. Model and anchor paths must resolve inside the tree root, and an anchor's file that stands
+behind a looping link is read through that link, also where it leads outside the root. The tool reads
+the registry; `tla/check.py` and `scripts/judge-verus.py` are trusted inputs, executed at their fixed
+paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads
+`scripts/judge-rc11.py` beside its own resolved file. The check's result depends on no network,
+evidence directory or clock; the tool reads the monotonic clock to bound the child's end.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error behind `model-links: `. A write to either stream that fails ends the
-tool with exit 120. At SIGINT, SIGTERM or SIGHUP the tool stops the child before its next request,
-reaps it, prints no line and exits 128 plus the signal's number.
+tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
+or SIGHUP the tool stops the child before its next request, reaps it, prints no further line and
+exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
 names one place, every digest equals the one recorded in its row and each action set equals the

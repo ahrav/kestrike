@@ -474,6 +474,8 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
         "crates/kestrike-tools/tests/model_links.rs",
+        "crates/kestrike-tools/tests/linksx/a.rs",
+        "crates/kestrike-tools/src/tools/model_linksx/a.rs",
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }

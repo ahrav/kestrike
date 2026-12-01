@@ -16,8 +16,7 @@ const PREFIX: &str = "model-links: ";
 const PASS: &str =
     "model-links: verification/models/links.json maps every action of its enrolled models\n";
 
-/// `run` returns this status where the help cannot be written, and `written` where a write or a flush
-/// fails while no signal is recorded.
+/// `written` returns this status where a write or a flush fails while no signal is recorded.
 const UNWRITTEN: u8 = 120;
 
 const HELP: Opt = Opt {
@@ -60,17 +59,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }];
     let commands = Commands::new(super::NAME, USAGE, &help, &words);
     match commands.parse(args) {
-        Parsed::Help(text) => {
-            let mut out = io::stdout().lock();
-            match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-                Ok(()) => 0,
-                Err(_) => UNWRITTEN,
-            }
-        }
-        Parsed::Refused { code, text } => {
-            let _ = io::stderr().write_all(text.as_bytes());
-            code
-        }
+        Parsed::Help(text) => written(&mut io::stdout().lock(), &[text], 0),
+        Parsed::Refused { code, text } => written(&mut io::stderr().lock(), &[text], code),
         Parsed::Run((_, values)) => {
             let root = values
                 .get("--root")

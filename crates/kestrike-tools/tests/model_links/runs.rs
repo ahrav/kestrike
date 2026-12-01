@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Stdio;
@@ -7,6 +7,8 @@ use kestrike_tools::json::Value;
 
 use super::{BINARY, PASS, check, command, os, run, text};
 use crate::links::support::{ALL, REGISTRY, Tree, object, string};
+
+type Args = fn(&OsStr) -> Vec<OsString>;
 
 /// `passing` returns a tree whose stand-in answers every request in a passing check.
 fn passing(label: &str) -> Tree {
@@ -65,20 +67,23 @@ fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
 
 #[test]
 fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_without_it() {
-    for (label, form) in [
-        ("tool-root", 0),
-        ("tool-root-equals", 1),
-        ("tool-root-prefix", 2),
-    ] {
+    let forms: [(&str, Args); 3] = [
+        ("tool-root", |root| {
+            vec![os("check"), os("--root"), root.to_owned()]
+        }),
+        ("tool-root-equals", |root| {
+            let mut equals = os("--root=");
+            equals.push(root);
+            vec![os("check"), equals]
+        }),
+        ("tool-root-prefix", |root| {
+            vec![os("check"), os("--ro"), root.to_owned()]
+        }),
+    ];
+    for (label, form) in forms {
         let tree = passing(label);
-        let root = tree.root.clone().into_os_string();
-        let mut equals = os("--root=");
-        equals.push(&root);
-        let args: Vec<&OsStr> = match form {
-            0 => vec!["check".as_ref(), "--root".as_ref(), &root],
-            1 => vec!["check".as_ref(), &equals],
-            _ => vec!["check".as_ref(), "--ro".as_ref(), &root],
-        };
+        let args = form(tree.root.as_os_str());
+        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         let output = run(&tree, &tree.scratch.0, &args);
         assert_eq!(
             output.status.code(),
@@ -103,6 +108,38 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
         text(&output.stderr)
     );
     control.unstarted();
+}
+
+/// When `check` receives an unresolved root, it classifies every model and anchor as outside the tree.
+/// A pass through a relative `--root` and through a link to the root shows that `check` receives the
+/// resolved root.
+#[test]
+fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
+    let tree = passing("tool-relative");
+    tree.write_answers();
+    let output = command(
+        &tree,
+        &tree.scratch.0,
+        &["check".as_ref(), "--root".as_ref(), "root".as_ref()],
+    )
+    .current_dir(&tree.scratch.0)
+    .output()
+    .expect("the binary starts");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+    let tree = passing("tool-linked");
+    let linked = tree.scratch.0.join("linked");
+    symlink(&tree.root, &linked).expect("the link to the root is made");
+    let linked = linked.into_os_string();
+    let output = run(
+        &tree,
+        &tree.scratch.0,
+        &["check".as_ref(), "--root".as_ref(), &linked],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
 }
 
 #[test]
@@ -188,38 +225,86 @@ fn cyclic_root() {
 
 /// A full device under either stream ends the tool with 120. With the null device in its place the
 /// pass exits 0 and the unreadable registry exits 2.
+#[derive(Clone, Copy, Debug)]
+enum Sink {
+    Full,
+    Closed,
+    Null,
+}
+
+impl Sink {
+    fn stdio(self) -> Stdio {
+        let device = |path: &str| {
+            Stdio::from(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .expect("the device opens"),
+            )
+        };
+        match self {
+            Self::Full => device("/dev/full"),
+            Self::Null => device("/dev/null"),
+            Self::Closed => {
+                let (reader, writer) = std::io::pipe().expect("the pipe is made");
+                drop(reader);
+                Stdio::from(writer)
+            }
+        }
+    }
+}
+
+/// When `model-links` writes to `/dev/full` or a pipe with no reader, it exits with status 120 for
+/// checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a passing check or help and
+/// 2 for a failed check or usage error.
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
-    let device = |path: &str| {
-        fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .expect("the device opens")
-    };
-    for (label, stream, code) in [("tool-full-out", "out", 0), ("tool-full-err", "err", 2)] {
-        for (path, expected) in [("/dev/full", 120), ("/dev/null", code)] {
+    let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
+    let runs: [(&str, bool, bool, Args, u8); 6] = [
+        ("tool-unwritten-pass", true, false, check, 0),
+        ("tool-unwritten-refusal", false, true, check, 2),
+        ("tool-unwritten-missing", false, false, |_| vec![], 2),
+        (
+            "tool-unwritten-unknown",
+            false,
+            false,
+            |_| vec![os("nope")],
+            2,
+        ),
+        ("tool-unwritten-help", true, false, |_| vec![os("-h")], 0),
+        (
+            "tool-unwritten-check-help",
+            true,
+            false,
+            |_| vec![os("check"), os("-h")],
+            0,
+        ),
+    ];
+    for (label, on_stdout, unregistered, args, code) in runs {
+        for (sink, expected) in [(Sink::Full, 120), (Sink::Closed, 120), (Sink::Null, code)] {
             let tree = passing(label);
-            if stream == "err" {
+            if unregistered {
                 fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
             }
             tree.write_answers();
-            let root = tree.root.clone().into_os_string();
-            let mut started = command(
-                &tree,
-                &tree.scratch.0,
-                &["check".as_ref(), "--root".as_ref(), &root],
-            );
-            let (out, err) = if stream == "out" {
-                (Stdio::from(device(path)), Stdio::null())
+            let args = args(tree.root.as_os_str());
+            let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+            let mut started = command(&tree, &tree.scratch.0, &args);
+            let (out, err) = if on_stdout {
+                (sink.stdio(), Stdio::null())
             } else {
-                (Stdio::null(), Stdio::from(device(path)))
+                (Stdio::null(), sink.stdio())
             };
             let status = started
                 .stdout(out)
                 .stderr(err)
                 .status()
                 .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
-            assert_eq!(status.code(), Some(expected), "{label} on {path}");
+            assert_eq!(
+                status.code(),
+                Some(i32::from(expected)),
+                "{label} on {sink:?}"
+            );
         }
     }
 }
@@ -232,6 +317,7 @@ fn a_registry_value_of_another_shape_is_one_line() {
     tree.write_registry(&data);
     let output = check(&tree);
     assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
         "model-links: verification/models/links.json: models and rows are not lists\n"

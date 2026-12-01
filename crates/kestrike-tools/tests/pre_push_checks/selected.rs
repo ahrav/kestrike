@@ -123,8 +123,10 @@ fn links(fx: &Fixture) -> String {
     ])
 }
 
-/// A change to a file a registry row cites runs the links check, and a registry the check refuses fails
-/// the push before the check starts its child.
+/// A change to a file a registry row cites runs the links check. A registry the check refuses fails the
+/// push before the check starts its child, and the links check also blocks the push when the child's
+/// answers leave action `A` out of every completing case. The test keeps the passing tip checked out to
+/// show that the links check reads each pushed tip's tree.
 #[test]
 fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     let fx = Fixture::new();
@@ -135,6 +137,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert_eq!(fx.ran(), LINKS);
     fx.clear();
     let refused = fx.commit(&[(REGISTRY, r#"{"models": [], "rows": []}"#)]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&refused, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
@@ -142,6 +145,26 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
         run.stderr.contains(
             "model-links: verification/models/links.json: tla/Lifecycle.tla is not enrolled for \
              action rows\n"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
+    fx.clear();
+    fs::write(
+        fx.logged(".answers"),
+        LINKS_ANSWERS.replace("\"n\": 3, \"ok\": [[\"A\"]]", "\"n\": 3, \"ok\": [[]]"),
+    )
+    .expect("the answers are written");
+    let uncovered = fx.commit(&[("crates/cited.rs", "fn a() { 2; }\n")]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let run = fx.push(&[(&uncovered, &head)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), LINKS);
+    assert!(
+        run.stderr.contains(
+            "\nmodel-links: tla/Lifecycle.tla: action A of Next is in no completing case's \
+             coverage in tla/check.py\n"
         ),
         "{}",
         run.stderr
@@ -190,7 +213,22 @@ fn each_links_input_runs_its_checks() {
 fn an_unreadable_links_registry_runs_the_links_check() {
     let fx = Fixture::new();
     let base = links(&fx);
-    for content in ["not json", "[]", r#"{"models": [{}], "rows": []}"#] {
+    for (content, line) in [
+        (
+            "not json",
+            "unreadable verification/models/links.json: expected a value at byte 0",
+        ),
+        (
+            "[]",
+            "verification/models/links.json: the registry is not an object with ['models', \
+             'rows'] among ['models', 'rows']",
+        ),
+        (
+            r#"{"models": [{}], "rows": []}"#,
+            "verification/models/links.json: model 0 is not an object with ['kinds', 'path'] \
+             among ['kinds', 'path']",
+        ),
+    ] {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &base]);
         let remote = fx.commit(&[(REGISTRY, content)]);
@@ -204,9 +242,7 @@ fn an_unreadable_links_registry_runs_the_links_check() {
             run.stderr
         );
         assert!(
-            run.stderr
-                .contains("\nmodel-links: verification/models/links.json")
-                || run.stderr.contains("\nmodel-links: unreadable "),
+            run.stderr.contains(&format!("\nmodel-links: {line}\n")),
             "{content}: {}",
             run.stderr
         );

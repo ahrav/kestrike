@@ -651,7 +651,8 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
                 || line.contains("tests/gameday_judge.rs")
-                || line.contains("src/tools/model_links/mod.rs")),
+                || line.contains("src/tools/model_links/mod.rs")
+                || line.contains("tests/model_links/mod.rs")),
         "{traced}"
     );
 }
