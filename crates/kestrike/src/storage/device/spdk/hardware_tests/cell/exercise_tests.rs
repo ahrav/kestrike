@@ -1784,3 +1784,111 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
     assert_eq!(counted.0, 0);
     assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
 }
+
+type Lengths = Rc<std::cell::RefCell<HashMap<u64, Option<usize>>>>;
+
+struct Reclassed<'c> {
+    inner: &'c mut dyn Call,
+    keys: [u64; 2],
+    lengths: Lengths,
+}
+
+impl Call for Reclassed<'_> {
+    fn call(&mut self, mut request: Request) -> Result<Reply, String> {
+        let ours = self.keys.contains(&request.key);
+        if request.op == Op::Fill && ours {
+            request.class = 1 - request.class;
+        }
+        let reply = self.inner.call(request)?;
+        if request.op == Op::Get && ours {
+            let length = match &reply.replied {
+                Replied::Hit { bytes, .. } => Some(bytes.len()),
+                _ => None,
+            };
+            self.lengths.borrow_mut().insert(request.key, length);
+        }
+        Ok(reply)
+    }
+}
+
+fn misclassed() -> [u64; 2] {
+    let pattern = pattern();
+    let kept = |class| {
+        (0..KEYS)
+            .find(|&key| pattern.fate(key) != Fate::Invalidated && pattern.class(key) == class)
+            .unwrap()
+    };
+    [kept(0), kept(1)]
+}
+
+#[test]
+fn a_read_past_the_requested_class_keeps_no_bytes() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let key = misclassed()[1];
+    let (dir, shape) = (cycle.dir(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.keep_hits = true;
+    let (outcome, _) = read(&mut ops, key, 0);
+    assert_eq!(outcome, Outcome::Error);
+    let kept = ops.verified.take().unwrap();
+    assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
+    assert!(!pattern.intact(key, kept.version, &kept.bytes));
+    drop(ops);
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
+}
+
+#[test]
+fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
+    for admitted in [false, true] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        let (keys, lengths) = (misclassed(), Lengths::default());
+        if admitted {
+            dropped_then_admitted(&cycle, &mut rig);
+        } else {
+            let (_, filled) = cycle.tenure(&mut rig, End::Clean, |call| {
+                let mut reclassed = Reclassed {
+                    inner: call.unwrap(),
+                    keys,
+                    lengths: Lengths::default(),
+                };
+                let header = header(&cycle.base);
+                fill(&mut reclassed, cycle.dir(), &header, &cycle.pattern)
+            });
+            filled.unwrap();
+        }
+        let seen = Rc::clone(&lengths);
+        let (opened, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Reclassed {
+                inner: call,
+                keys,
+                lengths: seen,
+            })
+        });
+        let expected = if admitted { Opened::Cold } else { Opened::Warm };
+        assert_eq!(opened.open, expected);
+        let class = &classes()[0];
+        let lengths = lengths.borrow();
+        assert_eq!(
+            lengths.get(&keys[0]),
+            Some(&Some(0)),
+            "a read past its class"
+        );
+        assert_eq!(
+            lengths.get(&keys[1]),
+            Some(&Some(class.metadata + class.body)),
+            "a read short of its class"
+        );
+        assert_eq!(
+            verdict(&result),
+            (false, "check:1".to_owned()),
+            "{admitted}"
+        );
+    }
+}
