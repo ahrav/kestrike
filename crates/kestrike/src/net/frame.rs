@@ -48,7 +48,7 @@ pub(super) fn retry_wait(retry_us: u64, attempts: u32) -> u64 {
 pub const MAX_SLOT_CAP: u32 = 1 << 16;
 
 const VERSION_AT: usize = 8;
-pub(super) const KIND_AT: usize = 10;
+pub(crate) const KIND_AT: usize = 10;
 const FLAGS_AT: usize = 11;
 const HEADER_LEN_AT: usize = 12;
 const RESERVED_AT: usize = 14;
@@ -56,13 +56,13 @@ const PRINCIPAL_AT: usize = 16;
 const KEY_EPOCH_AT: usize = 20;
 const OWNER_NONCE_AT: usize = 24;
 const CLIENT_NONCE_AT: usize = 40;
-const REQUEST_AT: usize = 56;
+pub(crate) const REQUEST_AT: usize = 56;
 const SEQUENCE_AT: usize = 64;
 const ALLOCATION_AT: usize = 72;
 const TOTAL_AT: usize = 80;
 const METADATA_AT: usize = 88;
 const BODY_AT: usize = 92;
-const INDEX_AT: usize = 96;
+pub(crate) const INDEX_AT: usize = 96;
 const COUNT_AT: usize = 100;
 const OFFSET_AT: usize = 104;
 const DATAGRAM_AT: usize = 112;

@@ -730,8 +730,9 @@ fn the_own_register_beside_a_full_table_is_read_through_the_fencer_and_the_arm_c
 /// none of this host's. Each row ends before the bump with Report #1 as the one command and the table unchanged.
 /// Every row admitted refuses `Lineage(Full)`: the host ends `Held` at the step-1 target and the status reads the
 /// recorded-holder check with the next step hold. This host's own pair holding beside admitted rows refuses
-/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, an
-/// unrecorded holder, an own-host row under another key and a count two above the bound request the flip.
+/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, beside C's
+/// holding and beside this host's own pair holding, an unrecorded holder, an own-host row under another key and a
+/// count two above the bound request the flip.
 #[test]
 fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_admitted_rows() {
     use crate::failover::evidence::{Pair, Registrant};
@@ -746,7 +747,7 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
         fn(&mut Vec<Registrant>),
         (Exit, Option<Class>),
     );
-    let rows: [Row; 7] = [
+    let rows: [Row; 8] = [
         (
             "every row admitted",
             n_reg - 1,
@@ -782,6 +783,17 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
             "an unknown registrant",
             n_reg - 1,
             |rows| rows.last_mut().unwrap().pair = foreign(),
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "the own pair holding beside an unknown registrant",
+            n_reg - 1,
+            |rows| {
+                rows.iter_mut().for_each(|entry| entry.holder = false);
+                rows[0].pair = foreign();
+                let last = rows.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
             (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
         ),
         (

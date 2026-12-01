@@ -14,6 +14,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use crate::measure::fio;
 use crate::measure::input;
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
@@ -23,20 +24,30 @@ pub const NAME: &str = "measure-tape";
 const FILE_MAX_BYTES: u64 = 1 << 20;
 
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
+       measure-tape fio-job --workload FILE
 A workload file is read up to 1 MiB; a larger file is refused with exit 1.
 Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
 outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
 than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, with standard output empty. Exit 3
 where a write of the tape or the duplication of standard output returns an error; standard output
 may then hold part of the tape.
+fio-job exits with the same statuses for its job file, and with 1 also for a workload whose job file
+cannot run as stated.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
-SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The tool streams its
-rows, so standard output may hold part of the tape when a signal ends the run.";
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
+the workload file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
+streams its rows, so standard output may hold part of the tape when a signal ends the run.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Word {
+    Tape(Option<u64>),
+    FioJob,
+}
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let (path, seed) = match input::admit(
+    let (word, path) = match input::admit(
         std::env::consts::OS,
         std::env::consts::ARCH,
         args,
@@ -57,13 +68,31 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 1;
         }
     };
-    let written = match seed.filter(|seed| workload.seeds().contains(seed)) {
-        Some(seed) => io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .map_err(TapeError::from)
-            .and_then(|out| tape::write(&workload, seed, &mut io::BufWriter::new(File::from(out)))),
-        None => Err(TapeError::Seed),
+    let out = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(TapeError::from);
+    let what = match word {
+        Word::Tape(_) => "tape",
+        Word::FioJob => "job file",
+    };
+    let written = match word {
+        Word::Tape(seed) => match seed.filter(|seed| workload.seeds().contains(seed)) {
+            Some(seed) => out.and_then(|out| {
+                tape::write(&workload, seed, &mut io::BufWriter::new(File::from(out)))
+            }),
+            None => Err(TapeError::Seed),
+        },
+        Word::FioJob => match fio::job_file(&workload) {
+            Ok(text) => out.and_then(|out| {
+                let mut out = File::from(out);
+                out.write_all(text.as_bytes()).map_err(TapeError::from)
+            }),
+            Err(refusal) => {
+                let _ = writeln!(err, "{NAME}: {path:?}: {refusal}");
+                return 1;
+            }
+        },
     };
     match written {
         Ok(()) => 0,
@@ -72,24 +101,30 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             1
         }
         Err(TapeError::Write(error)) => {
-            let _ = writeln!(err, "{NAME}: the tape is not written whole: {error}");
+            let _ = writeln!(err, "{NAME}: the {what} is not written whole: {error}");
             3
         }
     }
 }
 
-pub fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
-    let rest = match args.split_first() {
-        Some((word, rest)) if word == "tape" => rest,
-        Some((word, _)) => return Err(format!("unknown word {word:?}")),
-        None => return Err("the word is missing".to_owned()),
-    };
-    let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
-    let workload = workload.ok_or("--workload is missing")?;
-    let seed = seed.ok_or("--seed is missing")?;
-    let digits = seed
-        .to_str()
-        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or(format!("the seed {seed:?} is no integer"))?;
-    Ok((PathBuf::from(workload), digits.parse().ok()))
+pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
+    match args.split_first() {
+        Some((word, rest)) if word == "fio-job" => {
+            let [workload] = input::flags(rest, ["--workload"])?;
+            let workload = workload.ok_or("--workload is missing")?;
+            Ok((Word::FioJob, PathBuf::from(workload)))
+        }
+        Some((word, rest)) if word == "tape" => {
+            let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
+            let workload = workload.ok_or("--workload is missing")?;
+            let seed = seed.ok_or("--seed is missing")?;
+            let digits = seed
+                .to_str()
+                .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(format!("the seed {seed:?} is no integer"))?;
+            Ok((Word::Tape(digits.parse().ok()), PathBuf::from(workload)))
+        }
+        Some((word, _)) => Err(format!("unknown word {word:?}")),
+        None => Err("the word is missing".to_owned()),
+    }
 }
