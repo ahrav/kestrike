@@ -38,8 +38,9 @@ macro_rules! required {
     };
 }
 
-/// Requires `profiles` to be an object of objects and `eligible_types` to be an object, and refuses
-/// either violation under the subject `fault-injection profiles`; returns the manifest.
+/// Requires the manifest to be an object whose `profiles` is an object of objects and whose
+/// `eligible_types` is an object, and refuses either violation under the subject
+/// `fault-injection profiles`; returns the manifest.
 pub fn check_fis(ctx: &Context) -> Result<&Value, Refusal> {
     required!(admitted(&ctx.fis), PROFILES_WHAT;
         "it holds no profiles map of objects and no eligible_types map")?;
@@ -62,7 +63,7 @@ fn admitted(fis: &Value) -> bool {
 /// The rules run in order over `ctx.gamedays`: the head, the budgets in the order of [`BUDGETS`], the
 /// entries in the order of [`GAMEDAYS`], then each entry's own rules in list order. `ctx.files` holds
 /// the catalog's pin once; a pin held twice or not at all is a fault. An entry reads the profile row
-/// it names in `ctx.fis`, and a manifest of another shape at that read is a fault.
+/// it names in `ctx.fis`, and a manifest that [`check_fis`] refuses is a fault at that read.
 pub fn check_gameday_catalog(
     ctx: &Context,
     runbooks: &BTreeSet<Text>,
@@ -78,30 +79,52 @@ pub fn check_gameday_catalog(
             )));
         }
     }
-    let catalog = head(ctx.gamedays.as_ref());
-    required!(catalog.is_some(), CATALOG_WHAT;
-        "the head is not failover-gamedays {version, run_rule, budgets, entries}")?;
-    let Some(catalog) = catalog else {
-        return Err(fault("a refused head passed"));
+    let Some(catalog) = head(ctx.gamedays.as_ref()) else {
+        return Err(refusal(CATALOG_WHAT, || {
+            Text::from("the head is not failover-gamedays {version, run_rule, budgets, entries}")
+        }));
     };
-    let budgets = budgets_of(member_of(catalog, "budgets"));
-    required!(budgets.is_some(), CATALOG_WHAT; "budgets are not ", budget_units(),
-        " by id and unit, each {unit, meaning, value null or positive}")?;
-    let entries = entries_of(member_of(catalog, "entries"));
-    required!(entries.is_some(), CATALOG_WHAT;
-        "entries are not ", listed(GAMEDAYS), " of ", listed(GAMEDAY_KEYS))?;
-    let (Some(budgets), Some(entries)) = (budgets, entries) else {
-        return Err(fault("refused budgets or entries passed"));
+    let Some(budgets) = budgets_of(member_of(catalog, "budgets")) else {
+        return Err(refusal(CATALOG_WHAT, || {
+            text!(
+                "budgets are not ",
+                budget_units(),
+                " by id and unit, each {unit, meaning, value null or positive}"
+            )
+        }));
+    };
+    let Some(entries) = entries_of(member_of(catalog, "entries")) else {
+        return Err(refusal(CATALOG_WHAT, || {
+            text!(
+                "entries are not ",
+                listed(GAMEDAYS),
+                " of ",
+                listed(GAMEDAY_KEYS)
+            )
+        }));
     };
     let mut by_id = Object::new();
     for entry in entries {
-        check_package(entry, budgets, &ctx.fis, runbooks)?;
+        let profile = check_package(entry, budgets, &ctx.fis)?;
+        check_steps(
+            entry,
+            &python::str_of(member_of(entry, "id")),
+            profile,
+            runbooks,
+        )?;
         by_id.insert(
             python::str_of(member_of(entry, "id")),
             Value::Object(entry.clone()),
         );
     }
     Ok(Some(by_id))
+}
+
+fn refusal(what: &str, message: impl FnOnce() -> Text) -> Refusal {
+    match need(false, message, what) {
+        Err(refusal) => refusal,
+        Ok(()) => unreachable!("need refuses a false condition"),
+    }
 }
 
 fn head(catalog: Option<&Value>) -> Option<&Object> {
@@ -155,18 +178,19 @@ fn entries_of(entries: &Value) -> Option<Vec<&Object>> {
     held.then_some(entries)
 }
 
-/// `check_package` checks the sixteen rules of one entry in order and refuses the first failure under
-/// `game-day catalog`. The caller has held `entry` to the keys of [`GAMEDAY_KEYS`] and its id to one
-/// of [`GAMEDAYS`], and `budgets` to the budgets of [`BUDGETS`].
-fn check_package(
-    entry: &Object,
+/// `check_package` checks the first seven rules of one entry in order, through its injection, and
+/// refuses the first failure under `game-day catalog`; it returns the injection's profile, which
+/// [`check_steps`] reads for the nine rules behind them. The caller has held `entry` to the keys of
+/// [`GAMEDAY_KEYS`] and its id to one of [`GAMEDAYS`], and `budgets` to the budgets of [`BUDGETS`].
+fn check_package<'a>(
+    entry: &'a Object,
     budgets: &Object,
     fis: &Value,
-    runbooks: &BTreeSet<Text>,
-) -> Result<(), Refusal> {
+) -> Result<&'a Value, Refusal> {
     let at = |key: &str| member_of(entry, key);
     let name = python::str_of(at("id"));
-    let mode = fixed(&GAMEDAY_MODES, &name).unwrap_or_default();
+    let mode =
+        fixed(&GAMEDAY_MODES, &name).ok_or_else(|| fault("an entry's id has no fixed mode"))?;
     required!(python::equal(at("mode"), &value(mode)), CATALOG_WHAT;
         name, " mode is not ", mode, ", the mode GAMEDAY_MODES fixes")?;
     required!(matches!(at("class"), Value::Null) || filled(at("class")), CATALOG_WHAT;
@@ -207,76 +231,47 @@ fn check_package(
         _ => None,
     };
     let action = fixed(&GAMEDAY_ACTIONS, &name);
-    let wanted = match action {
-        Some(action) => text!(
-            "a fault-injection profile of the action ",
-            action,
-            " GAMEDAY_ACTIONS fixes"
-        ),
-        None => Text::from("a null profile, the one GAMEDAY_ACTIONS fixes"),
-    };
-    required!(injected(injection, profile, row, action, fis)?, CATALOG_WHAT;
-        name, " injection is no action with ", wanted)?;
-    check_steps(entry, &name, profile, runbooks)
-}
-
-/// `profile_row` returns the row of `fis` named by `profile`, or `None` where the row is missing or
-/// null. A manifest that holds no object `profiles` is a fault.
-fn profile_row<'a>(fis: &'a Value, profile: &Text) -> Result<Option<&'a Value>, Refusal> {
-    match fis {
-        Value::Object(fis) => match fis.get("profiles") {
-            Some(Value::Object(profiles)) => Ok(profiles
-                .get_text(profile)
-                .filter(|row| !matches!(row, Value::Null))),
-            _ => Err(fault(
-                "the fault-injection profiles hold no object profiles",
-            )),
-        },
-        _ => Err(fault("the fault-injection profiles are no object")),
-    }
-}
-
-/// When `action` is `None`, a shaped injection passes where `profile` is null. Otherwise `injected`
-/// reads `row` only after the injection passes the shape check, and `eligible_types` only after `row`
-/// names `action`.
-fn injected(
-    injection: &Value,
-    profile: &Value,
-    row: Option<&Value>,
-    action: Option<&str>,
-    fis: &Value,
-) -> Result<bool, Refusal> {
     let shaped = matches!(injection, Value::Object(injection)
         if keyed(injection, &["action", "profile"]) && filled(member_of(injection, "action")));
-    let (Some(action), true) = (action, shaped) else {
-        return Ok(shaped && matches!(profile, Value::Null));
-    };
-    let Some(row) = row else {
-        return Ok(false);
-    };
-    let Value::Object(row) = row else {
-        return Err(fault("a fault-injection profile row is no object"));
-    };
-    if !python::equal(member_of(row, "action"), &value(action)) {
-        return Ok(false);
+    let held = shaped
+        && match action {
+            None => matches!(profile, Value::Null),
+            Some(action) => row.is_some_and(|row| eligible(row, action, fis)),
+        };
+    required!(held, CATALOG_WHAT; name, " injection is no action with ", match action {
+        Some(action) => text!("a fault-injection profile of the action ", action,
+            " GAMEDAY_ACTIONS fixes"),
+        None => Text::from("a null profile, the one GAMEDAY_ACTIONS fixes"),
+    })?;
+    Ok(profile)
+}
+
+/// `profile_row` returns the row of `fis` named by `profile`, or `None` where the table lacks it. A
+/// manifest that [`check_fis`] refuses is a fault here, where the catalog first reads it.
+fn profile_row<'a>(fis: &'a Value, profile: &Text) -> Result<Option<&'a Value>, Refusal> {
+    if !admitted(fis) {
+        return Err(fault(
+            "the fault-injection profiles are of a shape check_fis refuses",
+        ));
     }
-    let types = match fis {
-        Value::Object(fis) => fis.get("eligible_types"),
+    let profiles = match fis {
+        Value::Object(fis) => fis.get("profiles"),
         _ => None,
     };
-    match types {
-        Some(Value::Object(types)) => Ok(types.get(action).is_some()),
-        Some(Value::Array(types)) => {
-            Ok(types.iter().any(|kind| python::same(kind, &value(action))))
-        }
-        Some(Value::String(types)) => Ok(types.contains(&Text::from(action))),
-        Some(_) => Err(fault(
-            "the fault-injection profiles' eligible_types hold no members to test",
-        )),
-        None => Err(fault(
-            "the fault-injection profiles hold no member eligible_types",
-        )),
-    }
+    Ok(match profiles {
+        Some(Value::Object(profiles)) => profiles.get_text(profile),
+        _ => None,
+    })
+}
+
+/// Whether `row`, of a manifest [`check_fis`] admits, names `action` and `eligible_types` holds that
+/// action as a key.
+fn eligible(row: &Value, action: &str, fis: &Value) -> bool {
+    let named = matches!(row, Value::Object(row)
+        if python::equal(member_of(row, "action"), &value(action)));
+    named
+        && matches!(fis, Value::Object(fis)
+        if matches!(fis.get("eligible_types"), Some(Value::Object(types)) if types.get(action).is_some()))
 }
 
 /// `check_steps` checks nine rules in order, from `oracle` through `judge`, and returns the first
@@ -318,14 +313,14 @@ fn check_steps(
     let tabletop = python::equal(at("mode"), &value("tabletop"));
     required!(!tabletop || (matches!(profile, Value::Null) && automatic), CATALOG_WHAT;
         name, " is a tabletop, which injects no fault and changes no state")?;
-    let count = fixed(&GAMEDAY_PREREQUISITES, name).unwrap_or_default();
+    let count = fixed(&GAMEDAY_PREREQUISITES, name)
+        .ok_or_else(|| fault("an entry's id has no fixed count of prerequisites"))?;
     let prerequisites = at("prerequisites");
     let counted = python::len(prerequisites).is_some_and(|length| length as u64 == count);
     required!(texts(prerequisites) && all_filled(prerequisites) && counted, CATALOG_WHAT;
         name, " prerequisites are not ", count.to_string(), " distinct texts")?;
     let listed_runbooks = at("runbooks");
-    let indexed = matches!(listed_runbooks, Value::Array(_))
-        && all_filled(listed_runbooks)
+    let indexed = all_filled(listed_runbooks)
         && strings(listed_runbooks).all(|runbook| runbooks.contains(runbook));
     required!(indexed, CATALOG_WHAT; name, " names a runbook the index lacks")?;
     let judge = fixed(&GAMEDAY_JUDGES, name).map_or(Value::Null, value);
@@ -428,12 +423,14 @@ fn budget_units() -> String {
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
-/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. A record, a package or a `ctx.gamedays`
-/// outside the shapes the earlier checks admit causes a fault, and so does a package whose digest
-/// document nests deeper than [`DIGEST_DEPTH`] levels.
+/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. It faults at the first member it reads
+/// of a record, a package or a `ctx.gamedays` that the earlier checks refuse, and for a package whose
+/// digest document nests deeper than 988 levels.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
-        let path = (PINS.iter().find(|(key, ..)| *key == PIN)).map_or("", |(_, path, _)| path);
+        let path = (PINS.iter().find(|(key, ..)| *key == PIN))
+            .map(|(_, path, _)| path)
+            .ok_or_else(|| fault("the pins hold no game-day catalog"))?;
         let absent = text!(
             "the game-day catalog ",
             path,
@@ -465,21 +462,23 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
     }
     for (name, entry) in packages.iter() {
         let entry = object_of(entry, "a package")?;
-        check_package_items(record, &listed_items, &items, name, entry)?;
+        let mode = held(entry, "mode", "a package")?;
+        let kind = kind_of(mode)?;
+        let cite = text!(GAMEDAY, ":", name);
+        let (grades, classes) = check_items(&listed_items, name, entry, &cite)?;
+        check_class_rows(record, name, kind, &cite, &classes)?;
+        check_floors(entry, name, mode, &items, &grades)?;
+        check_invalidators(entry, name, mode, &items, &grades)?;
     }
     judged(record, ctx, packages)
 }
 
-fn check_package_items(
-    record: &Object,
-    listed_items: &[&Object],
-    items: &BTreeMap<&Text, &Object>,
+fn check_items<'a>(
+    listed_items: &[&'a Object],
     name: &Text,
-    entry: &Object,
-) -> Result<(), Refusal> {
-    let mode = held(entry, "mode", "a package")?;
-    let kind = kind_of(mode)?;
-    let cite = text!(GAMEDAY, ":", name);
+    entry: &'a Object,
+    cite: &Text,
+) -> Result<(Vec<&'a Text>, BTreeSet<&'a Text>), Refusal> {
     let cited = Value::String(cite.clone());
     let mut citing = Vec::new();
     for item in listed_items {
@@ -488,14 +487,15 @@ fn check_package_items(
         }
     }
     let mut graded = (citing.iter())
-        .map(|item| text_of(held(item, "id", "an item")?))
+        .map(|item| text_of(held(item, "id", "an item")?, "an item's id"))
         .collect::<Result<Vec<_>, _>>()?;
     graded.sort();
-    let grades = text_list(held(entry, "items", "a package")?)?;
+    let grades = text_list(held(entry, "items", "a package")?, "a package's items")?;
     let mut sorted = grades.clone();
     sorted.sort();
-    required!(sorted == graded, SUBJECT; "package ", name, " grades ", listed_texts(sorted.clone()),
-        ", but the items citing it are ", listed_texts(graded.clone()))?;
+    required!(sorted == graded, SUBJECT; "package ", name, " grades ",
+        listed_texts(sorted.iter().copied()), ", but the items citing it are ",
+        listed_texts(graded.iter().copied()))?;
     let mut classes = BTreeSet::new();
     for item in &citing {
         match held(item, "class", "an item")? {
@@ -514,8 +514,7 @@ fn check_package_items(
     };
     required!(classed, SUBJECT; name, " names class ", python::str_of(class),
         ", but its items grade the classes ", listed_texts(classes.iter().copied()))?;
-    check_class_rows(record, name, kind, &cite, &classes)?;
-    check_floors(entry, name, mode, items, &grades)
+    Ok((grades, classes))
 }
 
 fn check_class_rows(
@@ -572,7 +571,7 @@ fn check_floors(
         if matches!(held(clause, "bound", "a clause")?, Value::Null) {
             continue;
         }
-        for id in text_list(held(clause, "items", "a clause")?)? {
+        for id in text_list(held(clause, "items", "a clause")?, "a clause's items")? {
             if !matches!(floor(id)?, Value::Null) {
                 floored.insert(id);
             }
@@ -599,11 +598,10 @@ fn check_floors(
     safety.sort();
     let fixed_safety = fixed(&GAMEDAY_SAFETY, name).unwrap_or_default();
     let matched = safety.len() == fixed_safety.len()
-        && (safety.iter().zip(fixed_safety)).all(|(held, fixed)| **held == *fixed);
+        && (safety.iter().zip(fixed_safety)).all(|(found, fixed)| **found == *fixed);
     required!(matched, SUBJECT; name, " holds the safety floor items ",
         listed_texts(safety.iter().copied()), ", not the items ", listed(fixed_safety.iter().copied()),
-        " GAMEDAY_SAFETY fixes: no exception covers a staged safety failure")?;
-    check_invalidators(entry, name, mode, items, grades)
+        " GAMEDAY_SAFETY fixes: no exception covers a staged safety failure")
 }
 
 fn check_invalidators(
@@ -629,18 +627,10 @@ fn check_invalidators(
     let Value::Object(oracle) = held(entry, "oracle", "a package")? else {
         return Err(fault("a package's oracle is no object"));
     };
-    let reads_index = match held(oracle, "expected", "an oracle")? {
-        Value::String(expected) => expected.contains(&Text::from(RUNBOOK_INDEX)),
-        Value::Array(parts) => parts
-            .iter()
-            .any(|part| python::same(part, &value(RUNBOOK_INDEX))),
-        Value::Object(parts) => parts.get(RUNBOOK_INDEX).is_some(),
-        _ => {
-            return Err(fault(
-                "an oracle's expected outcome holds no members to test",
-            ));
-        }
+    let Value::String(expected) = held(oracle, "expected", "an oracle")? else {
+        return Err(fault("an oracle's expected outcome is no text"));
     };
+    let reads_index = expected.contains(&Text::from(RUNBOOK_INDEX));
     let rehearses = python::equal(mode, &value("rehearsal")) && python::truthy(runbooks);
     let reads = [
         (
@@ -702,9 +692,10 @@ fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, 
         return Err(fault("the readiness record holds no object pins"));
     };
     let mut open_packages = Vec::new();
-    for ((name, _), held) in packages.iter().zip(&blocked) {
+    for ((name, _), reasons) in packages.iter().zip(&blocked) {
         open_packages.extend(
-            held.iter()
+            reasons
+                .iter()
                 .map(|why| Value::String(text!(name, " is blocked: ", why))),
         );
     }
@@ -747,11 +738,14 @@ fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, 
 /// order.
 fn blocking(entry: &Object, budgets: &Object) -> Result<Vec<Text>, Refusal> {
     let marked = Text::from(TBD);
-    let mut blocked: Vec<Text> = text_list(held(entry, "prerequisites", "a package")?)?
-        .into_iter()
-        .filter(|prerequisite| prerequisite.contains(&marked))
-        .cloned()
-        .collect();
+    let mut blocked: Vec<Text> = text_list(
+        held(entry, "prerequisites", "a package")?,
+        "a package's prerequisites",
+    )?
+    .into_iter()
+    .filter(|prerequisite| prerequisite.contains(&marked))
+    .cloned()
+    .collect();
     let tabletop = python::equal(held(entry, "mode", "a package")?, &value("tabletop"));
     if tabletop && !python::truthy(held(entry, "runbooks", "a package")?) {
         blocked.push(Text::from("it names no runbook to walk"));
@@ -812,7 +806,10 @@ fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -
         }
         _ => 0,
     };
-    let clauses = members_of(entry.get("hypothesis"));
+    let clauses: &[Value] = match entry.get("hypothesis") {
+        Some(Value::Array(clauses)) => clauses,
+        _ => &[],
+    };
     let used = (clauses.iter())
         .map(|clause| match clause {
             Value::Object(clause) => match clause.get("bound") {
@@ -850,15 +847,13 @@ fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -
         }
         row => row.map_or(0, depth),
     };
-    let parts = [depth_of_object(entry), depth(rule), used, profile_part];
+    let parts = [
+        depth_of_object(&entry.without("judge")),
+        depth(rule),
+        used,
+        profile_part,
+    ];
     1 + parts.into_iter().max().unwrap_or_default()
-}
-
-fn members_of(value: Option<&Value>) -> &[Value] {
-    match value {
-        Some(Value::Array(members)) => members,
-        _ => &[],
-    }
 }
 
 /// `depth` returns the deepest nesting of arrays and objects in `value`, counting a scalar as 0. The
@@ -905,22 +900,19 @@ fn object_of<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
     }
 }
 
-fn text_of(value: &Value) -> Result<&Text, Refusal> {
+fn text_of<'a>(value: &'a Value, what: &str) -> Result<&'a Text, Refusal> {
     match value {
         Value::String(text) => Ok(text),
-        _ => Err(fault("an item's id is no text")),
+        _ => Err(Refusal::fault(text!(what, " is no text"))),
     }
 }
 
-fn text_list(value: &Value) -> Result<Vec<&Text>, Refusal> {
+fn text_list<'a>(value: &'a Value, what: &str) -> Result<Vec<&'a Text>, Refusal> {
     let Value::Array(members) = value else {
-        return Err(fault("a package's list is no list"));
+        return Err(Refusal::fault(text!(what, " are no list")));
     };
     (members.iter())
-        .map(|member| match member {
-            Value::String(text) => Ok(text),
-            _ => Err(fault("a package's list holds a member that is no text")),
-        })
+        .map(|member| text_of(member, what))
         .collect()
 }
 

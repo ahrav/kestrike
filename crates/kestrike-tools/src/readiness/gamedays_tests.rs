@@ -81,19 +81,29 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
         apply(&mut catalog, steps);
         ctx.gamedays = (!matches!(catalog, Value::Null)).then_some(catalog);
     }
+    let runbooks: BTreeSet<Text> = fields
+        .get("runbook_ids")
+        .map(|ids| items(ids).iter().map(string).cloned().collect())
+        .unwrap_or_default();
     ctx.packages = match fields.get("packages") {
         None | Some(Value::Null) => None,
-        Some(Value::String(_)) => Some(entries(ctx.gamedays.as_ref().expect("a catalog"))),
+        Some(Value::String(_)) => {
+            let found = check_gameday_catalog(&ctx, &runbooks);
+            let catalog = entries(ctx.gamedays.as_ref().expect("a catalog"));
+            assert_eq!(
+                found,
+                Ok(Some(catalog.clone())),
+                "{} admits its catalog",
+                name(row)
+            );
+            Some(catalog)
+        }
         Some(steps) => {
             let mut packages = Value::Object(crate::readiness::record_support::packages());
             apply(&mut packages, steps);
             Some(members(&packages).clone())
         }
     };
-    let runbooks = fields
-        .get("runbook_ids")
-        .map(|ids| items(ids).iter().map(string).cloned().collect())
-        .unwrap_or_default();
     (record, ctx, runbooks)
 }
 
@@ -220,6 +230,15 @@ fn assert_outcome(row: &Value) {
     let name = name(row);
     let found = outcome(row);
     let expected = expected(row);
+    if members(row).get("differs").is_some() {
+        let refusal = found.expect_err("a row that differs is a fault of the library");
+        assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
+        assert!(
+            expected.get("fault").is_none(),
+            "{name} records the script's answer"
+        );
+        return;
+    }
     match (expected.get("refusal"), expected.get("fault"), &found) {
         (Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
@@ -254,8 +273,8 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     assert!(admitted_rows(&ROWS.replacen("acef4513", "acef4514", 1), CONTEXT).is_err());
     let counts = [
         ("check_fis", 18),
-        ("check_gameday_catalog", 125),
-        ("check_gamedays", 73),
+        ("check_gameday_catalog", 163),
+        ("check_gamedays", 120),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -348,7 +367,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 153);
+    assert_eq!(controlled, 197);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -729,6 +748,7 @@ fn a_package_and_the_classes_it_grades_name_each_other() {
         "GD-9 names class None, but its items grade the classes ['census-full']",
         "GD-14 names class census-full, but its items grade the classes []",
     ];
+    assert_eq!(rows.len(), words.len());
     for (row, words) in rows.into_iter().zip(words) {
         refuses(row, words);
     }
@@ -904,6 +924,7 @@ fn a_package_off_its_shape_is_refused() {
         ("entry key", "entries are not"),
         ("unknown class", "GD-9 names class no-class"),
     ];
+    assert_eq!(words.len(), 36);
     for (row, (label, words)) in rows.iter().zip(words) {
         assert_eq!(name(row), format!("GD-9 {label}"));
         refuses(row, words);
@@ -1357,9 +1378,89 @@ fn each_fault_row_faults_where_the_recorded_run_raised() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 24);
+    assert_eq!(faults.len(), 43);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
     }
+    let unfound = outcome(row("fis-pause without its action, judged")).expect_err("a fault");
+    assert!(
+        unfound
+            .sentence()
+            .to_string()
+            .starts_with("the digest of GD-8: "),
+        "{unfound}"
+    );
+}
+
+#[test]
+fn the_first_of_two_broken_rules_refuses_in_the_order_of_the_rules() {
+    let mut ordered = 0;
+    for row in rows() {
+        let Some(order) = members(row).get("order") else {
+            continue;
+        };
+        let [first, second] = <[Value; 2]>::try_from(items(order).to_vec()).expect("two rows");
+        let sentence = |named: &Value| {
+            let refusal = outcome(self::row(&string(named).to_string())).expect_err("a refusal");
+            refusal.sentence().clone()
+        };
+        let both = outcome(row).expect_err("the pair is refused");
+        assert_eq!(*both.sentence(), sentence(&first), "{}", name(row));
+        assert_ne!(*both.sentence(), sentence(&second), "{}", name(row));
+        ordered += 1;
+    }
+    assert_eq!(ordered, 24);
+    refuses(
+        row("GD-11 is a tabletop whose oracle reads the index"),
+        "GD-11 is a tabletop of a runbook",
+    );
+}
+
+#[test]
+fn a_list_in_a_sentence_stands_sorted_where_the_rule_sorts_it_and_in_its_order_elsewhere() {
+    for (named, words) in [
+        (
+            "two items cite GD-9 beside a package that grades another",
+            "package GD-9 grades ['b-census', 'census-full-staging'], but the items citing it are \
+             ['a-census', 'census-full-staging']",
+        ),
+        (
+            "GD-5 rehearses its runbooks out of order",
+            "GD-5 rehearses the runbooks ['RB-zone-return', 'RB-zone-hold']",
+        ),
+        (
+            "GD-7's oracle reads the runbook index",
+            "its items ['control-plane-outage-staging', 'reconciler-stop-staging', \
+             'control-plane-outage-staging-safety', 'reconciler-stop-staging-safety']",
+        ),
+        (
+            "wave-halt on the safety floor",
+            "GD-12 holds the safety floor items ['deploy-restart-staging-safety', 'wave-halt']",
+        ),
+    ] {
+        assert_outcome(row(named));
+        refuses(row(named), words);
+    }
+}
+
+#[test]
+fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
+    let differing: Vec<String> = rows()
+        .iter()
+        .filter(|row| members(row).get("differs").is_some())
+        .map(name)
+        .collect();
+    assert_eq!(differing.len(), 9);
+    for named in &differing {
+        assert!(expected(row(named)).get("fault").is_none(), "{named}");
+        let refusal = outcome(row(named)).expect_err("a fault");
+        assert_eq!(refusal.kind(), Kind::Fault, "{named}: {refusal}");
+    }
+    assert_eq!(
+        outcome(row(
+            "the gamedays over an uncited item whose id is a number"
+        )),
+        recorded_value(row("the base context")).ok_or_else(|| Refusal::fault(Text::new()))
+    );
 }
