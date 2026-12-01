@@ -1365,7 +1365,7 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (6, false));
 }
 
-/// If owner-file removal fails, a cold open records a session, reports `Opened::Refused` with reason `owner-file`, and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner file's name, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver, and `clean_stop` and `zero` each return a cut whose `what` starts with `owner-file`.
+/// If owner-file removal fails, a cold open reports `Opened::Refused` with reason `owner-file` and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner-file path, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver. Both `clean_stop` and `zero` return a cut whose `what` starts with `owner-file`.
 #[test]
 fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     let scratch = Scratch::new();
@@ -1381,7 +1381,7 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
         (record.open, record.reason_code.as_str()),
         (Opened::Refused, "owner-file")
     );
-    assert!(record.session.is_some() && !rig.attached());
+    assert!(record.session.is_none() && !rig.attached());
     assert!(rig.media.borrow().iter().all(|&byte| byte == 0));
 
     let storages = Storages::default();
@@ -2158,7 +2158,7 @@ fn an_open_consults_its_attach_hook_ahead_of_each_attach() {
         opened(&mut rig, &mut seen, None),
         done(Opened::Refused, "store")
     );
-    assert!(seen.is_empty());
+    assert_eq!(seen, [false], "the hook stands ahead of the session");
     rig.store_refuses = false;
     state::publish(scratch.path(), state::OWNER, b"another form\n").unwrap();
     assert_eq!(
@@ -2167,18 +2167,22 @@ fn an_open_consults_its_attach_hook_ahead_of_each_attach() {
     );
     assert_eq!(
         seen,
-        [false],
+        [false, false],
         "a cold open removes the owner file ahead of the hook"
     );
     assert_eq!(
         opened(&mut rig, &mut seen, None),
         done(Opened::Warm, "Open")
     );
-    assert_eq!(seen, [false, true], "a warm open keeps the owner file");
+    assert_eq!(
+        seen,
+        [false, false, true],
+        "a warm open keeps the owner file"
+    );
 
     let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
     assert_eq!(opened(&mut rig, &mut seen, Some(1)), cut("attach"));
-    assert_eq!(seen, [false, true, true]);
+    assert_eq!(seen, [false, false, true, true]);
     assert!(
         owner.exists(),
         "a warm open stopped at its hook keeps the owner file"
@@ -2196,7 +2200,7 @@ fn an_open_consults_its_attach_hook_ahead_of_each_attach() {
     assert_eq!(opened(&mut rig, &mut seen, Some(2)), cut("attach"));
     assert_eq!(
         seen,
-        [false, true, true, true, false],
+        [false, false, true, true, true, false],
         "the fallback's attach consults the hook"
     );
     assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
@@ -2205,7 +2209,7 @@ fn an_open_consults_its_attach_hook_ahead_of_each_attach() {
         opened(&mut rig, &mut seen, None),
         done(Opened::Cold, "Open")
     );
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 7);
 }
 
 #[test]
@@ -3675,4 +3679,54 @@ fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
     for outcome in ended {
         assert_eq!(settled(true, outcome), Some(Outcome::Error), "{outcome:?}");
     }
+}
+
+#[test]
+fn a_hook_that_refuses_an_attach_leaves_the_session_counter_as_it_stood() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let standing = || state::read(dir, state::OWNER).unwrap();
+    let refused = |rig: &mut Sim<'_>, passes: u32| {
+        let storages = Storages::default();
+        let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
+        let (record, tenure) = open(rig, dir, &shape(), &storages, &mut admitting(passes));
+        assert!(tenure.is_none());
+        let reason = (record.open, record.reason_code.as_str());
+        assert_eq!(reason, (Opened::Refused, "attach"));
+        assert_eq!(record.cut, Some(Cut::new("limit")));
+        assert!(!rig.attached());
+        let untouched = rig.media.borrow()[..] == whole[..];
+        (rig.stops - stops, untouched, record.session)
+    };
+
+    let sessions = rig.sessions();
+    assert_eq!(refused(&mut rig, 0), (0, true, None), "a cold attach");
+    assert_eq!((rig.sessions(), standing()), (sessions, None));
+
+    state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    assert_eq!(refused(&mut rig, 0), (0, true, None), "a fallback attach");
+    assert_eq!((rig.sessions(), standing()), (sessions, None));
+
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let sessions = rig.sessions();
+    assert_eq!(refused(&mut rig, 0), (0, true, None), "a warm attach");
+    assert_eq!((rig.sessions(), standing()), (sessions, Some(file.line())));
+
+    let unit = shape().layout().unwrap();
+    let unit = unit.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
+    rig.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
+    let (stops, untouched, session) = refused(&mut rig, 1);
+    assert_eq!((stops, untouched), (1, true), "the refused warm load");
+    assert!(session.is_some_and(|session| session > file.session));
+    assert_eq!(rig.sessions(), sessions + 1, "the warm attach's session");
+    assert_eq!(
+        standing(),
+        None,
+        "the fallback removes the file it did not load"
+    );
 }
