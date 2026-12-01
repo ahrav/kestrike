@@ -771,7 +771,15 @@ fn a_list_stratum_with_an_unassigned_code_point_names_its_row_with_the_code_poin
         "the library names the row with the code point: {:?}",
         refusal.sentence()
     );
-    assert!(object(&expected(raw)[0]).get("refused").is_some());
+    let recorded = expected(raw);
+    let recorded = object(&recorded[0]).get("refused").map(text);
+    assert!(
+        recorded.is_some_and(|sentence| sentence
+            .to_str()
+            .is_some_and(|sentence| sentence.contains("cites hardware retention rows without"))),
+        "{} records the retention rows refusal",
+        UNASSIGNED[1]
+    );
     assert_eq!(run(raw).0, passed);
     assert_eq!(run(row("class same-host-restart passes")).0, passed);
 }
