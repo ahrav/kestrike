@@ -341,6 +341,12 @@ fn broken(error: std::io::Error) -> String {
     format!("the channel: {:?}", error.kind())
 }
 
+fn armed(clock: &mut impl FnMut() -> Option<u64>, span_us: u64) -> Result<u64, String> {
+    let now = clock().ok_or("the clock is unreadable")?;
+    now.checked_add(span_us)
+        .ok_or_else(|| "the limit overflows the clock".to_owned())
+}
+
 /// Returns the time left before `end_us`, capped at [`WAIT`]. It returns an error when `clock()` yields `None` or `now >= end_us`.
 fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration, String> {
     let now = clock().ok_or("the clock is unreadable")?;
@@ -404,13 +410,14 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         dir: &Path,
         (run, cycle, session): (&str, u64, u64),
         largest: usize,
-        (clock, limit_us): (C, u64),
+        (clock, span): (C, Duration),
     ) -> Result<Self, String> {
         let mut clock = clock;
-        let span_us = limit_us.saturating_sub(clock().ok_or("the clock is unreadable")?);
+        let span_us = u64::try_from(span.as_micros()).map_err(|_| "the limit overflows")?;
+        let end_us = armed(&mut clock, span_us)?;
         let path = dir.join(SOCKET);
         let stream = loop {
-            let wait = left(&mut clock, limit_us)?;
+            let wait = left(&mut clock, end_us)?;
             match dial(&path) {
                 Ok(stream) => break stream,
                 Err(error)
@@ -439,7 +446,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             block: vec![0u8; 65536],
             clock,
             span_us,
-            end_us: limit_us,
+            end_us,
             reply: None,
         };
         remote.sent(asked_line(u64::MAX, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
@@ -526,9 +533,8 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
             return Some(Outcome::Error);
         }
         let line = request_line(id, &self.run, self.cycle, request);
-        let begun = (self.clock)().ok_or("the clock is unreadable".to_owned());
-        let sent = begun.and_then(|now| {
-            self.end_us = now.saturating_add(self.span_us);
+        let sent = armed(&mut self.clock, self.span_us).and_then(|end_us| {
+            self.end_us = end_us;
             self.sent(line.as_bytes())
         });
         match sent {
