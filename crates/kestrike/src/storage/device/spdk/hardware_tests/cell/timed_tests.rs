@@ -123,8 +123,12 @@ fn drive(
     );
     if let Ok(end_us) = ended {
         assert!(ops.flights.is_empty(), "every operation in flight ended");
-        assert_eq!(end_us, now.get(), "the loop returns its last reading");
-        assert!(samples.iter().all(|sample| sample.end_us <= end_us));
+        let last = samples.iter().map(|sample| sample.end_us).max();
+        assert_eq!(
+            end_us,
+            last.unwrap_or(now.get()),
+            "the last end, or the last reading"
+        );
     }
     (ended.map(|_| ()).map_err(|cut| cut.what), samples, ops.most)
 }
@@ -422,7 +426,7 @@ fn a_cycle_whose_starts_all_end_at_once_refused_is_cut_after_a_bounded_streak() 
 
     let (ended, samples, _) = inline_ended(&[0, 7], cycle, long);
     assert!(
-        matches!(ended, Ok(end_us) if end_us >= 5_000_000),
+        matches!(ended, Ok(end_us) if end_us >= 4_990_000),
         "{ended:?}"
     );
     assert!(
@@ -710,7 +714,7 @@ fn a_cycle_shorter_than_the_barren_second_ends_at_its_instant_with_its_refused_r
     };
     let (ended, samples, _) = inline_ended(&[7, 7], short, long);
     assert!(
-        matches!(ended, Ok(end_us) if (501_000..502_000).contains(&end_us)),
+        matches!(ended, Ok(end_us) if (500_900..501_100).contains(&end_us)),
         "{ended:?}"
     );
     assert!(!samples.is_empty());
@@ -748,4 +752,22 @@ fn a_get_and_a_fill_that_end_at_one_poll_carry_the_poll_s_and_the_settling_s_rea
             (Op::Fill, Outcome::Acked, 1_500, 2_400),
         ]
     );
+}
+
+#[test]
+fn a_pass_ends_at_its_last_operation_s_end_and_reads_no_clock_behind_it() {
+    let closed = Mode::Closed;
+    let (ended, samples, _) = inline_ended(&[7], closed, bounds(2));
+    assert_eq!(ended, Ok(samples[0].end_us));
+
+    let tight = Bounds {
+        cut_us: samples[0].end_us + 5,
+        ..bounds(2)
+    };
+    let (ended, again, _) = inline_ended(&[7], closed, tight);
+    assert_eq!(ended, Ok(samples[0].end_us));
+    assert_eq!(again, samples);
+
+    let (ended, samples, _) = inline_ended(&[], closed, bounds(2));
+    assert_eq!((ended, samples.len()), (Ok(1_010), 0));
 }

@@ -72,7 +72,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
 
 const BARREN_US: u64 = 1_000_000;
 
-/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. A get's `end_us` is the reading between `Ops::poll` and `Ops::settle`; a fill's or an invalidation's `end_us` is the reading after `Ops::settle`.
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the end of the last operation it handed to `take`, or its last clock reading when it handed over none. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. An outcome that `Ops::start` returns carries the reading taken after that call. An operation that ends in `Ops::settle` carries the reading between `Ops::poll` and `Ops::settle` when it is a get, and the reading after `Ops::settle` when it is a fill or an invalidation.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -90,6 +90,7 @@ pub(crate) fn run(
     let cycle = matches!(mode, Mode::Cycle { .. });
     let (slots, until_us) = (bounds.concurrency.get(), mode.until_us());
     let (mut next, mut ids, mut barren) = (0usize, 0u64, None);
+    let mut last: Option<u64> = None;
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
     let mut ended = Vec::with_capacity(slots);
@@ -126,6 +127,9 @@ pub(crate) fn run(
         }
         let (mut started, mut served) = (0, false);
         while flights.len() < slots && started < slots {
+            if answers.is_empty() && row_at(mode, rows, next).is_none() {
+                break;
+            }
             at = now()?;
             if at >= bounds.cut_us {
                 return Err(Cut::new(bounds.cut));
@@ -178,6 +182,7 @@ pub(crate) fn run(
                     at = now()?;
                     served |= !matches!(outcome, Outcome::Refused | Outcome::Error);
                     let unfilled = finish(flight, outcome, at, &mut answers)?;
+                    last = last.max(Some(at));
                     if at >= bounds.cut_us {
                         return Err(Cut::new(bounds.cut));
                     }
@@ -189,7 +194,7 @@ pub(crate) fn run(
             }
         }
         if flights.is_empty() && !left(at, next, &answers) {
-            return Ok(at);
+            return Ok(last.unwrap_or(at));
         }
         barren = match cycle && flights.is_empty() && started > 0 && !served {
             true => barren.or(Some(at)),
@@ -225,6 +230,7 @@ pub(crate) fn run(
                 Op::Fill | Op::Invalidate => end_us,
             };
             let cut = finish(flight, outcome, ended_us, &mut answers)?;
+            last = last.max(Some(ended_us));
             unfilled = unfilled.or(cut);
         }
         if end_us >= bounds.cut_us {
@@ -234,7 +240,7 @@ pub(crate) fn run(
             return Err(cut);
         }
         if flights.is_empty() && !left(end_us, next, &answers) {
-            return Ok(end_us);
+            return Ok(last.unwrap_or(end_us));
         }
         at = end_us;
     }
