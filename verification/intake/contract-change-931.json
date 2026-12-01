@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-931",
+  "kind": "contract-change",
+  "pull_request": 931,
+  "changed": "The record single-reach-label-decides-every-open gains the first attach under the product's acceptance table: nvme on 1d0f:cd01 reads S1 to S4 accepted, S4 as the label at open, and opens warm under a committed label over the simulated disk. The record assignment-authentication-and-first-failure-order gains the kind check of the three local-record writers, which refuse Unattached before any write and the E compare-and-swap.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "S4 on nvme and hdd is the label at open, so a single-reach kind attaches with all four supplies accepted; the extended records state the first attach and the writers' kind check."
+  }
+}
