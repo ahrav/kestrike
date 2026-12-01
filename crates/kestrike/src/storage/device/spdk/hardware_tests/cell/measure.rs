@@ -90,7 +90,7 @@ fn mount(file: &File) -> Option<(u64, bool)> {
     known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
 }
 
-fn on_sysfs(file: &File) -> bool {
+fn on(file: &File, own: libc::c_long) -> bool {
     let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: `found` is writable for one `statfs` record.
     if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
@@ -98,31 +98,36 @@ fn on_sysfs(file: &File) -> bool {
     }
     // SAFETY: a zero result means the kernel filled the whole record.
     let found = unsafe { found.assume_init() };
-    found.f_type == libc::SYSFS_MAGIC
+    found.f_type == own
 }
 
-/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
-pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
-    let root = File::open(sys).ok()?;
+fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let root = File::open(root).ok()?;
     let (base, mounted) = mount(&root)?;
-    if mounted && !on_sysfs(&root) {
+    if mounted && !on(&root, own) {
         return None;
     }
     let file = opened(path)?;
     if mount(&file)?.0 != base {
         return None;
     }
-    let bytes = within(file, ATTRIBUTE_BYTES)?;
+    within(file, limit)
+}
+
+/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
+pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
+    let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
 }
 
-pub(crate) fn load_of(source: &Path) -> Option<String> {
-    let bytes = bounded(source, LOAD_BYTES)?;
+pub(crate) fn load_of(proc: &Path, source: &Path) -> Option<String> {
+    let bytes = shown(proc, libc::PROC_SUPER_MAGIC, source, LOAD_BYTES)?;
     load_figures(std::str::from_utf8(&bytes).ok()?)
 }
 
 fn load() -> Option<String> {
-    load_of(Path::new(super::record::LOAD_SOURCE))
+    let source = Path::new(super::record::LOAD_SOURCE);
+    load_of(source.parent()?, source)
 }
 
 fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {

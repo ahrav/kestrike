@@ -1196,14 +1196,19 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
     assert!(made.status.success());
     assert_eq!(attribute_within(&pipe, 4096), None);
 
-    let figures = load_of(Path::new("/proc/loadavg")).unwrap();
+    let (proc, real) = (Path::new("/proc"), Path::new("/proc/loadavg"));
+    let figures = load_of(proc, real).unwrap();
     assert_eq!(figures.split(' ').count(), 3, "{figures}");
-    assert_eq!(load_of(&pipe), None);
-    assert_eq!(load_of(&link), None);
-    assert_eq!(load_of(scratch.path()), None);
+    assert_eq!(load_of(Path::new("/sys"), real), None);
+    let dir = scratch.path();
+    symlink(proc, dir.join("away")).unwrap();
+    assert_eq!(load_of(dir, &dir.join("away/loadavg")), None);
+    assert_eq!(load_of(dir, &pipe), None);
+    assert_eq!(load_of(dir, &link), None);
+    assert_eq!(load_of(dir, dir), None);
     let source = scratch.path().join("loadavg");
     std::fs::write(&source, "0.10 12.50 3.07 2/345 6789\n").unwrap();
-    assert_eq!(load_of(&source).as_deref(), Some("0.10 12.50 3.07"));
+    assert_eq!(load_of(dir, &source).as_deref(), Some("0.10 12.50 3.07"));
     for partial in [
         "0.10 12.50 3.07",
         "0.10 12.50 3.07\n",
@@ -1214,11 +1219,11 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
         "0.10 12.50 3.07 2/345 pid\n",
     ] {
         std::fs::write(&source, partial).unwrap();
-        assert_eq!(load_of(&source), None, "{partial:?}");
+        assert_eq!(load_of(dir, &source), None, "{partial:?}");
     }
     let long = format!("0.10 12.50 3.07 2/345 {}\n", "6".repeat(240));
     std::fs::write(&source, long).unwrap();
-    assert_eq!(load_of(&source), None);
+    assert_eq!(load_of(dir, &source), None);
 }
 
 fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
