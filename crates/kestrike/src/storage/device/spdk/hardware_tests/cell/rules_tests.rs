@@ -1504,6 +1504,40 @@ fn a_former_acknowledgment_behind_the_mark_fails_rule_6_and_one_ahead_of_it_pass
 }
 
 #[test]
+fn a_former_ledger_whose_sessions_fall_as_its_sequence_rises_is_refused_ahead_of_rule_6() {
+    let pattern = pattern();
+    let based = pattern.clone().starting_at(2).unwrap();
+    let peer = opening(Opened::Cold, session(3, 4));
+    let own = ledger_of(Vec::new());
+    let warm = opening(Opened::Warm, session(3, 6));
+    let answers = misses();
+    let judged = |sessions: &[u64]| {
+        let former = ledger_of(lines(&pattern.acts()[..2], sessions));
+        let case = Case {
+            refilled: 0,
+            pattern: &based,
+            ledger: &own,
+            open: &warm,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: Some((&peer, &former)),
+            boundary: Some(observed(&former)),
+        };
+        (case.successor(), case.history())
+    };
+    let refused = "a ledger's sessions fall as its sequence rises".to_owned();
+    assert_eq!(
+        judged(&[session(3, 4), session(3, 2)]),
+        (Err(refused.clone()), Err(refused))
+    );
+    assert_eq!(
+        judged(&[session(3, 2), session(3, 4)]),
+        (Ok(Ok(())), Ok(()))
+    );
+}
+
+#[test]
 fn a_hit_is_judged_only_in_its_own_slot_under_the_cases_seed_and_class_length() {
     let pattern = pattern();
     let acts = pattern.acts();

@@ -430,6 +430,24 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         largest: usize,
         (clock, span): (C, Duration),
     ) -> Result<Self, String> {
+        Self::dialed(dir, (run, cycle, Some(session)), largest, (clock, span))
+    }
+
+    pub(crate) fn adopt(
+        dir: &Path,
+        (run, cycle): (&str, u64),
+        largest: usize,
+        (clock, span): (C, Duration),
+    ) -> Result<Self, String> {
+        Self::dialed(dir, (run, cycle, None), largest, (clock, span))
+    }
+
+    fn dialed(
+        dir: &Path,
+        (run, cycle, session): (&str, u64, Option<u64>),
+        largest: usize,
+        (clock, span): (C, Duration),
+    ) -> Result<Self, String> {
         let mut clock = clock;
         let span_us = u64::try_from(span.as_micros()).map_err(|_| "the limit overflows")?;
         let end_us = armed(&mut clock, span_us)?;
@@ -456,7 +474,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             stream,
             run: run.to_owned(),
             cycle,
-            session,
+            session: session.unwrap_or(0),
             next: 0,
             pending: None,
             broken: false,
@@ -467,7 +485,12 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             end_us,
         };
         remote.sent(asked_line(u64::MAX, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
-        match remote.line(u64::MAX)?.replied {
+        let probed = remote.unchecked(u64::MAX)?;
+        if session.is_some_and(|session| session != probed.session) {
+            return Err(format!("the reply is of session {}", probed.session));
+        }
+        remote.session = probed.session;
+        match probed.replied {
             Replied::Foreign => Ok(remote),
             other => Err(format!("the owner answered {other:?} to the session check")),
         }
@@ -493,6 +516,14 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
     }
 
     fn line(&mut self, id: u64) -> Result<Reply, String> {
+        let reply = self.unchecked(id)?;
+        if reply.session != self.session {
+            return Err(format!("the reply is of session {}", reply.session));
+        }
+        Ok(reply)
+    }
+
+    fn unchecked(&mut self, id: u64) -> Result<Reply, String> {
         let mut line = Vec::new();
         loop {
             let wait = left(&mut self.clock, self.end_us)?;
@@ -524,11 +555,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
-        let reply = parse_reply(text, id)?;
-        if reply.session != self.session {
-            return Err(format!("the reply is of session {}", reply.session));
-        }
-        Ok(reply)
+        parse_reply(text, id)
     }
 
     fn received(&mut self, id: u64) -> Result<Reply, String> {
