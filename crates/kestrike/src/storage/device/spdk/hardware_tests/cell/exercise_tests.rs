@@ -2052,4 +2052,15 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         pattern(),
         "a peer of the higher session leaves the pattern as it is"
     );
+    let second = (theirs.lines.iter())
+        .position(|line| line.version == 2)
+        .unwrap();
+    let mut lost = theirs.clone();
+    lost.lines.truncate(second);
+    assert!(lost.lines.iter().all(|line| line.version == 1));
+    let based = successor_pattern(pattern(), &after, Some((&before, &lost))).unwrap();
+    assert!(
+        based.acts().iter().all(|act| act.version > 2),
+        "the successor stands above the lost second fill"
+    );
 }

@@ -10,7 +10,7 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, admitted, follows};
+use super::rules::{Answer, Case, Event, Opening, admitted, follows, unjudged};
 use super::state;
 use crate::bind::{Mappings, MappingsError, mappings_path};
 
@@ -495,8 +495,9 @@ pub(crate) fn fill(
 }
 
 /// Where `peer` holds a former owner, one whose session is below `open`'s, `successor_pattern` bases the pattern
-/// one version above the highest version of the former's ledger, so every act of the successor stands above it as
-/// rule 6 requires.
+/// one version above the maximum across the former owner's ledger versions and the version its pattern issues for
+/// the key of its first unjudged act, whose ledger line may be lost, so every act of the successor stands above
+/// the former's as rule 6 requires.
 pub(crate) fn successor_pattern(
     pattern: Pattern,
     open: &Opening,
@@ -507,7 +508,16 @@ pub(crate) fn successor_pattern(
             .zip(open.session)
             .is_some_and(|(peer, own)| peer < own)
     });
-    let highest = former.and_then(|(_, ledger)| ledger.lines.iter().map(|line| line.version).max());
+    let Some((_, ledger)) = former else {
+        return Ok(pattern);
+    };
+    let theirs = (ledger.lines.first()).map_or(Ok(pattern.clone()), |line| {
+        pattern.clone().starting_at(line.version)
+    })?;
+    let next = unjudged(&theirs, ledger).map(|key| theirs.issued(key));
+    let highest = (ledger.lines.iter().map(|line| line.version))
+        .chain(next)
+        .max();
     match highest {
         None => Ok(pattern),
         Some(highest) => {
