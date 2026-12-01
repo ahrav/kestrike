@@ -62,6 +62,7 @@ mod middle_fragments;
 mod named_gets;
 mod old_rights;
 mod peer_charges;
+mod power_cuts;
 mod pressured_gets;
 mod receipts;
 mod refused;
@@ -227,6 +228,7 @@ pub(super) struct State<'s, 'm> {
     warm: Option<Box<warm_loads::Warm>>,
     /// The root generations the root-slot histories judge.
     roots: Option<root_slots::Roots>,
+    cuts: Option<Box<power_cuts::Cuts>>,
 }
 
 impl State<'_, '_> {
@@ -242,6 +244,7 @@ impl State<'_, '_> {
             events: std::mem::take(&mut self.events),
             recovered: self.recovered.take(),
             warm: self.warm.take(),
+            cuts: self.cuts.take(),
             wake: self.wake,
             since: self.since,
             turn: self.turn,
@@ -1002,6 +1005,7 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&lent_commands::CHECKS)
         .chain(&warm_loads::CHECKS)
         .chain(&root_slots::CHECKS)
+        .chain(&power_cuts::CHECKS)
         .chain(&deferred_deadlines::CHECKS)
         .chain(&displaced_charges::CHECKS)
         .chain(&healed_pools::CHECKS)
@@ -6411,6 +6415,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(retained_rows::RETAINED_ROWS.iter())
         .chain(warm_loads::WARM_LOADS.iter())
         .chain(root_slots::ROOT_SLOTS.iter())
+        .chain(power_cuts::POWER_CUTS.iter())
         .chain(scenarios())
 }
 

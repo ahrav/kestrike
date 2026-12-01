@@ -174,7 +174,10 @@ impl Mixed<'_, '_, '_> {
         coverage: Option<&Coverage>,
     ) -> MetadataOutcome {
         assert!(
-            self.plan.geometry == super::Geometry::Warm,
+            matches!(
+                self.plan.geometry,
+                super::Geometry::Warm | super::Geometry::SealedWarm
+            ),
             "a warm relaunch runs under a plan declared with warm(..)"
         );
         self.relaunch_from(now, Some((named, None, coverage)), |_| ());
@@ -203,7 +206,10 @@ impl Mixed<'_, '_, '_> {
         between: impl FnOnce(&Media) -> R,
     ) -> (MetadataOutcome, R) {
         assert!(
-            self.plan.geometry == super::Geometry::Warm,
+            matches!(
+                self.plan.geometry,
+                super::Geometry::Warm | super::Geometry::SealedWarm
+            ),
             "a warm relaunch runs under a plan declared with warm(..)"
         );
         let mut ran = None;
@@ -348,7 +354,10 @@ impl Mixed<'_, '_, '_> {
             "a probe follows a close whose device queue emptied"
         );
         assert!(
-            self.plan.geometry == super::Geometry::Warm,
+            matches!(
+                self.plan.geometry,
+                super::Geometry::Warm | super::Geometry::SealedWarm
+            ),
             "a warm probe runs under a plan declared with warm(..)"
         );
         let media = self.scene.control.shared_media().borrow().clone();

@@ -487,6 +487,10 @@ enum Geometry {
     /// colliding hasher under `plan.collide`, so a warm load routes each
     /// restored key by the successor's fingerprint of it.
     Warm,
+    /// [`Geometry::Warm`]'s storage over simulated devices whose facts
+    /// report `BlockWrite::Sealed` for one block, from
+    /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
+    SealedWarm,
     /// An object with [`SEQUENCED_METADATA`] metadata bytes and one body
     /// byte spans two extents.
     Sequenced,
@@ -511,6 +515,7 @@ impl Geometry {
         match self {
             Self::Fixture
             | Self::Warm
+            | Self::SealedWarm
             | Self::WideUnit
             | Self::OneReadCommand
             | Self::ThreeFills => (FIXTURE, CHUNK_LEN),
@@ -529,7 +534,7 @@ impl Geometry {
         match self {
             Self::Fixture | Self::Scaled | Self::Cramped => storage_shaped_as(shape, chunk_len),
             Self::WideUnit => storage_prefixed_as(shape, chunk_len),
-            Self::Warm => storage_warm_as(shape, chunk_len),
+            Self::Warm | Self::SealedWarm => storage_warm_as(shape, chunk_len),
             Self::Sequenced => {
                 assert_eq!(chunk_len, CHUNK_LEN, "the sequence storage's chunk length");
                 sequence_storage_shaped(SEQUENCED_METADATA, shape)
@@ -3161,6 +3166,11 @@ fn mixed_run(
         _unit = Some(Unit::hold(BUFFER));
         let _ = crate::storage::next_session();
     }
+    // A sealed warm run holds the sealed facts until it returns.
+    let _facts = (plan.geometry == Geometry::SealedWarm).then(|| {
+        use crate::storage::device::BlockWrite;
+        crate::storage::volume_fixture::OneBlock::hold(BlockWrite::Sealed)
+    });
     let draws: Draws = Rc::new(RefCell::new(chooser));
     let mut registered = Registry::new(MANIFEST.captures);
     // The object the scene's owner publishes before the run.
