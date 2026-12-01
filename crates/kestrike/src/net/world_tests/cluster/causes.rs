@@ -63,6 +63,7 @@ pub(crate) enum Device {
     Link,
     /// The fault table row whose Kind cell reads this text.
     Table(&'static str),
+    /// A kind that `storage::device::fidelity_tests` lists in `EXCLUDED`.
     Excluded(&'static str),
 }
 

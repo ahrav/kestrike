@@ -1465,6 +1465,57 @@ fn a_cut_through_a_reset_handle_keeps_the_bytes_a_successor_flushed() {
 }
 
 #[test]
+fn a_cut_through_an_unreset_handle_lands_its_journaled_write_over_the_bytes_a_successor_flushed() {
+    let arena = arena();
+    let (seeded, flushed) = (seeded(), pattern(2));
+    let mut lost = 0;
+    for seed in 0..SEEDS {
+        let shared = media(CAPACITY);
+        let mut run = Run::over(
+            &arena,
+            Kind::Reporting,
+            1000,
+            REPORTED.journal_bytes,
+            Rc::clone(&shared),
+        );
+        run.write(1, block(0));
+        run.control.post(token(1));
+        let (mut disk, control) = device_over(Kind::Reporting, 0, REPORTED.journal_bytes, shared);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(LEN).unwrap();
+        control.write_host(memory.offset(), &flushed);
+        submit(&mut disk, Operation::Write, 2, block(0), &buffer).unwrap();
+        control.post(token(2));
+        control.tick(0);
+        assert!(control.events().contains(&Event::Flushed));
+        assert!(control.device(0, LEN as usize) == flushed, "seed {seed}");
+        let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(0)));
+        let draw = Draw::of(seed, run.writes[0].ordinal);
+        let cut = run.control.cut(seed);
+        let after = control.device(0, LEN as usize);
+        for (index, sector) in after.chunks(SECTOR).enumerate() {
+            let at = index * SECTOR..(index + 1) * SECTOR;
+            let (class, garbage) = draw.sector(index, qualified);
+            let landed = match class {
+                OLD => &seeded[at],
+                NEW => &flushed[at],
+                _ => &garbage[..],
+            };
+            assert!(
+                sector == landed,
+                "seed {seed}: sector {index} holds the predecessor's landing\n{}",
+                run.control.describe()
+            );
+        }
+        lost += cut.sectors.len();
+    }
+    assert!(
+        lost > 0,
+        "a seed lands the predecessor's write old or garbage over the successor's flushed bytes"
+    );
+}
+
+#[test]
 fn a_turn_after_a_cut_begins_no_flush_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);

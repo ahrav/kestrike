@@ -14,6 +14,7 @@
 //! Input past its capacity, or naming a command that cannot carry it, is refused with a typed [`ScriptRefusal`] that leaves the device unchanged, and every submit refusal is logged and counted with its [`Origin`].
 //! Two driving forms share one queue and one readiness rule: the seeded [`tick`](SimControl::tick) picks among ready commands with the device's own generator, and the selection seam lists each [`Stage`]'s ready set in acceptance order, the device's own count of the commands it accepted, as canonical [`Candidate`] descriptors, and applies one selected entry at a time.
 //! A posted completion is delivered only once its delivery gate opens: a tick, a direct post or an injection opens it at once, a selected post leaves it for a selected admission, and a pick delivers the open ones in posted order.
+//! With [`Delivery::Covered`], the device can deliver a write's success completion only after the flush step that covers the write ends.
 //! A length that differs from the memory range's is refused `InvalidRange`, as the device answers it; a token already outstanding breaks the caller's `Disk` precondition and panics.
 //!
 //! The control also scripts the media faults of the fault contract, each admitted before any effect: a misdirection or an omission applies inside one execution and sector damage inside one control call, so no observer or post sees a half-applied fault:
@@ -2229,6 +2230,7 @@ impl SimControl {
     }
 
     /// Sets the device clock to `now`, the time the test's turn controller reached.
+    /// When the device is running and has a cache, it checks whether to end a flush step before checking whether to begin one at `now`.
     ///
     /// # Panics
     ///
@@ -2430,6 +2432,7 @@ impl SimControl {
         self.0.borrow().rng.clone().next_u64()
     }
 
+    /// When the device is running and has a cache after the call, it checks whether to end a flush step before checking whether to begin one at the device clock.
     pub(crate) fn set_halted(&self, halted: bool) {
         let mut core = self.0.borrow_mut();
         core.halted = halted;
