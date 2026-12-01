@@ -1172,6 +1172,11 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        self.recovery.warm_caused(cause);
+        self.end(MetadataOutcome::Unloadable(refusal));
+    }
+
     /// Stages the warm bootstrap of `load`, a named slot's guarded load whose fingerprints are this storage's hasher's,
     /// under the tenure's fenced `coverage`, with `certified` as the predecessor suffixes'
     /// certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages once its
@@ -1205,11 +1210,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
         let suffix = &load.suffix;
-        let overlong = (!suffix.overlong.is_empty()).then_some(LoadCause::Saved);
-        let damaged = match suffix.damage.len() == suffix.limited.len() {
-            true => LoadCause::Limit,
-            false => LoadCause::Saved,
-        };
+        let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
         let refused = match load.verdict {
             Err(refusal) => Some((refusal, load.cause)),
             Ok(()) if unread || !suffix.unread.is_empty() => {
@@ -1218,7 +1219,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(()) if !suffix.other.is_empty() => {
                 Some((LoadRefusal::OtherEncoding, Some(LoadCause::Limit)))
             }
-            Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, Some(damaged))),
+            Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, suffix.damage_cause())),
             Ok(()) if lost => Some((LoadRefusal::StaleWrite, Some(LoadCause::Saved))),
             Ok(()) if load.slot_withheld > 0 || !suffix.withheld.is_empty() => {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
@@ -1237,9 +1238,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         let refused = refused.or(clock.is_err().then_some(clocked));
         if let Some((refusal, cause)) = refused {
-            self.recovery.warm_caused(cause);
-            self.end(MetadataOutcome::Unloadable(refusal));
-            return;
+            return self.refuse(refusal, cause);
         }
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
         // only once every slot job's terminal landed. A stage that finds no idle pool starts one.
@@ -1355,12 +1354,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         );
         let reader = match reader {
             Ok(reader) => reader,
-            Err(ReaderRefusal::Memory) => {
-                return self.end(MetadataOutcome::Unloadable(LoadRefusal::Memory));
-            }
-            Err(ReaderRefusal::Slot) => {
-                return self.end(MetadataOutcome::Unloadable(LoadRefusal::Limits));
-            }
+            Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None),
+            Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None),
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1627,8 +1622,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             {
                 helpers.dispatch(Charge::default(), Job::Free(vec![converted], Vec::new()));
             }
-            self.recovery.warm_caused(cause);
-            return self.end(refusal);
+            return match refusal {
+                MetadataOutcome::Unloadable(refusal) => self.refuse(refusal, cause),
+                outcome => self.end(outcome),
+            };
         }
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
@@ -1669,7 +1666,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let index = &warm.routing.1;
         let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
         if visible.zip(routed).any(|(visible, count)| count > visible) {
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Limits));
+            return self.refuse(LoadRefusal::Limits, None);
         }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
         let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
@@ -1701,8 +1698,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::Collided);
         }
         if overlapped(&mut held, marks) {
-            self.recovery.warm_caused(Some(LoadCause::Saved));
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Overlap));
+            return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved));
         }
         warm.pairs = pairs;
         warm.held = held;
@@ -1818,7 +1814,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if clock.checked_add(reserve.iter().sum()).is_none() {
             drop(capture);
             access.release();
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Slot));
+            return self.refuse(LoadRefusal::Slot, None);
         }
         let mut tables = access.tables();
         let lanes = tables.lanes(pool, &capture, split.lane, &reserve);
@@ -1873,10 +1869,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         if let Some(refusal) = refusals.into_iter().next() {
-            return self.end(match refusal {
-                RestoreRefusal::NotFree => MetadataOutcome::Unloadable(LoadRefusal::Slot),
-                RestoreRefusal::Session => MetadataOutcome::MetadataFailed,
-            });
+            return match refusal {
+                RestoreRefusal::NotFree => self.refuse(LoadRefusal::Slot, None),
+                RestoreRefusal::Session => self.end(MetadataOutcome::MetadataFailed),
+            };
         }
         if spent {
             warm.stage = Stage::Publish;

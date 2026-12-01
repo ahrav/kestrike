@@ -55,13 +55,14 @@ pub enum LoadRefusal {
     Unrestorable,
     OtherEncoding,
 }
-/// Cause of a warm-load failure.
+/// [`LoadCause`] classifies the check that refused a warm load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
 pub enum LoadCause {
-    /// Damaged or malformed saved state.
+    /// `Saved` classifies damaged, malformed or contradictory saved state. It includes extents whose length is zero
+    /// or exceeds `DIRECT_UNITS`.
     Saved,
-    /// Saved state past a limit of this storage or this build.
+    /// `Limit` classifies saved state that exceeds the reader's storage limits or uses an incompatible
+    /// representation.
     Limit,
     /// The recovery clock's verdict.
     Clock,
@@ -274,14 +275,14 @@ pub(super) fn extent_range(bits: u64, limits: &LoadLimits) -> Result<(u64, u64),
     let extent = ExtentLocator::from_bits(bits);
     let (start, len) = (extent.start_unit(), u64::from(extent.len_units()));
     let end = start.checked_add(len).ok_or(LoadRefusal::Bounds)?;
-    if len == 0
-        || len > u64::from(DIRECT_UNITS)
-        || start < limits.payload_start
-        || end > limits.payload_end
-    {
+    if !direct(bits) || start < limits.payload_start || end > limits.payload_end {
         return Err(LoadRefusal::Bounds);
     }
     Ok((start, end))
+}
+
+pub(super) fn direct(bits: u64) -> bool {
+    (1..=DIRECT_UNITS).contains(&ExtentLocator::from_bits(bits).len_units())
 }
 
 /// Whether a record whose last extent is `last`, of at least one unit, and whose last unit holds `tail` bytes has a
