@@ -219,9 +219,9 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     assert_eq!(ended, unwaited);
     assert_eq!(child.calls, ["try_wait"; 3]);
 
-    let ends: [(fn() -> io::Result<Output>, bool, &str); 3] = [
-        (|| Ok(Output::Quiet), false, "unfinished at the limit"),
-        (|| Ok(Output::Over), true, "printed more than 9 bytes"),
+    let ends = [
+        (outputs[0], false, "unfinished at the limit"),
+        (outputs[2], true, "printed more than 9 bytes"),
         (outputs[3], true, "its output: PermissionDenied"),
     ];
     for (output, timely, text) in ends {
