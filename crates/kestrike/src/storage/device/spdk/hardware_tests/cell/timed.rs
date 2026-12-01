@@ -72,7 +72,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
 
 const BARREN_US: u64 = 1_000_000;
 
-/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the end of the last operation it handed to `take`, or its last clock reading when it handed over none. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. An outcome that `Ops::start` returns carries the reading taken after that call. An operation that ends in `Ops::settle` carries the reading between `Ops::poll` and `Ops::settle` when it is a get, and the reading after `Ops::settle` when it is a fill or an invalidation.
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the latest `end_us` among the operations it handed to `take`, or its last clock reading when it handed over none. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. An outcome that `Ops::start` returns carries the reading taken after that call. An operation that ends in `Ops::settle` carries the reading between `Ops::poll` and `Ops::settle` when it is a get, and the reading after `Ops::settle` when it is a fill or an invalidation.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -116,9 +116,19 @@ pub(crate) fn run(
         let unfilled = bounds.filling && op == Op::Fill && outcome != Outcome::Acked;
         Ok(unfilled.then(|| Cut::new(format!("fill {}", outcome.word()))))
     };
+    let startable = |next: usize| {
+        row_at(mode, rows, next).is_some_and(|row| match mode {
+            Mode::Open {
+                begin_us,
+                until_us: Some(until),
+            } => (row.offset_us)
+                .and_then(|offset| begin_us.checked_add(offset))
+                .is_none_or(|due| due < until),
+            Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } => true,
+        })
+    };
     let left = |at: u64, next: usize, answers: &VecDeque<(u64, Request)>| {
-        until_us.is_none_or(|until| at < until)
-            && (row_at(mode, rows, next).is_some() || !answers.is_empty())
+        until_us.is_none_or(|until| at < until) && (startable(next) || !answers.is_empty())
     };
     let mut at = now()?;
     loop {
@@ -127,7 +137,7 @@ pub(crate) fn run(
         }
         let (mut started, mut served) = (0, false);
         while flights.len() < slots && started < slots {
-            if answers.is_empty() && row_at(mode, rows, next).is_none() {
+            if answers.is_empty() && !startable(next) {
                 break;
             }
             at = now()?;

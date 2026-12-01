@@ -771,3 +771,30 @@ fn a_pass_ends_at_its_last_operation_s_end_and_reads_no_clock_behind_it() {
     let (ended, samples, _) = inline_ended(&[], closed, bounds(2));
     assert_eq!((ended, samples.len()), (Ok(1_010), 0));
 }
+
+#[test]
+fn a_replay_whose_rows_left_are_due_at_or_past_its_end_ends_at_its_last_operation() {
+    let rows = [
+        row(Some(0), Op::Get, 0),
+        row(Some(100), Op::Get, 0),
+        row(Some(400), Op::Get, 0),
+        row(Some(5_000), Op::Get, 0),
+    ];
+    let replay = Mode::Open {
+        begin_us: 2_000,
+        until_us: Some(2_400),
+    };
+    let (ended, samples, _) = ran(&rows, replay, bounds(2), &[0]);
+    assert_eq!(ended, Ok(()));
+    let intended: Vec<u64> = samples.iter().map(|sample| sample.intended_us).collect();
+    assert_eq!(intended, [2_000, 2_100]);
+    let last = samples[1].end_us;
+    assert!(last < 2_400);
+
+    let tight = Bounds {
+        cut_us: last + 5,
+        ..bounds(2)
+    };
+    let (ended, again, _) = ran(&rows, replay, tight, &[0]);
+    assert_eq!((ended, again), (Ok(()), samples));
+}
