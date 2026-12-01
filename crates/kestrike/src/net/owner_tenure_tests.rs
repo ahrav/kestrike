@@ -1120,6 +1120,38 @@ fn holder_age_tracks_serving_clock_at_encoding() {
     });
 }
 
+/// On `Basis::Report` a claim takes its report on one serving-clock reading and its read admission on a second.
+#[test]
+fn a_report_basis_claim_reads_the_serving_clock_twice() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Counted(Rc<Cell<u32>>);
+    impl crate::storage::ServingClock for Counted {
+        fn now_us(&self) -> Option<u64> {
+            self.0.set(self.0.get() + 1);
+            Some(20)
+        }
+    }
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let calls = Rc::new(Cell::new(0));
+        scene
+            .owner
+            .set_serving_clock(Box::new(Counted(Rc::clone(&calls))));
+        assert_eq!(
+            scene.owner.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the scene's window rests on a Report"
+        );
+        assert_eq!(scene.owner.ownership_claim(), Some((Validity::ALL, 20)));
+        assert_eq!(
+            calls.get(),
+            2,
+            "one reading for the report, one for the admission"
+        );
+    });
+}
+
 #[test]
 fn a_view_asserts_serving_without_a_report_age_only_on_the_record_basis() {
     use crate::storage::{AuthorityReport, Basis};

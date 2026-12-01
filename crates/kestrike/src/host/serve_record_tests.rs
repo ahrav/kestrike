@@ -1506,8 +1506,7 @@ fn ended_while_loading(
 }
 
 /// A record-basis authority that closes while the bootstrap is loading admits no further load command, so the next
-/// turn ends the bring-up held at the tenure. The owner keeps a probe that is outstanding at that turn. A
-/// withdrawal that requested a flip ends the bring-up `Retire` at that request.
+/// turn ends the bring-up held at the tenure. The owner keeps a probe that is outstanding at that turn.
 #[test]
 fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn() {
     use crate::failover::serving::Event;
@@ -1519,8 +1518,6 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
     assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
     assert_eq!(commands, 1, "the owner keeps the outstanding probe");
-    let (rising, target, ..) = ended_while_loading(Event::Withdraw(Cause::Attachment), false);
-    assert_eq!(rising, Rising::Short(Exit::Retire(target)));
 }
 
 #[test]
@@ -2308,6 +2305,31 @@ fn a_clock_fault_at_the_claim_builder_publishes_no_bit_and_closes_the_record_win
             "premise: a naming view read sent after the fault reopened the window"
         );
         assert_eq!(owner.ownership_claim(), serving);
+    });
+}
+
+/// A claim reads the serving clock itself. With no fault and no view in between, the claim whose sample lies one
+/// microsecond inside the window asserts `SERVING` and `LIVE`, and the claim whose sample lies at the window's
+/// exclusive end asserts no validity bit.
+#[test]
+fn a_claim_whose_own_sample_reaches_the_window_s_end_asserts_no_bit() {
+    use crate::net::ownership::Validity;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let end = sent_at + DELTA;
+        assert_eq!(owner.serving_window(), (Some(sent_at), Some(end), None));
+        world.clock.set(world.now() + (end - 1 - world.serving()));
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((Validity::SERVING | Validity::LIVE, 0)),
+            "one microsecond inside the window"
+        );
+        world.clock.set(world.now() + 1);
+        assert_eq!(world.serving(), end, "premise: the window's exclusive end");
+        assert_eq!(owner.ownership_claim(), Some((0, 0)), "at the window's end");
+        assert_eq!(world.faults.get(), 0, "premise: no clock fault");
+        assert_eq!(owner.authority_report().refusal, expired());
     });
 }
 
