@@ -1622,7 +1622,7 @@ fn a_record_that_fills_one_atomic_block_spans_two_sealed_blocks_and_is_admitted_
         let mut sealed = sealed_log(1);
         (len, atomic.append(0, &record), sealed.append(0, &record))
     };
-    let admitted: Vec<_> = (460..=480).map(bodies).collect();
+    let admitted: Vec<_> = (460..=490).map(bodies).collect();
     let fits = |len: usize, room: usize| len <= room - 26;
     for (len, atomic, sealed) in &admitted {
         assert_eq!(atomic.is_ok(), fits(*len, 3980), "{len}: {atomic:?}");
@@ -1632,7 +1632,10 @@ fn a_record_that_fills_one_atomic_block_spans_two_sealed_blocks_and_is_admitted_
         (admitted.iter())
             .any(|(_, atomic, sealed)| atomic.is_ok() == ok && sealed.is_ok() == sealed_ok)
     };
-    assert!(split(true, true) && split(true, false), "{admitted:?}");
+    assert!(
+        split(true, true) && split(true, false) && split(false, false),
+        "{admitted:?}"
+    );
     let mut wide_sealed = sealed_log(2);
     let (len, _, refused) = admitted.iter().find(|row| row.2.is_err()).unwrap();
     assert_eq!(*refused, Err(SuffixRefusal::Reserved), "{len}");
