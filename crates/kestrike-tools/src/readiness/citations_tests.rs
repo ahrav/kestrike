@@ -2,14 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-
-use regex::Regex;
+use std::time::Duration;
 
 use super::{
-    Citations, DEFINED, EXTENSION, LOCAL, OPENED, QUOTING, QUOTING_AT, RUN, Reading, SOURCE,
+    Citations, DEFINED, EXTENSION, LOCAL, OPENED, QUOTING, QUOTING_AT, READINGS, RUN, SOURCE,
     SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, TAG, TAG_ONLY, cited_sources,
     continued, hidden, linked_source, matched, named, named_sources, production, source_citations,
     source_files, sourced, untagged, urlsplit,
@@ -17,13 +16,14 @@ use super::{
 use crate::environ;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
+use crate::json::tests::with_cpu_time;
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text, text_of};
 use crate::readiness::scan::lines;
-use crate::text::Text;
+use crate::text::{Text, is_line_break};
 
 const RECORDED: &str = include_str!("citations_recorded.json");
 const FOLDER: &str = "docs/runbooks/failover";
@@ -98,19 +98,6 @@ fn each_form_compiles() {
     }
 }
 
-fn spans_of(pattern: &Regex, input: &str) -> Value {
-    let ranges = if pattern.as_str() == SPANNING.as_str() {
-        matched(input, &SPANNING, &SPANNING_TAG)
-    } else {
-        pattern
-            .find_iter(input)
-            .filter(|found| found.as_str() != "<!--")
-            .map(|found| found.range())
-            .collect()
-    };
-    documents_support::spanned(input, ranges)
-}
-
 fn optional_text(found: Option<regex::Match<'_>>) -> Value {
     found.map_or(Value::Null, |found| text(found.as_str()))
 }
@@ -145,8 +132,15 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         "tag" => text(&untagged(input)),
         "extension" => Value::Bool(EXTENSION.is_match(input)),
         "named_sources" => texts(&named_sources(input, &listing(member("listing")))),
-        "spanning" => spans_of(&SPANNING, input),
-        "quoting" => spans_of(&QUOTING, input),
+        "spanning" => documents_support::spanned(input, matched(input, &SPANNING, &SPANNING_TAG)),
+        "quoting" => documents_support::spanned(
+            input,
+            QUOTING
+                .find_iter(input)
+                .filter(|found| found.as_str() != "<!--")
+                .map(|found| found.range())
+                .collect(),
+        ),
         "local" => Value::Array(
             LOCAL
                 .captures_iter(input)
@@ -167,13 +161,10 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         }
         "run" => Value::Bool(RUN.is_match(input)),
         "continued" => Value::Array(
-            [
-                [Reading::Spanning, Reading::Quoting],
-                [Reading::Quoting, Reading::Spanning],
-            ]
-            .into_iter()
-            .map(|readings| text(&continued(input, 0, readings)))
-            .collect(),
+            READINGS
+                .into_iter()
+                .map(|readings| text(&continued(input, 0, readings, input.rfind("-->"))))
+                .collect(),
         ),
         "source_citations" => listed_citations(
             source_citations(input, &[], FOLDER, sources).expect("the row's input is read"),
@@ -189,7 +180,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
     let rows = documents_support::rows(&VALUES);
-    assert_eq!(rows.len(), 265);
+    assert_eq!(rows.len(), 285);
     for row in &rows {
         assert_eq!(
             &evaluated(row.used, row.input, &mut sources),
@@ -200,7 +191,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
             row.input
         );
     }
-    assert_eq!(documents_support::pairs_hold(&rows), 87);
+    assert_eq!(documents_support::pairs_hold(&rows), 95);
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
@@ -255,8 +246,9 @@ fn stand_ins(directory: &Path) -> StandIns {
         log.to_str().expect("a scratch path is UTF-8"),
     );
     assert!(
-        !format!("{shown}{logged}")
-            .contains(|c: char| matches!(c, '"' | '\\' | '\'') || c.is_control()),
+        !format!("{shown}{logged}").contains(|c: char| {
+            matches!(c, '"' | '\\' | '\'') || c.is_control() || is_line_break(u32::from(c))
+        }),
         "the stand-ins' paths need no escape"
     );
     script(
@@ -283,7 +275,11 @@ fn stand_ins(directory: &Path) -> StandIns {
 }
 
 fn built(root: &Path, tools: &StandIns) -> Sources {
-    tracked_tree::sources(root)
+    with_stand_ins(tracked_tree::sources(root), tools)
+}
+
+fn with_stand_ins(sources: Sources, tools: &StandIns) -> Sources {
+    sources
         .with_cargo(tools.cargo.clone())
         .with_python(tools.python.clone())
 }
@@ -341,9 +337,7 @@ fn the_source_inventory_holds_the_files_git_tracks() {
         if let Some(mode) = mode {
             environ::set(&mut environ, mode, "1".into());
         }
-        let mut sources = Sources::new(root.clone(), root.clone(), environ)
-            .with_cargo(tools.cargo.clone())
-            .with_python(tools.python.clone());
+        let mut sources = with_stand_ins(Sources::new(root.clone(), root.clone(), environ), &tools);
         assert_eq!(
             source_files(&mut sources).expect("the tree lists"),
             listed,
@@ -480,85 +474,159 @@ fn linked_source_passes_on_the_fault_of_a_decimal_reference_past_the_digits_limi
     assert_eq!(fault.kind(), Kind::Fault);
 }
 
-#[test]
-fn a_citation_longer_than_every_listed_path_names_none() {
-    let long = format!("{}/tool.py", "d".repeat(100_000));
-    let listed = |path: &str| BTreeMap::from([(Text::from("tool.py"), vec![Text::from(path)])]);
-    assert_eq!(
-        named_sources(&long, &listed("scripts/tool.py")),
-        Vec::<Text>::new()
-    );
-    assert_eq!(
-        named_sources(&long, &listed(&long)),
-        vec![Text::from(long.as_str())]
-    );
+fn bucket(name: &str, paths: &[&str]) -> BTreeMap<Text, Vec<Text>> {
+    BTreeMap::from([(
+        Text::from(name),
+        paths.iter().map(|path| Text::from(*path)).collect(),
+    )])
+}
+
+fn tool(path: &str) -> BTreeMap<Text, Vec<Text>> {
+    bucket("tool.py", &[path])
 }
 
 /// A component of 350,000 bytes takes a pattern past the engine's default size limit. A listed path as
-/// long matches it whole, a path of the same length with other letters does not, and a short path
-/// leaves the long wildcard citation unbuilt.
+/// long matches it whole, and a path of the same length with other letters does not.
 #[test]
 fn a_citation_past_the_pattern_size_limit_names_the_path_it_spells() {
-    let listed = |path: &str| BTreeMap::from([(Text::from("tool.py"), vec![Text::from(path)])]);
     let name = |letter: &str| letter.repeat(350_000);
     let exact = format!("scripts/{}/tool.py", name("d"));
     let other = format!("scripts/{}/tool.py", name("e"));
     assert_eq!(
-        named_sources(&exact, &listed(&exact)),
+        named_sources(&exact, &tool(&exact)),
         vec![Text::from(exact.as_str())]
     );
-    assert_eq!(named_sources(&exact, &listed(&other)), Vec::<Text>::new());
+    assert_eq!(named_sources(&exact, &tool(&other)), Vec::<Text>::new());
     let wild = format!("scripts/.../{}/tool.py", name("d"));
     let deep = format!("scripts/x/{}/tool.py", name("d"));
     let near = format!("scripts/x/{}/tool.py", name("e"));
     assert_eq!(
-        named_sources(&wild, &listed(&deep)),
+        named_sources(&wild, &tool(&deep)),
         vec![Text::from(deep.as_str())]
     );
-    assert_eq!(named_sources(&wild, &listed(&near)), Vec::<Text>::new());
+    assert_eq!(named_sources(&wild, &tool(&near)), Vec::<Text>::new());
     assert_eq!(
-        named_sources(&wild, &listed("scripts/x/tool.py")),
+        named_sources(&wild, &tool("scripts/x/tool.py")),
         Vec::<Text>::new()
     );
 }
 
 /// The citation has 100,003 components: 100,000 `a` components followed by `x/a/tool.py`.
-/// `named_sources` returns no path for an untracked file name or for a short listed path that no tail
-/// spells, and returns `x/a/tool.py`, which the citation's last three components spell.
+/// `named_sources` returns no path for an untracked file name, for a short listed path that no tail
+/// spells, or for a listed path as long as the citation that no tail spells, and returns the listed
+/// path the citation's last three components spell and one the last 50,003 spell, in less than five
+/// seconds of the thread's CPU time.
 #[test]
 fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
     let many = format!("{}x/a/tool.py", "a/".repeat(100_000));
-    let listed = |path: &str| BTreeMap::from([(Text::from("tool.py"), vec![Text::from(path)])]);
+    let (long, half) = (
+        format!("{}x/a/tool.py", "b/".repeat(100_000)),
+        format!("{}x/a/tool.py", "a/".repeat(50_000)),
+    );
+    let (found, spent) = with_cpu_time(|| {
+        [
+            named_sources(&many, &tool("scripts/tool.py")),
+            named_sources(&many.replace("tool.py", "note.py"), &tool("x/a/tool.py")),
+            named_sources(&many, &tool(&long)),
+            named_sources(&many, &tool("x/a/tool.py")),
+            named_sources(&many, &tool(&half)),
+        ]
+    });
     assert_eq!(
-        named_sources(&many, &listed("scripts/tool.py")),
+        found,
+        [
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![Text::from("x/a/tool.py")],
+            vec![Text::from(half.as_str())],
+        ]
+    );
+    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+}
+
+/// A literal tail read below `crates/` or `scripts/` takes a lead with no line feed; a component of a
+/// wildcard tail matches its own bytes, a dot among them; a wildcard tail matches a listed path from
+/// its first byte; and a tail behind a component `...` names a path from the root.
+#[test]
+fn each_branch_of_fits_reads_its_lead_its_escapes_and_its_start() {
+    let found = |cite: &str, paths: &[&str]| {
+        let name = cite.rsplit('/').next().expect("a split yields one part");
+        named_sources(cite, &bucket(name, paths))
+    };
+    let one = |path: &str| vec![Text::from(path)];
+    assert_eq!(
+        found(
+            "x/tool.py",
+            &["scripts/a\nb/x/tool.py", "scripts/ab/x/tool.py"]
+        ),
+        one("scripts/ab/x/tool.py")
+    );
+    assert_eq!(
+        found(
+            "scripts/.../a.b/tool.py",
+            &["scripts/q/a.b/tool.py", "scripts/q/axb/tool.py"]
+        ),
+        one("scripts/q/a.b/tool.py")
+    );
+    assert_eq!(
+        found("scripts/.../b/tool.py", &["xscripts/q/b/tool.py"]),
         Vec::<Text>::new()
     );
     assert_eq!(
-        named_sources(&many.replace("tool.py", "note.py"), &listed("x/a/tool.py")),
-        Vec::<Text>::new()
+        found("scripts/.../b/tool.py", &["scripts/q/b/tool.py"]),
+        one("scripts/q/b/tool.py")
     );
     assert_eq!(
-        named_sources(&many, &listed("x/a/tool.py")),
-        vec![Text::from("x/a/tool.py")]
+        found("opt/.../scripts/readiness.py", &["scripts/readiness.py"]),
+        one("scripts/readiness.py")
     );
 }
 
+/// The run of 100,000 copies of `<!--x>` holds no `-->`. `named`, `untagged`, `hidden` and both orders
+/// of `continued` read texts that hold it in less than five seconds of the thread's CPU time.
 #[test]
 fn unclosed_comment_openers_are_read_in_linear_time() {
     let openers = "<!--x>".repeat(100_000);
-    assert!(named(&format!("a.{openers}rs")));
-    assert_eq!(untagged(&format!("a{openers}b")), "ab");
-    assert_eq!(untagged(&format!("a{openers}-->b")), "ab");
+    let ((), spent) = with_cpu_time(|| {
+        assert!(named(&format!("a.{openers}rs")));
+        assert_eq!(untagged(&format!("a{openers}b")), "ab");
+        assert_eq!(untagged(&format!("a{openers}-->b")), "ab");
+        let mut unread = BTreeSet::new();
+        hidden(&format!("See scripts/hit-gate.p{openers}\n"), &mut unread)
+            .expect("no decoding faults");
+        assert!(unread.is_empty());
+        hidden(
+            &format!("See scripts/hit-gate.p<b\n>{openers}y\n"),
+            &mut unread,
+        )
+        .expect("no decoding faults");
+        assert_eq!(unread, BTreeSet::from([1]));
+        for readings in READINGS {
+            for text in [format!("a{openers}b"), format!("a{openers}\n-->b")] {
+                assert_eq!(continued(&text, 0, readings, text.rfind("-->")), "ab");
+            }
+        }
+    });
+    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+}
+
+/// Each of the 20,000 repeated line pairs opens a tag on its first line and closes it on its second
+/// ahead of a comment, and the last line of 1,000,000 bytes holds no `-->`. `hidden` reads the text in
+/// less than five seconds of the thread's CPU time and holds the first line unread, whose tag joins
+/// `p` and `y`.
+#[test]
+fn many_comments_ahead_of_a_long_tail_are_read_in_linear_time() {
+    let content = format!(
+        "See scripts/hit-gate.p<b\n>y<!--x-->\n{}{}\n",
+        "a<b\n>c<!--x-->\n".repeat(20_000),
+        "z".repeat(1_000_000)
+    );
     let mut unread = BTreeSet::new();
-    hidden(&format!("See scripts/hit-gate.p{openers}\n"), &mut unread).expect("no decoding faults");
-    assert!(unread.is_empty());
-    for readings in [
-        [Reading::Spanning, Reading::Quoting],
-        [Reading::Quoting, Reading::Spanning],
-    ] {
-        assert_eq!(continued(&format!("a{openers}b"), 0, readings), "ab");
-        assert_eq!(continued(&format!("a{openers}\n-->b"), 0, readings), "ab");
-    }
+    let (read, spent) = with_cpu_time(|| hidden(&content, &mut unread));
+    read.expect("no decoding faults");
+    assert_eq!(unread, BTreeSet::from([1]));
+    assert!(spent < Duration::from_secs(5), "the read took {spent:?}");
 }
 
 fn number(number: usize) -> Value {
@@ -611,6 +679,23 @@ fn refusing(directory: &Path) -> StandIns {
     tools
 }
 
+/// `carried` returns the text, the anchored paths, whether the lister refuses, and the result of a row
+/// of the values file's members `cited` and `anchored`.
+fn carried(row: &Value) -> (&str, Vec<Text>, bool, &Value) {
+    let Value::Array(parts) = row else {
+        panic!("a carried row is an array, not {row:?}");
+    };
+    let [input, anchored, refuses, expected] = &parts[..] else {
+        panic!("a carried row holds a text, the anchored paths, the lister's kind and a result");
+    };
+    let refuses = match refuses {
+        Value::Bool(refuses) => *refuses,
+        other => panic!("the lister's kind is a boolean, not {other:?}"),
+    };
+    let input = text_of(Some(input)).expect("a carried row's text is a text");
+    (input, strings(anchored), refuses, expected)
+}
+
 #[test]
 fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
     let scratch = Scratch::new("citations-cited");
@@ -627,19 +712,14 @@ fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
     };
     assert_eq!(rows.len(), 337);
     for row in rows {
-        let Value::Array(parts) = row else {
-            panic!("a cited row is an array");
+        let (suffix, anchored, refuses, expected) = carried(row);
+        let content = format!("{body}{suffix}");
+        let sources = if refuses {
+            &mut refusing_sources
+        } else {
+            &mut sources
         };
-        let [suffix, anchored, refuses, expected] = &parts[..] else {
-            panic!("a cited row holds a text, the anchored paths, the lister's kind and a result");
-        };
-        let content = format!("{body}{}", text_of(Some(suffix)).expect("a text"));
-        let sources = match refuses {
-            Value::Bool(true) => &mut refusing_sources,
-            Value::Bool(false) => &mut sources,
-            other => panic!("the lister's kind is a boolean, not {other:?}"),
-        };
-        let (loose, citations) = cited_sources(&content, &strings(anchored), FOLDER, sources)
+        let (loose, citations) = cited_sources(&content, &anchored, FOLDER, sources)
             .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"));
         assert_eq!(
             &five(strings_of(&loose), citations),
@@ -663,27 +743,19 @@ fn an_anchored_file_counts_as_production_without_the_module_tree() {
     let Value::Array(rows) = member("anchored") else {
         panic!("the anchored rows are an array");
     };
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     let mut started = Vec::new();
     for (at, row) in rows.iter().enumerate() {
-        let Value::Array(parts) = row else {
-            panic!("an anchored row is an array");
-        };
-        let [input, anchored, refuses, expected] = &parts[..] else {
-            panic!(
-                "an anchored row holds a text, the anchored paths, the lister's kind and a result"
-            );
-        };
+        let (input, anchored, refuses, expected) = carried(row);
         let directory = scratch.0.join(format!("tools-{at}"));
         fs::create_dir(&directory).expect("the stand-ins' directory is made");
-        let tools = match refuses {
-            Value::Bool(true) => refusing(&directory),
-            Value::Bool(false) => stand_ins(&directory),
-            other => panic!("the lister's kind is a boolean, not {other:?}"),
+        let tools = if refuses {
+            refusing(&directory)
+        } else {
+            stand_ins(&directory)
         };
         let mut sources = built(&root, &tools);
-        let input = text_of(Some(input)).expect("an input is a text");
-        let found = source_citations(input, &strings(anchored), FOLDER, &mut sources)
+        let found = source_citations(input, &anchored, FOLDER, &mut sources)
             .unwrap_or_else(|refusal| panic!("{input:?}: {refusal:?}"));
         assert_eq!(
             &listed_citations(found),
@@ -693,7 +765,13 @@ fn an_anchored_file_counts_as_production_without_the_module_tree() {
         started.push(starts(&tools.log));
     }
     let lister = vec!["cargo".to_owned(), "lister".to_owned()];
-    assert_eq!(started, [Vec::new(), Vec::new(), Vec::new(), lister]);
+    let walked: Vec<String> = ["cargo", "lister", "lister", "lister"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(
+        started,
+        [Vec::new(), Vec::new(), Vec::new(), lister, walked]
+    );
 }
 
 /// A decimal reference of 4,300 digits decodes and one of 4,301 faults: on a plain line, across a tag
@@ -747,6 +825,19 @@ fn each_fault_and_refusal_reaches_the_caller() {
     assert_eq!(fault.kind(), Kind::Fault, "{fault:?}");
     let fault = cited_sources(cited, &[], FOLDER, &mut faulting).expect_err("two fields fault");
     assert_eq!(fault.kind(), Kind::Fault, "{fault:?}");
+    let placed = Text::from("crates/kestrike/src/storage/store/dynamo.rs");
+    let direct = production(&placed, &mut built(&root, &tools)).expect_err("two fields fault");
+    let shared = "See `store/dynamo.rs`.\n";
+    for fault in [
+        source_citations(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
+        cited_sources(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
+    ] {
+        let fault = fault.expect_err("two fields fault");
+        assert_eq!(
+            (fault.kind(), fault.sentence()),
+            (direct.kind(), direct.sentence())
+        );
+    }
     let unlisted = scratch.0.join("unlisted");
     fs::create_dir(&unlisted).expect("the directory outside the tree is made");
     let mut refusing = built(&unlisted, &tools);
@@ -765,4 +856,65 @@ fn a_wildcard_names_a_listed_path_that_is_no_utf8_and_passes_over_a_line_feed() 
         vec![odd.clone(), Text::from("scripts/a\nb/tool.py")],
     )]);
     assert_eq!(named_sources("scripts/.../tool.py", &listed), vec![odd]);
+}
+
+#[test]
+fn a_tracked_path_that_is_no_utf8_reaches_the_listing_and_the_module_tree() {
+    let scratch = Scratch::new("citations-bytes");
+    let root = scratch.0.join("tree");
+    let odd = Path::new(OsStr::from_bytes(b"crates/\xff"));
+    for (path, content) in [
+        (odd.join("Cargo.toml"), "[package]\nname = \"odd\"\n"),
+        (odd.join("src/lib.rs"), "mod placed;\n"),
+        (odd.join("src/placed.rs"), ""),
+        (odd.join("tool.py"), ""),
+        (PathBuf::from("crates/a\nb/tool.py"), ""),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file has a directory"))
+            .expect("the file's directory is made");
+        fs::write(&path, content).expect("the file is written");
+    }
+    tracked_tree::tracked_tree(&root);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let bytes = |path: &[u8]| Text::from_os(OsStr::from_bytes(path));
+    let listing = source_files(&mut sources).expect("the tree lists");
+    let mut python = vec![bytes(b"crates/\xff/tool.py"), bytes(b"crates/a\nb/tool.py")];
+    python.sort();
+    assert_eq!(listing.get(&Text::from("tool.py")), Some(&python));
+    let placed = bytes(b"crates/\xff/src/placed.rs");
+    assert_eq!(
+        listing.get(&Text::from("placed.rs")),
+        Some(&vec![placed.clone()])
+    );
+    assert_eq!(
+        named_sources("crates/.../tool.py", &listing),
+        vec![bytes(b"crates/\xff/tool.py")]
+    );
+    let judged = |path: &Text, sources: &mut Sources| {
+        production(path, sources)
+            .map_err(|refusal| (refusal.kind(), refusal.sentence().to_string()))
+    };
+    assert_eq!(
+        judged(&bytes(b"crates/\xff/tool.py"), &mut sources),
+        Ok(true)
+    );
+    assert_eq!(starts(&tools.log), Vec::<String>::new());
+    assert_eq!(judged(&placed, &mut sources), Ok(true));
+    assert_eq!(starts(&tools.log), ["cargo", "lister"]);
+}
+
+#[test]
+fn a_stand_in_path_with_a_line_separator_is_refused() {
+    let scratch = Scratch::new("citations-separator");
+    let directory = scratch.0.join("a\u{2028}b");
+    fs::create_dir(&directory).expect("the stand-ins' directory is made");
+    let refused =
+        std::panic::catch_unwind(|| stand_ins(&directory).log).expect_err("the path is refused");
+    let message = refused
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| refused.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(message, Some("the stand-ins' paths need no escape"));
 }
