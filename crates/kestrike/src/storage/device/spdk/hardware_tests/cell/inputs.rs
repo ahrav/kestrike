@@ -483,16 +483,17 @@ impl Workload {
         self.volume_gib << 30
     }
 
-    pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Option<Plan> {
+    pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
         let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
-            .map(|(&metadata, &body)| {
-                Some(Class {
-                    metadata: usize::try_from(metadata).ok()?,
-                    body: usize::try_from(body).ok()?,
-                })
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
             })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Plan {
+            .collect();
+        Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
@@ -508,7 +509,7 @@ impl Workload {
             refill_cap_s: self.refill_cap_s,
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
-        })
+        }
     }
 
     /// `sized` budgets one key per population object plus one per new key of the tape's open section.

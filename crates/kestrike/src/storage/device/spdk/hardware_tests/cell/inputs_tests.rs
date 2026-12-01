@@ -187,7 +187,7 @@ fn taped(load: &[usize], rate: u64, open: &[(u64, usize)], saturation: &[(u64, u
 #[test]
 fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     assert_eq!(plan.shape.keys, 8);
     let golden = workload.sized(&plan, &Tape::parse(TAPE).unwrap()).unwrap();
     assert_eq!(golden.shape.keys, 8 + 2);
@@ -218,7 +218,7 @@ fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
     let busy = busy.replacen("\"steady_s\":2", "\"steady_s\":300", 1);
     let busy = busy.replacen("\"miss_share\":0.25", "\"miss_share\":0", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     assert_eq!(plan.shape.keys, 8);
     let hits: Vec<(u64, usize)> = (0..600_000).map(|at| (at % 8, 1)).collect();
     let sized = workload
@@ -330,7 +330,7 @@ fn a_workload_whose_load_charges_more_units_than_a_tenure_offers_is_refused() {
     };
     let read = |population: u64, weights: &str| {
         let workload = Workload::parse(sized(population, weights).as_bytes()).unwrap();
-        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
+        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
         let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
         (workload.held(&plan.shape), offered)
     };
@@ -370,7 +370,7 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
     let mixed = changed("\"population_objects\":8", "\"population_objects\":100");
     let mixed = mixed.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
     let workload = Workload::parse(mixed.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
     assert_eq!(workload.held(&plan.shape), Ok(()));
     let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
     assert_eq!(offered, 16291);
@@ -392,7 +392,7 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
     let mixed = changed("\"weights\":[0,1]", "\"weights\":[1,1]");
     let workload = Workload::parse(mixed.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     let (load, saturation) = ([1, 0, 1, 1, 1, 1, 1, 1], [(7, 1); 8]);
     let hits: Vec<(u64, usize)> = (0..9)
         .map(|at| (at % 8, 1 - usize::from(at % 8 == 1)))
@@ -434,7 +434,7 @@ fn a_tape_of_other_rows_than_the_workloads_is_refused() {
 #[test]
 fn a_tape_row_of_a_class_with_no_weight_or_a_new_key_under_no_miss_share_is_refused() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     let (load, saturation) = ([1; 8], [(7, 1); 8]);
     let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
     let mut missing = hits.clone();
@@ -892,7 +892,7 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
     let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
     let unplaced = workload.held(&plan.shape).unwrap_err();
     let named = "KESTRIKE_CELL_BYTES: storage config: RecordExceedsPayload";
     assert!(unplaced.starts_with(named), "{unplaced}");
@@ -924,7 +924,7 @@ pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
     );
     let small = small.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(small.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
     let hits = (0..1500 - new).map(|at| (at % 8, 0));
     let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
     let tape = taped(&[0; 8], 500, &opened, &[(7, 0); 8]);

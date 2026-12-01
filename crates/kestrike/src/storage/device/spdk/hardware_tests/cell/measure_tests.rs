@@ -155,7 +155,7 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
         (workload.kind.as_str(), workload.volume_bytes()),
         ("made", 1073741824)
     );
-    let mut made = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    let mut made = workload.plan("made-run-1", 67108864, u64::MAX);
     assert_eq!(made.shape.keys, 8);
     made.shape.keys = plan().shape.keys;
     assert_eq!(made, plan());
@@ -770,7 +770,7 @@ fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
         ("made-warm", 34)
     );
     assert!(workload.seeds.contains(&34));
-    let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
     let mut sized = workload.sized(&plan, &tape).unwrap();
     assert_eq!((plan.shape.keys, sized.shape.keys), (8, 10));
     sized.shape.keys = super::phases_tests::planned(200_000).shape.keys;

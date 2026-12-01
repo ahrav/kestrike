@@ -1068,9 +1068,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if !workload.seeds.contains(&inputs.seed) {
         return Err("KESTRIKE_CELL_SEED".to_owned());
     }
-    let plan = workload
-        .plan(&inputs.run, inputs.bytes, limit_us)
-        .ok_or("KESTRIKE_CELL_WORKLOAD: a figure past the address space")?;
+    let plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
