@@ -30,7 +30,10 @@ pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
 
 /// The judged evidence of one acceptance run. `packages` holds each package entry under its
 /// package's name and `comparisons` each comparison entry under its class's name; a `null` member
-/// stands for no entry. `sizing` is `None` where the run names no sizing inputs.
+/// stands for no entry. `sizing` is `None` where the run names no sizing inputs. A `sizing` that is
+/// `None` or not truthy, or an object without `scenarios`, gives each class an empty `sizing` list.
+/// A truthy non-object `sizing` or a present non-object `scenarios` value faults, and a class
+/// without a frame class gets an empty list once both read as objects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evidence {
     pub lanes: Vec<LaneEntry>,
@@ -57,7 +60,10 @@ fn lookup<'v>(value: &'v Value, key: &Text, what: &str) -> Result<&'v Value, Ref
 }
 
 fn judgment_at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
-    lookup(value, &Text::from(key), what)
+    match value {
+        Value::Object(object) => field(object, key, what),
+        _ => Err(absent(what, &Text::from(key))),
+    }
 }
 
 fn field<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v Value, Refusal> {
@@ -90,26 +96,22 @@ fn keyed<'v>(holder: &'v Object, key: &Value, what: &str) -> Result<Option<&'v V
     }
 }
 
+/// `key_text` returns a text unchanged. Its fault names an array or an object by its kind alone, so
+/// building the fault reads none of the value's members, and writes any other scalar with
+/// [`str_of`].
 fn key_text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
-    match value {
-        Value::String(text) => Ok(text),
-        other => Err(Refusal::fault(text!(
-            "the class judgment reads ",
-            what,
-            " as a text: ",
-            written(other)
-        ))),
-    }
-}
-
-/// `written` names an array or an object by its kind alone, so a fault's sentence stays one line
-/// whatever the value's size and nesting, and writes any other value as [`str_of`] does.
-fn written(value: &Value) -> Text {
-    match value {
+    let written = match value {
+        Value::String(text) => return Ok(text),
         Value::Array(_) => Text::from("an array"),
         Value::Object(_) => Text::from("an object"),
         scalar => str_of(scalar),
-    }
+    };
+    Err(Refusal::fault(text!(
+        "the class judgment reads ",
+        what,
+        " as a text: ",
+        written
+    )))
 }
 
 /// `quantitative_gaps` returns the reasons no quantitative column can pass under `ctx`'s records, in
@@ -146,10 +148,12 @@ pub fn quantitative_gaps(ctx: &Context) -> Result<Vec<Text>, Refusal> {
 /// source, ceilings, boundary, qualification digest and hit-gate identity, and that of [`F`] its
 /// boundary and percentile.
 ///
-/// The hit-gate identity is `null` where `entry` is absent or not truthy. Otherwise it is the first
-/// of the entry's `receipt` and the receipt's `hit_gate` that is not truthy, `null` where absent
-/// and else the value itself, such as `false`, `0` or an empty object; where both are truthy it is
-/// an object of the gate's `verdict` and its `receipt_sha256`, `null` where absent.
+/// In the row of [`H`] the hit-gate identity is `null` where `entry` is absent or `null`. Any other
+/// `entry` has passed [`comparison_read`] as an object, and the identity is its `receipt` where that
+/// is not truthy, then the receipt's `hit_gate` where that is not truthy, each `null` where absent
+/// and else kept as given, such as `false`, `0` or an empty object. A truthy gate holds `verdict`,
+/// or the row faults, and the identity is an object of that `verdict` and the gate's
+/// `receipt_sha256`, `null` where absent.
 pub fn member_row(
     member: &Text,
     class: &Object,
@@ -254,16 +258,13 @@ struct Judging<'e> {
     lanes: &'e [LaneEntry],
     revision: &'e Text,
     package: Option<&'e Value>,
-    package_identity: Value,
+    package_identity: Option<&'e Value>,
     comparison: Option<&'e Value>,
-    comparison_identity: Value,
+    comparison_identity: Option<&'e Value>,
 }
 
-fn identity(found: Option<&Value>) -> Value {
-    match found {
-        Some(found @ Value::Object(_)) => found.clone(),
-        _ => Value::Null,
-    }
+fn identity(found: Option<&Value>) -> Option<&Value> {
+    found.filter(|found| matches!(found, Value::Object(_)))
 }
 
 fn judged(verdict: &str, key: &str, value: Value) -> Value {
@@ -289,7 +290,11 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         let package = key_text(field(class, "package", "the class")?, "the class's package")?;
         let (verdict, reasons) =
             package_verdict(judging.package, &item, revision, package, judging.name)?;
-        (verdict, reasons, judging.package_identity.clone())
+        (
+            verdict,
+            reasons,
+            judging.package_identity.cloned().unwrap_or(Value::Null),
+        )
     } else if is(judge, "comparison") {
         let frame = key_text(
             field(class, "frame", "the class")?,
@@ -297,7 +302,11 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         )?;
         let (verdict, reasons) =
             comparison_read(judging.comparison, revision, frame, &item, true, &[])?;
-        (verdict, reasons, judging.comparison_identity.clone())
+        (
+            verdict,
+            reasons,
+            judging.comparison_identity.cloned().unwrap_or(Value::Null),
+        )
     } else {
         return Err(Refusal::fault(text!(
             "the source ",
@@ -336,9 +345,11 @@ fn verdict_of(judged: &Value) -> &Value {
 /// policy's budget row of the frame class, `null` where the frame class is not truthy, and under
 /// `sha256` the row's [`canonical`] digest where the row is truthy and the row itself otherwise.
 ///
-/// The caller checks `record` and each of its citations against the same `ctx` with the record's
-/// checks before the call: `judge_class` reads a citation by its source's judge alone and returns
-/// an object for a record those checks refuse.
+/// The caller runs the record's whole check, [`check`](fn@super::check), on `record` against the
+/// same `ctx` before the call and passes that record's entry of the class as `class`. `judge_class`
+/// reads each citation by its source's judge alone, so its object holds for a record that check
+/// passes; for a record that check refuses it gives an object or a fault, and neither stands as the
+/// record's verdict.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_class(
     name: &Text,
@@ -419,59 +430,57 @@ pub fn judge_class(
             .iter()
             .map(|(_, kind)| verdict_of(kind).clone())
             .collect();
-        let mut verdict = word(combine(&found));
-        let mut reasons = Vec::new();
+        let mut structural_verdict = word(combine(&found));
+        let mut structural_reasons = Vec::new();
         if column == "retention" && cold {
-            verdict = word("not claimed");
-            reasons.push(word(
+            structural_verdict = word("not claimed");
+            structural_reasons.push(word(
                 "actual volume loss starts cold; its retention of S is no claim and certifies no host-loss recovery",
             ));
         } else if column == "retention" && !preserved {
-            reasons.push(handoff.clone());
-            verdict = demoted(&verdict, &reasons);
+            structural_reasons.push(handoff.clone());
+            structural_verdict = demoted(&structural_verdict, &structural_reasons);
         }
-        let mut structural = Object::new();
-        let structural_verdict = verdict.clone();
-        structural.insert("verdict", verdict);
-        structural.insert("kinds", Value::Object(kinds));
-        structural.insert("reasons", Value::Array(reasons));
         let listed = judgment_at(quantitative, column, "the record's quantitative")?;
         let listed = iterated(listed).ok_or_else(|| no_list("a column's quantitative members"))?;
         let mut members = Object::new();
-        for listed in listed.iter() {
-            if cold && WARM_ONLY.iter().any(|&only| is(listed, only)) {
+        for member in listed.iter() {
+            if cold && WARM_ONLY.iter().any(|&only| is(member, only)) {
                 continue;
             }
-            let listed = key_text(listed, "a quantitative member")?;
-            let row = member_row(listed, class, judging.comparison, policy, frame, revision)?;
-            members.insert(listed.clone(), Value::Object(row));
+            let member = key_text(member, "a quantitative member")?;
+            let row = member_row(member, class, judging.comparison, policy, frame, revision)?;
+            members.insert(member.clone(), Value::Object(row));
         }
-        let mut reasons = gaps.clone();
-        let retains = RETAINS
-            .iter()
-            .any(|&retained| members.get(retained).is_some());
-        if retains && !preserved && !cold {
-            reasons.push(handoff.clone());
-        }
-        let (verdict, reasons) = if members.is_empty() {
+        let (quantitative_verdict, quantitative_reasons) = if members.is_empty() {
             (word("none"), Vec::new())
         } else {
+            let mut reasons = gaps.clone();
+            let retains = RETAINS
+                .iter()
+                .any(|&retained| members.get(retained).is_some());
+            if retains && !preserved && !cold {
+                reasons.push(handoff.clone());
+            }
             let found: Vec<Value> = members
                 .iter()
                 .map(|(_, row)| verdict_of(row).clone())
                 .collect();
             (demoted(&word(worst(&found)), &reasons), reasons)
         };
-        for verdict in [&structural_verdict, &verdict] {
-            if !matches!(verdict, Value::String(word) if *word == "not claimed" || *word == "none")
-            {
-                verdicts.push(verdict.clone());
+        for part_verdict in [&structural_verdict, &quantitative_verdict] {
+            if !is(part_verdict, "not claimed") && !is(part_verdict, "none") {
+                verdicts.push(part_verdict.clone());
             }
         }
+        let mut structural = Object::new();
+        structural.insert("verdict", structural_verdict);
+        structural.insert("kinds", Value::Object(kinds));
+        structural.insert("reasons", Value::Array(structural_reasons));
         let mut part = Object::new();
-        part.insert("verdict", verdict);
+        part.insert("verdict", quantitative_verdict);
         part.insert("members", Value::Object(members));
-        part.insert("reasons", Value::Array(reasons));
+        part.insert("reasons", Value::Array(quantitative_reasons));
         let mut parts = Object::new();
         parts.insert("structural", Value::Object(structural));
         parts.insert("quantitative", Value::Object(part));
@@ -490,7 +499,7 @@ pub fn judge_class(
         Value::Null
     };
     let sha256 = if truthy(&row) {
-        word(&canonical(&row))
+        Value::String(Text::from(canonical(&row)))
     } else {
         row.clone()
     };
