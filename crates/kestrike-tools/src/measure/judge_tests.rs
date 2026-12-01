@@ -940,3 +940,40 @@ fn hit_latency_large_p99_counts_the_hits_of_large_object_bytes_alone() {
         "the larger hit counts among the phase's hits"
     );
 }
+
+#[test]
+fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_class() {
+    let edits = [
+        (
+            r#""object_bytes": [4096, 1048576],"#,
+            r#""object_bytes": [4096, 1048576, 2097152],"#,
+        ),
+        (
+            r#""metadata_bytes": [64, 256],"#,
+            r#""metadata_bytes": [64, 256, 512],"#,
+        ),
+        (r#""weights": [0, 1],"#, r#""weights": [0, 1, 1],"#),
+    ];
+    let mut text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    let three = Workload::read(text.as_bytes()).expect("the workload of three classes reads");
+    assert_eq!(three.large_object_bytes(), LARGE);
+    let mut made = made();
+    made.header = format!(
+        r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+        three.sha256()
+    );
+    for i in 0..20 {
+        let (intended, latency) = (3_700_000 + 1000 * i, 5000 + i);
+        let (start, end) = (intended + latency - 1, intended + latency);
+        let larger = started(intended, start, end, "get", 0, 2 * LARGE, "hit");
+        made.rows(1).push(larger);
+    }
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let verdict = judge(&three, &samples).expect("judged");
+    assert_eq!(line_of(&verdict, "hit-latency-large-p99"), (377, 372, 380));
+    assert_eq!(line_of(&verdict, "hit-latency-p99").0, 5015);
+}
