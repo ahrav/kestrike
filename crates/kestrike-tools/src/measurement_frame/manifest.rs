@@ -56,6 +56,9 @@ impl Roots {
 ///   boolean `true`. A `package` of another kind than a table gives `false`.
 /// - `manifest_roots` leaves both sets empty if `bin` has a non-array value, an array element has a
 ///   non-table value, or an explicit `path` has a non-string value.
+/// - `inferred` holds the candidate paths of each `bin` table that has a text `name` and lacks a
+///   `path`, when `package` is a table with a non-empty text `name`, the binary's name is free of
+///   `/` and exactly one `bin` table gives that name.
 ///
 /// # Errors
 ///
@@ -96,9 +99,15 @@ pub(super) fn decode(manifest: &str) -> Roots {
     }
     let document = document.get_ref();
     let member = |key: &str| document.get(key).map(|value| value.get_ref());
-    let package = match member("package") {
-        Some(DeValue::Table(package)) => Some(package),
-        _ => None,
+    let (package, autobins) = match member("package") {
+        None => (None, true),
+        Some(DeValue::Table(package)) => {
+            let autobins = package
+                .get("autobins")
+                .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true)));
+            (Some(package), autobins)
+        }
+        Some(_) => (None, false),
     };
     let library = match member("lib") {
         None => true,
@@ -107,13 +116,6 @@ pub(super) fn decode(manifest: &str) -> Roots {
             Some(DeValue::String(path)) => normalize(path.as_bytes()) == b"src/lib.rs",
             Some(_) => false,
         },
-        Some(_) => false,
-    };
-    let autobins = match member("package") {
-        None => true,
-        Some(DeValue::Table(package)) => package
-            .get("autobins")
-            .is_none_or(|autobins| matches!(autobins.get_ref(), DeValue::Boolean(true))),
         Some(_) => false,
     };
     let tables = match member("bin") {

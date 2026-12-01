@@ -328,12 +328,7 @@ fn differing(name: &str) -> Outcome {
         listed(name),
         "the sources {name} lists"
     );
-    let reads = recorded_reads(name);
-    if expected(name) == Outcome::Raises(Text::from("RecursionError")) {
-        assert!(reads.starts_with(&walked.read), "the files {name} reads");
-    } else {
-        assert_eq!(walked.read, reads, "the files {name} reads");
-    }
+    assert_eq!(walked.read, recorded_reads(name), "the files {name} reads");
     walked.found
 }
 
@@ -403,64 +398,70 @@ fn a_named_binary_is_a_root_where_one_tracked_file_alone_matches_its_name() {
     contrast("bin_by_name_two", "bin_by_name_untracked_second");
 }
 
-/// Each row tracks one of the two files a binary's name matches. The tracked file answers ungated.
-/// The walk gives the untracked file the same refusal it gets when both files are tracked.
+/// Each manifest turns automatic discovery off and names its binary without a `path`. Each row
+/// covers both tracking conditions for the two matching files: when Git tracks only one, that file
+/// answers ungated, and the walk gives the untracked file the same refusal it gets when both files
+/// are tracked.
 #[test]
-fn an_inferred_place_is_a_root_only_where_it_is_the_one_tracked_place() {
+fn with_autobins_off_an_inferred_place_is_a_root_only_where_it_is_the_one_tracked_place() {
     let above = |path: &str| {
         refused(&format!(
             "no file above {path} declares it, and it is no crate root"
         ))
     };
     let directory = refused("no `mod main;` line in src/bin/tool.rs declares src/bin/tool/main.rs");
-    for (tracked, on_disk, both_tracked, both_on_disk, refusal) in [
+    for (tracked, on_disk, both, refusal) in [
         (
             "inferred_tool_tracked",
             "inferred_tool_on_disk",
-            "inferred_tool_both_file",
             "inferred_tool_both_main",
             directory,
         ),
         (
             "inferred_tool_main_tracked",
             "inferred_tool_main_on_disk",
-            "inferred_tool_both_main",
             "inferred_tool_both_file",
             above("src/bin/tool.rs"),
         ),
         (
             "inferred_own_bin_tracked",
             "inferred_own_bin_on_disk",
-            "inferred_own_both_bin",
             "inferred_own_both_main",
             above("src/main.rs"),
         ),
         (
             "inferred_own_main_tracked",
             "inferred_own_main_on_disk",
-            "inferred_own_both_main",
             "inferred_own_both_bin",
             above("src/bin/x.rs"),
         ),
     ] {
         assert_eq!(agreed(tracked), Outcome::Value(false), "{tracked}");
         assert_eq!(agreed(on_disk), refusal, "{on_disk}");
-        assert!(
-            matches!(agreed(both_tracked), Outcome::Refused(_)),
-            "{both_tracked}"
-        );
-        assert_eq!(agreed(both_on_disk), refusal, "{both_on_disk}");
+        assert_eq!(agreed(both), refusal, "{both}");
     }
+    assert_eq!(
+        agreed("inferred_tool_none_tracked"),
+        above("src/bin/tool.rs")
+    );
+}
+
+/// `src/main.rs` and `src/bin/x/main.rs` share a file name. `src/main.rs` is a root when Git tracks
+/// it alone, and is refused when Git tracks `src/bin/x/main.rs` alone.
+#[test]
+fn a_tracked_place_is_counted_in_its_own_directory() {
+    assert_eq!(agreed("inferred_same_name_tracked"), Outcome::Value(false));
+    assert_eq!(
+        agreed("inferred_same_name_other_tracked"),
+        refused("no file above src/main.rs declares it, and it is no crate root")
+    );
 }
 
 #[test]
 fn a_package_that_is_no_table_leaves_no_binary_found_by_itself() {
+    let undeclared = refused("no `mod main;` line in src/lib.rs declares src/main.rs");
     for kind in ["package_integer", "package_text", "package_array"] {
-        assert_eq!(
-            agreed(&format!("{kind}_main")),
-            refused("no `mod main;` line in src/lib.rs declares src/main.rs"),
-            "{kind}"
-        );
+        assert_eq!(agreed(&format!("{kind}_main")), undeclared, "{kind}");
         assert_eq!(
             agreed(&format!("{kind}_bin_file")),
             refused("no file above src/bin/tool.rs declares it, and it is no crate root"),
@@ -469,6 +470,12 @@ fn a_package_that_is_no_table_leaves_no_binary_found_by_itself() {
     }
     assert_eq!(agreed("package_absent_main"), Outcome::Value(false));
     assert_eq!(agreed("package_absent_bin_file"), Outcome::Value(false));
+    assert_eq!(agreed("package_array_true_main"), undeclared);
+    assert_eq!(agreed("package_table_true_main"), Outcome::Value(false));
+    assert_eq!(
+        agreed("package_integer_bin_file_named"),
+        Outcome::Value(false)
+    );
 }
 
 #[test]
@@ -681,6 +688,44 @@ fn a_file_above_that_the_walk_came_through_is_passed() {
     let through = refused("no `mod main;` line in d/lib.rs declares d/main.rs");
     assert_eq!(agreed("met_again"), through);
     assert_eq!(agreed("met_again_broken"), through);
+}
+
+/// `d/lib.rs` has two files above it: `d/main.rs`, which the walk came through, and `d.rs`. The
+/// walk skips `d/main.rs` and reads `d.rs`. A gated `mod lib;` in `d.rs` gates `d/lib.rs`; the
+/// plain fixture yields an undeclared-module refusal.
+#[test]
+fn the_walk_reads_the_files_above_behind_one_it_came_through() {
+    assert_eq!(
+        agreed("ring_then_gated_directory_file"),
+        Outcome::Value(true)
+    );
+    assert_eq!(
+        agreed("ring_then_plain_directory_file"),
+        refused("no `mod lib;` line in d/main.rs or d.rs declares d/lib.rs")
+    );
+}
+
+/// `scratch/lib.rs` declares `scratch/main.rs` and `scratch/leaf.rs`, and `scratch/main.rs`
+/// declares `scratch/lib.rs`. On the trail from `scratch/main.rs`, the walk skips
+/// `scratch/main.rs` above `scratch/lib.rs`; on the trail from `scratch/leaf.rs`, the walk reads
+/// `scratch/main.rs` above `scratch/lib.rs` and continues above `scratch/main.rs`.
+#[test]
+fn a_file_above_is_passed_only_on_the_trail_that_holds_it() {
+    assert_eq!(
+        agreed("ring_with_leaf_from_main"),
+        refused("no `mod lib;` line in scratch/main.rs declares scratch/lib.rs")
+    );
+    assert_eq!(
+        agreed("ring_with_leaf_from_leaf"),
+        refused("no `mod main;` line in scratch/lib.rs declares scratch/main.rs")
+    );
+    let read = |name: &str| {
+        recorded_reads(name)
+            .iter()
+            .any(|(path, _)| *path == "<root>/scratch/main.rs")
+    };
+    assert!(!read("ring_with_leaf_from_main"));
+    assert!(read("ring_with_leaf_from_leaf"));
 }
 
 #[test]
@@ -1277,9 +1322,9 @@ fn reply(source: &str) -> &'static Text {
     }
 }
 
-/// The lister classifies `mod both;` as a `production` `item` when `cfg_attr(unix, path = …)`
-/// appears alone or alongside `cfg_attr(test, path = …)`, so the walk refuses the named file as
-/// undeclared.
+/// The recorded rows of the lister classify `mod both;` as a `production` `item` when
+/// `cfg_attr(unix, path = …)` appears alone or alongside `cfg_attr(test, path = …)`, so the walk
+/// refuses the named file as undeclared.
 #[test]
 fn a_file_named_by_one_path_under_another_option_and_one_under_test_is_undeclared() {
     let unix = |file: &str| format!("#[cfg_attr(unix, path = \"{file}\")]\n");
@@ -1319,17 +1364,16 @@ fn a_file_named_by_one_path_under_another_option_and_one_under_test_is_undeclare
 
 /// In the undeclared module `src/alone.rs`, a gated `#[path]` settles `src/probe_part.rs`
 /// immediately. An ungated `#[path]` requires the walk to resolve `src/alone.rs` first, and that
-/// walk's refusal is the answer for `src/lone_part.rs`.
+/// walk's refusal is the answer for `src/probe_part.rs` and for `src/lone_part.rs`.
 #[test]
 fn a_gated_path_line_settles_its_file_with_no_walk_above_the_line_s_file() {
+    let undeclared = refused("no `mod alone;` line in src/lib.rs declares src/alone.rs");
     assert_eq!(
         agreed("gated_path_line_in_undeclared_file"),
         Outcome::Value(true)
     );
-    assert_eq!(
-        agreed("plain_path_line_in_undeclared_file"),
-        refused("no `mod alone;` line in src/lib.rs declares src/alone.rs")
-    );
+    assert_eq!(agreed("ungated_path_line_in_undeclared_file"), undeclared);
+    assert_eq!(agreed("plain_path_line_in_undeclared_file"), undeclared);
 }
 
 #[test]
