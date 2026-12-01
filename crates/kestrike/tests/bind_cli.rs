@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 mod scratch;
 
 fn scratch(name: &str) -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o777)
+    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o700)
 }
 
 fn bind(args: &[&OsStr]) -> Output {

@@ -4,6 +4,7 @@
 //! and the first such call has the bound orderings and stands on the declared side of its anchors;
 //! each constant of a declared strength is bound. The sources are
 //! read as text with comments removed and literals emptied; a call is found by its callee's spelling.
+//! After reading a source, the transcription check rejects a lone `\r` and treats `\r\n` as `\n`.
 //!
 //! Each source stands under the checkout root: a declared path that is absolute, holds a `..` component
 //! or leaves the root through a link is refused before the file is read, as
@@ -21,9 +22,10 @@ use super::refusal::{
     tool_failure,
 };
 use crate::classes::{compiled, is_word};
-use crate::genmc::{bodies, normalized, read_source};
+use crate::genmc::{bodies, normalized, read_decoded};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
+use crate::orderings::sites::SourceRefusal;
 use crate::paths::{confined, joined};
 use crate::python::{WORD, equal, repr, same, str_of, truthy};
 
@@ -168,7 +170,9 @@ impl Sources<'_> {
     ///
     /// # Errors
     ///
-    /// A tool failure for a path that names no file under the root, which is not read;
+    /// The method returns a tool failure before reading an absolute path, a path containing a `..`
+    /// component, or a path that escapes the root through a link. It also returns a tool failure for a
+    /// file that holds a lone `\r`, with its line;
     /// [`Error::Value`] for a path that holds a NUL byte or bytes that are no UTF-8; [`Error::Os`] for a
     /// failed read.
     fn normalized(&mut self, path: &str) -> Result<String, Error> {
@@ -180,7 +184,10 @@ impl Sources<'_> {
             let named = format!("the declared file {}", Text::from(path).repr());
             tool_failure(outside.named(named).to_string())
         })?;
-        let text = normalized(&read_source(self.root, path).map_err(read_error)?);
+        let text = read_decoded(self.root, path).map_err(read_error)?;
+        let text = SourceRefusal::lines(text)
+            .map_err(|refusal| tool_failure(format!("{path}:{}: {refusal}", refusal.line())))?;
+        let text = normalized(&text);
         self.read.insert(path.to_owned(), text.clone());
         Ok(text)
     }
@@ -460,7 +467,8 @@ fn anchor_drift(
 /// for a `matching` count that leaves no occurrence. Where it comes to read the file of a strength or of
 /// a binding's side, a path that is absolute, holds a `..` component or leaves `root` through a link is
 /// a tool failure whose completion is `tool failure`, which [`Refusal::is_drift`] tells from a drift;
-/// the file is not read.
+/// path validation fails before the read. A lone `\r` in a source triggers a tool failure of the same
+/// completion, with the path as declared and the line of that `\r` counted by line feeds.
 pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let bindings = match lookup(declared, "bindings")? {

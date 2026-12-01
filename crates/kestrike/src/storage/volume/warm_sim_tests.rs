@@ -20,13 +20,13 @@ use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::super::publication_tests::{payload, reserved};
 use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::CaptureEntry;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
 pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
+use super::super::super::recovery::{CaptureEntry, CaptureError};
 use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
@@ -867,29 +867,41 @@ pub(crate) fn suffix_idle(storage: &Storage<TestPlatform>) -> bool {
         .is_ok_and(|capture| capture.suffix.idle())
 }
 
+/// A planted change: releases the capture pass in flight as the unrecorded removal of a member at step 1 does;
+/// `false` when the lock is refused, when no pass in flight could still publish, or when the removal leaves the pass
+/// publishable.
 pub(crate) fn release_capture(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
+    pool.capture_lock().is_ok_and(|mut capture| {
+        let publishable = capture.submission_allowed().is_ok();
+        capture.left(1, false);
+        publishable && capture.submission_allowed() == Err(CaptureError::Released)
+    })
+}
+
+/// Sets the mark the close's drain sets when it ends a mapping, so the storage refuses every later capture start
+/// `Drained`; `false` when the lock is refused.
+pub(crate) fn mark_drained(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.left(1, false))
+        .map(|mut capture| capture.drained())
         .is_ok()
 }
 
 /// A planted defect: clears the mark the close's drain set, so the storage admits the next capture start; `false`
-/// when the lock is refused.
+/// when the lock is refused or no mark stood.
 pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_drain())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_drain())
 }
 
 /// A planted defect: clears the mark an unrecorded fill left on the capture pass in flight, so the storage proves
-/// that pass's cut; `false` when the lock is refused.
+/// that pass's cut; `false` when the lock is refused or no pass in flight held the mark.
 pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_join())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_join())
 }
 
 /// The keys of `entries` that serve at `Live`, with every other key missing.

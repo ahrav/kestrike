@@ -28,6 +28,7 @@ pub struct Sources {
     build: PathBuf,
     environ: Environ,
     cargo: OsString,
+    python: OsString,
     limit: Duration,
     blob_limit: u64,
     tracked: Option<Arc<Tracked>>,
@@ -41,6 +42,7 @@ impl Sources {
             build,
             environ: first_of_each(environ),
             cargo: OsString::from("cargo"),
+            python: OsString::from("python3"),
             limit: LIMIT,
             blob_limit: READ_LIMIT,
             tracked: None,
@@ -51,6 +53,13 @@ impl Sources {
     pub fn with_cargo(mut self, cargo: OsString) -> Self {
         self.cargo = cargo;
         self.emptied()
+    }
+
+    /// `with_python` sets the Python command and keeps the cached listing of tracked files, the
+    /// lister's path and the lister's rows, which come from Git and Cargo alone.
+    pub fn with_python(mut self, python: OsString) -> Self {
+        self.python = python;
+        self
     }
 
     pub fn with_limit(mut self, limit: Duration) -> Self {
@@ -83,6 +92,10 @@ impl Sources {
 
     pub fn cargo(&self) -> &OsStr {
         &self.cargo
+    }
+
+    pub fn python(&self) -> &OsStr {
+        &self.python
     }
 
     pub fn limit(&self) -> Duration {

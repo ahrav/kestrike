@@ -25,16 +25,17 @@ use crate::paths;
 use crate::python;
 use crate::text::{Text, is_line_break, strip_str, text};
 
-/// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value nested up to
-/// [`json::MAX_DEPTH`] levels. The parser
-/// checks each object for duplicate keys at its closing `}`, so it reports a duplicate before a later
-/// syntax error.
+/// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value as
+/// [`json::parse_unique`] reads it, with `NaN`, `Infinity` and `-Infinity` taken as non-finite floats.
+/// The parser checks each object for duplicate keys at its closing `}`, so it reports a duplicate
+/// before a later syntax error.
 ///
 /// # Errors
 ///
 /// `parse` returns a refusal with `<what> repeats an object key` for a duplicate key or
-/// `<what> is not JSON: <reason>` for invalid UTF-8 or a JSON syntax error. A syntax error's reason
-/// ends with ` at byte <offset>`, and the offset counts the byte order mark.
+/// `<what> is not JSON: <reason>` for invalid UTF-8, a JSON syntax error, nesting past
+/// [`json::MAX_DEPTH`] levels or an integer token of more than [`json::MAX_INTEGER_DIGITS`] digits.
+/// A syntax error's reason ends with ` at byte <offset>`, and the offset counts the byte order mark.
 pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
     json::parse_unique(decoded).map_err(|error| match error {
@@ -71,15 +72,15 @@ fn prefix(name: &str) -> Text {
 
 fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Result<Line, Refusal> {
     let prefix = prefix(name);
-    let raw: Vec<(usize, &Text)> = stderr
+    let mut raw = stderr
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.starts_with(&prefix))
-        .collect();
-    let [(position, line)] = raw[..] else {
+        .filter(|(_, line)| line.starts_with(&prefix));
+    let first = raw.next();
+    let count = usize::from(first.is_some()) + raw.count();
+    let (Some((position, line)), 1) = (first, count) else {
         return Err(Refusal::refused(Text::from(format!(
-            "the raw stderr artifact holds {} {name} lines, not one",
-            raw.len()
+            "the raw stderr artifact holds {count} {name} lines, not one"
         ))));
     };
     if stdout.iter().any(|line| line.starts_with(&prefix)) {
@@ -100,28 +101,27 @@ fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Res
         }
     };
     let named = Value::String(Text::from(name));
-    let events: Vec<&Object> = events
-        .iter()
-        .filter_map(|event| match event {
-            Value::Object(event) if python::equal(got(event, "name"), &named) => Some(event),
-            _ => None,
-        })
-        .collect();
+    let mut events = events.iter().filter_map(|event| match event {
+        Value::Object(event) if python::equal(got(event, "name"), &named) => Some(event),
+        _ => None,
+    });
+    let first = events.next();
+    let count = usize::from(first.is_some()) + events.count();
     let detail_value = Value::String(detail.clone());
-    match events[..] {
-        [event] if python::equal(got(event, "detail"), &detail_value) => {
+    match (first, count) {
+        (Some(event), 1) if python::equal(got(event, "detail"), &detail_value) => {
             Ok(Line { detail, position })
         }
         _ => Err(Refusal::refused(Text::from(format!(
-            "the receipt records {} {name} lines, not the one the raw stderr artifact holds",
-            events.len()
+            "the receipt records {count} {name} lines, not the one the raw stderr artifact holds"
         )))),
     }
 }
 
 /// `lines` returns the line of each name of [`WITNESS`] and then of `injection`'s label, from the
-/// complete lines of `stdout` and `stderr` and the receipt's case `entry`. A line's position is its
-/// index among the complete lines of `stderr`. An `entry` without `observed` holds no event.
+/// [complete lines](complete_lines) of `stdout` and `stderr` and the receipt's case `entry`. A line's
+/// position is its index among the complete lines of `stderr`. An `entry` without `observed` holds no
+/// event.
 ///
 /// # Errors
 ///
@@ -160,7 +160,8 @@ pub struct Repeat {
 }
 
 impl Repeat {
-    /// `record` holds `receipt`, `artifacts`, `measurements` and `verdicts`, in that order.
+    /// `record` holds `receipt`, `artifacts`, `measurements` and `verdicts`, in that order; `verdicts`
+    /// holds the five verdicts of [`verdicts`], each `pass`, `fail <rule>` or `inconclusive`.
     pub fn record(&self) -> &Object {
         &self.record
     }
@@ -292,20 +293,35 @@ fn stem(path: &Text, name: &Text) -> Text {
 
 const REPLACEMENT: &str = "\u{fffd}";
 
-/// `assembled` joins the texts `pieces` yields in space reserved for exactly their bytes.
+/// `assembled` joins the texts `pieces` yields in space reserved for exactly their bytes. Its first
+/// call to `pieces` computes the total byte length, and its second supplies the texts to join, whose
+/// total must match the first call's.
 ///
 /// # Errors
 ///
-/// `assembled` returns a [`Kind::Fault`] naming `what` if the reservation fails.
+/// `assembled` returns a [`Kind::Fault`] naming `what` if the reservation fails, or if the second
+/// call yields a different total byte length than the first.
 fn assembled<'a, I>(pieces: impl Fn() -> I, what: &str) -> Result<String, Refusal>
 where
     I: Iterator<Item = &'a str>,
 {
     let length = pieces().try_fold(0_usize, |length, piece| length.checked_add(piece.len()));
+    let length = length.unwrap_or(usize::MAX);
     let mut joined = Vec::new();
-    room(&mut joined, length.unwrap_or(usize::MAX), what)?;
+    room(&mut joined, length, what)?;
     for piece in pieces() {
+        if piece.len() > length - joined.len() {
+            return Err(fault(format!(
+                "{what} outgrow their reserved {length} bytes"
+            )));
+        }
         joined.extend_from_slice(piece.as_bytes());
+    }
+    if joined.len() != length {
+        return Err(fault(format!(
+            "{what} fill {} of their reserved {length} bytes",
+            joined.len()
+        )));
     }
     Ok(String::from_utf8(joined).expect("UTF-8 texts join to UTF-8"))
 }
@@ -345,24 +361,28 @@ fn occurrences(output: &str, witness: &Text) -> usize {
         .map_or(0, |witness| output.matches(witness).count())
 }
 
-/// `start` holds `entry`'s start event to the run identity `run`, the package's profile and case, the
-/// `role` argument, and an integer ordinal of 1.
-fn start(entry: &Object, run: &Value, package: &Object, role: &Value) -> Result<(), Refusal> {
+/// `start` checks `entry`'s start event against `run`, the `profile` argument, the package's case,
+/// the `role` argument and an integer ordinal of 1, and returns the package's case.
+fn start<'p>(
+    entry: &Object,
+    run: &Value,
+    package: &'p Object,
+    profile: &Value,
+    role: &Value,
+) -> Result<&'p Value, Refusal> {
     let Value::Object(start) = got(entry, "start") else {
         return Err(Refusal::refused(Text::from(
             "the receipt records no start event, which the lane writes only under an observer log \
              (hardware-lane.py run --observer DIR --episode <run identity>, with a fresh log)",
         )));
     };
+    let case = member(package, "case", "the package")?;
     let expected = [
         ("kind", key("start")),
         ("episode", run.clone()),
-        (
-            "profile",
-            member(package, "profile", "the package")?.clone(),
-        ),
+        ("profile", profile.clone()),
         ("role", role.clone()),
-        ("case", member(package, "case", "the package")?.clone()),
+        ("case", case.clone()),
     ];
     if expected
         .iter()
@@ -385,7 +405,7 @@ fn start(entry: &Object, run: &Value, package: &Object, role: &Value) -> Result<
             python::repr(ordinal)
         ))));
     }
-    Ok(())
+    Ok(case)
 }
 
 /// `bound` returns the host instance and the volume, after it holds the mappings digest to one value
@@ -443,11 +463,11 @@ fn artifacts(path: &Text, case_id: &Text) -> Result<Artifacts, Refusal> {
         Value::String(Text::from(python::hexdigest(&stdout))),
     );
     digests.insert("stderr", Value::String(stderr_digest.clone()));
-    let stdout = lossy(&stdout, "the decoded bytes of the raw stdout artifact")?;
-    let stderr = {
-        let raw = stderr;
-        lossy(&raw, "the decoded bytes of the raw stderr artifact")?
+    let stdout = {
+        let raw = stdout;
+        lossy(&raw, "the decoded bytes of the raw stdout artifact")?
     };
+    let stderr = lossy(&stderr, "the decoded bytes of the raw stderr artifact")?;
     Ok(Artifacts {
         digests,
         stderr_digest,
@@ -531,16 +551,17 @@ fn named(found: &Lines, injection: Injection) -> [(&'static str, &Line); 4] {
 }
 
 fn summarized(entry: &Object, output: &str) -> Result<(), Refusal> {
-    let mut printed = output
+    let printed = output
         .split(|code: char| is_line_break(u32::from(code)))
         .filter(|line| line.starts_with("test result:"));
     let same = match got(entry, "summary") {
-        Value::Array(recorded) => {
-            recorded.iter().all(|item| match (item, printed.next()) {
-                (Value::String(item), Some(line)) => item.to_str() == Some(line),
-                _ => false,
-            }) && printed.next().is_none()
-        }
+        Value::Array(recorded) => recorded
+            .iter()
+            .map(|item| match item {
+                Value::String(item) => item.to_str(),
+                _ => None,
+            })
+            .eq(printed.map(Some)),
         _ => false,
     };
     if same {
@@ -582,7 +603,11 @@ fn identity(section: &Object) -> Result<Object, Refusal> {
 /// `.stdout` and `.stderr`. After the receipt parses and the profile and the manifest's `platforms` are
 /// read, it calls `lane` once with the manifest's `platforms`, the package's profile name and profile, a
 /// one-element slice holding the receipt, `digest` and `revision`; `lane` alone binds the receipt to
-/// `digest` and `revision`.
+/// `digest` and `revision`. The caller passes as `digest` the SHA-256 of the manifest bytes `document`
+/// was parsed from, as `package` a package of that `document`, as `run` the identity it derives from
+/// the campaign, the package and the repeat, and as `revision` the campaign's revision.
+///
+/// An admitted repeat's record holds its verdicts, each `pass`, `fail <rule>` or `inconclusive`.
 ///
 /// # Errors
 ///
@@ -609,12 +634,12 @@ pub fn admit(
     let receipt_digest = Text::from(python::hexdigest(&data));
     drop(data);
     let profiles = subscript(document, &key("profiles"), "the manifest")?;
-    let name = member(package, "profile", "the package")?;
-    let profile = subscript(&profiles, name, "the manifest's profiles")?;
-    let Value::String(name) = name else {
+    let profile_name = member(package, "profile", "the package")?;
+    let profile = subscript(&profiles, profile_name, "the manifest's profiles")?;
+    let Value::String(name) = profile_name else {
         return Err(fault(format!(
             "the package's profile is no text: {}",
-            shown(name)
+            shown(profile_name)
         )));
     };
     let platforms = subscript(document, &key("platforms"), "the manifest")?;
@@ -644,9 +669,8 @@ pub fn admit(
     let role_cases = subscript(&role_entry, &key("cases"), "the package's role")?;
     let case = subscript(&role_cases, &zero(), "the role's cases")?;
     let entry = object(&entry, "the receipt's first case")?;
-    start(entry, &run_value, package, role)?;
+    let case_id = start(entry, &run_value, package, profile_name, role)?;
     let bound = bound(section, entry)?;
-    let case_id = member(package, "case", "the package")?;
     let Value::String(case_id) = case_id else {
         return Err(fault(format!(
             "the package's case is no text: {}",

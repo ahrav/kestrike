@@ -182,7 +182,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
     let report = passing(&Config::six(1));
     let later = Tenure { g: 3, a: 14 };
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 20] = [
+    let edits: [(&str, Edit); 21] = [
         ("the takeovers", |r| r.takeovers += 1),
         ("the crashes", |r| r.crashes += 1),
         ("the rounds", |r| r.rounds += 1),
@@ -230,6 +230,18 @@ fn the_digest_changes_with_every_part_of_a_report() {
         ("a blocker run of the status rows", |r| {
             let blocker = crate::failover::zone_loop::status::Blocker::CensusFull;
             r.recon.runs.push((6, blocker, 1, None));
+        }),
+        // No printed line carries an outcome row either.
+        ("an outcome row of the reconcilers' log", |r| {
+            use crate::failover::zone_loop::actuate::{Reason, Verdict};
+            use crate::failover::zone_loop::plan::Step;
+            let (shard, host) = (r.shards[5].placement.shard, r.shards[5].owner);
+            r.recon.outcomes.push(reconcile::Stepped {
+                round: 1,
+                actor: 6,
+                step: Step::Detach { shard, host },
+                verdict: Verdict::Wait(Reason::Settling),
+            });
         }),
     ];
     for (part, edit) in edits {
@@ -444,7 +456,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_72_80_to_90_95_to_106_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_106_110_118_and_119()
 {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -453,15 +465,15 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_72_80_to_90_95_to_1
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
             71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
             100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
-            49, 60, 61, 62, 63, 64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
-            106, 90
+            49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
+            88, 89, 106, 90
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 88);
+    assert_eq!(identities.len(), 90);
 }
 
 #[test]
@@ -2340,19 +2352,22 @@ fn a_slot_move_whose_slot_names_another_host_than_the_designation_stops_by_name(
     assert!(planned.is_some(), "the move committed");
 }
 
-/// The `large` layout as its documentation states it, with no decision: two zones of six hosts in the partitions
-/// (H0, H1), (H2, H3), (H4) and (H5), and eight shards a zone. In each zone H0 owns four shards, H2 and H4 two each,
-/// and H1, H3 and H5 none; each of those three stands by for shards of two owners; every standby stands in its
-/// shard's zone outside its owner's partition; and zone 2 places its hosts and shards as zone 1 does.
+/// The `large` layout as its documentation states it, a shape `Shape::check` accepts, placed with no decision: two
+/// zones of six hosts in the partitions (H0, H1), (H2, H3), (H4) and (H5), and eight shards a zone. In each zone H0
+/// owns four shards, H2 and H4 two each, and H1, H3 and H5 none; H1 stands by for two shards, H3 and H5 for three
+/// each, and H0, H2 and H4 for none; each of H1, H3 and H5 stands by for shards of two owners; every standby stands in
+/// its shard's zone outside its owner's partition; and zone 2 places its hosts and shards as zone 1 does.
 #[test]
 fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby_outside_its_owners_partition()
  {
     use crate::failover::arbiter::Partition;
     use crate::failover::standbys::Zone;
     let shape = Config::large(1).shape;
+    assert_eq!(shape.check(), Ok(()));
     assert_eq!(shape.placing.counts(), Some((2, 4, 6, 16)));
     let mut draws = Draws::record(1);
     let topology = Topology::draw(&shape, &mut draws).unwrap();
+    assert_eq!(draws.decisions(), 0, "the large layout takes no decision");
     let (members, placements) = (&topology.members, &topology.placements);
     assert_eq!((members.len(), placements.len()), (12, 16));
     for (at, member) in members.iter().enumerate() {
@@ -2366,11 +2381,27 @@ fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby
     }
     for zone in 0..2 {
         let of_zone = &placements[zone * 8..(zone + 1) * 8];
+        // Each shard and its two hosts lie in the zone, so a member's index less the zone's first is its host.
+        for (at, placement) in of_zone.iter().enumerate() {
+            let (owner, standby) = (&members[placement.owner], &members[placement.standby]);
+            assert_eq!(placement.zone, Zone(zone as u16 + 1), "zone {zone} s{at}");
+            assert_eq!(
+                (owner.zone, standby.zone),
+                (placement.zone, placement.zone),
+                "zone {zone} s{at}"
+            );
+        }
         let host = |member: usize| member - zone * 6;
         let owned = |h: usize| of_zone.iter().filter(|p| host(p.owner) == h).count();
         assert_eq!(
             [0, 1, 2, 3, 4, 5].map(owned),
             [4, 0, 2, 0, 2, 0],
+            "zone {zone}"
+        );
+        let stood = |h: usize| of_zone.iter().filter(|p| host(p.standby) == h).count();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(stood),
+            [0, 2, 0, 3, 0, 3],
             "zone {zone}"
         );
         for standby in [1, 3, 5] {
@@ -2386,8 +2417,6 @@ fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby
         }
         for (at, placement) in of_zone.iter().enumerate() {
             let (owner, standby) = (&members[placement.owner], &members[placement.standby]);
-            assert_eq!(placement.zone, Zone(zone as u16 + 1), "s{at}");
-            assert_eq!((owner.zone, standby.zone), (placement.zone, placement.zone));
             assert_ne!(owner.partition, standby.partition, "zone {zone} s{at}");
             let first = &placements[at];
             assert_eq!(
@@ -2559,11 +2588,14 @@ fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
 
 /// The catalog's credit of one run and the sweeps' refusals of runs that miss it. An entry is met only by its
 /// required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a hostile entry
-/// and a required failure not by a legal pass. A run is credited only beside an equal replay. Each sweep returns an
-/// error for a run that misses its entry's outcome: the catalog's sweep over roots (`catalog::swept`), its digest
-/// lines (`catalog::digests`) and the drawn cycles' sweep (`cycles::discover`). The cycles' sweep requires credit
-/// pass under every profile, refuses a run whose replay is another report, and sends its first passing run through
-/// the boundary controls, which refuse a run with no boundary sample.
+/// and a required failure not by a legal pass. An entry of a hostile profile requires the hostile outcome. On copies
+/// of the host loss's report, a hosted scenario's hostile entry is met by the hostile credit beside every witness
+/// alone, and its required failure by a verdict of its rule beside every witness or by an outcome of its rule. A run
+/// is credited only beside an equal replay. Each sweep returns an error for a run that misses its entry's outcome:
+/// the catalog's sweep over roots (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles'
+/// sweep (`cycles::discover`). The cycles' sweep requires credit pass under every profile, refuses a run whose replay
+/// is another report, and sends its first passing run through the boundary controls, which refuse a run with no
+/// boundary sample.
 #[test]
 #[ignore = "the sweeps' credit of nine runs of the six-host and host-loss layouts; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
@@ -2571,16 +2603,19 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     let report = passing(&Config::six(1));
     let legal = Entry::new("restarts-six", Config::six(1));
     assert_eq!(legal.required, Required::Pass);
+    // An entry of a hostile profile, a plant's or an armed one's, requires the hostile outcome.
+    let planted = Config::six(1).hostile(Plant::TwinTenure, 2);
+    for config in [planted, Config::six(1).arm(faults::Hostile::Clock)] {
+        let required = Entry::new("hostile", config).required;
+        assert_eq!(required, Required::Hostile, "{:?}", config.profile);
+    }
     assert!(legal.met(&report));
     assert_eq!(legal.credited(&report, &Ok(report.clone())), Ok(()));
     let other = Ok(passing(&Config::six(2)));
     let differs = legal.credited(&report, &other).unwrap_err();
-    assert!(
-        differs.starts_with("restarts-six root 1 replayed to Ok("),
-        "{differs}"
-    );
+    assert!(differs.starts_with("replayed to Ok("), "{differs}");
     let stopped = Err(Stopped::Shape(Refused::Shards(33)));
-    let refused = "restarts-six root 1 replayed to Err(Shape(Shards(33)))";
+    let refused = "replayed to Err(Shape(Shards(33)))";
     assert_eq!(legal.credited(&report, &stopped), Err(refused.into()));
 
     let mut failed = report.clone();
@@ -2621,6 +2656,64 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     };
     assert!(!another.met(&failed), "a failure of another rule");
 
+    // A hosted scenario's entry reads the scenario's outcome beside the credit. A hostile entry is met by the hostile
+    // credit of a run that reached every witness, and not by a hostile run short of one.
+    let hostile_loss = Entry {
+        required: Required::Hostile,
+        ..host_loss.clone()
+    };
+    let mut armed = lost.clone();
+    armed.config.profile = Profile::Arm(faults::Hostile::Clock);
+    assert_eq!(
+        armed.credit(),
+        Verdict::Unrun(HOSTILE),
+        "{}",
+        armed.summary()
+    );
+    assert!(hostile_loss.met(&armed), "a hostile run with every witness");
+    let mut short = armed.clone();
+    short.hosts.takeovers.clear();
+    assert_eq!(short.credit(), Verdict::Unrun(hosts::TAKEOVERS));
+    assert!(
+        !hostile_loss.met(&short),
+        "a hostile run short of a witness"
+    );
+    // A required failure is met by a failed verdict of its rule beside every witness, and by an outcome that fails
+    // with its rule. It is not met by its verdict's failure beside a missing witness, or beside an outcome that fails
+    // with another rule.
+    let two_owners = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let failing_loss = Entry {
+        required: Required::Fails(oracles::TWO_OWNERS),
+        ..host_loss.clone()
+    };
+    let mut twice_owned = lost.clone();
+    twice_owned.verdicts.one_owner = two_owners.clone();
+    assert!(hosts::expected(&twice_owned).passed());
+    assert!(
+        failing_loss.met(&twice_owned),
+        "a failed verdict of its rule"
+    );
+    let stale = Entry {
+        required: Required::Fails(hosts::STALE_HIT),
+        ..host_loss.clone()
+    };
+    let mut stale_hit = lost.clone();
+    stale_hit.hosts.stale_hits = 1;
+    assert_eq!(hosts::expected(&stale_hit).rule(), Some(hosts::STALE_HIT));
+    assert_eq!(stale_hit.credit().rule(), Some(hosts::STALE_HIT));
+    assert!(stale.met(&stale_hit), "an outcome that fails with its rule");
+    let mut unreached = unwitnessed.clone();
+    unreached.verdicts.one_owner = two_owners.clone();
+    assert_eq!(unreached.credit(), two_owners);
+    assert!(!failing_loss.met(&unreached), "beside a missing witness");
+    let mut both = stale_hit.clone();
+    both.verdicts.one_owner = two_owners.clone();
+    assert_eq!(both.credit(), two_owners);
+    assert!(
+        !failing_loss.met(&both),
+        "beside an outcome of another rule"
+    );
+
     let lines = report.lines().join("\n");
     let unmet = format!("1 of 1 runs failed: restarts-six root 1: pass\n{lines}");
     assert_eq!(swept(std::slice::from_ref(&hostile), 1..=1), Err(unmet));
@@ -2646,7 +2739,7 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     let another = |_: &Config, _: &super::Recording| run(&Config::six(2));
     let replayed = cycles::discover_by([Config::six(1)].into_iter(), another).unwrap_err();
     assert!(
-        replayed.starts_with("1 runs failed: root 1: cycles root 1 replayed to Ok("),
+        replayed.starts_with("1 runs failed: root 1: replayed to Ok("),
         "{replayed}"
     );
     // The first passing run goes through the boundary controls, which a run with no boundary sample cannot carry.
@@ -2659,8 +2752,10 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");
 
-/// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds and the layout's zones as
-/// constants of its own, which must be the fleet's.
+/// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds, the layout's zones and the
+/// reconcilers a zone of the two-reconciler row as constants of its own, which must be the fleet's. The judge requires
+/// the product of the last two as the row's ticking reconcilers, the count `Reconciled::complete` derives from the
+/// shape of `cycles::reconciled_config`.
 #[test]
 fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
     let judge = include_str!("../../../../../../scripts/select-tests.py");
@@ -2679,6 +2774,12 @@ fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
     assert_eq!(constant("FLEET_CYCLE_ROUNDS"), super::cycles::ROUNDS as u64);
     let zones = Config::large(1).shape.zones;
     assert_eq!(constant("FLEET_CYCLE_ZONES"), u64::from(zones));
+    let shape = super::cycles::reconciled_config(1).shape;
+    assert_eq!(shape.zones, zones, "the two-reconciler row's zones");
+    assert_eq!(
+        constant("FLEET_CYCLE_RECONCILERS"),
+        u64::from(shape.reconcilers)
+    );
 }
 
 /// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.
@@ -2701,6 +2802,7 @@ pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
 
 #[test]
 fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
+    use super::cycles::{DELAY_ROOTS, ERROR_ROOTS, RECONCILER_ROOTS};
     let members = inventory_members;
     let mut pinned: Vec<String> = (PINNED.iter())
         .map(|(name, _, root)| format!("{name} root {root}"))
@@ -2722,6 +2824,15 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
         .flat_map(|entry| ROOTS.map(move |root| format!("{} root {root}", entry.name)))
         .collect();
     assert_eq!(members("long-run", "fleet-scenarios"), scenarios);
+    // Each drawn-cycles set with one change runs the roots of its range, and its row lists one member a root.
+    for (id, roots) in [
+        ("fleet-cycles-delay", DELAY_ROOTS),
+        ("fleet-cycles-errors", ERROR_ROOTS),
+        ("fleet-cycles-reconcilers", RECONCILER_ROOTS),
+    ] {
+        let roots: Vec<String> = roots.map(|root| format!("root {root}")).collect();
+        assert_eq!(members("long-run", id), roots, "{id}");
+    }
     // The `fleet-scenarios` member expression accepts a pass for names outside its exclusion list, so the list must
     // contain exactly the catalog names whose required outcome is other than `Pass`.
     let row = inventory_row("long-run", "fleet-scenarios");
@@ -2898,9 +3009,18 @@ fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
 /// A fresh activation's retry is bound to the owner's uninterrupted ownership since the activation stayed due: a
 /// held fresh activation of the record's owner reruns as a retry, and once the record names another owner and then
 /// that owner again over the same replacement, the retry is no longer borne out and holds no host loop open, while
-/// a bump by the owner itself keeps it.
+/// a bump by the owner itself keeps it. The rule reads the hold as the activation's by its mark, so it holds alike
+/// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
 fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back() {
+    for role in [crate::host::Role::Fresh, crate::host::Role::Restart] {
+        a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role);
+    }
+}
+
+/// The case of `a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back` for an activation's hold
+/// whose incarnation read `role`.
+fn a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role: crate::host::Role) {
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
@@ -2909,7 +3029,7 @@ fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back()
     let record = fleet.record_now(at);
     let owner = fleet.member_of(record.owner).expect("the owner's member");
     fleet.round = 5;
-    fleet.held(at, owner, super::volumes::Held::of_fresh(None));
+    fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
     fleet.rerun_held(at);
     fleet.round = 6;
     let bumped = ShardRecord {
@@ -2949,42 +3069,60 @@ fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back()
     );
 }
 
+/// Commits two versions of cell `at`'s shard record after `record`: one that names the cell's standby owner, and
+/// one that names `record`'s owner again, over the same volume.
+fn away_and_back(fleet: &Fleet<'_>, at: usize, record: ShardRecord) {
+    let taker = fleet.cells[at].placement.standby;
+    let taken = ShardRecord {
+        owner: fleet.topology.members[taker].host,
+        standby: Some(record.owner),
+        attempts: record.attempts + 1,
+        ..record
+    };
+    commit_shard(fleet, &taken);
+    let back = ShardRecord {
+        owner: record.owner,
+        standby: Some(taken.owner),
+        attempts: taken.attempts + 1,
+        ..taken
+    };
+    commit_shard(fleet, &back);
+}
+
 /// A held fresh activation's ownership boundary is the count of record versions at its hold, and a later mark of
 /// the same activation keeps it. With the record naming another owner and then the first owner again before the
 /// device returns, the rerun of the hold is no retry; with those two versions committed between the device's return
 /// and the owner's crash, the crash's mark is no retry either. A crash with no owner change between keeps the
-/// retry.
+/// retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
+/// The hold sets the boundary, and a mark keeps it, by the hold's mark that it is an activation's: each case holds
+/// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
 fn a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold() {
+    for role in [crate::host::Role::Fresh, crate::host::Role::Restart] {
+        a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role);
+    }
+}
+
+/// The cases of `a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold` for an activation's hold
+/// whose incarnation read `role`.
+fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::Role) {
     let config = Config::host_loss(1);
     let at = 0;
-    let held = || {
+    let seeded = || {
         let mut draws = Draws::record(config.root);
         let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
         fleet.start_hosts();
         let record = fleet.record_now(at);
         let owner = fleet.member_of(record.owner).expect("the owner's member");
         fleet.round = 5;
-        fleet.held(at, owner, super::volumes::Held::of_fresh(None));
         (fleet, record, owner)
     };
-    let away_and_back = |fleet: &Fleet<'_>, record: ShardRecord| {
-        let taker = fleet.cells[at].placement.standby;
-        let taken = ShardRecord {
-            owner: fleet.topology.members[taker].host,
-            standby: Some(record.owner),
-            attempts: record.attempts + 1,
-            ..record
-        };
-        commit_shard(fleet, &taken);
-        let back = ShardRecord {
-            owner: record.owner,
-            standby: Some(taken.owner),
-            attempts: taken.attempts + 1,
-            ..taken
-        };
-        commit_shard(fleet, &back);
+    let held = || {
+        let (mut fleet, record, owner) = seeded();
+        fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
+        (fleet, record, owner)
     };
+    let away_and_back = |fleet: &Fleet<'_>, record: ShardRecord| away_and_back(fleet, at, record);
     let crash = |fleet: &mut Fleet<'_>, owner: usize| {
         let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
         let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
@@ -3023,6 +3161,253 @@ fn a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold() {
     assert!(
         fleet.fresh_retries(at, &fleet.record_now(at)),
         "a crash with no owner change between"
+    );
+
+    let (mut fleet, record, owner) = seeded();
+    away_and_back(&fleet, record);
+    fleet.held(at, owner, super::volumes::Held::of_activation(role, None));
+    fleet.rerun_held(at);
+    fleet.round = 6;
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "the shard left its owner and came back before the hold"
+    );
+}
+
+/// A hold that is no activation's neither sets the boundary of an activation's retry nor keeps it at a later mark,
+/// though it reports kind `Fresh`: `Fleet::held` and `Fleet::mark_fresh` read the hold's mark and not its kind. With
+/// an activation due from the seeded boundary and the record naming another owner and then the first owner again,
+/// the retry is not borne out, and such a hold recorded after those versions leaves it so. A mark made while such a
+/// hold stands sets its own boundary, behind which those versions stand, so the retry is due.
+#[test]
+fn a_hold_that_is_no_activation_s_sets_and_keeps_no_retry_boundary() {
+    let config = Config::host_loss(1);
+    let at = 0;
+    let plain = super::volumes::Held::of_role(crate::host::Role::Fresh, None);
+    let seeded = || {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        fleet.round = 6;
+        (fleet, record, owner)
+    };
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.cells[at].fresh_unread = Some((5, record.active, owner));
+    away_and_back(&fleet, at, record);
+    assert!(!fleet.fresh_retries(at, &fleet.record_now(at)));
+    fleet.held(at, owner, plain);
+    assert!(
+        !fleet.fresh_retries(at, &fleet.record_now(at)),
+        "a hold that is no activation's set the retry's boundary"
+    );
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.held(at, owner, plain);
+    away_and_back(&fleet, at, record);
+    fleet.mark_fresh(at, (5, record.active, owner));
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "a mark kept the boundary of a hold that is no activation's"
+    );
+}
+
+/// A crash of the host of an activation's hold keeps the activation due and queues no restart of the cell for the
+/// host's return, whichever kind the hold reports: the replacement never attached, so the host held no tenure of
+/// the cell to restart. `Fleet::lose_host` reads the hold's mark and not its kind. The same crash under a hold of
+/// kind `Fresh` that is no activation's, or under a held restart, leaves no activation due and queues the cell's
+/// restart.
+#[test]
+fn a_crash_under_an_activation_s_hold_keeps_the_activation_due_and_queues_no_restart() {
+    use super::volumes::Held;
+    use crate::host::Role;
+    let cases = [
+        (
+            "a first activation's hold",
+            Held::of_activation(Role::Fresh, None),
+        ),
+        ("a retry's hold", Held::of_activation(Role::Restart, None)),
+        (
+            "a hold of kind Fresh that is no activation's",
+            Held::of_role(Role::Fresh, None),
+        ),
+        ("a held restart", Held::of_restart(None)),
+    ];
+    let config = Config::host_loss(1);
+    let at = 0;
+    for (case, hold) in cases {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        assert_eq!(fleet.cells[at].holder, owner);
+        fleet.round = 5;
+        fleet.held(at, owner, hold);
+        let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+        let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
+        assert!(lost.is_ok(), "the owner's crash");
+        let due = fleet.cells[at].fresh_unread == Some((5, record.active, owner));
+        let queued = fleet.held_at_stop.contains(&(at, owner));
+        assert_eq!((due, queued), (hold.activation, !hold.activation), "{case}");
+    }
+}
+
+/// A crash leaves a fresh activation that stays due with no hold as it stood, and its host's return queues no
+/// restart of the activation's cell. s0's cell carries the marker of its owner's activation, set when the
+/// activation's incarnation ended, and no hold; the owner's own bump commits after that. The owner's crash keeps
+/// the marker and its boundary, and counts s0 among the shards the owner held. The owner's return queues the restart
+/// of each other shard it held and none of s0, whose retry stays due. Control: under a marker that names another
+/// member, the crashed owner's return restarts s0.
+#[test]
+fn a_crash_keeps_a_due_fresh_activation_that_holds_nothing_as_it_stood_and_its_return_restarts_no_such_cell()
+ {
+    let config = Config::host_loss(1);
+    let at = 0;
+    // The fleet with s0's marker naming the owner, or the standby when `other`, and the owner's later bump.
+    let marked = |other: bool| {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        assert_eq!(fleet.cells[at].holder, owner);
+        let named = match other {
+            true => fleet.cells[at].placement.standby,
+            false => owner,
+        };
+        fleet.round = 5;
+        fleet.mark_fresh(at, (4, record.active, named));
+        assert!(
+            fleet.cells[at].held.is_empty(),
+            "the activation holds nothing"
+        );
+        let bumped = ShardRecord {
+            attempts: record.attempts + 1,
+            ..record
+        };
+        commit_shard(&fleet, &bumped);
+        (fleet, owner)
+    };
+    // The owner's crash, and then the cells its return queues a restart of.
+    let returned = |fleet: &mut Fleet<'_>, owner: usize| -> (Vec<usize>, Vec<usize>) {
+        let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+        let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
+        let lost = lost.expect("the owner's crash");
+        fleet.round += 1;
+        fleet.boot_host(owner);
+        fleet.queue_returns(owner);
+        assert!(fleet.held_at_stop.is_empty(), "{:?}", fleet.held_at_stop);
+        let queued = fleet.returns.iter().map(|&(cell, _)| cell).collect();
+        (lost, queued)
+    };
+
+    let (mut fleet, owner) = marked(false);
+    let stood = (fleet.cells[at].fresh_unread, fleet.cells[at].fresh_from);
+    let (lost, queued) = returned(&mut fleet, owner);
+    assert!(lost.contains(&at) && lost.len() > 1, "{lost:?}");
+    let others: Vec<usize> = lost.iter().copied().filter(|&cell| cell != at).collect();
+    assert_eq!(
+        queued, others,
+        "the return restarts the owner's other shards"
+    );
+    let cell = &fleet.cells[at];
+    assert_eq!(
+        (cell.fresh_unread, cell.fresh_from),
+        stood,
+        "the crash marks no activation that holds nothing"
+    );
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "the retry stays due"
+    );
+
+    let (mut fleet, owner) = marked(true);
+    let (lost, queued) = returned(&mut fleet, owner);
+    assert_eq!(queued, lost, "another member's marker");
+    assert!(queued.contains(&at), "{queued:?}");
+}
+
+/// A crash leaves a cell to its activation's retry only while the cell's marker still stands for one: the record
+/// names the marker's replacement active and its member owner, and every version committed since the marker's
+/// boundary names that member (`Fleet::fresh_stands`). s0's cell carries the marker of its owner's activation and no
+/// hold. With the record naming the standby owner and then the first owner again over the same replacement, the
+/// marker is no retry, and the owner's return restarts s0 with the owner's other shards; so it does under a marker
+/// over another volume than the record's active one. Control: a marker set in the crash's own round stands, though
+/// its retry is due from a later round, and the return restarts no s0.
+#[test]
+fn a_crash_under_a_fresh_marker_that_stands_for_no_retry_leaves_the_cell_to_its_hosts_return() {
+    let config = Config::host_loss(1);
+    let at = 0;
+    // The fleet in round 5 with s0's record and its owner's member, s0 held by that member.
+    let seeded = || {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        assert_eq!(fleet.cells[at].holder, owner);
+        fleet.round = 5;
+        (fleet, record, owner)
+    };
+    // The owner's crash, and then the cells its return queues a restart of.
+    let returned = |fleet: &mut Fleet<'_>, owner: usize| -> (Vec<usize>, Vec<usize>) {
+        assert!(fleet.cells[at].held.is_empty(), "no hold");
+        let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+        let lost = fleet.lose_host(&mut live, owner, hosts::Up::Down);
+        let lost = lost.expect("the owner's crash");
+        fleet.round += 1;
+        fleet.boot_host(owner);
+        fleet.queue_returns(owner);
+        assert!(fleet.held_at_stop.is_empty(), "{:?}", fleet.held_at_stop);
+        let queued = fleet.returns.iter().map(|&(cell, _)| cell).collect();
+        (lost, queued)
+    };
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.mark_fresh(at, (4, record.active, owner));
+    let taker = fleet.cells[at].placement.standby;
+    let taken = ShardRecord {
+        owner: fleet.topology.members[taker].host,
+        standby: Some(record.owner),
+        attempts: record.attempts + 1,
+        ..record
+    };
+    commit_shard(&fleet, &taken);
+    let back = ShardRecord {
+        owner: record.owner,
+        standby: Some(taken.owner),
+        attempts: taken.attempts + 1,
+        ..taken
+    };
+    commit_shard(&fleet, &back);
+    let now = fleet.record_now(at);
+    assert_eq!((now.active, now.owner), (record.active, record.owner));
+    assert!(!fleet.fresh_retries(at, &now), "no retry is due");
+    let (lost, queued) = returned(&mut fleet, owner);
+    assert!(lost.contains(&at) && lost.len() > 1, "{lost:?}");
+    assert_eq!(queued, lost, "the shard left its owner and came back");
+
+    let (mut fleet, record, owner) = seeded();
+    let other = fleet.cells[1].placement.volume;
+    assert_ne!(other, record.active);
+    fleet.mark_fresh(at, (4, other, owner));
+    assert!(!fleet.fresh_retries(at, &record), "no retry is due");
+    let (lost, queued) = returned(&mut fleet, owner);
+    assert_eq!(queued, lost, "a marker over another volume");
+    assert!(queued.contains(&at), "{queued:?}");
+
+    let (mut fleet, record, owner) = seeded();
+    fleet.mark_fresh(at, (fleet.round, record.active, owner));
+    assert!(!fleet.fresh_retries(at, &record), "due from a later round");
+    let (lost, queued) = returned(&mut fleet, owner);
+    let others: Vec<usize> = lost.iter().copied().filter(|&cell| cell != at).collect();
+    assert_eq!(queued, others, "a marker of the crash's own round stands");
+    assert!(
+        fleet.fresh_retries(at, &fleet.record_now(at)),
+        "the retry is due in the round after"
     );
 }
 
@@ -3175,6 +3560,80 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
         Ok(())
     });
     ran.expect("a run inside the limits");
+}
+
+/// Commits `record` as the next version of its volume's stored record.
+fn commit_volume(fleet: &Fleet<'_>, record: &VolumeRecord) {
+    let key = Key::Volume(record.volume);
+    let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
+    let write = Write::Exact {
+        expect: stored.version,
+        value: record.encode(),
+    };
+    let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+/// A reclaim is due by the entries of the volume the shard record names active, the record the zone loop plans
+/// its reclaims from, and only at `E > 0`, where the loop plans one (`plan::reclaimable`). s3's volume is lost alone
+/// and the reconciler flips the record onto a replacement. With the fresh activation due, the record reads `E = 0`
+/// and names the replacement active and H0 owner with no standby, while the cell still runs the displaced volume,
+/// whose record keeps the attach of H3, the displaced owner: no reclaim is due, and none is with an `Ended` entry
+/// of H3 on the replacement's record. The test then commits the record at `E = 1`, as the activation's bump leaves
+/// it: the reclaim of that entry is due. Control: at `E = 1` with H3's entry ended on the displaced volume's record
+/// alone, none is due.
+#[test]
+fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_active() {
+    use crate::failover::records::{AttachmentEvent, EventKind};
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let mut due = None;
+    let ran = at_the_due_fresh_activation(&config, |fleet, _, _| {
+        let record = fleet.record_now(at);
+        let displaced = fleet.cells[at].placement.volume;
+        assert_ne!(record.active, displaced, "the flip moved the record alone");
+        assert_eq!(record.attempts, 0, "the flip's record");
+        let stored = |volume| fleet.volume_record(volume);
+        let old = stored(displaced).expect("the displaced volume's record");
+        let new = stored(record.active).expect("the replacement's record");
+        let other = fleet.topology.members[fleet.cells[at].placement.owner].host;
+        assert!(other != record.owner && record.standby != Some(other));
+        let (_, attach) = old
+            .latest(other)
+            .expect("H3's attach of the displaced volume");
+        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            new.latest(other),
+            None,
+            "the replacement holds no entry of H3"
+        );
+        let before = fleet.unwinding();
+        let mut ended = new.clone();
+        ended.events.push(AttachmentEvent {
+            seq: new.next,
+            kind: EventKind::Ended,
+            ..*attach
+        });
+        ended.next += 1;
+        commit_volume(fleet, &ended);
+        let unbumped = fleet.unwinding();
+        let bumped = ShardRecord {
+            attempts: 1,
+            ..record
+        };
+        commit_shard(fleet, &bumped);
+        let on_active = fleet.unwinding();
+        commit_volume(fleet, &new);
+        let mut ended = old.clone();
+        let last = ended.events.iter_mut().rfind(|event| event.host == other);
+        last.expect("H3's attach").kind = EventKind::Ended;
+        commit_volume(fleet, &ended);
+        let on_displaced = fleet.unwinding();
+        due = Some((before, unbumped, on_active, on_displaced));
+        Ok(())
+    });
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(due, Some((false, false, true, false)));
 }
 
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.
@@ -3474,13 +3933,16 @@ fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
     );
 }
 
-/// The delay row's draw (`cycles::delayed_discovery`) is `Kinds::DRAWN` with the link delay on roots 1 to 4: the
-/// eleven kinds, the link drop, the volume impairment, the link delay, the volume loss, the reconciler crash and the
-/// restart with an unknown bump reply. The row's credit judges a drawn loss and its release on those roots, so a
-/// change of `Kinds::DRAWN` or of the roots that moves the row's draw off this set fails here.
+/// The delay row's draw (`cycles::delayed_discovery`) is `cycles::DELAY_KINDS` on roots 1 to 4: `Kinds::DRAWN` with
+/// the link delay, which is the eleven kinds, the link drop, the volume impairment, the link delay, the volume loss,
+/// the reconciler crash and the restart with an unknown bump reply. The row's credit judges a drawn loss and its
+/// release on those roots, so a change of `Kinds::DRAWN`, of the row's set or of the roots that moves the row's draw
+/// off this set fails here. The scripts those roots draw from the set hold a volume loss and a link delay between
+/// them. The row's witness of a loss and its release holds for a run that drew none, so this test is the one that
+/// fails when a draw moves the loss off the four roots.
 #[test]
 fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
-    use super::cycles::{DELAY_ROOTS, Kind, Kinds};
+    use super::cycles::{DELAY_KINDS, DELAY_ROOTS, Kind, Kinds};
     let set = Kinds::ELEVEN
         .with(Kind::LinkDrop)
         .with(Kind::VolumeImpair)
@@ -3488,27 +3950,52 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         .with(Kind::VolumeLoss)
         .with(Kind::ReconcilerCrash)
         .with(Kind::RestartUnknown);
-    assert_eq!(Kinds::DRAWN.with(Kind::LinkDelay), set);
+    assert_eq!(DELAY_KINDS, set);
     assert_eq!(DELAY_ROOTS, 1..=4);
+    let (mut losses, mut delays) = (Vec::new(), Vec::new());
+    for root in DELAY_ROOTS {
+        let config = Config {
+            drawn: DELAY_KINDS,
+            ..Config::large(root)
+        };
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
+        let of = (&topology, config.shape.reconcilers);
+        let (_, rounds) =
+            super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
+        let drew = |kind: Kind| rounds.iter().any(|(of, _)| *of == kind);
+        if drew(Kind::VolumeLoss) {
+            losses.push(root);
+        }
+        if drew(Kind::LinkDelay) {
+            delays.push(root);
+        }
+    }
+    assert!(!losses.is_empty(), "no root of the row draws a volume loss");
+    assert!(!delays.is_empty(), "no root of the row draws a link delay");
 }
 
 /// The device-error witness's control: on root 1 of the drawn cycles with the window of device errors in the draw, the
 /// device double fails no command while the window is in force, and the run fails the witness by name. The control
 /// draws the device-error row's set, `Kinds::DRAWN` with the window, so its tape is that row's root 1. It asserts
 /// that root 1 draws a window before it judges the witness, so a draw set that leaves root 1 without one fails that
-/// assertion and not the witness.
+/// assertion and not the witness. The plant counts as planted when a window found a device command ready to
+/// withhold, which the control asserts next: the plant withheld a command of a window in force.
 #[test]
 #[ignore = "the device-error witness's live control; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_withheld_error_window_fails_the_device_error_witness() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{ERROR_KINDS, Kind};
     let config = Config {
-        drawn: Kinds::DRAWN.with(Kind::DeviceError),
+        drawn: ERROR_KINDS,
         ..Config::large(1)
     };
     let report = run(&config.hostile(Plant::ErrorsWithheld, 0)).expect("a run inside the limits");
-    assert!(report.planted);
     let drawn = (report.cycles.kinds.iter()).any(|(kind, _)| *kind == Kind::DeviceError);
     assert!(drawn, "root 1 draws a window of device errors");
+    assert!(
+        report.planted,
+        "a device command was ready under the window"
+    );
     assert_eq!(report.volumes.errored, 0);
     assert_eq!(
         hosts::expected(&report),
@@ -4184,15 +4671,84 @@ fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_
     assert_eq!(hosts::expected(&detoured), unrun);
 }
 
+/// The attach-closed witness reads `Unrun` when `oracles::attach_ended` alone reads false for the third attach's
+/// host, H1: in s2's whole history H1's entry reads `Detach` in the one version that ended its attach, and every
+/// other version stands as the run committed it. That history drops H1's pair, marks H1's entry `Gone` and ends the
+/// owner's and the standby's attaches in place, and the loop's log holds its `End`, `Detach` and `ReleaseAttach` of
+/// H1.
+///
+/// No store write commits the altered history, so the control judges the witness on altered evidence and on no
+/// run's history. `VolumeRecord::succeeds` lets a retained entry keep its kind, move from `Attach` to `Ended` or
+/// move from an unpinned `Ended` to `Gone`: it refuses the altered version behind its prior and the next version
+/// behind the altered one. Over versions that each succeed their prior, H1's seeded entry, a live attach in the
+/// first version, reads `Ended` only behind a version in which it reads `Attach`, so a history that drops that
+/// entry's pair ends it in place, and no committed history isolates `oracles::attach_ended`.
+#[test]
+fn control_the_whole_history_without_h1s_in_place_end_fails_the_attach_closed_witness() {
+    use super::reconcile::Reclaim;
+    use crate::failover::records::{EventKind, Host, Record, SuccessorRule, VolumeRecord};
+    let closed = passing(&Config::attach_closed(1));
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
+    let at = (closed.evidence.volume_histories.iter()).position(|(of, _)| *of == volume);
+    let at = at.expect("s2's volume history");
+    let (_, records) = &closed.evidence.histories[hosts::ATTACH_CELL];
+    let h1 = Host::new(1002).unwrap();
+    let mut unended = closed.clone();
+    let versions = &mut unended.evidence.volume_histories[at].1;
+    assert_eq!(oracles::third_attach(versions, &records[0]), Some(h1));
+    // The store's successor rule over a history: each version's verdict behind its prior.
+    let follows = |versions: &[(u64, VolumeRecord)]| -> Vec<Result<(), SuccessorRule>> {
+        let pairs = versions.windows(2);
+        pairs.map(|pair| pair[1].1.succeeds(&pair[0].1)).collect()
+    };
+    let committed = follows(versions);
+    assert!(committed.iter().all(Result::is_ok), "{committed:?}");
+    let ending = (1..=versions.len()).find(|&len| oracles::attach_ended(&versions[..len], h1));
+    let ending = ending.expect("the version that ends H1's attach") - 1;
+    let entry = (versions[ending].1.events.iter_mut()).find(|event| event.host == h1);
+    let entry = entry.expect("H1's entry in the version that ends its attach");
+    assert_eq!(entry.kind, EventKind::Ended);
+    entry.kind = EventKind::Detach;
+    // The rule refuses the altered version behind its prior and the next version behind the altered one.
+    let mut refused = committed;
+    refused[ending - 1] = Err(SuccessorRule::Events);
+    refused[ending] = Err(SuccessorRule::Events);
+    assert_eq!(follows(versions), refused);
+    assert!(!oracles::attach_ended(versions, h1));
+    assert!(oracles::ended_pair_dropped(versions, h1));
+    assert!(oracles::ended_entry_gone(versions, h1));
+    let others: Vec<Host> = (versions[0].1.live_hosts())
+        .filter(|&host| host != h1)
+        .collect();
+    assert_eq!(others.len(), 2, "the owner's and the standby's attaches");
+    for host in others {
+        assert!(oracles::attach_ended(versions, host), "{host:?}");
+    }
+    let shard = hosts::ATTACH_CELL as u32 + 1;
+    let own: Vec<Reclaim> = (unended.recon.reclaims.iter())
+        .filter(|&&(of, _, by)| (of, by) == (shard, h1.get()))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(own, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    // The reads of the version the edit changed would fail their binding first; the edit judges the witness alone.
+    unended.evidence.pair_reads.clear();
+    assert_eq!(
+        hosts::expected(&unended),
+        Verdict::Unrun("witness attach-reclaimed missing")
+    );
+}
+
 /// The attach-closed witness reads the committed history of s2's volume and the loop's log, both bound to the host
 /// of the third attach, H1: the run's history ends H1's live attach in place and the loop logs its `End` of H1. The
 /// same versions with that entry detached, force-detached or gone instead, with it removed, or with H1's ended entry
 /// at another sequence number end none; an owner or standby attach the loss ends later is no third attach; the
 /// report altered to that history up to the version before the one that ends it reads the witness `Unrun`, though
-/// the loop's log still holds its `End` step; and the report whose loop logs the `End` under another host reads it
-/// `Unrun` too.
+/// the loop's log still holds its `End` step; and the report whose loop logs s2's `End` steps under the owner H0,
+/// whose own reclaim the history and the log hold whole, reads it `Unrun` too.
 #[test]
 fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attach() {
+    use super::reconcile::Reclaim;
     use crate::failover::records::{EventKind, Host, VolumeRecord};
     let closed = passing(&Config::attach_closed(1));
     assert_eq!(hosts::expected(&closed), Verdict::Pass);
@@ -4255,13 +4811,29 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
     unended.evidence.pair_reads.clear();
     let unrun = Verdict::Unrun("witness attach-reclaimed missing");
     assert_eq!(hosts::expected(&unended), unrun);
-    // The loop's `End` of s2 logged under another host binds no step to H1.
+    // With every `End` step of s2 logged under the owner H0, the steps under H1 are its `Detach` and its
+    // `ReleaseAttach` alone. The history and the log hold H0's whole reclaim: its attach ended in place, its pair
+    // dropped, its entry `Gone`, and its `Detach` and `ReleaseAttach` after the `End` steps. The third attach's host
+    // stays H1, so the witness reads `Unrun`.
+    let h0 = records[0].owner;
+    assert!(oracles::attach_ended(history, h0));
+    assert!(oracles::ended_pair_dropped(history, h0));
+    assert!(oracles::ended_entry_gone(history, h0));
     let mut misnamed = closed.clone();
     for entry in &mut misnamed.recon.reclaims {
-        if (entry.0, entry.1) == (3, super::reconcile::Reclaim::End) {
-            entry.2 = 1001;
+        if (entry.0, entry.1) == (3, Reclaim::End) {
+            entry.2 = h0.get();
         }
     }
+    let steps = |host: Host| -> Vec<Reclaim> {
+        (misnamed.recon.reclaims.iter())
+            .filter(|&&(shard, _, by)| (shard, by) == (3, host.get()))
+            .map(|&(_, phase, _)| phase)
+            .collect()
+    };
+    let (end, detach, release) = (Reclaim::End, Reclaim::Detach, Reclaim::Release);
+    assert_eq!(steps(h0), [end, end, end, detach, release]);
+    assert_eq!(steps(h1), [detach, release]);
     assert_eq!(hosts::expected(&misnamed), unrun);
 }
 
@@ -4769,4 +5341,48 @@ fn a_tenure_s_plane_lists_the_published_attachments_and_fails_inside_its_holder_
         (dropped, (1, 1)),
     ];
     assert_eq!(calls, counted);
+}
+
+/// The members a fleet publishes out are those of its topology, so a tenure's plane fails wherever its duties' store
+/// requests fail ([`HostOut`]), on a fleet whose hosts have not started as on one whose hosts run. On the host-loss
+/// fleet before its hosts start, every member's plane lists s0's volume. Inside an outage window of s0's holder that
+/// member's plane reads `Unlisted` and every other member's lists; inside a window of every actor each member's plane
+/// reads `Unlisted`. In each state a member's plane fails exactly when its duties' store is out.
+#[test]
+fn a_fleet_whose_hosts_have_not_started_publishes_the_members_inside_an_outage_window() {
+    use crate::failover::attachments::{ControlPlane, Unlisted};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    assert!(fleet.hosts.is_empty(), "no host has started");
+    let members = fleet.topology.members.len() as u32;
+    let (holder, volume) = (
+        fleet.cells[0].holder as u32,
+        fleet.cells[0].placement.volume,
+    );
+    assert!(holder < members && members > 1);
+    // Each member's plane and its duties' store, read at the listings the fleet publishes now: the members whose
+    // plane fails, after the assertion that the two agree for every member.
+    let unlisted = || -> Vec<u32> {
+        fleet.publish_listings();
+        let failed = |member: &u32| {
+            let mut plane = fleet.listings.plane(Some(*member));
+            let listed = plane.attachments(&volume);
+            let store = HostOut {
+                holder: Some(*member),
+                faults: fleet.faults.store.clone(),
+                inner: (),
+            };
+            assert_eq!(listed.is_err(), store.out(), "member {member}");
+            listed == Err(Unlisted)
+        };
+        (0..members).filter(failed).collect()
+    };
+    let none: [u32; 0] = [];
+    assert_eq!(unlisted(), none, "no window in force");
+    (fleet.faults.store.borrow_mut()).outage(Some(holder), 0, 1);
+    assert_eq!(unlisted(), [holder], "a window of s0's holder");
+    fleet.faults.store.borrow_mut().outage(None, 0, 1);
+    let every: Vec<u32> = (0..members).collect();
+    assert_eq!(unlisted(), every, "a window of every actor");
 }

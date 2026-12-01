@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use kestrike_tools::genmc::package_sources;
-use kestrike_tools::genmc::read_source;
+use kestrike_tools::genmc::read_decoded;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::check::{GENMC, check};
 use kestrike_tools::orderings::sites::EXTERNAL;
@@ -510,7 +510,7 @@ fn a_stray_source_in_the_invoking_checkout_leaves_the_copy_s_check_alone() {
         "crates/kestrike/src/stray.rs",
         b"#[path = concat!(\"storage/\", \"fill.rs\")] mod fill;\n",
     );
-    let read = |path: &str| read_source(&fixture.repo, path);
+    let read = |path: &str| read_decoded(&fixture.repo, path);
     let (report, code) = check(
         &read,
         &fixture.repo,
@@ -936,4 +936,41 @@ fn the_result_line_is_one_write_of_the_locked_standard_output() {
         let wanted = if short == 0 { line.as_str() } else { "" };
         assert_eq!(taken(reader, &held), wanted, "{name}");
     }
+}
+
+#[test]
+fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_the_run() {
+    let fixture = Fixture::new("run-lone-return");
+    let scoped = super::standins::scoped_files(&fixture.repo)[0].clone();
+    let (model, _) = run_site();
+    for (name, file) in [("scoped", scoped), ("model", model)] {
+        let committed = String::from_utf8(head_bytes(&fixture.repo, &file)).expect("UTF-8");
+        replace_entry(&fixture.repo, &file, format!("{committed}\r").as_bytes());
+        fixture.commit();
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(fixture.work(name)),
+                ..Opts::default()
+            },
+        );
+        assert_eq!(ran.code(), Some(2), "{name}: {}", ran.stderr);
+        let line = committed.matches('\n').count() + 1;
+        let wanted = format!(
+            "check refuses the copy's catalog: [{{'refusal': 'scope file', 'message': '{file}:{line}: \
+             a carriage return with no line feed behind it'}}"
+        );
+        assert!(ran.stderr.contains(&wanted), "{name}: {}", ran.stderr);
+        nothing_ran(&fixture, &ran);
+        replace_entry(&fixture.repo, &file, committed.as_bytes());
+        fixture.commit();
+    }
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            work: Some(fixture.work("restored")),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
 }
