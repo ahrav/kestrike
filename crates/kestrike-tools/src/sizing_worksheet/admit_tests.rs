@@ -1,0 +1,574 @@
+//! The cases hold `admit` to the rows of `admit_recorded.json`, each the script's value, conditions or
+//! fault for one arrangement of the recorded frame, inputs, receipt, values and scenario. Each row applies
+//! its edits to those documents, writes the evidence files into a scratch directory of its own and names
+//! them by `@` and the file's name, and calls `admit` once for each of its calls in one context.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::LazyLock;
+
+use super::{Context, admit};
+use crate::hit_gate::Kind;
+use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse(include_str!("admit_recorded.json")).expect("the recorded document is JSON") {
+        Value::Object(document) => document,
+        other => panic!("the recorded document is an object, not {other:?}"),
+    }
+});
+
+fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the object holds {key}"))
+}
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn array(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("a list, not {other:?}"),
+    }
+}
+
+fn text(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn plain(value: &Value) -> &str {
+    text(value).to_str().expect("an ASCII text")
+}
+
+fn rows() -> impl Iterator<Item = &'static Object> {
+    array(member(&RECORDED, "rows")).iter().map(object)
+}
+
+fn row(id: &str) -> &'static Object {
+    rows()
+        .find(|row| plain(member(row, "row")) == id)
+        .unwrap_or_else(|| panic!("a recorded row {id}"))
+}
+
+fn line(row: &Object) -> &str {
+    plain(member(row, "line"))
+}
+
+/// The recorded documents with a row's edits applied.
+struct Documents {
+    frame: Value,
+    inputs: Value,
+    receipt: Value,
+    values: Value,
+    scenario: Value,
+}
+
+impl Documents {
+    fn of(row: &Object) -> Self {
+        let mut documents = Self {
+            frame: member(&RECORDED, "frame").clone(),
+            inputs: member(&RECORDED, "inputs").clone(),
+            receipt: member(&RECORDED, "receipt").clone(),
+            values: member(&RECORDED, "values").clone(),
+            scenario: member(&RECORDED, "scenario").clone(),
+        };
+        for edit in array(member(row, "edits")) {
+            documents.apply(object(edit));
+        }
+        documents
+    }
+
+    fn target(&mut self, name: &str) -> &mut Value {
+        match name {
+            "frame" => &mut self.frame,
+            "inputs" => &mut self.inputs,
+            "receipt" => &mut self.receipt,
+            "values" => &mut self.values,
+            "scenario" => &mut self.scenario,
+            other => panic!("no document {other}"),
+        }
+    }
+
+    fn holder<'p>(&mut self, path: &'p [Value]) -> (&mut Value, &'p Value) {
+        let (last, steps) = path.split_last().expect("a path names a member");
+        let (first, steps) = steps.split_first().expect("a path names a document");
+        let mut holder = self.target(plain(first));
+        for step in steps {
+            holder = match (holder, step) {
+                (Value::Object(object), Value::String(key)) => object
+                    .get_mut(key.to_str().expect("an ASCII key"))
+                    .expect("the path's member stands"),
+                (Value::Array(items), Value::Integer(at)) => {
+                    &mut items[at.to_string().parse::<usize>().expect("an index")]
+                }
+                (holder, step) => panic!("{step:?} names no member of {holder:?}"),
+            };
+        }
+        (holder, last)
+    }
+
+    fn put(&mut self, path: &[Value], value: Value) {
+        match self.holder(path) {
+            (Value::Object(object), Value::String(key)) => object.insert(key.clone(), value),
+            (Value::Array(items), Value::Integer(at)) => {
+                items[at.to_string().parse::<usize>().expect("an index")] = value;
+            }
+            (holder, last) => panic!("{last:?} names no member of {holder:?}"),
+        }
+    }
+
+    fn apply(&mut self, edit: &Object) {
+        if let Some(path) = edit.get("set") {
+            self.put(array(path), member(edit, "to").clone());
+        } else if let Some(path) = edit.get("delete") {
+            match self.holder(array(path)) {
+                (Value::Object(object), Value::String(key)) => {
+                    object
+                        .remove(key.to_str().expect("an ASCII key"))
+                        .expect("the deleted member stands");
+                }
+                (holder, last) => panic!("{last:?} names no member of {holder:?}"),
+            }
+        } else {
+            let source = array(member(edit, "from"));
+            let (holder, last) = self.holder(source);
+            let copied = object(holder)
+                .get_text(text(last))
+                .expect("the copied member stands")
+                .clone();
+            self.put(array(member(edit, "copy")), copied);
+        }
+    }
+}
+
+/// `Files` is one row's scratch directory and the prefix that stands for `@` in its paths.
+struct Files {
+    scratch: Scratch,
+    prefix: String,
+}
+
+impl Files {
+    fn new() -> Self {
+        let scratch = Scratch::new("sizing-admit");
+        let prefix = format!("{}/", scratch.0.to_str().expect("an ASCII scratch path"));
+        let files = Self { scratch, prefix };
+        for (name, content) in object(member(&RECORDED, "files")).iter() {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(files.scratch.0.join(name.to_string()))
+                .expect("the evidence file is created");
+            file.write_all(plain(content).as_bytes())
+                .expect("the evidence file is written");
+        }
+        files
+    }
+
+    fn rewrite(&self, files: &Object) {
+        for (name, content) in files.iter() {
+            std::fs::write(self.scratch.0.join(name.to_string()), plain(content))
+                .expect("the evidence file is rewritten");
+        }
+    }
+
+    fn localized(&self, value: &Value) -> Value {
+        match value {
+            Value::String(path) => match path.to_str().and_then(|path| path.strip_prefix('@')) {
+                Some(name) => Value::String(Text::from(format!("{}{name}", self.prefix))),
+                None => value.clone(),
+            },
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.localized(item)).collect())
+            }
+            Value::Object(members) => {
+                let mut localized = Object::new();
+                for (key, member) in members.iter() {
+                    localized.insert(key.clone(), self.localized(member));
+                }
+                Value::Object(localized)
+            }
+            _ => value.clone(),
+        }
+    }
+
+    fn scrubbed(&self, sentence: &Text) -> Text {
+        sentence.replace(&Text::from(self.prefix.as_str()), &Text::from("@"))
+    }
+}
+
+/// `Outcome` is one call's value or `None` with its sentences, or its refusal's kind.
+type Outcome = Result<(Option<Value>, Vec<Text>), Kind>;
+
+fn run(row: &Object) -> Vec<Outcome> {
+    let documents = Documents::of(row);
+    let files = Files::new();
+    let context = object(member(row, "context"));
+    let receipt = match member(context, "problem") {
+        Value::Null => Ok(&documents.receipt),
+        problem => Err(text(problem).clone()),
+    };
+    let calibration = match member(context, "calibration") {
+        Value::Null => None,
+        sentence => Some(text(sentence).clone()),
+    };
+    let values = files.localized(&documents.values);
+    let mut context = Context::new(
+        &documents.frame,
+        &documents.inputs,
+        &values,
+        receipt,
+        calibration,
+    );
+    array(member(row, "calls"))
+        .iter()
+        .map(object)
+        .map(|call| {
+            if let Some(rewrite) = call.get("rewrite") {
+                files.rewrite(object(rewrite));
+            }
+            let name = text(member(call, "name"));
+            let entry = object(&documents.inputs)
+                .get_text(name)
+                .expect("the call names an input");
+            admit(name, entry, &documents.scenario, &mut context)
+                .map(|(value, conditions)| {
+                    (
+                        value,
+                        conditions
+                            .iter()
+                            .map(|sentence| files.scrubbed(sentence))
+                            .collect(),
+                    )
+                })
+                .map_err(|refusal| refusal.kind())
+        })
+        .collect()
+}
+
+fn recorded(outcome: &Value) -> Outcome {
+    let outcome = object(outcome);
+    if outcome.get("fault").is_some() {
+        return Err(Kind::Fault);
+    }
+    let value = match member(outcome, "value") {
+        Value::Null => None,
+        value => Some(value.clone()),
+    };
+    let conditions = array(member(outcome, "conditions"))
+        .iter()
+        .map(|sentence| text(sentence).clone());
+    Ok((value, conditions.collect()))
+}
+
+fn expected(row: &Object) -> Vec<Outcome> {
+    let outcomes = row.get("library").unwrap_or_else(|| member(row, "script"));
+    array(outcomes).iter().map(recorded).collect()
+}
+
+#[test]
+fn each_recorded_row_gives_the_script_s_value_conditions_or_fault() {
+    let mut count = 0;
+    for row in rows() {
+        assert_eq!(run(row), expected(row), "row {}", plain(member(row, "row")));
+        count += 1;
+    }
+    assert_eq!(count, 102);
+}
+
+#[test]
+fn each_row_of_a_stated_difference_holds_the_script_s_outcome_beside_the_library_s() {
+    let mut classes: Vec<&str> = rows()
+        .filter(|row| row.get("differs").is_some())
+        .map(|row| {
+            assert_ne!(
+                expected(row),
+                array(member(row, "script"))
+                    .iter()
+                    .map(recorded)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(run(row), expected(row), "{}", plain(member(row, "row")));
+            plain(member(row, "differs"))
+        })
+        .collect();
+    classes.sort_unstable();
+    assert_eq!(classes, ["590", "644", "644"]);
+    let past = row("590-past-digits");
+    assert!(matches!(
+        recorded(&array(member(past, "script"))[0]),
+        Ok((Some(Value::Float(_)), _))
+    ));
+    assert_eq!(run(past), vec![Err(Kind::Fault)]);
+}
+
+/// `one_more` holds where removing one item of `longer` leaves `shorter`.
+fn one_more(longer: &[Value], shorter: &[Value]) -> bool {
+    longer.len() == shorter.len() + 1
+        && (0..longer.len())
+            .any(|at| longer[..at] == shorter[..at] && longer[at + 1..] == shorter[at..])
+}
+
+fn one_edit(left: &[Value], right: &[Value]) -> bool {
+    let changed = || {
+        let places: Vec<_> = left
+            .iter()
+            .zip(right)
+            .filter(|(one, other)| one != other)
+            .collect();
+        matches!(&places[..], [(one, other)]
+            if object(one).get("set").is_some() && object(one).get("set") == object(other).get("set"))
+    };
+    one_more(left, right) || one_more(right, left) || (left.len() == right.len() && changed())
+}
+
+fn edits(row: &Object) -> &[Value] {
+    array(member(row, "edits"))
+}
+
+fn calls(row: &Object) -> &Value {
+    member(row, "calls")
+}
+
+fn context(row: &Object) -> &Object {
+    object(member(row, "context"))
+}
+
+/// `differs_in_one_member` holds where a row and its control differ in exactly one of: one edit, one
+/// context field (`problem` or `calibration`), or the `calls` value.
+fn differs_in_one_member(row: &Object, control: &Object) -> bool {
+    let contexts = ["problem", "calibration"]
+        .iter()
+        .filter(|key| member(context(row), key) != member(context(control), key))
+        .count();
+    let same_edits = edits(row) == edits(control);
+    let same_calls = calls(row) == calls(control);
+    (one_edit(edits(row), edits(control)) && contexts == 0 && same_calls)
+        || (same_edits && contexts == 1 && same_calls)
+        || (same_edits && contexts == 0 && !same_calls)
+}
+
+const REASONS: [&str; 20] = [
+    "572", "575", "578", "581", "586", "589", "592", "598", "601", "606", "608", "612", "615",
+    "617", "620", "625", "627", "631", "637", "644",
+];
+
+#[test]
+fn each_reason_fires_alone_beside_an_admitted_control_that_differs_in_one_member() {
+    for reason in REASONS {
+        let alone = rows().filter(|row| line(row) == reason).any(|row| {
+            let Some(control) = row.get("control") else {
+                return false;
+            };
+            let control = self::row(plain(control));
+            line(control) == "admitted"
+                && differs_in_one_member(row, control)
+                && run(row).last().is_some_and(
+                    |outcome| matches!(outcome, Ok((None, reasons)) if reasons.len() == 1),
+                )
+                && run(control)
+                    .last()
+                    .is_some_and(|outcome| matches!(outcome, Ok((Some(_), _))))
+        });
+        assert!(alone, "reason {reason}");
+    }
+}
+
+#[test]
+fn a_control_that_differs_in_more_than_one_member_is_refused() {
+    let measured = row("measured");
+    for (row, control) in [
+        ("620-before-625", "measured"),
+        ("608-before-612", "1000-10"),
+        ("586-before-589", "calibrated"),
+    ] {
+        assert!(
+            !differs_in_one_member(self::row(row), self::row(control)),
+            "{row} against {control}"
+        );
+    }
+    assert!(differs_in_one_member(row("620"), measured));
+    assert!(!differs_in_one_member(measured, measured));
+}
+
+#[test]
+fn a_row_that_breaks_two_neighbouring_tests_gives_the_earlier() {
+    let pairs = [
+        ("598-before-601", "598", "601"),
+        ("601-before-606", "601", "606"),
+        ("606-before-608", "606", "608"),
+        ("608-before-612", "608", "612"),
+        ("615-before-617", "615", "617"),
+        ("617-before-620", "617", "620"),
+        ("620-before-625", "620", "625"),
+        ("625-before-627", "625", "627"),
+        ("627-before-631", "627", "631"),
+        ("631-before-637", "631", "637"),
+        ("637-before-644", "637", "644"),
+        ("586-before-589", "586", "589"),
+        ("589-before-592", "589", "592"),
+    ];
+    for (id, earlier, later) in pairs {
+        let row = row(id);
+        assert_eq!(line(row), earlier, "{id}");
+        let control = self::row(plain(member(row, "control")));
+        assert_eq!(line(control), later, "{id}");
+        assert!(differs_in_one_member(row, control), "{id}");
+        assert_eq!(run(row), expected(row), "{id}");
+    }
+    assert_eq!(line(row("612-before-615")), "612");
+}
+
+#[test]
+fn a_context_reads_one_reference_once_and_a_fresh_context_reads_it_again() {
+    let once = row("table-once");
+    let outcomes = run(once);
+    assert_eq!(outcomes, expected(once));
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Ok((Some(_), _))))
+    );
+    let fresh = row("table-fresh");
+    assert!(differs_in_one_member(fresh, once));
+    assert!(matches!(&run(fresh)[..], [Ok((None, reasons))] if reasons.len() == 1));
+    let kept = row("table-problem-kept");
+    let outcomes = run(kept);
+    assert_eq!(outcomes, expected(kept));
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Ok((None, _))))
+    );
+}
+
+#[test]
+fn a_fault_row_of_each_line_gives_a_fault_that_names_the_input() {
+    let mut lines: Vec<&str> = rows()
+        .filter(|row| line(row) == "fault")
+        .map(|row| {
+            assert_eq!(
+                run(row),
+                vec![Err(Kind::Fault)],
+                "{}",
+                plain(member(row, "row"))
+            );
+            plain(member(row, "at"))
+        })
+        .collect();
+    lines.dedup();
+    assert_eq!(lines, ["571", "621", "626", "629", "645", "590"]);
+    let documents = Documents::of(row("fault-629"));
+    let values = Value::Object(Object::new());
+    let mut context = Context::new(
+        &documents.frame,
+        &documents.inputs,
+        &values,
+        Ok(&documents.receipt),
+        None,
+    );
+    let name = Text::from("e_max");
+    let entry = object(&documents.inputs)
+        .get("e_max")
+        .expect("the worksheet holds e_max");
+    let refusal = admit(&name, entry, &documents.scenario, &mut context)
+        .expect_err("the frame holds no envelope");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "sizing input 'e_max': the frame holds no envelope"
+    );
+}
+
+fn provenance(document: &Object) -> Result<(), String> {
+    let Some((key, Value::Object(recorded))) = document.iter().next() else {
+        return Err("a first member that is an object".to_owned());
+    };
+    if *key != "recorded" {
+        return Err("a first member named recorded".to_owned());
+    }
+    for field in [
+        "commit",
+        "python",
+        "machine",
+        "measurement_frame_sha256",
+        "command",
+    ] {
+        match recorded.get(field) {
+            Some(Value::String(value)) if !value.is_empty() => {}
+            _ => return Err(field.to_owned()),
+        }
+    }
+    let hexadecimal = |field: &str, length: usize| {
+        let value = plain(member(recorded, field));
+        value.len() == length
+            && value
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !hexadecimal("commit", 40) {
+        return Err("commit".to_owned());
+    }
+    if !hexadecimal("measurement_frame_sha256", 64) {
+        return Err("measurement_frame_sha256".to_owned());
+    }
+    match recorded.get("libc") {
+        Some(Value::Array(release))
+            if release.len() == 2
+                && release
+                    .iter()
+                    .all(|part| matches!(part, Value::String(part) if !part.is_empty())) =>
+        {
+            Ok(())
+        }
+        _ => Err("libc".to_owned()),
+    }
+}
+
+#[test]
+fn the_recorded_document_names_its_commit_interpreter_frame_digest_and_command() {
+    assert_eq!(provenance(&RECORDED), Ok(()));
+    let recorded = object(member(&RECORDED, "recorded"));
+    assert_eq!(plain(member(recorded, "python")), "3.9.25");
+    for field in [
+        "commit",
+        "python",
+        "machine",
+        "libc",
+        "measurement_frame_sha256",
+        "command",
+    ] {
+        let mut kept = recorded.clone();
+        kept.remove(field);
+        let mut document = Object::new();
+        document.insert("recorded", Value::Object(kept));
+        assert!(provenance(&document).is_err(), "a document without {field}");
+    }
+    for (field, value) in [("commit", "77824f49"), ("measurement_frame_sha256", "ab")] {
+        let mut changed = recorded.clone();
+        changed.insert(field, Value::String(Text::from(value)));
+        let mut document = Object::new();
+        document.insert("recorded", Value::Object(changed));
+        assert!(
+            provenance(&document).is_err(),
+            "a document with a short {field}"
+        );
+    }
+    let mut late = Object::new();
+    late.insert("rows", Value::Array(Vec::new()));
+    late.insert("recorded", Value::Object(recorded.clone()));
+    assert!(
+        provenance(&late).is_err(),
+        "a document whose first member is no record"
+    );
+}

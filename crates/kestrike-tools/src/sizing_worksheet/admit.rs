@@ -1,0 +1,757 @@
+//! `admit` resolves one input of the sizing worksheet for a scenario: its value with the conditions the
+//! value rests on, or no value with the one sentence that says why the input is missing.
+//!
+//! The caller checks the worksheet, the inputs file's values and the receipt's shape before it calls
+//! `admit`. If `admit` needs a member that is missing or has the wrong type, it returns a refusal of kind
+//! `Fault`. Value comparisons use [`equal`] for `==` and its negation for `!=`, so `1`, `1.0` and `true`
+//! are equal. List membership uses [`same`]. A test for `false` or `true` takes the boolean alone. A
+//! sentence writes a value by [`str_of`], and a header's value by [`repr`].
+//!
+//! For each distinct evidence reference of a measured value, [`Context`] reads the evidence file once and
+//! caches the problem or `None` for the context's lifetime.
+
+use std::collections::HashMap;
+
+use crate::decimal::Decimal;
+use crate::hit_gate::{QUANTILES, Refusal};
+use crate::json::{self, Integer, Object, Value};
+use crate::measurement_frame::{IDENTITY, evidence_problem, floor_kind, identity_values};
+use crate::python::{equal, format_g, iterated, len, less, repr, same, str_of, truthy};
+use crate::text::{Text, text};
+
+/// The value `admit` gives an input, or `None` for a missing input, with the conditions of the value or
+/// the one reason the input is missing.
+pub type Admitted = (Option<Value>, Vec<Text>);
+
+/// The documents [`admit`] reads for one evaluation of the worksheet, and the evidence table it fills.
+pub struct Context<'a> {
+    frame: &'a Value,
+    inputs: &'a Value,
+    values: &'a Value,
+    receipt: Result<&'a Value, Text>,
+    calibration: Option<Text>,
+    /// `evidence` maps each reference's [`json::line_sorted`] text to the file's problem or `None`.
+    evidence: HashMap<String, Option<Text>>,
+}
+
+impl<'a> Context<'a> {
+    /// `new` holds the frame record's document, the worksheet's `inputs`, the inputs file's `values`, the
+    /// decoded receipt or the sentence of its problem, and the sentence of the calibration's problem or
+    /// `None`, with an empty evidence table.
+    pub fn new(
+        frame: &'a Value,
+        inputs: &'a Value,
+        values: &'a Value,
+        receipt: Result<&'a Value, Text>,
+        calibration: Option<Text>,
+    ) -> Self {
+        Self {
+            frame,
+            inputs,
+            values,
+            receipt,
+            calibration,
+            evidence: HashMap::new(),
+        }
+    }
+}
+
+/// `admit` resolves input `name` for `scenario` according to the worksheet entry `entry` and its `kind`:
+///
+/// - `structural`: the entry's `value`, with no condition.
+/// - `envelope`: the frame envelope's value under `name`, or missing if that value is `null`.
+/// - `owner`: the entry's `value` with its owner, or missing if `value` is `null`.
+/// - `handoff`: missing, with its owner and draft.
+/// - `calibrated`: missing if the receipt or its calibration has a problem or the calibration lacks the
+///   entry's `term`; else the lower of value less uncertainty at `start` and at `end`, the first if they
+///   are equal, or missing if that floor is at or below zero. Two integers give their exact difference.
+/// - any other kind is measured: the value of the inputs file's one entry for `name` at the scenario's
+///   `quantile`, if the receipt holds its cell, the cell's identity names the entry's field, class and
+///   stratum, the receipt's campaign and an evidence kind the entry admits, the receipt admits the
+///   cell's host, the cell's header holds the envelope's values and the value of each `at` input, and
+///   the evidence file matches its SHA-256. `admit` returns the reason for the first failed test in that
+///   order.
+///
+/// # Errors
+///
+/// `admit` returns a `Fault` refusal if a required member is absent or has an unreadable type, if the
+/// difference of two integers holds more than [`json::MAX_INTEGER_DIGITS`] digits, if an integer rounds
+/// past the largest double, or if reading an evidence file faults. A read fault leaves the evidence table
+/// unchanged.
+pub fn admit(
+    name: &Text,
+    entry: &Value,
+    scenario: &Value,
+    context: &mut Context<'_>,
+) -> Result<Admitted, Refusal> {
+    let kind = match required(name, entry, "the input", "kind")? {
+        Value::String(kind) => kind.to_str(),
+        _ => None,
+    };
+    match kind {
+        Some("structural") => {
+            return Ok((
+                given(required(name, entry, "the input", "value")?),
+                Vec::new(),
+            ));
+        }
+        Some("envelope") => return envelope(name, context.frame),
+        Some("owner") => return owner(name, entry),
+        Some("handoff") => {
+            let owner = required(name, entry, "the input", "owner")?;
+            let draft = required(name, entry, "the input", "draft")?;
+            return Ok(missing(text!(
+                name,
+                " has no measured source: ",
+                str_of(owner),
+                ": ",
+                str_of(draft)
+            )));
+        }
+        _ => {}
+    }
+    let receipt = match &context.receipt {
+        Ok(receipt) => *receipt,
+        Err(problem) => return Ok(missing(text!(name, ": ", problem))),
+    };
+    let reasons = required(name, receipt, "the receipt", "reasons")?;
+    let notes = if truthy(reasons) {
+        let count =
+            len(reasons).ok_or_else(|| fault(name, "the receipt's reasons have no length"))?;
+        vec![text!(
+            name,
+            ": the receipt withholds its ranking on ",
+            count,
+            " control notes, listed in receipt_reasons"
+        )]
+    } else {
+        Vec::new()
+    };
+    if kind == Some("calibrated") {
+        return calibrated(name, entry, receipt, context.calibration.as_ref(), notes);
+    }
+    measured(name, entry, scenario, receipt, notes, context)
+}
+
+fn envelope(name: &Text, frame: &Value) -> Result<Admitted, Refusal> {
+    let envelope = required(name, frame, "the frame", "envelope")?;
+    let Value::Object(envelope) = envelope else {
+        return Err(fault(name, "the frame's envelope is no object"));
+    };
+    match envelope.get_text(name) {
+        Some(Value::Null) => Ok(missing(text!("the frame envelope declares no ", name))),
+        Some(value) => Ok((Some(value.clone()), Vec::new())),
+        None => Err(fault(name, "the frame's envelope holds no such key")),
+    }
+}
+
+fn owner(name: &Text, entry: &Value) -> Result<Admitted, Refusal> {
+    let value = required(name, entry, "the input", "value")?;
+    let owner = required(name, entry, "the input", "owner")?;
+    if matches!(value, Value::Null) {
+        return Ok(missing(text!(
+            "owner input ",
+            name,
+            " is unrecorded (",
+            str_of(owner),
+            ")"
+        )));
+    }
+    let condition = text!(
+        "owner input ",
+        name,
+        " = ",
+        str_of(value),
+        " (",
+        str_of(owner),
+        ")"
+    );
+    Ok((Some(value.clone()), vec![condition]))
+}
+
+fn calibrated(
+    name: &Text,
+    entry: &Value,
+    receipt: &Value,
+    calibration: Option<&Text>,
+    notes: Vec<Text>,
+) -> Result<Admitted, Refusal> {
+    if let Some(problem) = calibration.filter(|problem| !problem.is_empty()) {
+        return Ok(missing(text!(name, ": ", problem)));
+    }
+    let comparison = required(name, receipt, "the receipt", "comparison")?;
+    let section = required(name, comparison, "the receipt's comparison", "calibration")?;
+    let Value::Object(terms) = required(name, section, "the receipt's calibration", "terms")?
+    else {
+        return Err(fault(name, "the receipt's calibration terms are no object"));
+    };
+    let wanted = required(name, entry, "the input", "term")?;
+    let term = match lookup(terms, wanted) {
+        Some(None | Some(Value::Null)) => {
+            return Ok(missing(text!(
+                name,
+                ": the receipt's calibration holds no term ",
+                str_of(wanted)
+            )));
+        }
+        Some(Some(term)) => term,
+        None => return Err(fault(name, "the input's term is unhashable")),
+    };
+    let end_of = |phase: &str| -> Result<Value, Refusal> {
+        let at = required(name, term, "the calibration term", phase)?;
+        let value = required(name, at, "the calibration term's phase", "value")?;
+        let uncertainty = required(name, at, "the calibration term's phase", "uncertainty")?;
+        difference(name, value, uncertainty)
+    };
+    let (start, end) = (end_of("start")?, end_of("end")?);
+    let floor = if less(&end, &start) == Some(true) {
+        end
+    } else {
+        start
+    };
+    let zero = Value::Integer(Integer::from(0u64));
+    if less(&floor, &zero) == Some(true) || equal(&floor, &zero) {
+        return Ok(missing(text!(
+            name,
+            "'s calibrated floor ",
+            str_of(&floor),
+            " is not positive"
+        )));
+    }
+    let label = column_label(name, receipt, &Value::String(Text::from("hardware")))?;
+    let mut conditions = vec![text!(name, ": floor of calibration term ", str_of(wanted))];
+    conditions.extend(notes);
+    conditions.extend(label.map(|label| text!(name, ": ", label)));
+    Ok((Some(floor), conditions))
+}
+
+fn measured(
+    name: &Text,
+    entry: &Value,
+    scenario: &Value,
+    receipt: &Value,
+    notes: Vec<Text>,
+    context: &mut Context<'_>,
+) -> Result<Admitted, Refusal> {
+    let frame = context.frame;
+    let quantile = required(name, scenario, "the scenario", "quantile")?;
+    if matches!(quantile, Value::Null) {
+        return Ok(missing(text!(
+            name,
+            ": the owner records no quantile for this scenario"
+        )));
+    }
+    let Value::Object(values) = context.values else {
+        return Err(fault(name, "the inputs file's values are no object"));
+    };
+    let entries = match values.get_text(name) {
+        None => &[][..],
+        Some(Value::Array(entries)) => &entries[..],
+        Some(_) => {
+            return Err(fault(
+                name,
+                "the inputs file's values of the input are no list",
+            ));
+        }
+    };
+    let mut found = Vec::new();
+    for value in entries {
+        if equal(required(name, value, "a value", "statistic")?, quantile) {
+            found.push(value);
+        }
+    }
+    let value = match found[..] {
+        [] => {
+            return Ok(missing(text!(
+                name,
+                " has no measured value at ",
+                str_of(quantile)
+            )));
+        }
+        [value] => value,
+        _ => {
+            return Err(fault(
+                name,
+                "the inputs file holds several values at the quantile",
+            ));
+        }
+    };
+    let samples = whole(name, required(name, value, "the value", "samples")?)?;
+    let censored = whole(name, required(name, value, "the value", "censored")?)?;
+    let (numerator, denominator) = match quantile {
+        Value::String(quantile) => QUANTILES
+            .iter()
+            .find(|(known, _)| *quantile == *known)
+            .map(|&(_, pair)| pair),
+        _ => None,
+    }
+    .ok_or_else(|| fault(name, "the scenario's quantile is none of the hit gate's"))?;
+    let floor = floor_kind(samples, (numerator, denominator));
+    if floor != "quantile" {
+        return Ok(missing(text!(
+            name,
+            ": ",
+            str_of(quantile),
+            " over ",
+            samples.to_string(),
+            " samples reads ",
+            floor,
+            ", so it reports no quantile"
+        )));
+    }
+    let rank = (u128::from(numerator) * u128::from(samples)).div_ceil(u128::from(denominator));
+    if i128::try_from(rank).expect("a rank of two u64 factors over a divisor fits an i128")
+        > i128::from(samples) - i128::from(censored)
+    {
+        return Ok(missing(text!(
+            name,
+            ": ",
+            str_of(quantile),
+            " over ",
+            samples.to_string(),
+            " samples ranks among its ",
+            censored.to_string(),
+            " censored runs"
+        )));
+    }
+    let key = required(name, value, "the value", "cell")?;
+    let Value::Object(cells) = required(name, receipt, "the receipt", "cells")? else {
+        return Err(fault(name, "the receipt's cells are no object"));
+    };
+    let (key, cell) = match (key, lookup(cells, key)) {
+        (_, None) => return Err(fault(name, "the value's cell is unhashable")),
+        (Value::String(key), Some(Some(cell))) => (key, cell),
+        (_, Some(_)) => {
+            return Ok(missing(text!(
+                name,
+                ": the receipt holds no cell ",
+                str_of(key)
+            )));
+        }
+    };
+    let identity = identity_values(key);
+    if identity.is_empty() {
+        return Ok(missing(text!(
+            name,
+            ": cell ",
+            key,
+            " is no cell identity of ",
+            IDENTITY.len(),
+            " values"
+        )));
+    }
+    let of = |member: &str| {
+        identity
+            .get(member)
+            .expect("a cell identity holds every name of IDENTITY")
+    };
+    let triple = ["field", "class", "stratum"];
+    let wanted = triple
+        .iter()
+        .map(|member| required(name, entry, "the input", member))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !triple
+        .iter()
+        .zip(&wanted)
+        .all(|(member, wanted)| same(of(member), wanted))
+    {
+        return Ok(missing(text!(
+            name,
+            ": cell ",
+            key,
+            " measures ",
+            str_of(of("field")),
+            "/",
+            str_of(of("class")),
+            "/",
+            str_of(of("stratum")),
+            ", not ",
+            str_of(wanted[0]),
+            "/",
+            str_of(wanted[1]),
+            "/",
+            str_of(wanted[2])
+        )));
+    }
+    if !equal(
+        of("campaign"),
+        required(name, receipt, "the receipt", "campaign")?,
+    ) {
+        return Ok(missing(text!(
+            name,
+            ": cell ",
+            key,
+            " belongs to campaign ",
+            str_of(of("campaign")),
+            ", not the receipt's"
+        )));
+    }
+    let kinds = kinds(name, entry, frame, wanted[0])?;
+    let host = match of("host") {
+        Value::String(host) => match required(name, receipt, "the receipt", "hosts")? {
+            Value::Object(hosts) => hosts.get_text(host),
+            _ => return Err(fault(name, "the receipt's hosts are no object")),
+        },
+        _ => None,
+    };
+    let evidence = of("evidence");
+    let judged = equal(
+        optional(name, cell, "the cell", "evidence")?.unwrap_or(&Value::Null),
+        evidence,
+    ) && contains(kinds, evidence)
+        .ok_or_else(|| fault(name, "the input's evidence kinds take no membership test"))?
+        && matches!(
+            optional(name, cell, "the cell", "degraded")?,
+            Some(Value::Bool(false))
+        )
+        && match host {
+            Some(host @ Value::Object(_)) => {
+                matches!(
+                    optional(name, host, "the host", "admitted")?,
+                    Some(Value::Bool(true))
+                )
+            }
+            _ => false,
+        };
+    if !judged {
+        let joined =
+            joined(kinds).ok_or_else(|| fault(name, "the input's evidence kinds are no texts"))?;
+        return Ok(missing(text!(
+            name,
+            ": cell ",
+            key,
+            " is no ",
+            joined,
+            " evidence of an admitted host with a trusted clock"
+        )));
+    }
+    let comparison = required(name, frame, "the frame", "comparison")?;
+    let sizing = required(name, comparison, "the frame's comparison", "sizing")?;
+    let handed = required(name, sizing, "the frame's sizing hand-off", "fields")?;
+    let field = wanted[0];
+    if contains(handed, field)
+        .ok_or_else(|| fault(name, "the frame's sizing fields take no membership test"))?
+    {
+        let section = required(name, receipt, "the receipt", "sizing")?;
+        let listed = required(name, section, "the receipt's sizing hand-off", "cells")?;
+        let key_value = Value::String(key.clone());
+        if !contains(listed, &key_value)
+            .ok_or_else(|| fault(name, "the receipt's sizing cells take no membership test"))?
+        {
+            return Ok(missing(text!(
+                name,
+                ": cell ",
+                key,
+                " is not in the receipt's sizing hand-off"
+            )));
+        }
+    }
+    let empty = Object::new();
+    let header = match optional(name, cell, "the cell", "header")? {
+        None => &empty,
+        Some(Value::Object(header)) => header,
+        Some(_) => return Err(fault(name, "the cell's header is no object")),
+    };
+    let Value::Object(envelope) = required(name, frame, "the frame", "envelope")? else {
+        return Err(fault(name, "the frame's envelope is no object"));
+    };
+    for (member, expected) in envelope.iter() {
+        let Some(held) = header.get_text(member) else {
+            continue;
+        };
+        if !matches!(expected, Value::Null) && !equal(held, expected) {
+            return Ok(missing(text!(
+                name,
+                ": cell ",
+                key,
+                " was measured at ",
+                member,
+                " ",
+                repr(held),
+                ", not the envelope's ",
+                repr(expected),
+                ", and no value is extrapolated"
+            )));
+        }
+    }
+    let mut conditions = Vec::new();
+    if let Some(at) = optional(name, entry, "the input", "at")? {
+        let Value::Object(at) = at else {
+            return Err(fault(name, "the input's at is no object"));
+        };
+        let Value::Object(inputs) = context.inputs else {
+            return Err(fault(name, "the worksheet's inputs are no object"));
+        };
+        for (member, other) in at.iter() {
+            let (Value::String(other), Some(Some(other_entry))) = (other, lookup(inputs, other))
+            else {
+                return Err(fault(
+                    name,
+                    "an input of the input's at is no input of the worksheet",
+                ));
+            };
+            let (given, why) = admit(other, other_entry, scenario, context)?;
+            let held = header.get_text(member).unwrap_or(&Value::Null);
+            match given {
+                Some(given) if equal(held, &given) => conditions.extend(why),
+                given => {
+                    return Ok(missing(text!(
+                        name,
+                        ": cell ",
+                        key,
+                        " was measured at ",
+                        member,
+                        " ",
+                        repr(held),
+                        ", not ",
+                        other,
+                        " ",
+                        repr(&given.unwrap_or(Value::Null)),
+                        ", and no value is extrapolated"
+                    )));
+                }
+            }
+        }
+    }
+    let reference = required(name, value, "the value", "evidence")?;
+    let line = json::line_sorted(reference);
+    let problem = match context.evidence.get(&line) {
+        Some(problem) => problem.clone(),
+        None => {
+            let problem = evidence_problem(reference, &Text::from("evidence"))?.err();
+            context.evidence.insert(line, problem.clone());
+            problem
+        }
+    };
+    if let Some(problem) = problem.filter(|problem| !problem.is_empty()) {
+        return Ok(missing(text!(name, ": ", problem)));
+    }
+    let label = column_label(name, receipt, evidence)?;
+    let admitted_value = given(required(name, value, "the value", "value")?);
+    let verdict = required(name, cell, "the cell", "verdict")?;
+    let exceedances = nearest_quotient(
+        u128::from(samples) * u128::from(denominator - numerator),
+        u128::from(denominator),
+    );
+    let mut admitted = vec![
+        text!(
+            name,
+            ": ",
+            str_of(quantile),
+            " over ",
+            samples.to_string(),
+            " samples with ",
+            censored.to_string(),
+            " censored, ",
+            format_g(exceedances),
+            " expected exceedances, as the inputs file states"
+        ),
+        text!(name, ": cell verdict ", str_of(verdict)),
+    ];
+    if let Some(reasons) = optional(name, cell, "the cell", "reasons")? {
+        let reasons =
+            iterated(reasons).ok_or_else(|| fault(name, "the cell's reasons are not iterable"))?;
+        admitted.extend(
+            reasons
+                .iter()
+                .map(|reason| text!(name, ": ", str_of(reason))),
+        );
+    }
+    admitted.extend(notes);
+    admitted.extend(label.map(|label| text!(name, ": ", label)));
+    admitted.extend(conditions);
+    Ok((admitted_value, admitted))
+}
+
+fn missing(reason: Text) -> Admitted {
+    (None, vec![reason])
+}
+
+fn given(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => None,
+        value => Some(value.clone()),
+    }
+}
+
+fn fault(name: &Text, what: &str) -> Refusal {
+    Refusal::fault(text!("sizing input ", name.repr(), ": ", what))
+}
+
+fn optional<'v>(
+    name: &Text,
+    value: &'v Value,
+    holder: &str,
+    key: &str,
+) -> Result<Option<&'v Value>, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object.get(key)),
+        _ => Err(fault(name, &format!("{holder} is no object"))),
+    }
+}
+
+fn required<'v>(
+    name: &Text,
+    value: &'v Value,
+    holder: &str,
+    key: &str,
+) -> Result<&'v Value, Refusal> {
+    optional(name, value, holder, key)?
+        .ok_or_else(|| fault(name, &format!("{holder} holds no {key}")))
+}
+
+/// `lookup` wraps a text key's lookup result in `Some`. A number, a boolean or `null` equals no text key
+/// and gives `Some(None)`; a list or an object hashes to no key and gives `None`.
+fn lookup<'v>(object: &'v Object, key: &Value) -> Option<Option<&'v Value>> {
+    match key {
+        Value::String(key) => Some(object.get_text(key)),
+        Value::Array(_) | Value::Object(_) => None,
+        Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Null => Some(None),
+    }
+}
+
+fn contains(container: &Value, item: &Value) -> Option<bool> {
+    match (container, item) {
+        (Value::Array(items), _) => Some(items.iter().any(|member| same(member, item))),
+        (Value::Object(object), _) => lookup(object, item).map(|found| found.is_some()),
+        (Value::String(text), Value::String(needle)) => Some(text.contains(needle)),
+        _ => None,
+    }
+}
+
+/// `joined` joins the members of `kinds` with `/`. It returns `None` if `kinds` is not iterable or a
+/// member is no text.
+fn joined(kinds: &Value) -> Option<Text> {
+    let members = iterated(kinds)?;
+    let texts = members
+        .iter()
+        .map(|member| match member {
+            Value::String(text) => Some(text),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Text::join("/", texts))
+}
+
+/// `kinds` is the entry's `evidence`, or else the evidence kinds of `field` in the frame's `stages`, then
+/// its `fields`. `kinds` requires a matching frame term with `evidence` even when the entry supplies
+/// `evidence`.
+fn kinds<'v>(
+    name: &Text,
+    entry: &'v Value,
+    frame: &'v Value,
+    field: &Value,
+) -> Result<&'v Value, Refusal> {
+    let table = |key: &str| match required(name, frame, "the frame", key)? {
+        Value::Object(table) => Ok(table),
+        _ => Err(fault(name, &format!("the frame's {key} are no object"))),
+    };
+    let (fields, stages) = (table("fields")?, table("stages")?);
+    let term = match (lookup(stages, field), lookup(fields, field)) {
+        (Some(Some(term)), _) | (_, Some(Some(term))) => term,
+        _ => {
+            return Err(fault(
+                name,
+                "the input's field is no field or stage of the frame",
+            ));
+        }
+    };
+    let default = required(name, term, "the frame's term", "evidence")?;
+    Ok(optional(name, entry, "the input", "evidence")?.unwrap_or(default))
+}
+
+fn whole(name: &Text, value: &Value) -> Result<u64, Refusal> {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        fault(
+            name,
+            "a count of the value is no integer from 0 to 2^64 - 1",
+        )
+    })
+}
+
+fn difference(name: &Text, left: &Value, right: &Value) -> Result<Value, Refusal> {
+    let whole = |value: &Value| match value {
+        Value::Integer(integer) => Some(integer.clone()),
+        Value::Bool(flag) => Some(Integer::from(u64::from(*flag))),
+        _ => None,
+    };
+    if let (Some(left), Some(right)) = (whole(left), whole(right)) {
+        let digits = right.to_string();
+        let (negative, magnitude) = match digits.strip_prefix('-') {
+            Some(magnitude) => (true, magnitude),
+            None => (false, digits.as_str()),
+        };
+        let negated = Integer::from_digits(!negative, magnitude)
+            .expect("an integer's digits spell an integer");
+        return Integer::sum([&left, &negated])
+            .map(Value::Integer)
+            .ok_or_else(|| {
+                fault(
+                    name,
+                    "the calibrated floor holds more digits than an integer takes",
+                )
+            });
+    }
+    let double = |value: &Value| match value {
+        Value::Float(value) => Ok(*value),
+        Value::Integer(_) | Value::Bool(_) => {
+            let integer = whole(value).expect("an integer or a boolean is whole");
+            Some(Decimal::from_integer(&integer).nearest())
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| {
+                    fault(
+                        name,
+                        "an integer of the calibration term rounds past the largest double",
+                    )
+                })
+        }
+        _ => Err(fault(
+            name,
+            "the calibration term holds a value that is no number",
+        )),
+    };
+    Ok(Value::Float(double(left)? - double(right)?))
+}
+
+/// `column_label` is the `label` of the receipt's column of `kind` where that label is truthy, written as
+/// a text.
+fn column_label(name: &Text, receipt: &Value, kind: &Value) -> Result<Option<Text>, Refusal> {
+    let Value::Object(columns) = required(name, receipt, "the receipt", "columns")? else {
+        return Err(fault(name, "the receipt's columns are no object"));
+    };
+    let Some(Some(column)) = lookup(columns, kind) else {
+        return Err(fault(
+            name,
+            "the receipt holds no column of the evidence kind",
+        ));
+    };
+    let label = required(name, column, "the receipt's column", "label")?;
+    Ok(truthy(label).then(|| str_of(label)))
+}
+
+fn nearest_quotient(numerator: u128, denominator: u128) -> f64 {
+    if numerator == 0 {
+        return 0.0;
+    }
+    let bits = |value: u128| {
+        i32::try_from(u128::BITS - value.leading_zeros()).expect("a bit count fits an i32")
+    };
+    let shift = 56 - (bits(numerator) - bits(denominator));
+    let (scaled, divisor) = if shift >= 0 {
+        (numerator << shift, denominator)
+    } else {
+        (numerator, denominator << -shift)
+    };
+    let quotient =
+        u64::try_from(scaled / divisor).expect("the scaled quotient holds at most 57 bits");
+    let sticky = u64::from(scaled % divisor != 0);
+    (quotient | sticky) as f64 * 2f64.powi(-shift)
+}
+
+#[cfg(test)]
+#[path = "admit_tests.rs"]
+mod tests;
