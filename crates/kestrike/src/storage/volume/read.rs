@@ -8,7 +8,7 @@
 //! The first command starts at the record's first byte and holds every window of the largest admissible local header, so it carries the header and the chunks of the windows it covers; every later command starts at a window boundary.
 //! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and nothing from RAM supplies a length or a checksum.
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
-//! An object of several extents reads its extents in order under the read's one right, each extent's record read as above with its own local header: the header must name the object's identity, the extent's index and payload offset, and the whole lengths, which size the extent's coverage and match every earlier extent's; the first header's lengths name exactly the read's extent count. A sequence's locators come from its block, read under one quiet pool gate try as the read reaches each extent; a busy or poisoned gate, or a storage past its live phase, keeps that read waiting with its grant while other reads go on submitting. Commands ahead cross into the next extent once the current extent's commands are all submitted, within the same `read_ahead` bound, and their chunks are fixed by the next extent's own header. Chunk ranges are payload offsets in the object, and a later extent's header mismatch ends the read with none of that extent's bytes exposed.
+//! An object of several extents reads its extents in order under the read's one right, each extent's record read as above with its own local header: the header must name the object's identity, the extent's index and payload offset, and the whole lengths, which size the extent's coverage and match every earlier extent's; the first header's lengths name exactly the read's extent count. A sequence's locators come from its block, read under one quiet pool gate try as the read reaches each extent; a busy or poisoned gate, or a storage past its live phase, keeps that read waiting with its grant while other reads go on submitting. Commands ahead cross into the following extents, each once the commands of the extent before it are all submitted, within the same `read_ahead` bound, so an object whose extents each fill one command reads `1 + read_ahead` extents at a time; each extent's own header fixes the chunks of its commands. Chunk ranges are payload offsets in the object, and a later extent's header mismatch ends the read with none of that extent's bytes exposed.
 //! Header bytes are never exposed, and a failed or quiesced read command's buffer returns uninspected.
 
 use std::ops::Range;
@@ -347,10 +347,17 @@ pub(super) struct Sequence {
     /// The object whose block names the extents.
     pub(super) id: AllocationId,
     pub(super) count: u32,
-    /// The extent after the current one, once a command ahead was planned into it.
-    pub(super) next: Option<Extent>,
+    /// The extents after the current one that a command ahead was planned into, nearest first and filled from the first entry: entry `i` is the extent `i + 1` past the current one. A read holds at most [`MAX_READ_AHEAD`] commands ahead and plans into an extent only after a command in every extent before it, so the entries hold every extent its commands ahead reach.
+    pub(super) next: [Option<Extent>; MAX_READ_AHEAD as usize],
     /// The current extent's locator is still to be read from the block: set at admission and when the read moves to an extent no command was planned into.
     pub(super) locate: bool,
+}
+
+impl Sequence {
+    /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
+    pub(super) fn planned(&self, ahead: u32) -> Option<Extent> {
+        self.next.get(ahead as usize - 1).copied().flatten()
+    }
 }
 
 /// Where one extent of a read lies: its first unit, the bytes from its record's start the read covers, and its units.
@@ -373,7 +380,7 @@ impl Extent {
 }
 
 /// Commands one read may hold ahead of its current command.
-pub const MAX_READ_AHEAD: u8 = 3;
+pub const MAX_READ_AHEAD: u8 = 7;
 
 /// A read's commands submitted ahead of its current one, oldest first, at most [`MAX_READ_AHEAD`], held inline so a read allocates nothing.
 pub(super) struct Aheads<'a> {
@@ -384,7 +391,7 @@ pub(super) struct Aheads<'a> {
 impl<'a> Aheads<'a> {
     pub(super) const fn new() -> Self {
         Self {
-            slots: [None, None, None],
+            slots: [const { None }; MAX_READ_AHEAD as usize],
             len: 0,
         }
     }
@@ -522,7 +529,7 @@ impl ReadRecord<'_> {
     pub(super) fn more_to_read(&self) -> bool {
         let current = self.expected.position.index;
         let newest = self.newest();
-        let Some(sequence) = self.sequence else {
+        let Some(sequence) = self.sequence.as_ref() else {
             return self.more_in_current();
         };
         if sequence.locate || newest.extent < current {
@@ -531,15 +538,23 @@ impl ReadRecord<'_> {
         if newest.extent == current {
             return self.more_in_current() || self.extent_follows();
         }
-        sequence.next.is_some_and(|next| newest.leaves(next.end)) || current + 2 < sequence.count
+        sequence
+            .planned(newest.extent - current)
+            .is_some_and(|extent| newest.leaves(extent.end))
+            || newest.extent + 1 < sequence.count
     }
 
-    /// Whether the read may plan a command ahead now: [`more_to_read`](Self::more_to_read), within the current extent and the one after it, the furthest a command ahead reaches.
+    /// Whether the read may plan a command ahead now: [`more_to_read`](Self::more_to_read), within the current extent and the [`MAX_READ_AHEAD`] extents after it, the furthest its commands ahead reach.
     pub(super) fn plans_ahead(&self) -> bool {
         let newest = self.newest();
-        match self.sequence {
-            Some(sequence) if newest.extent > self.expected.position.index => {
-                sequence.next.is_some_and(|next| newest.leaves(next.end))
+        let current = self.expected.position.index;
+        match self.sequence.as_ref() {
+            Some(sequence) if newest.extent > current => {
+                let reach = newest.extent - current;
+                sequence
+                    .planned(reach)
+                    .is_some_and(|extent| newest.leaves(extent.end))
+                    || (newest.extent + 1 < sequence.count && reach < u32::from(MAX_READ_AHEAD))
             }
             _ => self.more_to_read(),
         }
@@ -585,12 +600,13 @@ impl ReadRecord<'_> {
         self.expected.len_units = extent.len_units;
     }
 
-    /// Moves the read past its current extent, whose header verified as `layout`, to the next extent of its sequence: that extent's payload follows the current one's, and its locator is the one a command ahead was planned with, or is read before the read's next command.
+    /// Moves the read past its current extent, whose header verified as `layout`, to the next extent of its sequence: that extent's payload follows the current one's, and its locator is the one a command ahead was planned with, or is read before the read's next command. Every later planned extent moves one entry nearer.
     pub(super) fn advance(&mut self, layout: &RecordLayout) {
         let Some(sequence) = self.sequence.as_mut() else {
             unreachable!("only a sequence has a next extent")
         };
-        let next = sequence.next.take();
+        let next = sequence.next[0].take();
+        sequence.next.rotate_left(1);
         sequence.locate = next.is_none();
         let position = &mut self.expected.position;
         position.offset += layout.payload_len();
