@@ -1673,3 +1673,36 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     let kept = std::fs::read_to_string(store.join("watermark")).unwrap();
     assert_eq!(kept, "7");
 }
+
+#[test]
+fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
+    use super::binding::{BOOT, Binder, Check, mappings_path};
+    use super::binding_tests::{EBS, planted};
+    use super::measure::{Standing, bind};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+    let renumbered = "0000:00:1e.0";
+    planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+    let driver = host.sys().join("bus/pci/devices").join(renumbered);
+    symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
+    mappings.write(&state);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let device = probed(&inputs, &host, &lock).unwrap();
+    assert_eq!(device.step, Binding::RemoveThenBind);
+    let binder = Binder::new(host, state.clone());
+    let manifest = mappings.manifest();
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let bound =
+        with_one_failed_directory_sync(|| bind(&device, &manifest, &binder, lock, limit, &inputs));
+    let (why, standing) = bound.unwrap_err();
+    assert!(why.starts_with("mappings: "), "{why}");
+    assert_eq!(standing, Standing::None);
+    assert!(!mappings_path(&state).exists());
+}

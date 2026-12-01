@@ -407,15 +407,21 @@ pub(crate) enum Standing {
     Unrestored,
 }
 
-pub(crate) fn stood(binder: &Binder) -> Standing {
-    let lock = OwnerLock::acquire(binder.state_dir()).ok();
-    let held = (binder.host().instance_and_boot().zip(lock))
-        .map(|((instance, boot), lock)| binding::held(&lock, (&instance, &boot)));
+fn stood_under(lock: &OwnerLock, host: &Host) -> Standing {
+    let pair = host.instance_and_boot();
+    let held = pair.map(|(instance, boot)| binding::held(lock, (&instance, &boot)));
     match held {
         Some(Ok(None)) => Standing::None,
         Some(Ok(Some((_, true)))) => Standing::Published,
         Some(Ok(Some((_, false)))) => Standing::Stale,
         Some(Err(_)) | None => Standing::Unread,
+    }
+}
+
+pub(crate) fn stood(binder: &Binder) -> Standing {
+    match OwnerLock::acquire(binder.state_dir()) {
+        Ok(lock) => stood_under(&lock, binder.host()),
+        Err(_) => Standing::Unread,
     }
 }
 
@@ -457,7 +463,8 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, binder.state_dir()).map_err(|why| (why, Standing::Stale))?;
+    cleared(device.step, binder.state_dir())
+        .map_err(|why| (why, stood_under(&lock, binder.host())))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((
