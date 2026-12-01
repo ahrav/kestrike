@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -66,14 +66,18 @@ pending receipt step 2 admits, does not wait for it.
   `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired, and state `error`
   on `loss_ticks` complete observations with a value in a row reads lost. Keep three groups, each of which the
   loop counts beside a loss: the volumes the shard records name active or spare; the volume that a receipt of a
-  later generation than its shard record records as created, which no shard record names yet; and the stranded
+  later generation than its shard record records as created, beside a shard record of shared reach
+  (`Reach::Shared`), which no shard record names yet; and the stranded
   candidates `unnamed_volumes` counts ([RB-volume-unnamed](RB-volume-unnamed.md)). A `Replacing` row at `Created`
   names the created volume in `volume`. A `ReplacementHeld` row prints none: take it from the `phase` of
   `replacement#<shard>`, the read of step 2. A `RetirementRequested` row prints none either: `assess` returns
   that state before it reads the shard's receipt, so a receipt at `Created` stands behind the row unseen. Read
   `replacement#<shard>` of each shard whose row reads `RetirementRequested`, as step 2 reads a receipt, and
-  where its request's generation is above the shard record's and its `phase` records a created volume, take
-  that volume into the second group. Step 3 takes this joined set as its target proof.
+  where its request's generation is above the shard record's, that record states shared reach and its `phase`
+  records a created volume, take that volume into the second group. A receipt beside a shard record of single
+  reach (`Reach::Instance` or `Reach::Attached`) adds no volume to the second group at any generation: the loop
+  neither names nor reads the volume it records, and that volume counts in the third group once it lists
+  impaired or lost ([RB-volume-unnamed](RB-volume-unnamed.md)). Step 3 takes this joined set as its target proof.
 - **Expected invariant:** at least two volumes read impaired or lost.
 - **Timeout:** none.
 - **Deviation:** a volume of the set reads no value: its health is unknown. The loop counts it neither impaired nor
