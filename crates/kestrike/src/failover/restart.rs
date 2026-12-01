@@ -1210,3 +1210,7 @@ mod lineage_tests;
 #[cfg(test)]
 #[path = "restart_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "restart_request_tests.rs"]
+mod request_tests;
