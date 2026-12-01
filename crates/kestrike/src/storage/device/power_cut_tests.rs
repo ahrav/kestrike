@@ -1372,13 +1372,18 @@ fn a_cut_undoes_the_bytes_of_a_sector_that_an_unaligned_misdirection_leaves() {
         let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(0)));
         let (class, garbage) = Draw::of(seed, run.writes[0].ordinal).sector(0, qualified);
         let new = pattern(1);
-        run.control.cut(seed);
+        let cut = run.control.cut(seed);
         let media = run.control.device(0, CAPACITY as usize);
         let beside = match class {
             OLD => &seeded[..256],
             NEW => &new[..256],
             _ => &garbage[..256],
         };
+        let report: &[u64] = if class == NEW { &[] } else { &[0] };
+        assert_eq!(
+            cut.sectors, report,
+            "seed {seed}: the cut reports the one sector the draw changes beside the target"
+        );
         let mut image = seeded.clone();
         image[..256].copy_from_slice(beside);
         image[256..256 + LEN as usize].copy_from_slice(&damaged);
