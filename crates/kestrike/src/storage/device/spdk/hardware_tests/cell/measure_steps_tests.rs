@@ -12,8 +12,8 @@ use super::measure::{
     Device, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited, checked,
     claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
     mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
-    published, read_label, redrawn, retired, sealed, sealed_by, settled, shed, staged, stale_step,
-    unchanged,
+    published, read_label, redrawn, retired, sealed, sealed_by, settled, shed, shown_attribute,
+    staged, stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner::Refused;
@@ -1337,4 +1337,54 @@ fn a_whole_runs_samples_are_freed_behind_their_digest_and_the_end_reads_the_same
         provenance(),
     );
     assert_eq!((after.exit, &after), (1, &held));
+}
+
+#[test]
+fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let text = std::fs::read_to_string(online).unwrap();
+    let real = Path::new("/sys");
+    assert_eq!(shown_attribute(real, online).as_deref(), Some(text.trim()));
+    let covered = [
+        "/sys/fs/cgroup/cgroup.controllers",
+        "/sys/kernel/security/lsm",
+    ];
+    let covered: Vec<&Path> = (covered.iter().map(Path::new))
+        .filter(|entry| attribute_within(entry, 4096).is_some())
+        .collect();
+    assert!(!covered.is_empty());
+    for entry in covered {
+        assert_eq!(shown_attribute(real, entry), None, "{}", entry.display());
+        let mounted = entry.parent().unwrap();
+        assert_eq!(shown_attribute(mounted, entry), None, "{}", entry.display());
+    }
+    assert!(attribute_within(Path::new("/proc/version"), 4096).is_some());
+    let other = shown_attribute(Path::new("/proc"), Path::new("/proc/version"));
+    assert_eq!(other, None);
+
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let device = sys.join("devices/pci0000:00/nvme/nvme1");
+    std::fs::create_dir_all(device.join("nvme1n1")).unwrap();
+    std::fs::create_dir_all(sys.join("block")).unwrap();
+    std::fs::write(device.join("serial"), "vol0abc \n").unwrap();
+    symlink("..", device.join("nvme1n1/device")).unwrap();
+    symlink(
+        "../devices/pci0000:00/nvme/nvme1/nvme1n1",
+        sys.join("block/nvme1n1"),
+    )
+    .unwrap();
+    let serial = sys.join("block/nvme1n1/device/serial");
+    assert_eq!(shown_attribute(&sys, &serial).as_deref(), Some("vol0abc"));
+    symlink("/sys/devices/system/cpu", sys.join("block/away")).unwrap();
+    let crossed = sys.join("block/away/online");
+    assert_eq!(
+        attribute_within(&crossed, 4096).as_deref(),
+        Some(text.trim())
+    );
+    assert_eq!(shown_attribute(&sys, &crossed), None);
+    std::fs::remove_file(device.join("serial")).unwrap();
+    symlink(online, device.join("serial")).unwrap();
+    assert_eq!(shown_attribute(&sys, &serial), None);
+    assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }

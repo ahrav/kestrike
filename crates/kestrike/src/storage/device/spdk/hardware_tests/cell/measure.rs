@@ -1,7 +1,7 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -50,10 +50,65 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
-fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    let name = path.file_name()?.to_str()?;
-    let bytes = state::read_bounded(path.parent()?, name, limit).ok()??;
+fn opened(path: &Path) -> Option<File> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+fn within(file: File, limit: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
     (bytes.len() <= limit).then_some(bytes)
+}
+
+fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    within(opened(path)?, limit)
+}
+
+/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
+fn mount(file: &File) -> Option<(u64, bool)> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+    let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
+    known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+}
+
+fn on_sysfs(file: &File) -> bool {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    found.f_type == libc::SYSFS_MAGIC
+}
+
+/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
+pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
+    let root = File::open(sys).ok()?;
+    let (base, mounted) = mount(&root)?;
+    if mounted && !on_sysfs(&root) {
+        return None;
+    }
+    let file = opened(path)?;
+    if mount(&file)?.0 != base {
+        return None;
+    }
+    let bytes = within(file, ATTRIBUTE_BYTES)?;
+    Some(String::from_utf8(bytes).ok()?.trim().to_owned())
 }
 
 pub(crate) fn load_of(source: &Path) -> Option<String> {
