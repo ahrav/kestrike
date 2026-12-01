@@ -6,17 +6,18 @@ use super::super::record::Crc32c;
 use super::super::seeded::SplitMix64;
 use super::block::{Layout, PLANT, Plant, Undecodable};
 use super::capture::CaptureEntry;
-use super::checkpoint::{Checkpoint, UNIT_LEN, UnitDamage, encode as encode_slot};
+use super::checkpoint::{Checkpoint, Counted, UNIT_LEN, UnitDamage, encode_counted};
 use super::checkpoint_tests::{Fed, entries, outside};
-use super::delta::{BlockHole, Record, decode as decode_block};
-use super::delta_tests::{SESSION as DELTA_SESSION, block, packed, wide};
+use super::delta::{BlockHole, Record, open as open_block};
+use super::delta_tests::{SESSION as DELTA_SESSION, block, packed_sectored, wide};
 use super::layout::Slot;
 use super::persisted::{Area, AreaRefusal};
-use super::root::{Probe, Root, decode, encode};
+use super::root::{Probe, Root, decode, encode, encode_in};
 use super::{FormatId, GuardedLoad};
 
 const SECTORS: usize = UNIT_LEN / 512;
 const MIXES: u32 = 3u32.pow(SECTORS as u32);
+const LANDINGS: u32 = MIXES + SECTORS as u32 - 1;
 const LAYOUT: Layout = Layout {
     unit: 4096,
     metadata_units: 16,
@@ -76,6 +77,22 @@ fn landing(old: &[u8], new: &[u8], mix: u32) -> Vec<u8> {
     bytes
 }
 
+fn kept(new: &[u8], sector: usize) -> Vec<u8> {
+    let mut bytes = new.to_vec();
+    let mut words = SplitMix64::new(sector as u64 ^ 0x1DE7_717F_0000_0000);
+    let at = sector * 512 + super::sector::TAG;
+    for word in bytes[at..(sector + 1) * 512].as_chunks_mut::<8>().0 {
+        *word = words.next_u64().to_le_bytes();
+    }
+    bytes
+}
+
+fn landings<'a>(old: &'a [u8], new: &'a [u8]) -> impl Iterator<Item = (u32, Vec<u8>)> + 'a {
+    (0..MIXES)
+        .map(move |mix| (mix, landing(old, new, mix)))
+        .chain((1..SECTORS).map(move |sector| (MIXES + sector as u32, kept(new, sector))))
+}
+
 fn garbage(seed: u64) -> Vec<u8> {
     let mut words = SplitMix64::new(seed);
     (0..UNIT_LEN / 8)
@@ -105,6 +122,13 @@ fn root_block(layout: Layout, root: &Root, slot: Slot) -> Vec<u8> {
     bytes
 }
 
+fn sectored_root(root: &Root, slot: Slot) -> Vec<u8> {
+    let mut bytes = vec![0; UNIT_LEN];
+    let sealed = area(BlockWrite::Sealed);
+    encode_in(Crc32c::detect(), &sealed, FORMAT, root, slot, &mut bytes);
+    bytes
+}
+
 pub(crate) fn reseal(bytes: &mut [u8]) {
     let crc = Crc32c::detect();
     let mut running = crc.start();
@@ -118,11 +142,10 @@ pub(crate) fn reseal(bytes: &mut [u8]) {
 fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
     let crc = Crc32c::detect();
     let sealed = area(BlockWrite::Sealed);
-    let new = root_block(LAYOUT, &root(9), Slot::A);
-    let before = decode(crc, LAYOUT, old, Slot::A).ok();
+    let new = sectored_root(&root(9), Slot::A);
+    let before = probe(crc, &sealed, old, Slot::A).ok();
     let mut seen = [0; 3];
-    for mix in 0..MIXES {
-        let bytes = landing(old, &new, mix);
+    for (mix, bytes) in landings(old, &new) {
         match probe(crc, &sealed, &bytes, Slot::A) {
             Ok((format, decoded)) if (format, &decoded) == (FORMAT, &root(9)) && bytes == new => {
                 seen[1] += 1
@@ -150,8 +173,19 @@ pub(crate) fn slot_images() -> [(u32, Units, Vec<CaptureEntry>); 2] {
             entry
         })
         .collect();
-    let old = encode_slot(crc, slot_checkpoint(5), &old_entries, u32::MAX).unwrap();
-    let new = encode_slot(crc, slot_checkpoint(6), &new_entries, u32::MAX).unwrap();
+    let encode_slot = |capture, entries: &[CaptureEntry]| {
+        let members = (entries, Counted::of(entries));
+        let crc = (crc, BlockWrite::Sealed);
+        encode_counted(
+            crc,
+            slot_checkpoint(capture),
+            members,
+            u32::MAX,
+            &mut Vec::new(),
+        )
+    };
+    let old = encode_slot(5, &old_entries).unwrap();
+    let new = encode_slot(6, &new_entries).unwrap();
     assert_eq!(
         (old.len(), new.len()),
         (2, 2),
@@ -165,7 +199,7 @@ pub(crate) fn unit_read(
     unit: usize,
     (capture, image, kept): &(u32, Units, Vec<CaptureEntry>),
 ) -> Result<bool, String> {
-    let mut fed = Fed::of_capture(image.len(), *capture);
+    let mut fed = Fed::of_sectored(image.len(), *capture);
     for (at, whole) in image.iter().enumerate() {
         fed.land(at, if at == unit { torn } else { &whole[..] });
     }
@@ -194,8 +228,7 @@ pub(crate) fn unit_read(
 fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
     let images = slot_images();
     let mut seen = [0; 2];
-    for mix in 0..MIXES {
-        let torn = landing(&images[0].1[unit][..], &images[1].1[unit][..], mix);
+    for (mix, torn) in landings(&images[0].1[unit][..], &images[1].1[unit][..]) {
         for image in &images {
             let whole = unit_read(&torn, unit, image)
                 .map_err(|read| format!("unit {unit} landing {mix} {read}"))?;
@@ -210,12 +243,11 @@ fn slot_checkpoint(capture: u32) -> Checkpoint {
 }
 
 fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
-    let crc = Crc32c::detect();
     let old = match zeroed {
         true => vec![0; UNIT_LEN],
-        false => packed(1, &[Record::Insert(wide(3, 40, 200))])[0].to_vec(),
+        false => packed_sectored(1, &[Record::Insert(wide(3, 40, 200))])[0].to_vec(),
     };
-    let new = packed(9, &[Record::Insert(wide(0, 0, 200))])[0].to_vec();
+    let new = packed_sectored(9, &[Record::Insert(wide(0, 0, 200))])[0].to_vec();
     assert_ne!(
         old[1024..1536],
         new[1024..1536],
@@ -223,11 +255,11 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
     );
     let mut seen = [0; 2];
     let mut refused = None;
-    for mix in 0..MIXES {
-        let torn = landing(&old, &new, mix);
+    for (mix, torn) in landings(&old, &new) {
         for (lsn, image) in [(1, &old), (9, &new)] {
-            let whole = decode_block(crc, block(lsn), DELTA_SESSION, image, Vec::new()).ok();
-            match decode_block(crc, block(lsn), DELTA_SESSION, &torn, Vec::new()) {
+            let (mut held, mut read) = (image.clone(), torn.clone());
+            let whole = read_block(lsn, &mut held).ok();
+            match read_block(lsn, &mut read) {
                 Ok(parts) if torn == *image && Some(&parts) == whole.as_ref() => seen[0] += 1,
                 Err(BlockHole::Header(_) | BlockHole::Chunk)
                     if torn != *image || (zeroed && lsn == 1) =>
@@ -253,12 +285,29 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
     }
 }
 
+fn read_block(lsn: u64, bytes: &mut [u8]) -> Result<Vec<(super::delta::Head, Vec<u8>)>, BlockHole> {
+    let crc = Crc32c::detect();
+    let parts = open_block(
+        crc,
+        BlockWrite::Sealed,
+        block(lsn),
+        DELTA_SESSION,
+        bytes,
+        Vec::new(),
+    )?;
+    Ok(parts
+        .into_iter()
+        .map(|(head, body)| (head, body.to_vec()))
+        .collect())
+}
+
 fn first_sector_splits() -> Result<u32, String> {
     let crc = Crc32c::detect();
     let (sealed, atomic) = (area(BlockWrite::Sealed), area(BlockWrite::Atomic));
-    let new = root_block(LAYOUT, &root(9), Slot::A);
+    let new = sectored_root(&root(9), Slot::A);
     let mut refused_atomic = 0;
     for old in [
+        sectored_root(&root(7), Slot::A),
         root_block(LAYOUT, &root(7), Slot::A),
         vec![0; UNIT_LEN],
         garbage(11),
@@ -379,6 +428,10 @@ pub(crate) fn fold_capped() -> Planted {
     Planted::arm(Plant::FoldCapped)
 }
 
+pub(crate) fn skips_identity() -> Planted {
+    Planted::arm(Plant::SkipsIdentity)
+}
+
 impl Drop for Planted {
     fn drop(&mut self) {
         PLANT.set(None);
@@ -387,15 +440,17 @@ impl Drop for Planted {
 
 #[test]
 fn every_torn_landing_of_a_sealed_root_reads_old_new_or_root_invalid() {
+    let sealed = area(BlockWrite::Sealed);
     for old in [
+        sectored_root(&root(7), Slot::A),
+        sectored_root(&continuation(7, 5), Slot::A),
         root_block(LAYOUT, &root(7), Slot::A),
-        root_block(LAYOUT, &continuation(7, 5), Slot::A),
         vec![0; UNIT_LEN],
         garbage(5),
     ] {
         let seen = root_matrix(&old).unwrap();
-        let whole_old = decode(Crc32c::detect(), LAYOUT, &old, Slot::A).is_ok();
-        assert_eq!(seen.iter().sum::<u32>(), MIXES);
+        let whole_old = probe(Crc32c::detect(), &sealed, &old, Slot::A).is_ok();
+        assert_eq!(seen.iter().sum::<u32>(), LANDINGS);
         assert_eq!(
             (seen[0] > 0, seen[1] > 0, seen[2] > 0),
             (whole_old, true, true),
@@ -408,7 +463,7 @@ fn every_torn_landing_of_a_sealed_root_reads_old_new_or_root_invalid() {
 fn every_torn_landing_of_a_checkpoint_unit_reads_old_new_or_unit_header_or_unit_chunk() {
     for unit in 0..2 {
         let seen = unit_matrix(unit).unwrap();
-        assert_eq!(seen.iter().sum::<u32>(), 2 * MIXES);
+        assert_eq!(seen.iter().sum::<u32>(), 2 * LANDINGS);
         assert!(seen.iter().all(|&count| count > 0), "unit {unit}: {seen:?}");
     }
 }
@@ -417,7 +472,7 @@ fn every_torn_landing_of_a_checkpoint_unit_reads_old_new_or_unit_header_or_unit_
 fn every_torn_landing_of_a_delta_block_reads_old_new_or_block_header_or_block_chunk() {
     for zeroed in [false, true] {
         let seen = delta_matrix(zeroed).unwrap();
-        assert_eq!(seen.iter().sum::<u32>(), 2 * MIXES);
+        assert_eq!(seen.iter().sum::<u32>(), 2 * LANDINGS);
         assert!(
             seen.iter().all(|&count| count > 0),
             "zeroed {zeroed}: {seen:?}"
@@ -480,7 +535,7 @@ fn the_area_admits_a_unit_below_4096_bytes_only_as_sealed_blocks() {
 #[test]
 fn a_block_opener_that_skips_its_crc_fails_the_root_matrix() {
     let _planted = Planted::arm(Plant::OpenSkipsCrc);
-    let failed = root_matrix(&root_block(LAYOUT, &root(7), Slot::A)).unwrap_err();
+    let failed = root_matrix(&sectored_root(&root(7), Slot::A)).unwrap_err();
     assert!(
         failed.starts_with("a torn root landing decoded as a root"),
         "{failed}"

@@ -644,7 +644,7 @@ pub(crate) fn decoded_roots(
     store: &Media,
     layout: super::recovery::Layout,
 ) -> [Option<(super::recovery::FormatId, super::recovery::Root)>; 2] {
-    use super::recovery::{Slot, decode};
+    use super::recovery::{Slot, decode_written as decode};
     let unit = layout.unit;
     let media = store.borrow();
     [Slot::A, Slot::B].map(|slot| {

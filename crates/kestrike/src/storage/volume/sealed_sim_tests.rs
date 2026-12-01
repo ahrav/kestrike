@@ -7,11 +7,11 @@ use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, stora
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
-use super::super::recovery::delta::{Block, BlockHole, decode};
+use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal, Undecodable, probe,
-    session_at,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
+    Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
 use super::super::volume_fixture::{
@@ -57,6 +57,26 @@ const SLOTS: Slots = Slots {
     slot_units: 2,
     entries: UNIT_ENTRIES as u32,
 };
+
+fn sealed_area() -> Area {
+    use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
+    let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
+    Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
+}
+
+pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
+    let mut block = vec![0; 4096];
+    encode_in(
+        Crc32c::detect(),
+        &sealed_area(),
+        format,
+        root,
+        slot,
+        &mut block,
+    );
+    let at = slot.block() as usize * 4096;
+    store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
+}
 
 pub(super) fn block_at(store: &Media, start: u64) -> Vec<u8> {
     store.borrow()[start as usize..start as usize + IO_UNIT].to_vec()
@@ -106,8 +126,8 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
             crate::storage::TEST_FEED.encode(),
         )
     };
-    place(&store, LAYOUT, FORMAT, &reset(5), Slot::A);
-    place(&store, LAYOUT, FORMAT, &reset(4), Slot::B);
+    place_sectored(&store, FORMAT, &reset(5), Slot::A);
+    place_sectored(&store, FORMAT, &reset(4), Slot::B);
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
     let expected = crate::storage::upcoming_session();
@@ -297,11 +317,13 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         session: session().get(),
         lsn: LSN,
     };
-    let whole = match decode(
+    let mut read = bytes.clone();
+    let whole = match open(
         Crc32c::detect(),
+        BlockWrite::Sealed,
         expected,
         expected.session,
-        &bytes,
+        &mut read,
         Vec::new(),
     ) {
         Ok(_) => true,
@@ -376,17 +398,25 @@ fn the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit() {
 }
 
 pub(super) fn constructed(store: &Media, slot: Slot, edit: impl Fn(&mut [u8]), whole: bool) {
-    place(
-        store,
-        LAYOUT,
-        FORMAT,
-        &Root::reset(
-            3,
-            crate::storage::TEST_CLOCK.encode(),
-            crate::storage::TEST_FEED.encode(),
-        ),
-        slot,
+    constructed_as(BlockWrite::Sealed, store, slot, edit, whole);
+}
+
+pub(super) fn constructed_as(
+    write: BlockWrite,
+    store: &Media,
+    slot: Slot,
+    edit: impl Fn(&mut [u8]),
+    whole: bool,
+) {
+    let root = Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
     );
+    match write {
+        BlockWrite::Sealed => place_sectored(store, FORMAT, &root, slot),
+        BlockWrite::Atomic => place(store, LAYOUT, FORMAT, &root, slot),
+    }
     let at = slot.block() as usize * 4096;
     let block = &mut store.borrow_mut()[at..at + 4096];
     edit(block);
@@ -484,11 +514,11 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
         ),
     ];
     for (edit, beside_valid, alone) in edits {
-        let valid = |store: &Media| constructed(store, Slot::B, |_| {}, false);
-        {
+        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
+            let valid = |store: &Media| constructed_as(write, store, Slot::B, |_| {}, false);
             let _facts = OneBlock::hold(BlockWrite::Sealed);
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, false);
+            constructed_as(write, &store, Slot::A, edit, false);
             valid(&store);
             assert_eq!(
                 cold(&store),
@@ -496,15 +526,15 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
                 "a torn root recovers"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, false);
-            constructed(&store, Slot::B, edit, false);
+            constructed_as(write, &store, Slot::A, edit, false);
+            constructed_as(write, &store, Slot::B, edit, false);
             assert_eq!(
                 cold(&store),
                 (MetadataOutcome::Unformatted, 0),
                 "two torn roots"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, true);
+            constructed_as(write, &store, Slot::A, edit, true);
             valid(&store);
             assert_eq!(
                 cold(&store),
@@ -512,12 +542,12 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
                 "a whole root beside a valid one"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, true);
+            constructed_as(write, &store, Slot::A, edit, true);
             assert_eq!(cold(&store), (alone, 0), "a whole root alone");
         }
         let store = media(MEDIA);
-        constructed(&store, Slot::A, edit, false);
-        valid(&store);
+        constructed_as(BlockWrite::Atomic, &store, Slot::A, edit, false);
+        constructed_as(BlockWrite::Atomic, &store, Slot::B, |_| {}, false);
         let atomic = match beside_valid {
             MetadataOutcome::FormatMismatch => beside_valid,
             _ => MetadataOutcome::Unsupported {
@@ -1213,4 +1243,150 @@ fn a_never_formatted_sealed_device_reads_the_same_blocks_and_formats_on_request_
             "{name}: both roots decode after the format"
         );
     }
+}
+
+#[test]
+fn the_block_write_verdict_is_stored_by_the_attach_that_wins_and_by_no_query_or_refused_attach() {
+    use super::super::portable::scripted::ScriptedClock;
+    use super::super::volume_fixture::{DEPTH, TICK};
+    let (arena, storage) = (root_arena(), plain(2));
+    let store = media(MEDIA);
+    assert_eq!(storage.block_write(), None);
+    {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        let (disk, _control) = over(&store);
+        super::Volume::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*ScriptedClock::trusted(),
+            &ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+        )
+        .expect("the sealed facts pass the attach's checks");
+        assert_eq!(storage.block_write(), None, "a query stores no verdict");
+    }
+    let (disk, _control) = over(&store);
+    let _volume = attach(&storage, &arena, disk);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Atomic));
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (disk, _control) = over(&store);
+    super::Volume::attach_charge(
+        &storage,
+        &arena,
+        &disk,
+        &*ScriptedClock::trusted(),
+        &ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+    )
+    .expect("the sealed facts pass the attach's checks");
+    let refused = attach_under(&storage, &arena, &store, ServingAuthority::fixture());
+    assert!(matches!(refused, Err(AttachError::AlreadyAttached)));
+    assert_eq!(
+        storage.block_write(),
+        Some(BlockWrite::Atomic),
+        "a query and a refused attach of the other verdict leave the word"
+    );
+    let (arena, storage) = (root_arena(), plain(2));
+    let (disk, _control) = over(&media(MEDIA));
+    let _volume = attach(&storage, &arena, disk);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
+}
+
+#[test]
+fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
+    use super::super::ledger::EngineBudget;
+    use super::super::recovery::checkpoint_tests::{checkpoint as named, entries};
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let other = match area {
+            BlockWrite::Sealed => BlockWrite::Atomic,
+            BlockWrite::Atomic => BlockWrite::Sealed,
+        };
+        let store = media(MEDIA);
+        let tenure = session_at(3, 1);
+        let held = tenure.get();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let buffers = arena(16);
+        let authority = ServingAuthority::fixture_under(tenure);
+        let (mut volume, control) =
+            attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+        bootstrap(&mut volume, &control);
+        let checkpoint = named(6);
+        assert_eq!(checkpoint.session, held);
+        let staged = |write: BlockWrite| {
+            let mut possible = PossiblyNamed::new((checkpoint.shard, held), SLOTS, None);
+            let crc = (Crc32c::detect(), write);
+            let budget = EngineBudget::unlimited();
+            let stage =
+                StagedCheckpoint::new(crc, &mut possible, (checkpoint, &entries(13)), &budget);
+            (possible, stage.expect("the entries stage"))
+        };
+        let before = submitted(&control, Operation::Write).len();
+        let (possible, mut stage) = staged(other);
+        assert_eq!(
+            volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(super::checkpoint::UnitRefused::Encoding),
+            "{area:?}"
+        );
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(
+            submitted(&control, Operation::Write).len(),
+            before,
+            "{area:?}"
+        );
+        let (possible, mut stage) = staged(area);
+        assert_eq!(volume.stage_unit_write(&possible, &mut stage, 0), Ok(()));
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(
+            submitted(&control, Operation::Write).len(),
+            before + 1,
+            "{area:?}: the matching stage writes its unit"
+        );
+    }
+}
+
+#[test]
+fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
+    use super::super::volume_fixture::Device;
+    use super::suffix_rewrite_tests::LIMITS;
+    use super::warm::sim_tests::layout;
+    use crate::failover::records::Suffix;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let storage = suffix_storage(1);
+    let buffers = arena_with(4, 9);
+    let own = Suffix {
+        session: session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
+    let store = media(MEDIA);
+    let authority = ServingAuthority::fixture_under(session());
+    let (mut volume, control) =
+        attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
+    bootstrap(&mut volume, &control);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
+    let mut dev = Device { volume, control };
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+    for _ in 0..16 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert!(
+        delta_writes(&dev.control).is_empty(),
+        "no block of the atomic encoding reaches the sealed area"
+    );
 }

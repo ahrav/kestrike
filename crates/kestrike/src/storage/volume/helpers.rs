@@ -86,7 +86,13 @@ pub(super) enum Job {
     /// pairs, freed off the owner thread.
     Free(Vec<super::warm::Converted>, Vec<super::warm::Pairs>),
     /// A capture pass's whole-cut encode into the slot its reservation holds, under the volume's crc mechanism.
-    Encode(Box<super::checkpoint::Encode>, super::super::record::Crc32c),
+    Encode(
+        Box<super::checkpoint::Encode>,
+        (
+            super::super::record::Crc32c,
+            super::super::device::BlockWrite,
+        ),
+    ),
     /// What a capture pass that ended holds to free: its cut's side list or the unit buffers its tenure kept.
     Discard(Box<super::checkpoint::Leftovers>),
     /// A job that panics, for the containment tests.
@@ -184,14 +190,14 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             }),
             Spent::default(),
         ),
-        Job::Encode(encode, crc) => (
+        Job::Encode(encode, seal) => (
             contain(|| {
                 #[cfg(test)]
                 assert!(
                     !ENCODE_PANIC.with(std::cell::Cell::get),
                     "a planted encode panic"
                 );
-                Output::Encoded(Box::new(encode.run(crc)))
+                Output::Encoded(Box::new(encode.run(seal)))
             }),
             Spent::default(),
         ),

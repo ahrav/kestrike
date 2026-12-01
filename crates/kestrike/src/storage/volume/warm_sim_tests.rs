@@ -311,7 +311,7 @@ fn tenure_on(
         capture: 9,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -419,7 +419,7 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -579,7 +579,7 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint,
         named.units,
         named.session,

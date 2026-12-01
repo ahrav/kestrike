@@ -468,7 +468,7 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
         capture: 9,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -564,7 +564,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
         capture: counter,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -1460,7 +1460,7 @@ fn a_poisoned_capture_drains_its_blocks_and_then_admits_checkpoint_units() {
         capture: 9,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),

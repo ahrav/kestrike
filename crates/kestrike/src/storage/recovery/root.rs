@@ -93,6 +93,28 @@ pub(crate) fn encode(
     slot: Slot,
     block: &mut [u8],
 ) {
+    let header = fill(format, root, slot, block);
+    block::seal(crc, layout, header, block);
+}
+
+pub(crate) fn encode_in(
+    crc: Crc32c,
+    area: &Area,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+    block: &mut [u8],
+) {
+    match area.block_write() {
+        BlockWrite::Atomic => encode(crc, area.layout(), format, root, slot, block),
+        BlockWrite::Sealed => {
+            let header = fill(format, root, slot, block);
+            block::seal_sectored(crc, area.layout(), header, block);
+        }
+    }
+}
+
+fn fill(format: FormatId, root: &Root, slot: Slot, block: &mut [u8]) -> Header {
     block[PAYLOAD..block::HEAD].fill(0);
     block[INCARNATION_AT..START_AT].copy_from_slice(&root.incarnation.to_le_bytes());
     block[START_AT..END_AT].copy_from_slice(&root.journal.start.to_le_bytes());
@@ -106,14 +128,13 @@ pub(crate) fn encode(
     };
     let end = block.len();
     block[end - block::TRAILER..].copy_from_slice(&history.to_le_bytes());
-    let header = Header {
+    Header {
         role: Role::Root,
         format,
         generation: root.generation,
         sequence: root.sequence,
         index: slot.block(),
-    };
-    block::seal(crc, layout, header, block);
+    }
 }
 
 /// Decodes the root `block` holds at `slot` under `layout`, with its format ID.
@@ -127,7 +148,34 @@ pub(crate) fn decode(
     block: &[u8],
     slot: Slot,
 ) -> Result<(FormatId, Root), Undecodable> {
-    let (format, generation, sequence) = block::open(crc, layout, block, Role::Root, slot.block())?;
+    let opened = block::open(crc, layout, block, Role::Root, slot.block())?;
+    fields(block, opened)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_written(
+    crc: Crc32c,
+    layout: Layout,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    decode_sectored(crc, layout, block, slot)
+}
+
+fn decode_sectored(
+    crc: Crc32c,
+    layout: Layout,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    let opened = block::open_sectored(crc, layout, block, Role::Root, slot.block())?;
+    fields(block, opened)
+}
+
+fn fields(
+    block: &[u8],
+    (format, generation, sequence): (FormatId, u64, u64),
+) -> Result<(FormatId, Root), Undecodable> {
     let journal =
         u64::from_le_bytes(field(block, START_AT))..u64::from_le_bytes(field(block, END_AT));
     let stored = u64::from_le_bytes(field(block, block.len() - block::TRAILER));
@@ -236,7 +284,10 @@ pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bo
             expect: None,
         });
     }
-    let decoded = decode(crc, area.layout(), block, slot);
+    let decoded = match sealed {
+        true => decode_sectored(crc, area.layout(), block, slot),
+        false => decode(crc, area.layout(), block, slot),
+    };
     Probe::Decoded(match decoded {
         Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout)
             if sealed && !block::checks(crc, block) =>

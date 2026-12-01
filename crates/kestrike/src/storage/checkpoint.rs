@@ -47,7 +47,7 @@ use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
 
 use super::IO_UNIT;
-use super::device::DeviceRange;
+use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::CaptureEntry;
@@ -406,6 +406,7 @@ pub struct StagedCheckpoint {
     checkpoint: Checkpoint,
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
+    write: BlockWrite,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -444,13 +445,13 @@ impl StagedCheckpoint {
     /// `Reserve` when no slot can be reserved, `Memory` when `budget` or the allocator cannot hold the units, `Encode`
     /// when an entry cannot be encoded.
     pub fn new(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         (checkpoint, entries): (Checkpoint, &[CaptureEntry]),
         budget: &EngineBudget,
     ) -> Result<Self, StageRefusal> {
         let counted = Counted::of(entries);
-        Self::stage(crc, possible, checkpoint, (entries, counted), budget)
+        Self::stage(seal, possible, checkpoint, (entries, counted), budget)
     }
 
     /// Builds the stage `reservation` holds a slot for from `cut`, the cut the reservation was taken over: checks
@@ -471,7 +472,7 @@ impl StagedCheckpoint {
     ///
     /// When `cut` holds another row count than the reservation was placed for.
     pub fn encode(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         reservation: Reservation,
         (cut, kept): (&Cut, &mut Units),
         budget: &EngineBudget,
@@ -487,10 +488,11 @@ impl StagedCheckpoint {
             slot_units,
             ..
         } = reservation;
-        match Self::encoded(crc, checkpoint, (cut, counted), (slot_units, budget), kept) {
+        match Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept) {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
+                write: seal.1,
                 verified,
                 units,
                 exposed: false,
@@ -503,7 +505,7 @@ impl StagedCheckpoint {
     /// The units of `members` as checkpoint `checkpoint` in a slot of `slot_units` units, in the buffers of `kept`
     /// first, checked with the kept buffers against `budget`, and their unverified flags.
     fn encoded<M: Members + ?Sized>(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
         (slot_units, budget): (u32, &EngineBudget),
@@ -524,12 +526,11 @@ impl StagedCheckpoint {
                 return Err(StageRefusal::Memory);
             }
         }
-        let units = encode_counted(crc, checkpoint, (members, counted), slot_units, kept).map_err(
-            |refusal| match refusal {
+        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
+            .map_err(|refusal| match refusal {
                 EncodeRefusal::Memory => StageRefusal::Memory,
                 refusal => StageRefusal::Encode(refusal),
-            },
-        )?;
+            })?;
         let mut verified = Vec::new();
         verified
             .try_reserve_exact(units.len())
@@ -539,7 +540,7 @@ impl StagedCheckpoint {
     }
 
     fn stage<M: Members + ?Sized>(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
@@ -550,7 +551,7 @@ impl StagedCheckpoint {
             .placement(checkpoint, counted.rows)
             .map_err(StageRefusal::Reserve)?;
         let (units, verified) = Self::encoded(
-            crc,
+            seal,
             checkpoint,
             (members, counted),
             (slot_units, budget),
@@ -560,6 +561,7 @@ impl StagedCheckpoint {
         Ok(Self {
             checkpoint,
             slot,
+            write: seal.1,
             verified,
             units,
             exposed: false,
@@ -577,9 +579,16 @@ impl StagedCheckpoint {
         units: Vec<Box<[u8; UNIT_LEN]>>,
     ) -> Self {
         possible.reserved = Some((slot, checkpoint));
+        let sectored = units
+            .first()
+            .is_some_and(|unit| unit[16..24] == *b"IMGCKCS1");
         Self {
             checkpoint,
             slot,
+            write: match sectored {
+                true => BlockWrite::Sealed,
+                false => BlockWrite::Atomic,
+            },
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -589,6 +598,10 @@ impl StagedCheckpoint {
 
     pub fn slot(&self) -> u32 {
         self.slot
+    }
+
+    pub(crate) fn block_write(&self) -> BlockWrite {
+        self.write
     }
 
     /// The units, unit 0 first.
@@ -1274,7 +1287,16 @@ impl SlotReader {
         limits: (LoadLimits, &EngineBudget),
         routing: (KeyHasher, usize),
     ) -> Result<Self, ReaderRefusal> {
-        Self::with_read_len(crc, layout, shard, named, reader, limits, routing, READ_LEN)
+        Self::with_read_len(
+            (crc, BlockWrite::Atomic),
+            layout,
+            shard,
+            named,
+            reader,
+            limits,
+            routing,
+            READ_LEN,
+        )
     }
 
     /// A reader of `named`'s slot under `layout` and of the suffixes of `ancestry` from `cut` for the reader session
@@ -1297,7 +1319,7 @@ impl SlotReader {
         reason = "the reader takes the record's manifest, the tenure's limits and the index routing it serves"
     )]
     pub fn with_read_len(
-        crc: Crc32c,
+        (crc, write): (Crc32c, BlockWrite),
         layout: &Layout,
         shard: Shard,
         (named, cut, ancestry): (NamedCheckpoint, u64, &[Suffix]),
@@ -1348,7 +1370,7 @@ impl SlotReader {
             capture: named.capture,
         };
         let decode = SlotDecode::new(
-            crc,
+            (crc, write),
             checkpoint,
             named.units,
             reader,
