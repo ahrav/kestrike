@@ -138,7 +138,7 @@ pub unsafe trait Native {
     /// The caller passes the returned handle to `namespace_facts` before a
     /// read, write or reservation command names it, and may pass it to
     /// `namespace_data` ahead of `namespace_facts`: `spdk_nvme_ns_get_data`
-    /// accepts the handle at any point while `ctrlr` stays attached.
+    /// accepts the handle until `ctrlr` is reset or detached.
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns;
 
     /// `spdk_nvme_ns_get_data`.
