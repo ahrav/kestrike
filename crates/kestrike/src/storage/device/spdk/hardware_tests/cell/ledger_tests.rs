@@ -95,7 +95,7 @@ fn an_open_syncs_the_directory_before_it_returns_a_book() {
 }
 
 #[test]
-fn a_create_whose_directory_sync_fails_is_an_error_and_a_retry_reads_its_one_header() {
+fn a_create_whose_directory_sync_fails_removes_its_name_and_a_retry_creates_it() {
     let _live = Live::enter();
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -103,19 +103,14 @@ fn a_create_whose_directory_sync_fails_is_an_error_and_a_retry_reads_its_one_hea
     let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let (created, _) = steps_of(scripted, || Book::create(dir, &header()));
     assert!(created.err().unwrap().contains("the ledger:"));
-    let published = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(published, serde_json::to_string(&header()).unwrap() + "\n");
-    assert!(
-        Book::create(dir, &header()).is_err(),
-        "the retry finds the name taken"
-    );
-    let (opened, steps) = steps_of(vec![], || Book::open(dir, &header()));
-    let (ledger, mut book) = opened.unwrap().unwrap();
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    assert!(Book::open(dir, &header()).unwrap().is_none());
+    let (created, steps) = steps_of(vec![], || Book::create(dir, &header()));
+    let mut book = created.unwrap();
     assert_eq!(
         steps,
         [RecordStep::DirectoryOpen, RecordStep::DirectorySync]
     );
-    assert!(ledger.lines.is_empty());
     assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
     drop(book);
     let lines = std::fs::read_to_string(&path).unwrap();
