@@ -1524,15 +1524,14 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::Attachment)),
+            (State::Withdrawn, Some(Cause::ActivationRecord)),
             "a read that names the tenure shows no successor"
         );
         assert!(!owner.has_successor());
-        let target = owner.tenure().target();
         assert_eq!(
             owner.authority_flip(),
-            Some(target),
-            "the mismatch requests the flip of the tenure's own (g, owner, E)"
+            None,
+            "a mismatch of the host's own binding requests no flip"
         );
         assert!(
             !owner.record_window_open(world.now()),
@@ -1540,14 +1539,14 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         );
         assert_eq!(
             super::ended(&owner),
-            Some(Exit::Retire(target)),
-            "the serving loop's exit rule parks the tenure at its flip request"
+            Some(Exit::Rerun(crate::host::Rerun::Withdrawn)),
+            "the serving loop's exit rule reruns the tenure with the volume retained"
         );
     });
 }
 
 /// When both reads are unanswered and the holder names a volume different from the bump's, the owner withdraws the
-/// record-basis tenure with `Cause::Attachment`, a cause that names no successor.
+/// record-basis tenure with `Cause::ActivationRecord`, a cause that names no successor and requests no flip.
 #[test]
 fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
 {
@@ -1562,9 +1561,39 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
         owner.observe_shard_view(other, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::Attachment)),
+            (State::Withdrawn, Some(Cause::ActivationRecord)),
         );
         assert!(!owner.has_successor(), "no read showed a successor");
+        assert_eq!(owner.authority_flip(), None, "no read, no flip request");
+    });
+}
+
+/// A holder of another volume observed on a tenure that an earlier cause withdrew with no flip request keeps that
+/// cause and requests no flip.
+#[test]
+fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        use crate::failover::serving::Event;
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let other = VolumeId::new("vol-0f").unwrap();
+        advance(&mut owner, &world, STEP);
+        owner.authority_event(Event::Withdraw(Cause::Unheld), world.now());
+        assert_eq!(owner.authority_flip(), None, "premise: a no-flip cause");
+        owner.observe_shard_view(other, None, None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Unheld)),
+            "the earlier withdrawal keeps its cause"
+        );
+        assert_eq!(
+            owner.authority_flip(),
+            None,
+            "the mismatch raises no flip request on a withdrawn tenure"
+        );
     });
 }
 
