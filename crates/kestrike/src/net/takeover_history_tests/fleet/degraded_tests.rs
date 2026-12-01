@@ -2542,8 +2542,8 @@ fn a_charge_that_does_not_explain_the_tick_gap_reads_the_deferred_tick_witness_u
         .find(|round| **round > at)
         .expect("a next tick");
     assert!(rounds.contains(&at) && healed + 2 <= *next);
-    // The charge ends in the round of the next tick, so a charge one round later or longer still ends inside
-    // the tick period before it.
+    // The charge ends one round before the next tick, so a charge taken one round later or one round longer ends
+    // in that tick's round, inside the tick period before it.
     assert_eq!(at + charge + 1, *next);
     let lacks = |altered: &Report, case: &str| {
         assert_eq!(judged(altered), None, "{case}");
@@ -2571,11 +2571,39 @@ fn a_charge_that_does_not_explain_the_tick_gap_reads_the_deferred_tick_witness_u
     lacks(&late, "a later next tick");
 }
 
-/// A control-plane window is its scripted episode's in length too, and its closing reading of provider calls is
-/// no lower than the firing's: a heal one round later than the script's fails the unscripted rule, and a firing
-/// reading above the closing one fails the count rule.
+/// The deferred tick's charge is read at the top of the round range: the store latency report moved so that the
+/// tick its charge deferred runs at `u64::MAX`, one round after the charge's end, still reads
+/// `latency-deferred-tick` reached, with no sum past the last round a report can hold.
 #[test]
-fn a_control_plane_window_of_another_length_or_a_regressed_create_count_fails() {
+fn the_deferred_tick_witness_holds_at_the_last_rounds_a_report_can_hold() {
+    let mut slow = passing(&Config::store_latency(1));
+    let [(actor, at, charge)] = slow.degraded.charges[..] else {
+        panic!("one charge: {:?}", slow.degraded.charges);
+    };
+    let rounds = (slow.degraded.ticks.iter()).filter(|tick| tick.actor == actor);
+    let next = rounds.map(|tick| tick.round).find(|round| *round > at);
+    let next = next.expect("a next tick");
+    assert_eq!(at + charge + 1, next);
+    let shift = u64::MAX - next;
+    let window = &mut slow.degraded.windows[0];
+    window.fired += shift;
+    let super::faults::Close::Healed { round, .. } = &mut window.close else {
+        panic!("a healed window");
+    };
+    *round += shift;
+    let ticks = slow.degraded.ticks.iter_mut();
+    ticks.for_each(|tick| tick.round = tick.round.saturating_add(shift));
+    slow.degraded.charges = vec![(actor, at + shift, charge)];
+    let witnesses = oracles::store_latency_witnesses(&slow);
+    assert!(witnesses.contains(&(true, oracles::LATENCY_DEFERRED)));
+}
+
+/// A control-plane window is its scripted episode's in length too, and its closing readings of provider calls and
+/// of returned takeovers are no lower than the firing's: a heal one round later than the script's fails the
+/// unscripted rule, and a firing reading of provider calls above the closing one fails the count rule, as does a
+/// firing reading of returned takeovers one above the closing one.
+#[test]
+fn a_control_plane_window_of_another_length_or_a_regressed_create_or_takeover_count_fails() {
     let plane = passing(&Config::plane_outage(1));
     let mut longer = plane.clone();
     let healed = &mut longer.degraded.planes[0].healed;
@@ -2584,6 +2612,12 @@ fn a_control_plane_window_of_another_length_or_a_regressed_create_count_fails() 
     let mut regressed = plane.clone();
     regressed.degraded.planes[0].at_fire.creates += 1;
     assert_eq!(judged(&regressed), Some(oracles::UNCOUNTED));
+    let mut untaken = plane.clone();
+    let window = &mut untaken.degraded.planes[0];
+    let closing = window.at_close.as_ref().expect("a closing reading").taken;
+    assert!(window.at_fire.taken <= closing);
+    window.at_fire.taken = closing + 1;
+    assert_eq!(judged(&untaken), Some(oracles::UNCOUNTED));
 }
 
 /// A tick's bound reads each key's requests summed over its rows: a tick whose requests on one record stand in two
