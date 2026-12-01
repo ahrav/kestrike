@@ -50,13 +50,17 @@ struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
     marker: std::marker::PhantomData<&'a ()>,
 }
 
+fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64, Cut> {
+    match clock() {
+        None => Err(Cut::new("clock")),
+        Some(at) if at >= limit_us => Err(Cut::new("limit")),
+        Some(at) => Ok(at),
+    }
+}
+
 impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn now(&mut self) -> Result<u64, Cut> {
-        let at = (self.clock)().ok_or_else(|| Cut::new("clock"))?;
-        if at >= self.plan.limit_us {
-            return Err(Cut::new("limit"));
-        }
-        Ok(at)
+        reading(&mut self.clock, self.plan.limit_us)
     }
 
     fn halt(&mut self, tenure: Tenure<'_, 'a, R::Disk>, cut: Cut) -> Cut {
@@ -83,11 +87,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (limit_us, clock) = (self.plan.limit_us, &mut self.clock);
         let (mut command, mut commanded) = (None, commanded);
         let mut gate = || {
-            let at = match clock() {
-                None => Err(Cut::new("clock")),
-                Some(at) if at >= limit_us => Err(Cut::new("limit")),
-                Some(at) => Ok(at),
-            }?;
+            let at = reading(clock, limit_us)?;
             if command.is_none()
                 && let Some((phase, begin_us, samples)) = commanded.as_mut()
             {
