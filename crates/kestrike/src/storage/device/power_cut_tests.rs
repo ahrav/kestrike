@@ -2516,3 +2516,52 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
         "a sector the landing left still takes the older write's cut"
     );
 }
+
+fn steps_begun(control: &SimControl) -> usize {
+    (control.events().iter())
+        .filter(|event| **event == Event::FlushBegan)
+        .count()
+}
+
+#[test]
+fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 10, 4096);
+    run.write(2, block(0));
+    run.control
+        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+    run.control.execute(token(2));
+    let events = run.control.events();
+    let at = |event: Event| events.iter().position(|logged| *logged == event);
+    let landed = at(Event::Landed {
+        token: token(2),
+        seed: 9,
+    });
+    let written_back = at(Event::WrittenBack(token(2)));
+    assert!(
+        landed.is_some() && landed < written_back,
+        "the landing logs Landed, then WrittenBack\n{}",
+        run.control.describe()
+    );
+    assert_eq!(
+        steps_begun(&run.control),
+        1,
+        "the landing's turn begins the step the landing owes\n{}",
+        run.control.describe()
+    );
+    assert_eq!(run.control.next_due(), Some(10));
+    run.write(3, block(2));
+    run.control.post(token(3));
+    run.control.advance_to(10);
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "the later write executed while the landing's step ran and waits for the next step\n{}",
+        run.control.describe()
+    );
+    assert_eq!(steps_begun(&run.control), 2);
+    run.control.advance_to(20);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[3]));
+    run.assert_gate();
+}

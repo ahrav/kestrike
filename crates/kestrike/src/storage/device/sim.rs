@@ -1319,7 +1319,7 @@ impl Core {
     }
 
     /// Lands the write at `at` sector by sector in place: each whole 512-byte sector keeps its preimage, takes its new bytes, or takes garbage, as a generator over `seed` and the sector's index chooses; the device's own generator is untouched, and nothing allocates unless the device records write attempts, when each run of changed sectors is copied into the record.
-    fn land(&mut self, at: usize, seed: u64) {
+    fn land(&mut self, at: usize, seed: u64) -> bool {
         let command = &self.pending[at];
         let memory = command.memory;
         let start = usize::try_from(command.device.start()).unwrap();
@@ -1330,6 +1330,7 @@ impl Core {
         let total = (0..sectors).filter(|&index| changed(index)).count() * SECTOR;
         let room =
             (self.cache.as_ref()).is_some_and(|cache| total <= cache.setting().journal_bytes);
+        let spilled = !room && self.cache.is_some() && total > 0;
         if room {
             while let Some(oldest) = self
                 .cache
@@ -1359,13 +1360,13 @@ impl Core {
                     _ => {}
                 }
             }
-        } else if self.cache.is_some() && total > 0 {
+        } else if spilled {
             for index in (0..sectors).filter(|&index| changed(index)) {
                 if let Some(cache) = self.cache.as_mut() {
                     cache.overwrite(start + index * SECTOR, SECTOR);
                 }
             }
-            self.log(Event::WrittenBack(token));
+            let _ = self.take_write(at, 0);
         }
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
@@ -1390,6 +1391,7 @@ impl Core {
         if let Some(first) = changed {
             record_run(&mut self.attempts, &media, start, first..sectors);
         }
+        spilled
     }
 
     /// # Safety
@@ -1647,9 +1649,12 @@ impl Core {
                 (self.success(len), number)
             }
             Some(Fault::UnqualifiedLanding { seed }) => {
-                self.land(at, seed);
+                let spilled = self.land(at, seed);
                 self.pending[at].progress = Progress::Omitted(Omission::Episode);
                 self.log(Event::Landed { token, seed });
+                if spilled {
+                    self.log(Event::WrittenBack(token));
+                }
                 return None;
             }
             Some(Fault::Omit(class)) => {
