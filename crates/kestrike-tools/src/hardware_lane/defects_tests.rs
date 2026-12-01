@@ -8,8 +8,8 @@
 
 use std::sync::LazyLock;
 
-use super::{POLL, passing_summary, recorded_defects};
-use crate::hardware_lane::OBSERVER_SECONDS;
+use super::POLL;
+use crate::hardware_lane::{OBSERVER_SECONDS, passing_summary, recorded_defects};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
 
@@ -195,7 +195,7 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (215, 74));
+    assert_eq!((returned, raised), (257, 80));
 }
 
 #[test]
@@ -927,6 +927,45 @@ fn a_lone_surrogate_beside_a_passing_line_is_no_passing_summary() {
     assert_eq!(summary_of(vec![run(&passing(""))], "1"), Ok(true));
 }
 
+/// The parse stops at its first refused line, so a lone surrogate ahead of a count past 4,300 digits
+/// yields no passing summary, and the same lines in the other order yield the count's fault.
+#[test]
+fn a_lone_surrogate_ahead_of_a_count_past_the_digit_bound_is_no_passing_summary() {
+    let mut surrogate = Text::from_code_points([0xdcff]).expect("U+DCFF is a code point");
+    surrogate.push_text(&Text::from("\n"));
+    let long = passing("").replace("1 passed", &format!("{} passed", "1".repeat(4301)));
+    let mut first = surrogate.clone();
+    first.push_text(&Text::from(long.as_str()));
+    assert_eq!(
+        summary_of(vec![Value::String(first.clone())], "1"),
+        Ok(false)
+    );
+    let path = value(r#"["section", "cases", 0, "summary"]"#);
+    let edits = [Value::Array(vec![
+        path.clone(),
+        Value::Array(vec![Value::String(first)]),
+    ])];
+    let found = judged(&edited("pair", &edits)).expect("a list of defects");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0]
+            .to_string()
+            .starts_with(&format!("{A} exited 0 with ")),
+        "{found:?}"
+    );
+    let mut last = Text::from(long.as_str());
+    last.push_text(&surrogate);
+    assert_eq!(
+        summary_of(vec![Value::String(last.clone())], "1"),
+        Err(parse_fault(&long))
+    );
+    let edits = [Value::Array(vec![
+        path,
+        Value::Array(vec![Value::String(last)]),
+    ])];
+    assert_eq!(judged(&edited("pair", &edits)), Err(parse_fault(&long)));
+}
+
 #[test]
 fn a_sum_of_counts_past_the_digit_bound_is_the_fault() {
     let nines = "9".repeat(4300);
@@ -937,6 +976,31 @@ fn a_sum_of_counts_past_the_digit_bound_is_the_fault() {
     assert_eq!(fault, parse_fault(&format!("{line}{line}")));
     assert!(fault.to_string().contains("passed"), "{fault}");
     assert_eq!(summary_of(vec![run(&line)], "1"), Ok(false));
+    let path = value(r#"["section", "cases", 0, "summary"]"#);
+    let edits = [
+        value(r#"[["section", "episode"], ""]"#),
+        Value::Array(vec![
+            path,
+            Value::Array(vec![run(&format!("{line}{line}"))]),
+        ]),
+    ];
+    assert_eq!(judged(&edited("pair", &edits)), Err(fault));
+}
+
+#[test]
+fn a_count_past_the_digit_bound_under_a_named_target_is_its_fault() {
+    let ones = "1".repeat(4301);
+    let text = format!(
+        "{}   Doc-tests other\n\nrunning 1 test\ntest result: FAILED. 0 passed; {ones} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        passing("")
+    );
+    let fault = summary_of(vec![run(&text)], "1").expect_err("the count faults");
+    assert_eq!(fault, parse_fault(&text));
+    assert!(fault.to_string().contains("failed"), "{fault}");
+    assert!(!fault.to_string().contains("<listing>"), "{fault}");
+    let path = value(r#"["section", "cases", 0, "summary"]"#);
+    let edits = [Value::Array(vec![path, Value::Array(vec![run(&text)])])];
+    assert_eq!(judged(&edited("pair", &edits)), Err(fault));
 }
 
 fn parse_fault(text: &str) -> Text {
@@ -958,14 +1022,8 @@ fn a_summary_item_that_is_no_text_or_a_count_past_the_bound_is_a_fault() {
     let long = passing("").replace("1 passed", &format!("{} passed", "1".repeat(4301)));
     assert_eq!(summary_of(vec![run(&long)], "1"), Err(parse_fault(&long)));
     let path = value(r#"["section", "cases", 0, "summary"]"#);
-    let edits = Value::Array(vec![Value::Array(vec![
-        path,
-        Value::Array(vec![run(&long)]),
-    ])]);
-    assert_eq!(
-        fault("pair", &json::text(&edits)),
-        parse_fault(&long).to_string()
-    );
+    let edits = [Value::Array(vec![path, Value::Array(vec![run(&long)])])];
+    assert_eq!(judged(&edited("pair", &edits)), Err(parse_fault(&long)));
     let mut entry = Object::new();
     entry.insert("summary", run(&passing("")));
     assert_eq!(passing_summary(&entry, &Object::new()), Ok(false));
@@ -1319,5 +1377,78 @@ fn a_fault_of_a_rule_the_pass_calls_is_the_result() {
             r#"[[["platforms", "r", "supported"], false]]"#,
             r#"[[["section", "cases", 0, "summary"], []]]"#,
         ],
+    );
+    sites(
+        "ready",
+        &[
+            (
+                r#"[[["platforms", "r", "envelope"], "x"]]"#,
+                "the platform row's `envelope`: a string stands where an object is read by key",
+            ),
+            (
+                r#"[[["platforms", "r", "envelope"], ["fp"]]]"#,
+                "the platform row's `envelope`: an array stands where an object is read by key",
+            ),
+            (
+                r#"[[["platforms", "r", "envelope", "cpu_features"], 5]]"#,
+                "the envelope's `cpu_features`: an integer stands where items are read",
+            ),
+            (
+                r#"[[["platforms", "r", "envelope", "cpu_features"], [["x"]]]]"#,
+                "the envelope's `cpu_features`: an array stands where a key or a set member is read",
+            ),
+        ],
+        &[
+            r#"[[["platforms", "r", "envelope"], null]]"#,
+            r#"[[["platforms", "r", "envelope", "cpu_features"], ["fp"]]]"#,
+        ],
+    );
+    sites(
+        "pair",
+        &[
+            (
+                r#"[[["platforms", "r", "supported"], false],
+                    [["platforms", "r", "envelope", "devices"], 5]]"#,
+                "the envelope's `devices`: an integer stands where items are read",
+            ),
+            (
+                r#"[[["platforms", "r", "supported"], false],
+                    [["platforms", "r", "envelope", "devices"], ["0000:00:1f.0", 1]],
+                    [["section", "cases", 0, "mappings", "functions"], ["0000:00:1f.0", "0000:00:02.0"]]]"#,
+                "the envelope's `devices`: '0000:00:1f.0' and 1 stand where items are sorted",
+            ),
+        ],
+        &[
+            r#"[[["platforms", "r", "supported"], false],
+                [["platforms", "r", "envelope", "devices"], ["0000:00:1f.0", 1]]]"#,
+            r#"[[["platforms", "r", "supported"], false],
+                [["platforms", "r", "envelope", "devices"], ["a", "0000:00:1f.0"]],
+                [["section", "cases", 0, "mappings", "functions"], ["0000:00:1f.0", "0000:00:02.0"]]]"#,
+        ],
+    );
+}
+
+#[test]
+fn a_null_command_head_meets_an_absent_executable_path() {
+    let absent = r#"[["section", "executable", "path"]]"#;
+    let found = defects("pair", &format!("[{absent}]"));
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (defect, id) in found.iter().zip([A, B]) {
+        assert!(
+            defect.starts_with(&format!(
+                "{id} records a command other than the exact-ID run of the recorded executable: "
+            )),
+            "{defect}"
+        );
+    }
+    assert_eq!(
+        defects(
+            "pair",
+            &format!(
+                r#"[{absent}, [["section", "cases", 0, "command", 0], null],
+                    [["section", "cases", 1, "command", 0], null]]"#
+            )
+        ),
+        Vec::<String>::new()
     );
 }
