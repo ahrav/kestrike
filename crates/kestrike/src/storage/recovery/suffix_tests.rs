@@ -1571,6 +1571,10 @@ fn the_backlog_counts_blocks_not_yet_durable_and_ages_from_the_oldest() {
 }
 
 fn sealed_log(reserved: u64) -> SuffixLog {
+    sealed_under(LIMITS, reserved)
+}
+
+fn sealed_under(limits: SuffixLimits, reserved: u64) -> SuffixLog {
     let mut log = SuffixLog::default();
     log.seals(BlockWrite::Sealed);
     let suffix = Suffix {
@@ -1580,7 +1584,7 @@ fn sealed_log(reserved: u64) -> SuffixLog {
         end: reserved,
     };
     let identity = (Crc32c::detect(), shard());
-    assert!(log.open(identity, (LIMITS, &layout(8)), suffix, 0));
+    assert!(log.open(identity, (limits, &layout(8)), suffix, 0));
     log
 }
 
@@ -1637,3 +1641,22 @@ fn a_record_that_fills_one_atomic_block_spans_two_sealed_blocks_and_is_admitted_
     wide_sealed.seal_cut();
     assert_eq!(wide_sealed.head(), 2, "the record spans two sealed blocks");
 }
+
+#[test]
+fn a_record_one_atomic_block_holds_is_refused_body_by_a_sealed_log_whose_queue_holds_one_block() {
+    let limits = SuffixLimits {
+        queue_blocks: 1,
+        ..LIMITS
+    };
+    let record = Record::Insert(wide(0, 0, 472));
+    assert_eq!(record.body().unwrap().1.len(), 3848);
+    let mut atomic = opened((limits, 8), (0, 2), 0);
+    assert_eq!(atomic.append(0, &record), Ok(position(0, 0)));
+    let mut sealed = sealed_under(limits, 2);
+    refused(&mut sealed, 0, &record, SuffixRefusal::Body);
+    let mut behind = sealed_under(LIMITS, 4);
+    behind.append(0, &insert(0, 0)).unwrap();
+    behind.seal_cut();
+    assert_eq!(behind.append(0, &record), Ok(position(2, 0)));
+}
+
