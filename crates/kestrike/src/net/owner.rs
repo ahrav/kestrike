@@ -3826,6 +3826,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let body = Self::claim(&self.ownership_view, &mut self.volume, token);
         Some((body.validity.bits(), body.report_age_us))
     }
+    #[cfg(test)]
+    pub(crate) fn claimed_report(&mut self) -> Option<crate::storage::AuthorityReport> {
+        let token = self.volume.serving_token()?;
+        Some(self.volume.authority_claim(token).0)
+    }
     fn queue_ownership(&mut self, at: usize, reply: OwnershipReply) {
         debug_assert!(self.ownership[at].is_none());
         self.ownership[at] = Some(reply);

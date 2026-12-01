@@ -2333,6 +2333,30 @@ fn a_claim_whose_own_sample_reaches_the_window_s_end_asserts_no_bit() {
     });
 }
 
+/// A claim whose deadline pass latches a clock fault carries the report of a failed reading: no Report age, no read
+/// age and the clock's refusal.
+#[test]
+fn a_claim_whose_reading_faults_carries_the_report_of_a_failed_reading() {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let healthy = owner.claimed_report().expect("a serving token");
+        assert!(
+            healthy.freshness_age_us.is_some() && healthy.refusal.is_none(),
+            "premise: a healthy claim's report carries a read age: {healthy:?}"
+        );
+        world.faults.set(1);
+        let faulted = owner.claimed_report().expect("a serving token");
+        assert_eq!(world.faults.get(), 0, "premise: one faulted reading");
+        assert_eq!(
+            (faulted.report_age_us, faulted.freshness_age_us),
+            (None, None),
+            "a failed reading dates no age"
+        );
+        assert_eq!(faulted.refusal, Some(AuthorityRefusal::Clock));
+    });
+}
+
 #[test]
 fn from_live_a_record_basis_authority_report_carries_a_read_age_and_no_report_age() {
     live_with_duties(|world, owner, duties, control, _| {
