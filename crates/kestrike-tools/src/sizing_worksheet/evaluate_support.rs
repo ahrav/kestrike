@@ -95,13 +95,21 @@ pub(crate) fn provenance(document: Value) -> Result<Object, String> {
 }
 
 pub(crate) fn recorded(member: &str) -> &'static Value {
-    DOCUMENT
+    member_of(&DOCUMENT, member)
+}
+
+fn member_of(document: &'static Object, member: &str) -> &'static Value {
+    document
         .get(member)
         .unwrap_or_else(|| panic!("the recorded document holds {member}"))
 }
 
 pub(crate) fn about(member: &str) -> &'static Value {
-    members(recorded("recorded"))
+    about_of(&DOCUMENT, member)
+}
+
+fn about_of(document: &'static Object, member: &str) -> &'static Value {
+    members(member_of(document, "recorded"))
         .get(member)
         .unwrap_or_else(|| panic!("the recorded document's first member holds {member}"))
 }
@@ -109,8 +117,12 @@ pub(crate) fn about(member: &str) -> &'static Value {
 /// `fills` is the self-test's table `group`: `owner`, `handoff`, `envelope`, `measured`,
 /// `calibrated` or `uncertainty`.
 pub(crate) fn fills(group: &str) -> &'static Object {
+    fills_of(&DOCUMENT, group)
+}
+
+fn fills_of(document: &'static Object, group: &str) -> &'static Object {
     members(
-        members(recorded("fills"))
+        members(member_of(document, "fills"))
             .get(group)
             .unwrap_or_else(|| panic!("the recorded fills hold {group}")),
     )
@@ -157,38 +169,60 @@ fn object_mut<'v>(value: &'v mut Value, key: &str) -> &'v mut Object {
     }
 }
 
-/// `records` returns the recorded records with the self-test's fills: the frame envelope's three
-/// values, a statistics drift band of 0.05 and a policy foreground reservation of 0.25. Each edited
-/// record goes in as the text the self-test writes, whose digest the recording holds.
-pub(crate) fn records() -> Records {
-    static FILLED: LazyLock<Records> = LazyLock::new(filled);
-    FILLED.clone()
+/// `records` returns the recorded records with the self-test's fills of `document`: the frame
+/// envelope's values, the statistics drift band `drift_band` (the committed band for `None`) and a
+/// policy foreground reservation of 0.25. Each record goes in as the text the self-test writes.
+/// `document`'s `records` holds the frame digest under `frame`, the statistics digest under the key
+/// the `statistics` parameter names, and the policy digest under `policy`.
+pub(crate) fn records(
+    document: &'static Object,
+    drift_band: Option<f64>,
+    statistics: &str,
+) -> Records {
+    static FILLED: LazyLock<Records> =
+        LazyLock::new(|| filled(&DOCUMENT, Some(0.05), "statistics"));
+    if std::ptr::eq(document, &*DOCUMENT) && drift_band == Some(0.05) && statistics == "statistics"
+    {
+        return FILLED.clone();
+    }
+    filled(document, drift_band, statistics)
 }
 
-fn filled() -> Records {
+fn filled(document: &'static Object, drift_band: Option<f64>, statistics: &str) -> Records {
     let texts = members(check_support::recorded("records"));
-    let digests = members(recorded("records"));
+    let digests = members(member_of(document, "records"));
     let mut overrides = Object::new();
     for kind in ["frame", "statistics", "policy"] {
         let file = format!("{kind}.json");
         let text = texts
             .get(&file)
             .unwrap_or_else(|| panic!("the recorded records hold {file}"));
-        let mut document = json::parse(word(text)).expect("a recorded record is JSON");
-        match kind {
+        let mut record = json::parse(word(text)).expect("a recorded record is JSON");
+        let digest = match kind {
             "frame" => {
-                let envelope = object_mut(&mut document, "envelope");
-                for (name, value) in fills("envelope").iter() {
+                let envelope = object_mut(&mut record, "envelope");
+                for (name, value) in fills_of(document, "envelope").iter() {
                     envelope.insert(name.clone(), value.clone());
                 }
+                kind
             }
-            "statistics" => set(&mut document, "drift_band", Value::Float(0.05)),
-            _ => set(&mut document, "foreground_reservation", Value::Float(0.25)),
-        }
-        let written = self_test_text(&document);
+            "statistics" => {
+                if let Some(band) = drift_band {
+                    set(&mut record, "drift_band", Value::Float(band));
+                }
+                statistics
+            }
+            _ => {
+                set(&mut record, "foreground_reservation", Value::Float(0.25));
+                kind
+            }
+        };
+        let written = self_test_text(&record);
         assert_eq!(
             Value::String(Text::from(hexdigest(written.as_bytes()))),
-            *digests.get(kind).expect("the recording holds each digest"),
+            *digests
+                .get(digest)
+                .expect("the recording holds each digest"),
             "the {kind} record is written as the self-test writes it"
         );
         overrides.insert(file, Value::String(Text::from(written)));
@@ -267,9 +301,9 @@ fn localized(text: &str, directory: &str, digests: &[(String, String)]) -> Strin
 }
 
 impl Placed {
-    pub(crate) fn of(index: usize) -> Self {
-        let arrangement = members(&items(recorded("arrangements"))[index]);
-        let texts = items(recorded("texts"));
+    pub(crate) fn of(document: &'static Object, index: usize) -> Self {
+        let arrangement = members(&items(member_of(document, "arrangements"))[index]);
+        let texts = items(member_of(document, "texts"));
         let scratch = Scratch::new("sizing-evaluate");
         let directory = scratch
             .0
@@ -297,16 +331,16 @@ impl Placed {
                 digests.push((hexdigest(token.as_bytes()), hexdigest(written.as_bytes())));
             }
         }
-        let document = arrangement
+        let inputs = arrangement
             .get("document")
             .expect("an arrangement's document");
-        let document = json::parse(&localized(&json::text(document), &directory, &digests))
+        let inputs = json::parse(&localized(&json::text(inputs), &directory, &digests))
             .expect("the document is JSON");
         Self {
             scratch,
             directory,
             digests,
-            document,
+            document: inputs,
         }
     }
 
@@ -326,10 +360,6 @@ pub(crate) fn index_of(value: &Value) -> usize {
     }
 }
 
-fn digest(member: &str) -> Text {
-    Text::from(word(about(member)))
-}
-
 /// `Run` evaluates the worksheets of one case under one `Sources` and one `Constants` of the planted
 /// tree, and holds each evaluation to the case's next recorded one: the SHA-256 of the output's text
 /// with sorted members and of its text in member order, the whole text where the recording holds it,
@@ -338,22 +368,24 @@ pub(crate) struct Run {
     pub(crate) planted: Planted,
     sources: Sources,
     constants: Constants,
+    document: &'static Object,
     case: &'static str,
     calls: &'static [Value],
     made: usize,
 }
 
 impl Run {
-    pub(crate) fn of(case: &'static str) -> Self {
+    pub(crate) fn of(document: &'static Object, case: &'static str) -> Self {
         let planted = planted();
         let (sources, constants) = planted.sources();
-        let calls = members(recorded("cases"))
+        let calls = members(member_of(document, "cases"))
             .get(case)
             .unwrap_or_else(|| panic!("the recording holds the case {case}"));
         Self {
             planted,
             sources,
             constants,
+            document,
             case,
             calls: items(calls),
             made: 0,
@@ -394,11 +426,11 @@ impl Run {
                 .unwrap_or_else(|| panic!("{case} makes evaluation {at}, which is not recorded")),
         );
         self.made += 1;
-        let placed = Placed::of(self.arrangement(at));
+        let placed = Placed::of(self.document, self.arrangement(at));
         let mut opens = watch.then(|| Opens::of(&placed.scratch.0));
         let judges = (
-            &digest("measurement_frame_sha256"),
-            &digest("sizing_worksheet_sha256"),
+            &self.digest("measurement_frame_sha256"),
+            &self.digest("sizing_worksheet_sha256"),
         );
         let result = self.call(worksheet, held, &placed, judges, counts);
         let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
@@ -467,7 +499,7 @@ impl Run {
             &placed.document,
             &Text::from("0".repeat(64)),
             &Text::from("1".repeat(64)),
-            &digest("manifest_sha256"),
+            &self.digest("manifest_sha256"),
             judges,
             &mut self.sources,
             &mut self.constants,
@@ -482,6 +514,10 @@ impl Run {
             "{} makes each of its recorded evaluations",
             self.case
         );
+    }
+
+    fn digest(&self, member: &str) -> Text {
+        Text::from(word(about_of(self.document, member)))
     }
 
     pub(crate) fn renew(&mut self) {
@@ -503,7 +539,7 @@ impl Run {
         at: usize,
         judges: (&Text, &Text),
     ) -> (Result<Value, Refusal>, Placed) {
-        let placed = Placed::of(self.arrangement(at));
+        let placed = Placed::of(self.document, self.arrangement(at));
         let result = self.call(worksheet, held, &placed, judges, &super::COUNTS);
         (result, placed)
     }

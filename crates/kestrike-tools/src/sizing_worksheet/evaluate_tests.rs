@@ -89,7 +89,7 @@ fn full(run: &mut Run, edit: impl FnOnce(&mut Value)) -> Value {
 }
 
 fn attempt(run: &mut Run, edit: impl FnOnce(&mut Value)) -> Result<Value, Refusal> {
-    let held = records();
+    let held = records(&DOCUMENT, Some(0.05), "statistics");
     let mut sheet = worksheet(&held);
     edit(&mut sheet);
     run.evaluate(&sheet, &held, &COUNTS)
@@ -113,7 +113,9 @@ fn floor(name: &str) -> f64 {
 
 fn e_max() -> f64 {
     float(at(
-        records().get(RecordKind::Frame).document(),
+        records(&DOCUMENT, Some(0.05), "statistics")
+            .get(RecordKind::Frame)
+            .document(),
         &["envelope", "e_max"],
     ))
 }
@@ -208,7 +210,10 @@ fn expected(rows: &[(&str, f64)], name: &str) -> f64 {
 
 #[test]
 fn the_committed_worksheet_scores_nothing_and_names_every_missing_input() {
-    let mut run = Run::of("the_committed_worksheet_scores_nothing_and_names_every_missing_input");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "the_committed_worksheet_scores_nothing_and_names_every_missing_input",
+    );
     let out = run
         .evaluate(
             &check_support::worksheet(),
@@ -268,7 +273,10 @@ fn the_committed_worksheet_scores_nothing_and_names_every_missing_input() {
 
 #[test]
 fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
-    let mut run = Run::of("the_standby_takeover_names_its_binding_resource_path_and_levels");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "the_standby_takeover_names_its_binding_resource_path_and_levels",
+    );
     let out = full(&mut run, unchanged);
     let scenario = at(&out, &["scenarios", TAKEOVER]);
     let rows = takeover_rows();
@@ -321,7 +329,10 @@ fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
 
 #[test]
 fn a_concurrent_host_load_moves_the_binding_to_the_successors_link() {
-    let mut run = Run::of("a_concurrent_host_load_moves_the_binding_to_the_successors_link");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "a_concurrent_host_load_moves_the_binding_to_the_successors_link",
+    );
     let out = full(&mut run, |sheet| {
         set_input(sheet, "concurrent_recoveries_per_host", integer(16));
         set_input(sheet, "recovery_share_rate", Value::Float(1e11));
@@ -336,7 +347,10 @@ fn a_concurrent_host_load_moves_the_binding_to_the_successors_link() {
 
 #[test]
 fn a_small_recovery_share_binds_the_read_on_the_owners_part() {
-    let mut run = Run::of("a_small_recovery_share_binds_the_read_on_the_owners_part");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "a_small_recovery_share_binds_the_read_on_the_owners_part",
+    );
     let out = full(&mut run, |sheet| {
         set_input(sheet, "recovery_share_rate", Value::Float(1e9));
     });
@@ -351,6 +365,7 @@ fn a_small_recovery_share_binds_the_read_on_the_owners_part() {
 fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_is_a_separate_cold_scenario()
  {
     let mut run = Run::of(
+        &DOCUMENT,
         "the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_is_a_separate_cold_scenario",
     );
     let out = full(&mut run, unchanged);
@@ -538,8 +553,10 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
 
 #[test]
 fn the_occupancy_rows_size_attachments_ram_history_store_and_extent_rows_apart() {
-    let mut run =
-        Run::of("the_occupancy_rows_size_attachments_ram_history_store_and_extent_rows_apart");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "the_occupancy_rows_size_attachments_ram_history_store_and_extent_rows_apart",
+    );
     let out = full(&mut run, unchanged);
     let scenario = at(&out, &["scenarios", TAKEOVER]);
     let attached: f64 = [
@@ -619,7 +636,10 @@ fn the_occupancy_rows_size_attachments_ram_history_store_and_extent_rows_apart()
 
 #[test]
 fn an_overloaded_store_and_a_host_without_attachments_read_does_not_fit() {
-    let mut run = Run::of("an_overloaded_store_and_a_host_without_attachments_read_does_not_fit");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "an_overloaded_store_and_a_host_without_attachments_read_does_not_fit",
+    );
     let out = full(&mut run, |sheet| {
         set_input(sheet, "store_request_headroom", integer(4000));
     });
@@ -658,6 +678,7 @@ fn an_overloaded_store_and_a_host_without_attachments_read_does_not_fit() {
 #[test]
 fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_step_times() {
     let mut run = Run::of(
+        &DOCUMENT,
         "elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_step_times",
     );
     let base = full(&mut run, unchanged);
@@ -669,7 +690,7 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
     }
     let committed = check_support::worksheet();
     let mut differences = Vec::new();
-    let held = records();
+    let held = records(&DOCUMENT, Some(0.05), "statistics");
     for scenario in keys(at(&base, &["scenarios"])) {
         let rows = at(&base, &["scenarios", &scenario, "rows"]);
         for row in keys(rows) {
@@ -774,7 +795,7 @@ fn tie_detection(sheet: &mut Value) {
 
 #[test]
 fn a_tied_binding_withholds_the_sensitivity() {
-    let mut run = Run::of("a_tied_binding_withholds_the_sensitivity");
+    let mut run = Run::of(&DOCUMENT, "a_tied_binding_withholds_the_sensitivity");
     let out = full(&mut run, tie_detection);
     let scenario = at(&out, &["scenarios", TAKEOVER]);
     assert_eq!(
@@ -792,7 +813,10 @@ fn a_tied_binding_withholds_the_sensitivity() {
 
 #[test]
 fn a_link_or_helper_pool_with_no_capacity_is_unbounded_and_binds() {
-    let mut run = Run::of("a_link_or_helper_pool_with_no_capacity_is_unbounded_and_binds");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "a_link_or_helper_pool_with_no_capacity_is_unbounded_and_binds",
+    );
     for (name, value, row) in [
         ("foreground_link_share", 1, "host_read"),
         ("recovery_helpers", 0, "attempt_cpu"),
@@ -816,7 +840,10 @@ fn a_link_or_helper_pool_with_no_capacity_is_unbounded_and_binds() {
 
 #[test]
 fn every_scenario_is_labeled_conditional_and_rows_carry_their_conditions() {
-    let mut run = Run::of("every_scenario_is_labeled_conditional_and_rows_carry_their_conditions");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "every_scenario_is_labeled_conditional_and_rows_carry_their_conditions",
+    );
     let out = full(&mut run, unchanged);
     let scenarios = at(&out, &["scenarios"]);
     for name in keys(scenarios) {
@@ -872,8 +899,11 @@ fn every_scenario_is_labeled_conditional_and_rows_carry_their_conditions() {
 
 #[test]
 fn the_receipts_reasons_reach_every_measured_and_calibrated_row() {
-    let mut run = Run::of("the_receipts_reasons_reach_every_measured_and_calibrated_row");
-    let held = records();
+    let mut run = Run::of(
+        &DOCUMENT,
+        "the_receipts_reasons_reach_every_measured_and_calibrated_row",
+    );
+    let held = records(&DOCUMENT, Some(0.05), "statistics");
     let reason = "control aa is unrun";
     let out = run
         .evaluate(&worksheet(&held), &held, &COUNTS)
@@ -934,8 +964,10 @@ fn refuse_row(sheet: &mut Value, at: usize) {
 
 #[test]
 fn a_row_that_rises_with_a_floor_or_evaluates_negative_or_overflows_is_refused() {
-    let mut run =
-        Run::of("a_row_that_rises_with_a_floor_or_evaluates_negative_or_overflows_is_refused");
+    let mut run = Run::of(
+        &DOCUMENT,
+        "a_row_that_rises_with_a_floor_or_evaluates_negative_or_overflows_is_refused",
+    );
     for (index, (_, _, message)) in REFUSED.iter().enumerate() {
         let refusal = attempt(&mut run, |sheet| refuse_row(sheet, index))
             .expect_err("the changed row is refused");
@@ -1031,15 +1063,18 @@ mod new {
 
     #[test]
     fn the_inputs_file_of_other_keys_is_refused_beside_one_that_passes() {
-        let mut run = Run::of("the_inputs_file_of_other_keys_is_refused_beside_one_that_passes");
-        let held = records();
+        let mut run = Run::of(
+            &DOCUMENT,
+            "the_inputs_file_of_other_keys_is_refused_beside_one_that_passes",
+        );
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let sheet = worksheet(&held);
         run.evaluate(&sheet, &held, &COUNTS)
             .expect("the inputs file of its two members passes");
-        let passing = Placed::of(run.arrangement(0)).document;
+        let passing = Placed::of(&DOCUMENT, run.arrangement(0)).document;
         assert_eq!(keys(&passing), ["receipt", "values"]);
         let shapes: Vec<Value> = (1..5)
-            .map(|at| Placed::of(run.arrangement(at)).document)
+            .map(|at| Placed::of(&DOCUMENT, run.arrangement(at)).document)
             .collect();
         assert_eq!(keys(&shapes[0]), ["receipt", "values", "extra"]);
         assert_eq!(keys(&shapes[1]), ["receipt"]);
@@ -1061,8 +1096,8 @@ mod new {
 
     #[test]
     fn a_row_named_twice_in_a_scenario_holds_one_entry() {
-        let mut run = Run::of("a_row_named_twice_in_a_scenario_holds_one_entry");
-        let held = records();
+        let mut run = Run::of(&DOCUMENT, "a_row_named_twice_in_a_scenario_holds_one_entry");
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let mut sheet = worksheet(&held);
         push_row(&mut sheet, TAKEOVER, "0", "detection");
         let (out, opened) = run.watched(&sheet, &held, &COUNTS);
@@ -1079,7 +1114,7 @@ mod new {
         let rows = keys(at(scenario, &["rows"]));
         assert_eq!(rows.iter().filter(|row| *row == "detection").count(), 1);
         assert_eq!(rows[0], "detection");
-        let placed = Placed::of(run.arrangement(0));
+        let placed = Placed::of(&DOCUMENT, run.arrangement(0));
         let evidence = file_name(at(
             &placed.document,
             &["values", "detection", "0", "evidence", "path"],
@@ -1122,7 +1157,10 @@ mod new {
 
     #[test]
     fn a_step_with_no_row_of_a_level_writes_null_for_that_level() {
-        let mut run = Run::of("a_step_with_no_row_of_a_level_writes_null_for_that_level");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "a_step_with_no_row_of_a_level_writes_null_for_that_level",
+        );
         let out = full(&mut run, unchanged);
         let steps = at(&out, &["scenarios", TAKEOVER, "steps"]);
         assert_eq!(at(steps, &["0", "L_S"]), &Value::Null);
@@ -1139,7 +1177,10 @@ mod new {
 
     #[test]
     fn two_steps_tied_keep_the_sensitivity_and_rows_tied_withhold_it() {
-        let mut run = Run::of("two_steps_tied_keep_the_sensitivity_and_rows_tied_withhold_it");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "two_steps_tied_keep_the_sensitivity_and_rows_tied_withhold_it",
+        );
         let out = full(&mut run, tie_steps);
         let scenario = at(&out, &["scenarios", TAKEOVER]);
         assert_eq!(at(scenario, &["binding", "row"]), &text("volume_read"));
@@ -1165,7 +1206,7 @@ mod new {
 
     #[test]
     fn a_time_of_zero_gives_a_null_sensitivity() {
-        let mut run = Run::of("a_time_of_zero_gives_a_null_sensitivity");
+        let mut run = Run::of(&DOCUMENT, "a_time_of_zero_gives_a_null_sensitivity");
         let out = full(&mut run, |sheet| {
             set_row(sheet, "detection", "detection - detection");
             object_mut(sheet, &["scenarios", TAKEOVER])
@@ -1183,7 +1224,7 @@ mod new {
 
     #[test]
     fn an_empty_capacity_list_names_no_tightest_row() {
-        let mut run = Run::of("an_empty_capacity_list_names_no_tightest_row");
+        let mut run = Run::of(&DOCUMENT, "an_empty_capacity_list_names_no_tightest_row");
         let out = full(&mut run, |sheet| {
             let mut copy = at(sheet, &["scenarios", TAKEOVER]).clone();
             if let Value::Object(copy) = &mut copy {
@@ -1209,7 +1250,10 @@ mod new {
 
     #[test]
     fn a_row_of_negative_zero_passes_and_is_written_negative() {
-        let mut run = Run::of("a_row_of_negative_zero_passes_and_is_written_negative");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "a_row_of_negative_zero_passes_and_is_written_negative",
+        );
         let out = full(&mut run, |sheet| {
             set_row(sheet, "detection", "(detection - detection) * (1 - 2)");
         });
@@ -1229,7 +1273,10 @@ mod new {
 
     #[test]
     fn a_nan_elasticity_reaches_the_row_and_the_sensitivity() {
-        let mut run = Run::of("a_nan_elasticity_reaches_the_row_and_the_sensitivity");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "a_nan_elasticity_reaches_the_row_and_the_sensitivity",
+        );
         let out = full(&mut run, |sheet| {
             with_huge(sheet, "detection + detection / (huge * huge * huge)");
         });
@@ -1249,8 +1296,8 @@ mod new {
 
     #[test]
     fn an_integer_ratio_is_written_as_an_integer() {
-        let mut run = Run::of("an_integer_ratio_is_written_as_an_integer");
-        let held = records();
+        let mut run = Run::of(&DOCUMENT, "an_integer_ratio_is_written_as_an_integer");
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let out = run
             .evaluate(&worksheet(&held), &held, &COUNTS)
             .expect("an integer ratio evaluates");
@@ -1274,7 +1321,10 @@ mod new {
 
     #[test]
     fn the_ceiling_of_a_nan_and_a_ratio_past_the_double_range_are_faults() {
-        let mut run = Run::of("the_ceiling_of_a_nan_and_a_ratio_past_the_double_range_are_faults");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "the_ceiling_of_a_nan_and_a_ratio_past_the_double_range_are_faults",
+        );
         let refusal = attempt(&mut run, |sheet| {
             with_huge(sheet, "detection + ceil(huge * huge - huge * huge)");
         })
@@ -1284,7 +1334,7 @@ mod new {
             refusal.sentence().to_string(),
             "the ceiling of a NaN has no integer value"
         );
-        let held = records();
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let refusal = run
             .evaluate(&worksheet(&held), &held, &COUNTS)
             .expect_err("a ratio past the double range is a fault");
@@ -1301,8 +1351,10 @@ mod new {
 
     #[test]
     fn each_refusal_of_a_row_fires_beside_the_filled_worksheet_that_passes() {
-        let mut run =
-            Run::of("each_refusal_of_a_row_fires_beside_the_filled_worksheet_that_passes");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "each_refusal_of_a_row_fires_beside_the_filled_worksheet_that_passes",
+        );
         full(&mut run, unchanged);
         for (index, (_, _, message)) in REFUSED.iter().enumerate() {
             let refusal = attempt(&mut run, |sheet| refuse_row(sheet, index))
@@ -1318,7 +1370,10 @@ mod new {
 
     #[test]
     fn one_pair_of_sources_lists_each_source_once_for_a_case() {
-        let mut run = Run::of("one_pair_of_sources_lists_each_source_once_for_a_case");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "one_pair_of_sources_lists_each_source_once_for_a_case",
+        );
         full(&mut run, unchanged);
         let listed = starts(&run.planted.log);
         let first = listed.len();
@@ -1359,8 +1414,8 @@ mod new {
     #[test]
     fn the_judges_digests_are_the_callers_texts() {
         let case = "the_judges_digests_are_the_callers_texts";
-        let mut run = Run::of(case);
-        let held = records();
+        let mut run = Run::of(&DOCUMENT, case);
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let sheet = worksheet(&held);
         run.evaluate(&sheet, &held, &COUNTS)
             .expect("the evaluation passes");
@@ -1421,8 +1476,8 @@ mod new {
 
     #[test]
     fn the_checks_of_evaluate_run_in_the_scripts_order() {
-        let mut run = Run::of("the_checks_of_evaluate_run_in_the_scripts_order");
-        let held = records();
+        let mut run = Run::of(&DOCUMENT, "the_checks_of_evaluate_run_in_the_scripts_order");
+        let held = records(&DOCUMENT, Some(0.05), "statistics");
         let sheet = worksheet(&held);
         let mut refused = worksheet(&held);
         if let Value::Object(members) = &mut refused {
@@ -1448,7 +1503,7 @@ mod new {
             let found = found.expect_err("a check refuses");
             assert!(sentence(&found).starts_with(refusal), "arm {arm}: {found}");
             let receipt = file_name(at(
-                &Placed::of(run.arrangement(arm)).document,
+                &Placed::of(&DOCUMENT, run.arrangement(arm)).document,
                 &["receipt", "path"],
             ));
             assert!(!opened.contains(&receipt), "arm {arm} reads no receipt");
@@ -1457,7 +1512,7 @@ mod new {
         let out = out.expect("a receipt off its digest leaves the values admitted to their checks");
         assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
         let receipt = file_name(at(
-            &Placed::of(run.arrangement(5)).document,
+            &Placed::of(&DOCUMENT, run.arrangement(5)).document,
             &["receipt", "path"],
         ));
         assert!(
@@ -1469,7 +1524,7 @@ mod new {
 
     #[test]
     fn a_sum_starts_from_positive_zero() {
-        let mut run = Run::of("a_sum_starts_from_positive_zero");
+        let mut run = Run::of(&DOCUMENT, "a_sum_starts_from_positive_zero");
         let out = full(&mut run, |sheet| {
             set_row(sheet, "detection", "(detection - detection) * (1 - 2)");
             object_mut(sheet, &["scenarios", TAKEOVER])
@@ -1496,6 +1551,7 @@ mod new {
     #[test]
     fn a_nan_partial_of_a_measured_or_calibrated_input_passes_and_a_nan_value_is_refused() {
         let mut run = Run::of(
+            &DOCUMENT,
             "a_nan_partial_of_a_measured_or_calibrated_input_passes_and_a_nan_value_is_refused",
         );
         for divisor in ["detection", "volume_bandwidth"] {
@@ -1533,8 +1589,10 @@ mod new {
 
     #[test]
     fn capacity_rows_of_equal_size_tie_and_a_capacity_row_named_twice_is_one_row() {
-        let mut run =
-            Run::of("capacity_rows_of_equal_size_tie_and_a_capacity_row_named_twice_is_one_row");
+        let mut run = Run::of(
+            &DOCUMENT,
+            "capacity_rows_of_equal_size_tie_and_a_capacity_row_named_twice_is_one_row",
+        );
         let out = full(&mut run, |sheet| {
             set_input(sheet, "host_attachment_limit", integer(10));
         });
@@ -1571,6 +1629,7 @@ mod new {
     #[test]
     fn a_step_with_an_admitted_ratio_and_an_unscored_row_is_withheld_without_the_ratios_notes() {
         let mut run = Run::of(
+            &DOCUMENT,
             "a_step_with_an_admitted_ratio_and_an_unscored_row_is_withheld_without_the_ratios_notes",
         );
         let out = full(&mut run, |sheet| {
@@ -1593,7 +1652,7 @@ mod new {
 
     #[test]
     fn two_steps_of_equal_time_bind_at_the_first() {
-        let mut run = Run::of("two_steps_of_equal_time_bind_at_the_first");
+        let mut run = Run::of(&DOCUMENT, "two_steps_of_equal_time_bind_at_the_first");
         let out = full(&mut run, |sheet| {
             set_input(sheet, "volume_create_latency", integer(900));
         });
