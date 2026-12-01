@@ -100,10 +100,15 @@ fn the_report_writes_its_instance_and_boot_escaped_and_printable_ascii_unchanged
         let text = record.report(Provenance { instance, boot }).to_string();
         text.lines().next().unwrap().to_owned()
     };
-    let line = first("i-01\r\u{1b}[2J", "6f2a\u{1b}]0;x\r");
-    assert!(!line.contains('\r') && !line.contains('\u{1b}'), "{line:?}");
+    let line = first("i-01\r\u{1b}[2J\né", "6f2a\u{1b}]0;x\r\u{9b}");
     assert!(
-        line.starts_with("instance=i-01\\r\\u{1b}[2J boot=6f2a\\u{1b}]0;x\\r address="),
+        line.bytes().all(|byte| (0x20..=0x7e).contains(&byte)),
+        "{line:?}"
+    );
+    assert!(
+        line.starts_with(
+            "instance=i-01\\r\\u{1b}[2J\\n\\u{e9} boot=6f2a\\u{1b}]0;x\\r\\u{9b} address="
+        ),
         "{line:?}"
     );
     let (instance, boot) = (

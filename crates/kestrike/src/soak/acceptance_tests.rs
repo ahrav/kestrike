@@ -62,7 +62,7 @@ impl Sink for Watched {
 struct Ran {
     first_line: String,
     judged: Judged,
-    stopped: bool,
+    watched: bool,
     printed: Result<(), String>,
     calls: Vec<Call>,
     /// The extended host identifier the connect's options carried.
@@ -160,11 +160,11 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
     .unwrap();
     let maps = mapped();
     drop(mapped);
-    let (calls, stopped) = (calls(), stepped.watchdog.is_some());
+    let (calls, watched) = (calls(), stepped.watchdog.is_some());
     Ran {
         first_line,
         judged: stepped.judged,
-        stopped,
+        watched,
         printed: stepped.printed,
         calls,
         host_id: scripted_connect_host_id(),
@@ -241,7 +241,7 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
                 "the record's host_id=unset line is the connect's"
             );
             assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
-            assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+            assert_eq!((ran.judged, ran.watched), (Judged::Accepted, true));
             assert_eq!(ran.torn, in_order());
             stopped_after_the_flush(&at_flush, &ran);
             let at = |call| ran.calls.iter().position(|&c| c == call);
@@ -314,7 +314,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "row {row}: the record's host_id=unset line is the connect's"
                 );
                 assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
-                assert_eq!((ran.judged, ran.stopped), (Judged::Refused, true));
+                assert_eq!((ran.judged, ran.watched), (Judged::Refused, true));
                 assert_eq!(ran.torn, in_order(), "row {row}");
                 assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
                 let unissued = [Call::GetFeature, Call::AllocQpair];
@@ -348,7 +348,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
                 )
             );
             assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
-            assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+            assert_eq!((ran.judged, ran.watched), (Judged::Accepted, true));
             assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
@@ -366,7 +366,7 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
                 out,
                 "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"\n"
             );
-            assert_eq!((ran.judged, ran.stopped), (Judged::Refused, true));
+            assert_eq!((ran.judged, ran.watched), (Judged::Refused, true));
             assert_eq!(ran.torn, in_order());
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
@@ -389,6 +389,7 @@ fn terminate() {
 /// A step that met a SIGTERM: nothing printed, the teardown in its order, status 2 with the mode's line.
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
     assert!(out.is_empty(), "the step printed {out:?}");
+    assert_eq!(ran.judged, Judged::Refused);
     assert_eq!(ran.printed, Err(STOPPED.to_owned()));
     assert_eq!(ran.torn, in_order());
     let stepped = Stepped {
@@ -451,10 +452,68 @@ fn a_sigterm_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_stat
             let ran = hooked(0, Live::Recorded, "0000:5c:1a.6", &mut out, || {
                 Scripted::on_connect(Box::new(terminate));
             });
-            assert!(ran.stopped, "the attached driver was stopped");
-            assert!(ran.calls.contains(&Call::Disconnect), "{:?}", ran.calls);
+            let at = |call| ran.calls.iter().position(|&c| c == call);
+            let stop = [Call::Disconnect, Call::Registers, Call::Free, Call::Detach].map(at);
+            assert!(
+                stop.iter().all(Option::is_some) && stop.is_sorted(),
+                "the attached driver stopped in order: {:?}",
+                ran.calls
+            );
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             stopped_by_the_request(ran, &out);
+        },
+    );
+}
+
+#[test]
+fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_no_finish() {
+    child(
+        "a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_no_finish",
+        || {
+            for (function, closed) in [(0, false), (1, true)] {
+                let bdf = format!("0000:5c:19.{function}");
+                let setup = recorded_attach(0, Live::Serial("vol0fedcba9876543210"), &bdf);
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::unregister_refused(&env, &arena);
+                let mut open = Vec::new();
+                let out: &mut dyn Sink = if closed { &mut Closed } else { &mut open };
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    mappings.nvme.as_ref().unwrap(),
+                    limits().unwrap(),
+                    out,
+                );
+                let prefix = if closed {
+                    "standard output: broken pipe; unregister: "
+                } else {
+                    "unregister: "
+                };
+                assert!(
+                    stepped
+                        .as_ref()
+                        .is_err_and(|error| error.starts_with(prefix)),
+                    "{closed}: {:?}",
+                    stepped.map(|stepped| stepped.printed)
+                );
+                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
+                let supervisor = Arc::new(Contained::default());
+                let (watchdog, _deadline) = crate::native::watchdog_tests::scripted(supervisor);
+                let finished = env.finish_with(&watchdog, |finalizer| {
+                    panic!("{finalizer:?} ran with the registration retained")
+                });
+                assert!(
+                    matches!(finished, Err(crate::native::Unfinished::Registered(_, 1))),
+                    "{closed}: the registration stays live"
+                );
+            }
         },
     );
 }
@@ -583,7 +642,7 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
             ]
             .join("\n");
             assert_eq!(out, expected);
-            assert_eq!((ran.judged, ran.stopped), (Judged::Refused, true));
+            assert_eq!((ran.judged, ran.watched), (Judged::Refused, true));
             stopped_after_the_flush(&at_flush, &ran);
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
@@ -641,7 +700,7 @@ fn a_record_whose_flush_fails_is_an_output_error_and_the_driver_still_stops() {
                 ran.printed,
                 Err("standard output: no storage space".to_owned())
             );
-            assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+            assert_eq!((ran.judged, ran.watched), (Judged::Accepted, true));
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert_eq!(
                 concluded(
@@ -707,7 +766,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
             let refusal = Err("standard output: broken pipe".to_owned());
             assert_eq!(attached.printed, refusal);
             assert_eq!(
-                (attached.judged, attached.stopped),
+                (attached.judged, attached.watched),
                 (Judged::Accepted, true)
             );
             assert_eq!(
@@ -719,7 +778,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
             let unsupplied = run(1, Live::Recorded, "0000:5c:1d.2", &mut Closed);
             assert_eq!(unsupplied.printed, refusal);
             assert_eq!(
-                (unsupplied.judged, unsupplied.stopped),
+                (unsupplied.judged, unsupplied.watched),
                 (Judged::Refused, true)
             );
             assert_eq!(unsupplied.torn, in_order());
@@ -1579,7 +1638,9 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_proc_mount_at_another_path()
 fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link() {
     let outer = owner_lock_scratch("linked-home");
     let real = outer.join("real");
-    std::fs::DirBuilder::new().create(&real).unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&real)
+        .unwrap();
     std::os::unix::fs::symlink(&real, outer.join("home")).unwrap();
     let base = owner_lock_scratch_in(&outer.join("home"), "proc-mount");
     assert!(base.starts_with(&real), "{base:?}");
@@ -1751,7 +1812,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             assert_eq!(attached.printed, Err(LATE.to_owned()));
             assert!(stepping.elapsed() < limit, "{:?}", stepping.elapsed());
             assert_eq!(
-                (attached.judged, attached.stopped),
+                (attached.judged, attached.watched),
                 (Judged::Accepted, true)
             );
             assert_eq!(
@@ -1764,7 +1825,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
             assert_eq!(unsupplied.printed, Err(LATE.to_owned()));
             assert_eq!(
-                (unsupplied.judged, unsupplied.stopped),
+                (unsupplied.judged, unsupplied.watched),
                 (Judged::Refused, true)
             );
             assert_eq!(unsupplied.torn, in_order());
@@ -1838,7 +1899,7 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
 /// Takes `left` bytes over its writes, then refuses every write.
 struct Partial {
     left: usize,
-    taken: Vec<u8>,
+    taken: Arc<Mutex<Vec<u8>>>,
 }
 
 impl std::io::Write for Partial {
@@ -1848,7 +1909,10 @@ impl std::io::Write for Partial {
         }
         let taken = bytes.len().min(self.left);
         self.left -= taken;
-        self.taken.extend_from_slice(&bytes[..taken]);
+        self.taken
+            .lock()
+            .unwrap()
+            .extend_from_slice(&bytes[..taken]);
         Ok(taken)
     }
 
@@ -1868,7 +1932,7 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
         let mut out = Threaded::new(
             Partial {
                 left,
-                taken: Vec::new(),
+                taken: Arc::default(),
             },
             Duration::from_secs(20),
         );
@@ -1883,14 +1947,16 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
             "{left}"
         );
     }
+    let taken = Arc::default();
     let mut whole = Threaded::new(
         Partial {
             left: record.len() + 1,
-            taken: Vec::new(),
+            taken: Arc::clone(&taken),
         },
         Duration::from_secs(20),
     );
     assert_eq!(printed(&mut whole, &record), Ok(()));
+    assert_eq!(*taken.lock().unwrap(), format!("{record}\n").as_bytes());
 }
 
 #[test]

@@ -488,6 +488,16 @@ pub(crate) fn refused(
     register(env, arena, &fake, IOMMU).unwrap_err()
 }
 
+/// When `SpdkUnregister` returns `libc::EIO`, `arena` remains registered, so `finish_with` returns `Registered`.
+pub(crate) fn unregister_refused<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+) -> ArenaRegistration<'a> {
+    let fake = Fake::iommu();
+    fake.fail(Call::SpdkUnregister, libc::EIO);
+    register(env, arena, &fake, IOMMU).unwrap()
+}
+
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
 fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)

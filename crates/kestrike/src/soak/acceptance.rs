@@ -97,28 +97,12 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     };
     let _serving = match Serving::try_installed() {
         Ok(serving) => serving,
-        Err(error) => {
-            let error = format!("SIGTERM: {error}");
-            return Err(unstepped(
-                error,
-                teardown_watchdog,
-                |watchdog| env.finish(watchdog),
-                || release(arena),
-            ));
-        }
+        Err(error) => return Err(abandoned(format!("SIGTERM: {error}"), env, arena)),
     };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {
         Ok(registration) => registration,
-        Err(error) => {
-            let error = format!("registration: {error:?}");
-            return Err(unstepped(
-                error,
-                teardown_watchdog,
-                |watchdog| env.finish(watchdog),
-                || release(arena),
-            ));
-        }
+        Err(error) => return Err(abandoned(format!("registration: {error:?}"), env, arena)),
     };
     let mut out = Threaded::new(std::io::stdout(), SMOKE.patience);
     let mut stepped = step::<Spdk>(
@@ -162,6 +146,15 @@ pub(super) fn unstepped<E: std::fmt::Debug>(
     }
 }
 
+fn abandoned(error: String, env: Environment, arena: BufferArena<LinuxPlatform>) -> String {
+    unstepped(
+        error,
+        teardown_watchdog,
+        |watchdog| env.finish(watchdog),
+        || release(arena),
+    )
+}
+
 fn joined(printed: &Result<(), String>, error: String) -> String {
     match printed {
         Ok(()) => error,
@@ -197,24 +190,10 @@ pub(super) fn step<N: Native>(
         return refused(registration, Err(STOPPED.to_owned()));
     }
     let attached = attach::<N>(host, lock, &mut registration, provenance, nvme, limits);
-    if Serving::requested() {
-        return match attached {
-            Ok(disk) => {
-                let printed = Err(STOPPED.to_owned());
-                let watchdog = disk
-                    .stop(registration, SMOKE.patience)
-                    .map_err(|error| joined(&printed, error))?;
-                Ok(Stepped {
-                    judged: Judged::Refused,
-                    watchdog: Some(watchdog),
-                    printed,
-                })
-            }
-            Err(_) => refused(registration, Err(STOPPED.to_owned())),
-        };
-    }
+    let stopping = Serving::requested();
     let disk = match attached {
         Ok(disk) => disk,
+        Err(_) if stopping => return refused(registration, Err(STOPPED.to_owned())),
         Err(SpdkAttachError::Unsupplied(record)) => {
             let printed =
                 moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)));
@@ -230,13 +209,18 @@ pub(super) fn step<N: Native>(
             return refused(registration, printed);
         }
     };
-    let record = disk.acceptance();
-    let judged = if record.accepted() {
-        Judged::Accepted
+    let (judged, printed) = if stopping {
+        (Judged::Refused, Err(STOPPED.to_owned()))
     } else {
-        Judged::Refused
+        let record = disk.acceptance();
+        let judged = if record.accepted() {
+            Judged::Accepted
+        } else {
+            Judged::Refused
+        };
+        let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
+        (judged, printed)
     };
-    let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
     let watchdog = disk
         .stop(registration, SMOKE.patience)
         .map_err(|error| joined(&printed, error))?;
@@ -315,7 +299,6 @@ pub(super) trait Sink {
 
 /// `Threaded` writes each record on a thread of its own and waits `patience` for the write to end. A write that
 /// outlasts `patience` keeps its thread, and the record can reach the writer after `print` has returned its error.
-/// `print` returns "an earlier write is still in flight" if the timed-out write still holds the writer.
 pub(super) struct Threaded<W> {
     writer: Option<W>,
     patience: Duration,
