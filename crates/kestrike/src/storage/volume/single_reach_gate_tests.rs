@@ -213,18 +213,12 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
         let (disk, control) = single_reach();
         (authority, disk, control)
     };
-    let reserving = || {
-        let mut authority = ServingAuthority::fixture_pre_boundary();
-        authority.pending_fence = Some(Fenced::assumed_record_for(own));
-        let (disk, control) = device_with(7, BUFFER);
-        (authority, disk, control)
-    };
     let held = || {
         let (disk, control) = single_reach();
         let authority = pending_under_a_token_of(own, Fenced::assumed_for(own));
         (authority, disk, control)
     };
-    for (authority, disk, control) in [single(), reserving(), held()] {
+    for (authority, disk, control) in [single(), held()] {
         let _gated = gated();
         let (arena, storage) = (arena(), plain(2));
         let mut volume = attach_with(&storage, &arena, disk, authority);
@@ -236,6 +230,11 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
             "token {token:?}"
         );
         assert!(volume.metadata.fenced.is_none());
+        assert_eq!(
+            (volume.authority_state(), volume.window_basis()),
+            (crate::failover::serving::State::PreBoundary, None),
+            "token {token:?}: the machine crossed no boundary"
+        );
         assert_eq!(control.admissions(), 0, "token {token:?}");
         assert_eq!(medium(&control), 0);
     }
@@ -254,6 +253,11 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
         "a record-basis value under a held token of the same pair on the reservation arm"
     );
     assert!(volume.metadata.fenced.is_none());
+    assert_eq!(
+        (volume.authority_state(), volume.window_basis()),
+        (crate::failover::serving::State::PreBoundary, None),
+        "the machine crossed no boundary"
+    );
     assert!(registry.borrow().admissions.is_empty());
     assert!(registry.borrow().log.is_empty());
     assert_eq!(medium(&control), 0);
@@ -275,7 +279,11 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
         "a driver that states reservation limits refuses a pending record-basis value"
     );
     assert!(volume.metadata.fenced.is_none());
-    assert_eq!(volume.window_basis(), None, "no boundary was crossed");
+    assert_eq!(
+        (volume.authority_state(), volume.window_basis()),
+        (crate::failover::serving::State::PreBoundary, None),
+        "no boundary was crossed"
+    );
     assert_eq!(medium(&control), 0);
     assert!(registry.borrow().admissions.is_empty());
     assert!(

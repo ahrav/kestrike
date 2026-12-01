@@ -1167,6 +1167,80 @@ fn a_view_asserts_serving_without_a_report_age_only_on_the_record_basis() {
     });
 }
 
+/// `OwnerView::anchor` to another volume clears the earlier volume's judgments: the serving judgment, the
+/// retirement flag and the own-volume read's state, layout and attach count. It keeps the accepted shard record and
+/// the time its checkpoint was first read. An anchor to the view's own volume changes nothing.
+#[test]
+fn an_anchor_to_another_volume_clears_the_earlier_volume_s_judgments_and_keeps_the_shard_record() {
+    let own = || VolumeId::new("vol-0a").unwrap();
+    let other = || VolumeId::new("vol-0f").unwrap();
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "premise: vol-0a is current"
+        );
+        let (shard, named_since) = {
+            let before = scene.owner.ownership_view.recorded().expect("a bound view");
+            assert_eq!(before.volume, own());
+            assert!(
+                before.state.is_some() && before.layout.is_some() && before.attaches.is_some(),
+                "premise: the own volume's read is held"
+            );
+            (before.shard.copied(), before.named_since)
+        };
+        assert!(shard.is_some(), "premise: an accepted shard record");
+        scene.owner.ownership_view.anchor(own());
+        assert_eq!(
+            view_bits(&scene),
+            Validity::ALL,
+            "an anchor to the own volume keeps the judgment"
+        );
+        scene.owner.ownership_view.anchor(other());
+        assert_eq!(view_bits(&scene), 0, "the serving judgment is cleared");
+        let after = scene.owner.ownership_view.recorded().expect("a bound view");
+        assert_eq!(after.volume, other());
+        assert_eq!(
+            (after.state, after.layout.is_none(), after.attaches),
+            (None, true, None),
+            "the earlier volume's read is cleared"
+        );
+        assert_eq!(
+            after.shard.copied(),
+            shard,
+            "the accepted shard record stays"
+        );
+        assert!(after.named_since == named_since);
+    });
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let token = token(&scene);
+        let mut flipped = shard_at(token, token.generation.get() + 1, 0);
+        let (spare, host) = flipped.spare.take().unwrap();
+        (flipped.active, flipped.owner) = (spare, host);
+        let retired = volume_record("vol-0a", VolumeState::Retired);
+        observe(&mut scene, Some(flipped), Some(retired), token.exhid);
+        let state = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.volume.authority_report();
+            let body = scene.owner.ownership_view.body(token, report, false);
+            body.volume
+                .map(|volume| (volume.name.to_owned(), volume.state))
+        };
+        assert_eq!(
+            state(&scene),
+            Some(("vol-0a".into(), WireState::Retired)),
+            "premise: the view holds its own volume retired"
+        );
+        scene.owner.ownership_view.anchor(other());
+        assert_eq!(
+            state(&scene),
+            Some(("vol-0f".into(), WireState::Active)),
+            "the retirement flag is the earlier volume's"
+        );
+    });
+}
+
 #[test]
 fn wrong_owner_above_high_water() {
     let at = |generation: u64, epoch: u32, host: Exhid| Tenure {

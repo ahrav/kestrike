@@ -634,7 +634,8 @@ fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting(
 /// refresh that renewed would move a bound. When a `Naming` identifies a later tenure of the shard,
 /// `owner.authority_renewal` rejects it and keeps the window.
 #[test]
-fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_the_window() {
+fn a_bare_refresh_on_a_record_basis_tenure_updates_the_withhold_alone_and_a_naming_read_opens_the_window()
+ {
     use crate::failover::serving::{Event, Outcome, Reason, Rejection};
     let world = World::new();
     let mut client = world.client();
@@ -1432,7 +1433,8 @@ fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World), closes: boo
             let close = crate::failover::serving::Event::Close;
             owner.authority_event(close, world.now());
             let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
-            assert!(matches!(rising, Rising::Short(_)), "{rising:?}");
+            let recovery = owner.tenure().target();
+            assert_eq!(rising, Rising::Short(Exit::Held { recovery }));
             return;
         }
         heal(&world);
@@ -1860,6 +1862,7 @@ fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_
         let (_, bumped) = shard_now(&world.store);
         assert_ne!(bumped.active, other, "premise: the bump committed A");
         let mut seed = crate::storage::store_tests::client(&world.store);
+        let first = (seed.read::<ShardRecord>(key())).expect("the bumped record");
         let latched = VolumeRecord {
             volume: other,
             ..fresh_tests::volume_record()
@@ -1892,6 +1895,14 @@ fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_
             entry.map(|entry| entry.volume),
             Some(bumped.active),
             "the view is anchored to the bump's volume"
+        );
+        assert!(first.version() < shard.version(), "premise: an older read");
+        assert_eq!(Some(first.value()), Some(&bumped), "premise: it names A");
+        owner.observe_shard_view(bumped.active, Some(&first), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Regression)),
+            "the version of the record accepted before the crossing still bounds a later read"
         );
     });
     let world = World::new();
@@ -2262,10 +2273,16 @@ fn a_clock_fault_at_the_claim_builder_publishes_no_bit_and_closes_the_record_win
         let (_, exit) = next_view(owner, duties, control, world);
         assert_eq!(exit, None);
         let serving = Some((Validity::SERVING | Validity::LIVE, 0));
+        let read = world.samples.get();
         assert_eq!(
             owner.ownership_claim(),
             serving,
             "premise: inside its window the owner asserts SERVING and LIVE"
+        );
+        assert_eq!(
+            world.samples.get() - read,
+            1,
+            "on a healthy clock the claim reads the serving clock once"
         );
         world.faults.set(1);
         assert_eq!(
