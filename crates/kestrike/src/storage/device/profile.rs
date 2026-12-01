@@ -140,55 +140,6 @@ pub enum DeriveRefusal {
     Atomics(AtomicsRefusal),
 }
 
-impl std::fmt::Display for ProfileRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Incomplete => f.write_str("incomplete"),
-            Self::Malformed(malformed) => write!(f, "malformed-{malformed}"),
-            Self::Mismatch => f.write_str("mismatch"),
-            Self::VolatileWriteCache => f.write_str("volatile-write-cache"),
-        }
-    }
-}
-
-impl std::fmt::Display for AtomicsRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnitsDisagree { standard, vendor } => {
-                write!(f, "units-disagree standard={standard} vendor={vendor}")
-            }
-            Self::BoundaryOffset { offset, period } => {
-                write!(f, "boundary-offset offset={offset} period={period}")
-            }
-            Self::SectorSize { sector_size } => write!(f, "sector-size sector_size={sector_size}"),
-            Self::UnitExceedsCommand {
-                unit_bytes,
-                command,
-            } => write!(
-                f,
-                "unit-exceeds-command unit_bytes={unit_bytes} command={command}"
-            ),
-            Self::UnitNotGranularityPower { unit, granularity } => write!(
-                f,
-                "unit-not-granularity-power unit={unit} granularity={granularity}"
-            ),
-            Self::StripeNotPowerOfTwo { stripe } => {
-                write!(f, "stripe-not-power-of-two stripe={stripe}")
-            }
-            Self::NoQualifyingRange => f.write_str("no-qualifying-range"),
-        }
-    }
-}
-
-impl std::fmt::Display for DeriveRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Ineligible(refusal) => write!(f, "ineligible-{refusal}"),
-            Self::Atomics(refusal) => write!(f, "atomics-{refusal}"),
-        }
-    }
-}
-
 /// The maximum number of starts aligned to both the unit and [`IO_UNIT`]
 /// that [`PersistenceProfile::derive`] examines for a qualifying range. If
 /// the first qualifying range lies beyond this search limit, `derive`

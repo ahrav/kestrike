@@ -84,6 +84,8 @@ mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod reach_tests;
+#[cfg(test)]
 mod record_tests;
 #[cfg(test)]
 mod report_share_tests;
@@ -120,8 +122,8 @@ pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_device_commanded, scripted_silent, scripted_silent_at,
-    scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,
+    scripted_silent_at, scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
