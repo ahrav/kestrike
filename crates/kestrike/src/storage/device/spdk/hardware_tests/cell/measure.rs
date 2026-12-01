@@ -234,7 +234,18 @@ pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
         .and_then(|()| fs::hard_link(&staged, state.join(name)));
     let _ = fs::remove_file(&staged);
     match linked {
-        Ok(()) => state::sync_directory(state).map(|()| true),
+        Ok(()) => state::sync_directory(state)
+            .map(|()| true)
+            .map_err(|error| {
+                let kept = match fs::remove_file(state.join(name)) {
+                    Ok(()) => "removed again",
+                    Err(_) => "left in place",
+                };
+                io::Error::new(
+                    error.kind(),
+                    format!("{name} was linked, unsynced and {kept}: {error}"),
+                )
+            }),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(error),
     }
@@ -394,7 +405,10 @@ fn standing_of(step: Binding) -> Standing {
 
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), String> {
     match early {
-        true => mark(state, boot).map_err(|error| format!("{UNSTOPPED}: {:?}", error.kind())),
+        true => mark(state, boot).map_err(|error| {
+            let _ = state::remove(state, UNSTOPPED);
+            format!("{UNSTOPPED}: {:?}", error.kind())
+        }),
         false => Ok(()),
     }
 }

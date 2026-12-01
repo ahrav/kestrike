@@ -1202,3 +1202,51 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
     std::fs::write(&source, long).unwrap();
     assert_eq!(load_of(&source), None);
 }
+
+fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let script = Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    };
+    SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
+    let value = act();
+    let script = SCRIPT.with(|slot| slot.borrow_mut().take()).unwrap();
+    let failed = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    assert!(script.reached.contains(&failed));
+    value
+}
+
+#[test]
+fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
+    let _quiet = crate::bind::fixture::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let first = identity(&inputs, "vol0abc", "nvme1n1");
+    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let unsynced = with_one_failed_directory_sync(|| claimed(dir, &first)).unwrap_err();
+    let unsynced = unsynced.to_string();
+    assert!(unsynced.contains("removed again"), "{unsynced}");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    let refused = with_one_failed_directory_sync(|| admitted(dir, &first, Binding::Bind));
+    assert!(refused.unwrap_err().starts_with("KESTRIKE_CELL_STATE: "));
+    assert!(!dir.join("cell-identity").exists());
+    assert_eq!(admitted(dir, &second, Binding::Bind), Ok(()));
+    let standing = with_one_failed_directory_sync(|| admitted(dir, &second, Binding::Bind));
+    assert!(standing.unwrap_err().starts_with("KESTRIKE_CELL_STATE: "));
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(second.as_str()));
+
+    let lock = freed(|| OwnerLock::acquire(dir).map_err(|_| "the owner lock".to_owned()));
+    let (lock, digest) = with_one_failed_directory_sync(|| published(dir, SAMPLES, lock.ok()));
+    assert!(lock.is_some() && digest.is_none());
+    assert!(!dir.join("cell-samples").exists() && !dir.join("cell-samples.tmp").exists());
+    let (lock, digest) = published(dir, SAMPLES, lock);
+    assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
+    drop(lock);
+
+    let begun = with_one_failed_directory_sync(|| custody_begun(dir, "b1", true));
+    assert!(begun.unwrap_err().starts_with("cell-unstopped: "));
+    assert!(!dir.join("cell-unstopped").exists());
+}
