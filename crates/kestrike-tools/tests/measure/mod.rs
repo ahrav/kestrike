@@ -1126,6 +1126,67 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
+    let mut files = 0;
+    for path in walked(&package.join("src"))? {
+        let name = walked_name(package, &path)?;
+        if !name.ends_with(".rs") || sealed.contains(&name) {
+            continue;
+        }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        if types.iter().any(|name| text.contains(name.as_str())) {
+            impls::outside(&text, types).map_err(|refusal| format!("{name}: {refusal}"))?;
+        }
+        files += 1;
+    }
+    Ok(files)
+}
+
+#[test]
+fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
+    let types = vec!["Workload".to_owned()];
+    let refused = |line: usize, name: &str| Err(format!("line {line}: an impl of {name}"));
+    let late = "type W = Later;\ntype Later = Workload;\nimpl W {}\n";
+    assert_eq!(impls::outside(late, &types), Ok(()));
+    let early = "type Later = Workload;\ntype W = Later;\nimpl W {}\n";
+    assert_eq!(impls::outside(early, &types), refused(3, "W"));
+    let import = "use crate::measure::workload::Workload;\n";
+    let nested = format!("{import}mod fixture {{ pub struct Workload; }}\nimpl Workload {{}}\n");
+    assert_eq!(impls::outside(&nested, &types), Ok(()));
+    let plain = format!("{import}impl Workload {{}}\n");
+    assert_eq!(impls::outside(&plain, &types), refused(2, "Workload"));
+    let marker = "trait Marker<const N: usize> {}\n";
+    let sealed_type = "crate::measure::workload::Workload";
+    let braced = format!("{marker}impl Marker<{{ 1 }}> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&braced, &types), Ok(()));
+    let bare = format!("{marker}impl Marker<1> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&bare, &types), refused(2, "Workload"));
+    let dir = scratch();
+    let src = dir.join("src");
+    fs::create_dir(&src).expect("the directory is made");
+    let made = |name: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(src.join(name))
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+    };
+    made("elsewhere.inc");
+    let unread = impls_outside(&dir, &[], &types);
+    made("plain.rs");
+    let read = impls_outside(&dir, &[], &types);
+    for name in ["elsewhere.inc", "plain.rs"] {
+        fs::remove_file(src.join(name)).expect("the file is removed");
+    }
+    for path in [&src, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+    assert_eq!(unread, Ok(0));
+    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    assert_eq!(read, Err(refusal.to_owned()));
+}
+
 #[test]
 fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let top = package().join("../..");
@@ -1136,19 +1197,11 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
         types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
-    let mut files = 0;
-    for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
-        let name = walked_name(&package(), &path).unwrap_or_else(|reason| panic!("{reason}"));
-        if !name.ends_with(".rs") || sealed.contains(&name) {
-            continue;
-        }
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        if types.iter().any(|name| text.contains(name.as_str())) {
-            assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
-        }
-        files += 1;
-    }
-    assert!(files > sealed.len(), "{files} files read");
+    let files = impls_outside(&package(), &sealed, &types);
+    assert!(
+        files.as_ref().is_ok_and(|files| *files > sealed.len()),
+        "{files:?}"
+    );
     let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
     let line = json.lines().count() + 1;
     for (planted, at, name) in [
