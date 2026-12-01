@@ -4622,3 +4622,45 @@ fn a_status_row_of_a_shard_is_one_of_a_tick_of_its_own_zone_s_loop() {
     assert!(!deferred(&rows((first + 1, row.zone + 1))));
     assert!(deferred(&rows((first, row.zone))));
 }
+
+/// A drawn-cycles report is read against its root's draw only under a shape a run plays. A run checks its shape and
+/// its scenario's admission of that shape before its first draw, and `Topology::draw` panics on a shape the check
+/// refuses: past a fixed layout's last host, or with no partition under a drawn placing. Root 1's passing report on
+/// `large` fails [`oracles::UNSCRIPTED`] at the refusal, with no draw: under seven hosts a zone, which `Shape::check`
+/// alone refuses, and under a drawn placing of the layout's counts, which the scenario's admission alone refuses.
+/// Under no partition of a drawn placing, which each of the two refuses, it fails the rule as well. The end faults
+/// of the report under seven hosts a zone read no episode, since their script comes from the same checked draw.
+#[test]
+fn a_drawn_cycles_report_of_a_shape_no_run_plays_fails_the_unscripted_rule_ahead_of_any_draw() {
+    use super::bounds::Refused;
+    let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+    assert_eq!(judged(&report), None);
+    let reshaped = |edit: &dyn Fn(&mut Shape)| {
+        let mut altered = report.clone();
+        edit(&mut altered.config.shape);
+        altered
+    };
+    let refusals = |report: &Report| {
+        let shape = &report.config.shape;
+        (shape.check(), report.config.scenario.admits(shape))
+    };
+    // `large` places six hosts a zone, and the scenario admits a zone of up to its detectors' bound of hosts.
+    let hosts = reshaped(&|shape| shape.hosts = 7);
+    let layout = Refused::Placing(Placing::Large);
+    assert_eq!(refusals(&hosts), (Err(layout), Ok(())));
+    let at = "the shape is refused: Placing(Large)".to_owned();
+    assert_eq!(failed_at(&hosts), (oracles::UNSCRIPTED, at));
+    assert_eq!(hosts.end_faults(), oracles::EndFaults::default());
+    // A drawn placing takes any counts within the limits, and the drawn cycles run on `large` alone.
+    let placing = reshaped(&|shape| shape.placing = Placing::Drawn);
+    assert_eq!(refusals(&placing), (Ok(()), Err(Refused::Zones(2))));
+    let at = "the scenario refuses the shape: Zones(2)".to_owned();
+    assert_eq!(failed_at(&placing), (oracles::UNSCRIPTED, at));
+    let partitions = reshaped(&|shape| {
+        shape.placing = Placing::Drawn;
+        shape.partitions = 0;
+    });
+    let refused = (Err(Refused::Partitions(0)), Err(Refused::Zones(2)));
+    assert_eq!(refusals(&partitions), refused);
+    assert_eq!(judged(&partitions), Some(oracles::UNSCRIPTED));
+}

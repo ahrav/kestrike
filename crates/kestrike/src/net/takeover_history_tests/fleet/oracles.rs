@@ -1237,12 +1237,8 @@ type Scripted = (super::faults::Action, super::faults::Reach, Option<u64>);
 
 /// The episodes of the run's script, each with its action, its store reach and its heal: the episodes the run plays
 /// (`Config::script`), the scenario's script less those its profile removes, so a window's episode index is the
-/// driver's, and under `Scenario::Cycles` the episodes the run installed for the rounds its root drew, one entry an
-/// episode in script order (`cycles::CycleLog::script`).
+/// driver's.
 fn scripted(report: &super::Report) -> Vec<Scripted> {
-    if report.config.scenario == super::hosts::Scenario::Cycles {
-        return report.cycles.script.clone();
-    }
     let (script, _) = report.config.script();
     let script = script.into_iter();
     let read = |episode: super::faults::Episode| {
@@ -1256,10 +1252,11 @@ fn scripted(report: &super::Report) -> Vec<Scripted> {
 /// [`scripted`], and under `Scenario::Cycles` those the rounds the run's root draws define ([`drawn_rounds`],
 /// [`drawn_script`]), where an episode that opens no store or control-plane window reads `None`. `None` for a
 /// drawn-cycles report whose log lacks a drawn round, which the drawn-rounds witness leaves unrun
-/// (`cycles::CYCLE_ROUNDS`), and for one whose root refuses a draw, which fails [`uninstalled`].
+/// (`hosts::CYCLE_ROUNDS`), and for one whose log holds a round past the drawn rounds or whose configuration draws
+/// no rounds, a shape a run refuses or a draw the root refuses, each of which fails [`uninstalled`].
 fn windowed(report: &super::Report) -> Option<Vec<Option<Scripted>>> {
     if report.config.scenario == super::hosts::Scenario::Cycles {
-        let (topology, rounds, _) = drawn_rounds(report)?;
+        let (topology, rounds, _) = drawn_rounds(report).ok()?;
         let logged = report.cycles.kinds.len() == super::cycles::ROUNDS;
         return logged.then(|| drawn_script(&topology, &rounds));
     }
@@ -1269,20 +1266,53 @@ fn windowed(report: &super::Report) -> Option<Vec<Option<Scripted>>> {
 /// What a `Scenario::Cycles` run's root draws, drawn anew from the report's configuration in the order
 /// `Fleet::seeded` draws it: the topology of the shape, each round's kind and target, and the episodes those rounds
 /// install (`cycles::draw`), each as the run logs it in `cycles::CycleLog::script`. The rounds number
-/// [`ROUNDS`](super::cycles::ROUNDS). `None` when the root refuses a draw.
-fn drawn_rounds(report: &super::Report) -> Option<Redrawn> {
-    let config = &report.config;
-    let mut draws = super::draws::Draws::record(config.root);
-    let topology = super::topology::Topology::draw(&config.shape, &mut draws).ok()?;
-    let of = (&topology, config.shape.reconcilers);
-    let (episodes, rounds) = super::cycles::draw(of, &mut draws, config.drawn).ok()?;
+/// [`ROUNDS`](super::cycles::ROUNDS).
+///
+/// # Errors
+///
+/// The place of the failure [`uninstalled`] returns for a configuration that draws no rounds ([`drawn_anew`]).
+fn drawn_rounds(report: &super::Report) -> Result<Redrawn, String> {
+    let (topology, episodes, rounds) = drawn_anew(&report.config)?;
     let read = |episode: &super::faults::Episode| {
         let reach = super::faults::Reach::of(episode);
         (episode.action.clone(), reach, episode.heal)
     };
     let installs = episodes.iter().map(read).collect();
-    Some((topology, rounds, installs))
+    Ok((topology, rounds, installs))
 }
+
+/// The topology, the episodes and the rounds a `Scenario::Cycles` run of `config` draws, in the order
+/// `Fleet::seeded` draws them. A run checks its shape and its scenario's admission of the shape before its first
+/// draw, so a configuration that fails either check is no run's and draws nothing here: `Topology::draw` places a
+/// shape `Shape::check` accepted, and past a fixed layout's hosts or with no partition it panics.
+///
+/// # Errors
+///
+/// The place of the failure [`uninstalled`] returns: the refusal of `Shape::check`, then that of
+/// `Scenario::admits`, then a draw the root refuses.
+fn drawn_anew(config: &super::Config) -> Result<Anew, String> {
+    let shape = &config.shape;
+    if let Err(refused) = shape.check() {
+        return Err(format!("the shape is refused: {refused:?}"));
+    }
+    if let Err(refused) = config.scenario.admits(shape) {
+        return Err(format!("the scenario refuses the shape: {refused:?}"));
+    }
+    let undrawn = || "the root draws no rounds".to_owned();
+    let mut draws = super::draws::Draws::record(config.root);
+    let topology = super::topology::Topology::draw(shape, &mut draws).map_err(|_| undrawn())?;
+    let of = (&topology, shape.reconcilers);
+    let (episodes, rounds) =
+        super::cycles::draw(of, &mut draws, config.drawn).map_err(|_| undrawn())?;
+    Ok((topology, episodes, rounds))
+}
+
+/// The topology, the episodes and the rounds of [`drawn_anew`].
+type Anew = (
+    super::topology::Topology,
+    Vec<super::faults::Episode>,
+    Vec<super::cycles::Drawn>,
+);
 
 /// The topology, the rounds and the installed episodes of [`drawn_rounds`].
 type Redrawn = (
@@ -1349,20 +1379,30 @@ fn drawn_script(
 }
 
 /// The failure of a `Scenario::Cycles` run whose log or installed script is not its root's drawn rounds'
-/// ([`drawn_rounds`]): the root refuses a draw; a logged round (`cycles::CycleLog::kinds`) holds another kind or
-/// target than the root draws for it; or the installed script (`cycles::CycleLog::script`) holds another number of
+/// ([`drawn_rounds`]): the configuration draws no rounds, since `Shape::check` refuses its shape, its scenario
+/// does not admit that shape or its root refuses a draw ([`drawn_anew`]); a logged round
+/// (`cycles::CycleLog::kinds`) holds another kind or
+/// target than the root draws for it, or the log holds a round past the drawn rounds; or the installed script
+/// (`cycles::CycleLog::script`) holds another number of
 /// episodes than the drawn rounds fire, another action, reach or heal where they define a store or control-plane
 /// window ([`drawn_script`]), or an episode other than the one the drawn rounds install there. A log that lacks a
-/// drawn round reads no failure here: the drawn-rounds witness leaves it unrun (`cycles::CYCLE_ROUNDS`).
+/// drawn round reads no failure here, of its rounds or of its installed script: the drawn-rounds witness leaves it
+/// unrun (`hosts::CYCLE_ROUNDS`).
 fn uninstalled(report: &super::Report) -> Option<Verdict> {
     if report.config.scenario != super::hosts::Scenario::Cycles {
         return None;
     }
-    let Some((topology, rounds, installs)) = drawn_rounds(report) else {
-        return Some(fail(UNSCRIPTED, "the root draws no rounds"));
+    let (topology, rounds, installs) = match drawn_rounds(report) {
+        Ok(drawn) => drawn,
+        Err(undrawn) => return Some(fail(UNSCRIPTED, undrawn)),
     };
     let logged = &report.cycles.kinds;
-    if logged.len() != super::cycles::ROUNDS {
+    let drawn = super::cycles::ROUNDS;
+    if logged.len() > drawn {
+        let at = format!("{} rounds logged, {drawn} drawn", logged.len());
+        return Some(fail(UNSCRIPTED, at));
+    }
+    if logged.len() < drawn {
         return None;
     }
     let mut redrawn = logged.iter().zip(&rounds).enumerate();
@@ -1394,18 +1434,13 @@ fn uninstalled(report: &super::Report) -> Option<Verdict> {
 
 /// The episodes of the script a run of `config` plays, in script order: those of the driver's script
 /// (`Config::script`), and under `Scenario::Cycles` those the run's root draws, drawn anew from `config` as
-/// [`drawn_rounds`] draws them (`cycles::draw`). Empty when the root refuses a draw, which fails [`uninstalled`].
+/// [`drawn_rounds`] draws them ([`drawn_anew`]). Empty when the configuration draws no rounds, which fails
+/// [`uninstalled`].
 fn episodes(config: &super::Config) -> Vec<super::faults::Episode> {
     if config.scenario != super::hosts::Scenario::Cycles {
         return config.script().0;
     }
-    let mut draws = super::draws::Draws::record(config.root);
-    let topology = super::topology::Topology::draw(&config.shape, &mut draws).ok();
-    let drawn = topology.and_then(|topology| {
-        let of = (&topology, config.shape.reconcilers);
-        super::cycles::draw(of, &mut draws, config.drawn).ok()
-    });
-    drawn.map_or_else(Vec::new, |(episodes, _)| episodes)
+    drawn_anew(config).map_or_else(|_| Vec::new(), |(_, episodes, _)| episodes)
 }
 
 /// The trigger of each episode of the run's script, in script order ([`episodes`]).
