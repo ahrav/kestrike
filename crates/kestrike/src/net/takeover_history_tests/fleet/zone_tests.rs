@@ -622,6 +622,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
     let deposed_served = "a deposed host served after its zone returned";
     assert_eq!(rule(|r| r.zones.down_writes = 1), Some(down_write));
     assert_eq!(rule(|r| r.zones.down_calls = 1), Some(down_write));
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [1, 0, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 1, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 0, 1]),
+        Some(down_write)
+    );
     assert_eq!(rule(|r| r.zones.other_moved.push(7)), Some(other_zone));
     assert_eq!(rule(|r| r.zones.other_censuses.push(2)), Some(other_zone));
     // The tenure and its recovery stay as the run left them, and the record the restart read already held the
@@ -1096,9 +1108,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         "one fence write for each coverage page of each returning tenure"
     );
     each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
-    // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host
-    // among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick outside the
-    // hold does among the altered copies above.
+    // The hold witness pairs each committed end with one tick of the loop's own end of its shard and host: a tick of
+    // another host among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick
+    // outside the hold does among the altered copies above.
     let ticks = report.zones.end_ticks.clone();
     let mut foreign = ticks.clone();
     foreign[0].1 = h0 + 1;
@@ -1120,9 +1132,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
 /// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
 /// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
-/// end that was not committed or was committed twice, no committed end, an end planned on a tick without the hold,
-/// no planned end, a committed end with no planned end of its shard and host, and a pair drop or a detach one short
-/// of the leftover entries.
+/// end that was not committed or was committed twice, no committed end, an end of the loop on a tick without the
+/// hold, no end of the loop, a committed end with no end of the loop for its shard and host, and a pair drop or a
+/// detach one short of the leftover entries.
 fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
     type Edit = fn(&mut zones::ZoneLog);
     let judged = |edit: Edit| {
@@ -1130,12 +1142,14 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         edit(&mut report.zones);
         hosts::expected(&report)
     };
-    let broken: [Edit; 5] = [
+    let broken: [Edit; 6] = [
         |zones| zones.down_requests = [1, 0, 0],
         |zones| zones.down_requests = [0, 1, 0],
         |zones| zones.down_requests = [0, 0, 1],
         |zones| zones.down_writes = 1,
         |zones| zones.down_calls = 1,
+        // A sum of these counts in a `u32` wraps to zero.
+        |zones| zones.down_requests = [u32::MAX, 1, 0],
     ];
     for (at, edit) in broken.into_iter().enumerate() {
         let verdict = judged(edit);
@@ -1173,7 +1187,8 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
     }
 }
 
-/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name.
+/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name, through the
+/// one refused commit alone.
 #[test]
 #[ignore = "the zone rule's control of a role host's end; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
@@ -1181,6 +1196,14 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let report =
         run(&Config::zone_paused(1).hostile(Plant::RoleEnd, 0)).expect("a run inside the limits");
     assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!(
+        (zones.down_writes, zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(zones.down_requests, [0, 0, 0]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1190,7 +1213,9 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control role-end root 1: pass");
 }
 
-/// The zone rule's control: a pair drop in a down zone's volume record fails it by name.
+/// The zone rule's control: a pair drop in a down zone's volume record fails it by name. The drop has two effects,
+/// and the control names both: the one refused commit, and the detach requests the down zone's loop then sends for
+/// the ended entry the dropped pair no longer pins.
 #[test]
 #[ignore = "the zone rule's control of a pair drop; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
@@ -1198,6 +1223,13 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownPairDrop, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!(
+        (report.zones.down_writes, report.zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1207,7 +1239,8 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control pair-drop root 1: pass");
 }
 
-/// The zone rule's control: one detach request into a down zone, with no create, fails it by name.
+/// The zone rule's control: one detach request into a down zone, with no create, fails it by name, through the
+/// request count alone.
 #[test]
 #[ignore = "the zone rule's control of a detach into a down zone; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
@@ -1215,6 +1248,7 @@ fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownDetach, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!((report.zones.down_writes, report.zones.down_calls), (0, 0));
     assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
@@ -1511,11 +1545,32 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
-/// passes the zone rule and the exact-ends witness. The loop plans an `End` tick for each of the other two entries, so
-/// the planned ticks differ from the three committed ends, and the run fails the witness by name.
+/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of each of the other two
+/// entries, so its two ticks differ from the three committed ends, and the run fails the witness by name.
 #[test]
 fn control_a_leftover_end_the_loop_planned_on_no_tick_fails_the_held_ends_witness() {
     let report = run(&Config::zone_paused(1).hostile(Plant::LeftoverEnd, 0))
+        .expect("a run inside the limits");
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 3));
+    assert_eq!(zones.leftover.len(), 3);
+    assert_eq!(zones.end_ticks.len(), 2, "{:?}", zones.end_ticks);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness ends-under-zone-hold missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// The held-ends witness's second control: one leftover entry that a survey of the open outage plans to end is ended
+/// by a write of the plant's own ahead of that survey's actuation. The entry passes the zone rule and the exact-ends
+/// witness, and the loop commits the ends of the other two alone, so its two ticks differ from the three committed
+/// ends, and the run fails the witness by name.
+#[test]
+fn control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness() {
+    let report = run(&Config::zone_paused(1).hostile(Plant::EndedElsewhere, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
     let zones = &report.zones;

@@ -145,6 +145,9 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod joined_threads;
+#[cfg(test)]
+mod joined_threads_tests;
 mod kind;
 #[cfg(test)]
 pub(crate) mod kind_guard_tests;
