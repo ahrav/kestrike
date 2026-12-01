@@ -103,6 +103,16 @@ impl Samples {
     /// `header` writes line 1 and leaves the text empty on `Err`.
     pub(crate) fn header(&mut self, header: &Header, run: &str) -> Result<(), Cut> {
         debug_assert!(self.text.is_empty());
+        if self.limit > FILE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a limit above {FILE_LIMIT} bytes"
+            )));
+        }
+        if run.len() > LINE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a line above {LINE_LIMIT} bytes"
+            )));
+        }
         self.line(&format!(
             "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
             Value::from(header.kind.as_str()),

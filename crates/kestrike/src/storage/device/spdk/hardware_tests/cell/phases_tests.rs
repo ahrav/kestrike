@@ -848,27 +848,42 @@ fn a_run_past_its_limit_is_cut_in_its_phase() {
 }
 
 #[test]
-fn a_plan_of_no_slot_is_refused_ahead_of_the_first_clock_reading() {
-    let mut plan = plan();
-    plan.shape.concurrency = 0;
-    let scratch = Scratch::new();
-    state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
-    let tape = Tape::parse(TAPE).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, plan.shape.bytes);
-    rig.media.borrow_mut().fill(MARKER);
-    let mut readings = 0;
-    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
-        readings += 1;
-        Some(FIRST_US)
-    });
-    assert_eq!(ran.cut.as_deref(), Some("concurrency"));
-    assert_eq!(readings, 0);
-    assert!(ran.opens.is_empty() && ran.samples.text().is_empty());
-    assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
-    assert!(rig.stops == 0 && !rig.attached());
-    let owner = state::read(scratch.path(), state::OWNER).unwrap();
-    assert_eq!(owner.as_deref(), Some("stands\n"));
+fn a_plan_of_no_slot_or_of_a_samples_limit_above_the_form_s_is_refused_ahead_of_the_first_reading()
+{
+    let mut slotless = plan();
+    slotless.shape.concurrency = 0;
+    let unbounded = Plan {
+        samples_limit: FILE_LIMIT + 1,
+        ..plan()
+    };
+    let above = format!("samples: a limit above {FILE_LIMIT} bytes");
+    for (plan, named) in [(slotless, "concurrency"), (unbounded, above.as_str())] {
+        let scratch = Scratch::new();
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = self::plan().shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        rig.media.borrow_mut().fill(MARKER);
+        let mut readings = 0;
+        let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            readings += 1;
+            Some(FIRST_US)
+        });
+        assert_eq!(ran.cut.as_deref(), Some(named));
+        assert_eq!(readings, 0, "{named}");
+        assert!(ran.opens.is_empty() && ran.samples.text().is_empty());
+        assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+        assert!(rig.stops == 0 && !rig.attached());
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner.as_deref(), Some("stands\n"));
+    }
+
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let mut samples = Samples::bounded(FILE_LIMIT + 1);
+    assert_eq!(samples.header(&header, "r").unwrap_err().what, above);
+    assert!(samples.text().is_empty());
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    assert!(samples.header(&header, "r").is_ok());
 }
 
 #[test]
@@ -1190,7 +1205,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         (100_000, Op::Get, Outcome::Error),
         (u64::MAX, Op::Fill, Outcome::Refused),
     ] {
-        let mut samples = Samples::bounded(u64::MAX);
+        let mut samples = Samples::bounded(FILE_LIMIT);
         samples.header(&header, "r").unwrap();
         samples.begin("steady", 1, None).unwrap();
         let before = samples.text().len();
@@ -1202,15 +1217,19 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         assert!(written.len() <= LINE_LIMIT + 1);
     }
 
-    let mut bare = Samples::bounded(u64::MAX);
+    let mut bare = Samples::bounded(FILE_LIMIT);
     bare.header(&header, "").unwrap();
     let room = LINE_LIMIT + 1 - bare.text().len();
-    let mut samples = Samples::bounded(u64::MAX);
+    let mut samples = Samples::bounded(FILE_LIMIT);
     samples.header(&header, &"r".repeat(room)).unwrap();
     assert_eq!(samples.text().len(), LINE_LIMIT + 1);
-    let mut samples = Samples::bounded(u64::MAX);
-    let refused = samples.header(&header, &"r".repeat(room + 1));
-    assert!(refused.is_err() && samples.text().is_empty());
+    for long in [room + 1, LINE_LIMIT + 1, 1 << 20] {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        let refused = samples.header(&header, &"r".repeat(long)).unwrap_err();
+        let named = format!("samples: a line above {LINE_LIMIT} bytes");
+        assert_eq!(refused.what, named, "{long}");
+        assert!(samples.text().is_empty(), "{long}");
+    }
 
     let mut samples = Samples::bounded(bare.text().len() as u64 + 30);
     samples.header(&header, "").unwrap();
@@ -1252,7 +1271,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
     for phase in PHASES.map(Some).into_iter().chain([None]) {
         for (op, op_word) in ops {
             for (outcome, word) in outcomes {
-                let mut samples = Samples::bounded(u64::MAX);
+                let mut samples = Samples::bounded(FILE_LIMIT);
                 samples.header(&header, "r").unwrap();
                 if let Some(phase) = phase {
                     samples.begin(phase, 1, None).unwrap();
@@ -1450,7 +1469,7 @@ fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
         seed: 6,
         workload_sha256: "ab".to_owned(),
     };
-    let mut samples = Samples::bounded(u64::MAX);
+    let mut samples = Samples::bounded(FILE_LIMIT);
     samples.header(&header, "r").unwrap();
     for phase in ["load", "steady"] {
         samples.begin(phase, 1, None).unwrap();
@@ -1538,7 +1557,7 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
         bytes: 4096,
         outcome: super::ops::Outcome::Acked,
     };
-    let mut open = Samples::bounded(u64::MAX);
+    let mut open = Samples::bounded(FILE_LIMIT);
     open.header(&header, "r").unwrap();
     open.begin("load", 1, None).unwrap();
     let mut samples = Samples::bounded(open.text().len() as u64 + 4 * row_bytes(&row));
