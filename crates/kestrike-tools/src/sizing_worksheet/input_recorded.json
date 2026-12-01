@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "74192c490c774be8bc5b39d4c55ad9c339c6b793",
+  "commit": "66edb46629a84aa13a29f914864af6eb5903f92c",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -2365,6 +2365,37 @@
    "script": null
   },
   {
+   "case": "rule_two_refuses_a_unit_outside_the_set",
+   "name": "owner passes under counts of fortnights",
+   "input": "owner",
+   "entry": [],
+   "counts": [
+    "fortnights"
+   ],
+   "script": null
+  },
+  {
+   "case": "rule_two_refuses_a_unit_outside_the_set",
+   "name": "a unit outside the set that counts lists",
+   "input": "owner",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "fortnights"
+    ]
+   ],
+   "beside": "owner passes under counts of fortnights",
+   "counts": [
+    "fortnights"
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: input shards_per_host unit 'fortnights' is not one of ['attachments', 'attempts', 'bytes', 'bytes/s', 'cpu-s', 'entries', 'extents', 'extents/object', 'gauge', 'lsn', 'mutations/s', 'objects', 'ops', 'ops/s', 'passes', 'ratio', 'recoveries', 'requests', 'requests/s', 's', 'shards', 'slots', 'suffixes', 'units', 'us', 'volumes']"
+   }
+  },
+  {
    "case": "rule_three_refuses_a_mark_other_than_true",
    "name": "store true passes",
    "input": "structural",
@@ -2789,6 +2820,57 @@
    ],
    "script": {
     "refused": "malformed sizing worksheet: input recovery_ops is no ['calibrated', 'envelope', 'handoff', 'measured', 'owner', 'structural'] input"
+   }
+  },
+  {
+   "case": "the_four_common_rules_refuse_in_order",
+   "name": "the mark breaks before a class of a list",
+   "input": "handoff",
+   "entry": [
+    [
+     "set",
+     [
+      "store"
+     ],
+     false
+    ],
+    [
+     "set",
+     [
+      "class"
+     ],
+     [
+      "x"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: input recovery_ops marks store or persisted with other than true"
+   }
+  },
+  {
+   "case": "the_four_common_rules_refuse_in_order",
+   "name": "the mark breaks before a frame without envelope",
+   "input": "envelope",
+   "entry": [
+    [
+     "set",
+     [
+      "store"
+     ],
+     false
+    ]
+   ],
+   "frame": [
+    [
+     "drop",
+     [
+      "envelope"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: input e_max marks store or persisted with other than true"
    }
   },
   {
@@ -3443,6 +3525,28 @@
    ],
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside docstrings and test items"
+   }
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "a symbol with an unassigned code point",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const ͸"
+    ]
+   ],
+   "beside": "structural passes",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: symbol 'pub const ͸' is no declaration or enum variant"
+   },
+   "differs": "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (347)",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page: symbol 'pub const \\u0378' is no declaration or enum variant"
    }
   },
   {
@@ -4311,11 +4415,11 @@
      ],
      {
       "device_model": "n_max",
-      "nope": "x"
+      "nope": "n_max"
      }
     ]
    ],
-   "beside": "measured passes",
+   "beside": "two at keys that list the kind pass",
    "script": {
     "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
    }
@@ -4336,10 +4440,28 @@
      }
     ]
    ],
-   "beside": "measured passes",
+   "beside": "two at keys that list the kind pass",
    "script": {
     "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
    }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "two at keys that list the kind pass",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "device_model": "n_max",
+      "cpu_family": "n_max"
+     }
+    ]
+   ],
+   "script": null
   },
   {
    "case": "measured_rules_refuse_alone_and_in_order",
@@ -4403,6 +4525,439 @@
    ],
    "script": {
     "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "an at key outside the term's kinds, the input naming none",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "ticks_per_second": "n_max"
+     }
+    ]
+   ],
+   "beside": "evidence absent passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the term's two kinds under an at key that lists both pass",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "rate": "n_max"
+     }
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the term's two kinds under the at key device_model",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "device_model": "n_max"
+     }
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "beside": "the term's two kinds under an at key that lists both pass",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the term's two kinds under the at key ticks_per_second",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "ticks_per_second": "n_max"
+     }
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "beside": "the term's two kinds under an at key that lists both pass",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "evidence of a wide integer among the term's passes",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      9007199254740993
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {}
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      9007199254740993
+     ]
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "evidence of the nearest float to the term's wide integer",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      9007199254740992.0
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {}
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      9007199254740993
+     ]
+    ]
+   ],
+   "beside": "evidence of a wide integer among the term's passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "a class that is the second of two row classes passes",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "detection"
+     ],
+     [
+      "same-host-restart",
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "a class outside two row classes",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "class"
+     ],
+     "volume-loss-control"
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "detection"
+     ],
+     [
+      "same-host-restart",
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "beside": "a class that is the second of two row classes passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "absent evidence over a term's evidence of a text",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     "hardware"
+    ]
+   ],
+   "beside": "evidence absent passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "absent evidence over a term's evidence of null",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     null
+    ]
+   ],
+   "beside": "evidence absent passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "empty evidence breaks before a list in the term's evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     []
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "evidence of a text breaks before a list in the term's evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     "hardware"
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the class breaks before a term without evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "class"
+     ],
+     "same-host-restart"
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "detection"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ],
+    [
+     "drop",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
    }
   },
   {
@@ -4778,6 +5333,24 @@
   },
   {
    "case": "owner_rule_takes_a_whole_count_or_a_finite_number",
+   "name": "a count of 2.5 under counts without its unit passes",
+   "input": "owner",
+   "entry": [
+    [
+     "set",
+     [
+      "value"
+     ],
+     2.5
+    ]
+   ],
+   "counts": [
+    "ops"
+   ],
+   "script": null
+  },
+  {
+   "case": "owner_rule_takes_a_whole_count_or_a_finite_number",
    "name": "a time of 0 passes",
    "input": "owner",
    "entry": [
@@ -4985,6 +5558,56 @@
     ]
    ],
    "beside": "a time of 0.5 passes",
+   "script": {
+    "refused": "malformed sizing worksheet: owner input shards_per_host names no owner or holds a value that is no finite non-negative number, a whole one in a count unit"
+   }
+  },
+  {
+   "case": "owner_rule_takes_a_whole_count_or_a_finite_number",
+   "name": "a time of 2^64 passes",
+   "input": "owner",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "s"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     18446744073709551616
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "owner_rule_takes_a_whole_count_or_a_finite_number",
+   "name": "a time of 0.5 under counts of s",
+   "input": "owner",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "s"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     0.5
+    ]
+   ],
+   "beside": "a time of 0.5 passes",
+   "counts": [
+    "s"
+   ],
    "script": {
     "refused": "malformed sizing worksheet: owner input shards_per_host names no owner or holds a value that is no finite non-negative number, a whole one in a count unit"
    }
@@ -5443,6 +6066,244 @@
    }
   },
   {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a list field breaks before the unit",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "us"
+    ],
+    [
+     "set",
+     [
+      "field"
+     ],
+     [
+      "detection"
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "input detection names its field by the list ['detection']"
+   },
+   "differs": "a fault's sentence (356)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a list term breaks before the unit",
+   "input": "calibrated",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "s"
+    ],
+    [
+     "set",
+     [
+      "term"
+     ],
+     [
+      "volume_bandwidth"
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "input volume_bandwidth names its term by the list ['volume_bandwidth']"
+   },
+   "differs": "a fault's sentence (369)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a frame without fields breaks before the class",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "class"
+     ],
+     "same-host-restart"
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "detection"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ],
+    [
+     "drop",
+     [
+      "fields"
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "the frame holds no object under fields"
+   },
+   "differs": "a fault's sentence (356)",
+   "script": {
+    "raises": "KeyError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "an outside kind beside a list among the input's evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "nope",
+      [
+       "x"
+      ]
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "input detection names its evidence kind by the list ['x']"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a list among the input's evidence before one of the term's",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "x"
+      ]
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "input detection names its evidence kind by the list ['x']"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "an outside kind over a list among the term's evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "simulation"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "the frame's term 'detection' lists the list ['model'] as an evidence kind"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a term without a unit breaks before an empty stratum",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "stratum"
+     ],
+     ""
+    ]
+   ],
+   "frame": [
+    [
+     "drop",
+     [
+      "stages",
+      "detection",
+      "unit"
+     ]
+    ]
+   ],
+   "library": {
+    "fault": "the frame's term 'detection' holds no member unit"
+   },
+   "differs": "a fault's sentence (357)",
+   "script": {
+    "raises": "KeyError"
+   }
+  },
+  {
    "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
    "name": "envelope without the frame's envelope",
    "input": "envelope",
@@ -5714,6 +6575,168 @@
    "differs": "a frame member of another type than the frame's check admits (360)",
    "script": {
     "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a stage term that is a list",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection"
+     ],
+     [
+      "s"
+     ]
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame's term 'detection' holds no member unit"
+   },
+   "differs": "a frame member of another type than the frame's check admits (357)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a calibration term that is a text",
+   "input": "calibrated",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "calibration",
+      "volume_bandwidth"
+     ],
+     "bytes/s"
+    ]
+   ],
+   "beside": "calibrated passes",
+   "library": {
+    "fault": "the frame's term 'volume_bandwidth' holds no member unit"
+   },
+   "differs": "a frame member of another type than the frame's check admits (370)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a frame that is a list",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [],
+     []
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame is no object"
+   },
+   "differs": "a frame member of another type than the frame's check admits (356)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "row classes that are a list",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes"
+     ],
+     []
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame's comparison holds no object under row_classes"
+   },
+   "differs": "a frame member of another type than the frame's check admits (358)",
+   "script": {
+    "raises": "AttributeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "row classes of null for the field",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "detection"
+     ],
+     null
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame's row classes of detection are no list"
+   },
+   "differs": "a frame member of another type than the frame's check admits (358)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a stage unit of null",
+   "input": "measured",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "unit"
+     ],
+     null
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
+   "name": "a calibration unit of null",
+   "input": "calibrated",
+   "entry": [],
+   "frame": [
+    [
+     "set",
+     [
+      "calibration",
+      "volume_bandwidth",
+      "unit"
+     ],
+     null
+    ]
+   ],
+   "beside": "calibrated passes",
+   "script": {
+    "refused": "malformed sizing worksheet: calibrated input volume_bandwidth is no C2 term of its unit"
    }
   },
   {

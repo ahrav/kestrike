@@ -6,6 +6,7 @@
 //! to right and stops at its first false part. A value equals another by [`equal`], and a value is
 //! among a list's members by [`same`].
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::constants::{Constants, anchored, constant};
@@ -79,29 +80,33 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 /// a key whose value is `null` among them. `frame` is the frame record's document. Where `counts`
 /// holds an owner input's unit, its value is `null` or a JSON integer from 0 to 2^64 − 1, and in
 /// any other unit `null` or a finite number of zero or more; a caller passes [`COUNTS`] by default.
+/// `check_input` checks one input against `frame`: an owner's `floor` and the values of a measured
+/// input's `at` name other inputs of the worksheet, and `Ok(())` holds whatever inputs they name.
 ///
 /// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`. The
 /// root of `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to
 /// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
 /// command for a path that ends in `.py`. Cargo, the lister and the Python command run under the
-/// limit of `sources`, and Git's listing of the tracked files waits independently of that limit. While the call runs, the caller keeps the
-/// conditions of
-/// [`anchored`] and [`constant`]: the call is each child's only waiter until the call reaps the
-/// child, SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
-/// SIGPIPE stays ignored.
+/// limit of `sources`; Git's listing of the tracked files runs under no time limit. While the call
+/// runs, the caller keeps the conditions of [`anchored`] and [`constant`]: the call is each
+/// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or
+/// at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
 ///
-/// A fault's sentence writes an offending array or object by [`repr`], which recurses once for each
-/// level of its nesting.
+/// `entry` and `frame` nest at most [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON
+/// reader's limit: a fault's sentence writes an offending array or object by [`repr`], which
+/// recurses once for each level of its nesting.
 ///
 /// # Errors
 ///
 /// A broken rule returns the refusal [`refused`] makes. `check_input` returns a fault for an array
 /// or an object as the input's `kind`, `unit`, `class`, `field`, `term`, or a member of its own or
 /// of the frame term's `evidence`; for an absent frame member a rule reads, and for one that is no
-/// object or no list where the rule reads an object or a list; for a `path` that
-/// [`repository_path`] refuses behind a passed anchor; and for a `symbol` with no word. A frame term
-/// of `null` reads as absent, and an input whose `unit` differs from its term's `unit` gets the
-/// rule's refusal. The refusals and faults of [`anchored`] and [`constant`] pass through.
+/// object where the rule reads an object; for a frame term's `evidence` that is no list where the
+/// rule compares the input's own non-empty list with it; for a `path` that [`repository_path`]
+/// refuses behind a passed anchor; and for a `symbol` with no word. A `field` or a `term` that
+/// names no frame term, or names one of `null`, gets the rule's refusal, as does an input that
+/// names no `evidence` over a term's `evidence` that is no list or is empty. The refusals and
+/// faults of [`anchored`] and [`constant`] pass through.
 pub fn check_input(
     name: &Text,
     entry: &Value,
@@ -401,7 +406,7 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
             " admits evidence kinds outside its field's"
         ));
     };
-    if headed_at(input, kinds)? {
+    if headed_at(input, kinds) {
         return Ok(());
     }
     refused(text!(
@@ -458,7 +463,7 @@ fn admitted_kinds<'v>(
 ) -> Result<Option<&'v [Value]>, Refusal> {
     let own = input.members.get("evidence");
     let listed = member(found, field, "evidence")?;
-    let Some(Value::Array(kinds)) = own.or(Some(listed)) else {
+    let Value::Array(kinds) = own.unwrap_or(listed) else {
         return Ok(None);
     };
     if kinds.is_empty() {
@@ -490,25 +495,31 @@ fn admitted_kinds<'v>(
             " as an evidence kind"
         )));
     }
+    let named: HashSet<&Text> = field_kinds
+        .iter()
+        .filter_map(|kind| match kind {
+            Value::String(kind) => Some(kind),
+            _ => None,
+        })
+        .collect();
     let held = own.is_none()
-        || kinds
-            .iter()
-            .all(|kind| field_kinds.iter().any(|listed| same(listed, kind)));
+        || kinds.iter().all(|kind| match kind {
+            Value::String(kind) => named.contains(kind),
+            _ => field_kinds.iter().any(|listed| same(listed, kind)),
+        });
     Ok(held.then_some(kinds.as_slice()))
 }
 
 /// `headed_at` holds where the input's `at` is absent, or is an object whose values are texts and
 /// whose every key is a key of [`HEADER`] that lists each of `kinds`.
-fn headed_at(input: &Input<'_>, kinds: &[Value]) -> Result<bool, Refusal> {
+fn headed_at(input: &Input<'_>, kinds: &[Value]) -> bool {
     let at = match input.members.get("at") {
-        None => return Ok(true),
+        None => return true,
         Some(Value::Object(at)) => at,
-        Some(_) => return Ok(false),
+        Some(_) => return false,
     };
     let Value::Object(header) = &*HEADER else {
-        return Err(Refusal::fault(Text::from(
-            "the frame's header is no object",
-        )));
+        unreachable!("HEADER is built as an object of arrays");
     };
     let headed = |key: &Text| match header.get_text(key) {
         Some(Value::Array(listed)) => kinds
@@ -516,10 +527,9 @@ fn headed_at(input: &Input<'_>, kinds: &[Value]) -> Result<bool, Refusal> {
             .all(|kind| listed.iter().any(|listed| same(listed, kind))),
         _ => false,
     };
-    Ok(at
-        .iter()
+    at.iter()
         .all(|(_, value)| matches!(value, Value::String(_)))
-        && at.iter().all(|(key, _)| headed(key)))
+        && at.iter().all(|(key, _)| headed(key))
 }
 
 fn calibrated(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {

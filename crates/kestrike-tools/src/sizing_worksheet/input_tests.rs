@@ -237,15 +237,17 @@ impl Planted {
 
 /// `expected` returns the recorded `script` answer unless the row supplies `library`. When
 /// `library` is present, `expected` requires a non-empty text in `differs` and asserts that the
-/// JSON dumps of `library` and `script` differ. A `script` that raised requires `library`.
+/// JSON dumps of `library` and `script` differ. A `script` that raised requires `library`, and that
+/// `library` is an object whose one member `fault` is a non-empty text.
 fn expected(row: &Object) -> &Value {
     let script = row
         .get("script")
         .expect("each row holds the script's answer");
+    let raised = matches!(script, Value::Object(raised) if raised.get("raises").is_some());
     match row.get("library") {
         None => {
             assert!(
-                !matches!(script, Value::Object(raised) if raised.get("raises").is_some()),
+                !raised,
                 "a row whose script raises states the library's fault: {row:?}"
             );
             script
@@ -256,6 +258,12 @@ fn expected(row: &Object) -> &Value {
                 "a library answer names its difference"
             );
             assert_ne!(json::dump(library), json::dump(script), "{row:?}");
+            assert!(
+                !raised
+                    || matches!(library, Value::Object(answer) if answer.len() == 1
+                        && matches!(answer.get("fault"), Some(Value::String(fault)) if !fault.is_empty())),
+                "a row whose script raises states a fault: {row:?}"
+            );
             library
         }
     }
@@ -267,15 +275,10 @@ fn cut(answer: &Value, upto: Option<&str>) -> String {
     let (Some(upto), Value::Object(refused)) = (upto, answer) else {
         return json::dump(answer);
     };
-    assert!(
-        matches!(refused.get("refused"), Some(Value::String(_))),
-        "a row cut through upto is refused: {answer:?}"
-    );
-    let sentence = word(
-        refused
-            .get("refused")
-            .expect("a row cut through upto is refused"),
-    );
+    let Some(Value::String(sentence)) = refused.get("refused") else {
+        panic!("a row cut through upto is refused: {answer:?}");
+    };
+    let sentence = sentence.to_str().expect("a recorded text is UTF-8");
     let end = sentence
         .find(upto)
         .unwrap_or_else(|| panic!("{sentence:?} holds {upto:?}"));
@@ -372,15 +375,15 @@ macro_rules! cases {
 }
 
 cases! {
-    a_frame_without_a_member_a_rule_reads_is_a_fault = 12,
-    a_looked_up_array_or_object_is_a_fault = 15,
+    a_frame_without_a_member_a_rule_reads_is_a_fault = 21,
+    a_looked_up_array_or_object_is_a_fault = 20,
     a_moved_link_keeps_its_first_anchor = 3,
     calibrated_rule_refuses_a_term_of_another_unit = 4,
     each_kind_passes = 10,
     envelope_rule_refuses_a_name_outside_the_envelope = 2,
     handoff_rule_refuses_an_empty_owner_or_draft = 4,
-    measured_rules_refuse_alone_and_in_order = 40,
-    owner_rule_takes_a_whole_count_or_a_finite_number = 24,
+    measured_rules_refuse_alone_and_in_order = 54,
+    owner_rule_takes_a_whole_count_or_a_finite_number = 27,
     rule_four_refuses_a_class_outside_the_frame = 6,
     /// A required key absent, an optional key of another kind, an entry that is no object, and a
     /// `kind` of `true`, `1`, `null` or an unknown text each give the first rule's sentence, which
@@ -390,9 +393,9 @@ cases! {
     /// A unit outside the twenty-six gives the second rule's sentence, which writes the unit as
     /// `repr` writes it: `5`, `2.5`, `True`, `None`, a text in double quotes where it holds a
     /// single quote alone, and a control character escaped.
-    rule_two_refuses_a_unit_outside_the_set = 15,
-    structural_rules_refuse_alone_and_in_order = 33,
-    the_four_common_rules_refuse_in_order = 6,
+    rule_two_refuses_a_unit_outside_the_set = 17,
+    structural_rules_refuse_alone_and_in_order = 34,
+    the_four_common_rules_refuse_in_order = 8,
 }
 
 #[test]
@@ -405,53 +408,172 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-const STATED: [&str; 29] = [
-    "a constant past 128 bits",
-    "a term's evidence member a list",
-    "a term's evidence member a list, the input naming none",
-    "a term's evidence member an object",
-    "a term's evidence that is a text",
-    "an envelope that is a text",
-    "an evidence member a list",
-    "an evidence member an object",
-    "an unassigned code point in a unit",
-    "calibrated without the frame's calibration",
-    "calibrated without the frame's calibration.volume_bandwidth.unit",
-    "class a list",
-    "class an object",
-    "envelope without the frame's envelope",
-    "field a list",
-    "field an object",
-    "kind a list",
-    "kind an object",
-    "measured without the frame's comparison",
-    "measured without the frame's comparison.row_classes",
-    "measured without the frame's fields",
-    "measured without the frame's stages",
-    "measured without the frame's stages.detection.evidence",
-    "measured without the frame's stages.detection.unit",
-    "row classes that are a text",
-    "term a list",
-    "term an object",
-    "unit a list",
-    "unit an object",
+const STATED: [(&str, &str); 42] = [
+    (
+        "a calibration term that is a text",
+        "a frame member of another type than the frame's check admits (370)",
+    ),
+    ("a constant past 128 bits", "the constant's 128 bits (351)"),
+    (
+        "a frame that is a list",
+        "a frame member of another type than the frame's check admits (356)",
+    ),
+    (
+        "a frame without fields breaks before the class",
+        "a fault's sentence (356)",
+    ),
+    (
+        "a list among the input's evidence before one of the term's",
+        "a fault's sentence (362)",
+    ),
+    (
+        "a list field breaks before the unit",
+        "a fault's sentence (356)",
+    ),
+    (
+        "a list term breaks before the unit",
+        "a fault's sentence (369)",
+    ),
+    (
+        "a stage term that is a list",
+        "a frame member of another type than the frame's check admits (357)",
+    ),
+    (
+        "a symbol with an unassigned code point",
+        "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (347)",
+    ),
+    (
+        "a term without a unit breaks before an empty stratum",
+        "a fault's sentence (357)",
+    ),
+    (
+        "a term's evidence member a list",
+        "a fault's sentence (362)",
+    ),
+    (
+        "a term's evidence member a list, the input naming none",
+        "a fault's sentence (362)",
+    ),
+    (
+        "a term's evidence member an object",
+        "a fault's sentence (362)",
+    ),
+    (
+        "a term's evidence that is a text",
+        "a frame member of another type than the frame's check admits (360)",
+    ),
+    (
+        "an envelope that is a text",
+        "a frame member of another type than the frame's check admits (354)",
+    ),
+    ("an evidence member a list", "a fault's sentence (362)"),
+    ("an evidence member an object", "a fault's sentence (362)"),
+    (
+        "an outside kind beside a list among the input's evidence",
+        "a fault's sentence (362)",
+    ),
+    (
+        "an outside kind over a list among the term's evidence",
+        "a fault's sentence (362)",
+    ),
+    (
+        "an unassigned code point in a unit",
+        "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (339)",
+    ),
+    (
+        "calibrated without the frame's calibration",
+        "a fault's sentence (369)",
+    ),
+    (
+        "calibrated without the frame's calibration.volume_bandwidth.unit",
+        "a fault's sentence (370)",
+    ),
+    ("class a list", "a fault's sentence (342)"),
+    ("class an object", "a fault's sentence (342)"),
+    (
+        "envelope without the frame's envelope",
+        "a fault's sentence (354)",
+    ),
+    ("field a list", "a fault's sentence (356)"),
+    ("field an object", "a fault's sentence (356)"),
+    ("kind a list", "a fault's sentence (337)"),
+    ("kind an object", "a fault's sentence (337)"),
+    (
+        "measured without the frame's comparison",
+        "a fault's sentence (358)",
+    ),
+    (
+        "measured without the frame's comparison.row_classes",
+        "a fault's sentence (358)",
+    ),
+    (
+        "measured without the frame's fields",
+        "a fault's sentence (356)",
+    ),
+    (
+        "measured without the frame's stages",
+        "a fault's sentence (356)",
+    ),
+    (
+        "measured without the frame's stages.detection.evidence",
+        "a fault's sentence (360)",
+    ),
+    (
+        "measured without the frame's stages.detection.unit",
+        "a fault's sentence (357)",
+    ),
+    (
+        "row classes of null for the field",
+        "a frame member of another type than the frame's check admits (358)",
+    ),
+    (
+        "row classes that are a list",
+        "a frame member of another type than the frame's check admits (358)",
+    ),
+    (
+        "row classes that are a text",
+        "a frame member of another type than the frame's check admits (358)",
+    ),
+    ("term a list", "a fault's sentence (369)"),
+    ("term an object", "a fault's sentence (369)"),
+    ("unit a list", "a fault's sentence (339)"),
+    ("unit an object", "a fault's sentence (339)"),
 ];
 
 #[test]
 fn only_the_stated_rows_answer_otherwise_than_the_script() {
-    let mut stated: Vec<&str> = rows()
+    let mut stated: Vec<(&str, &str)> = rows()
         .filter(|row| row.get("library").is_some())
-        .map(|row| word(row.get("name").expect("a row is named")))
+        .map(|row| {
+            (
+                word(row.get("name").expect("a row is named")),
+                word(
+                    row.get("differs")
+                        .expect("a stated row names its difference"),
+                ),
+            )
+        })
         .collect();
     stated.sort_unstable();
     assert_eq!(stated, STATED);
-    let cut: Vec<(&str, &str)> = rows()
+    let cut: Vec<(&str, &str, &str)> = rows()
         .filter_map(|row| {
             let upto = row.get("upto")?;
-            Some((word(row.get("name").expect("a row is named")), word(upto)))
+            Some((
+                word(row.get("name").expect("a row is named")),
+                word(upto),
+                word(row.get("differs").expect("a cut row names its difference")),
+            ))
         })
         .collect();
-    assert_eq!(cut, [("path absent", "does not resolve: ")]);
+    assert_eq!(
+        cut,
+        [(
+            "path absent",
+            "does not resolve: ",
+            "the system's text behind `does not resolve: ` (347), the measurement frame's resolution"
+        )]
+    );
 }
 
 #[test]
@@ -597,15 +719,16 @@ fn the_sets_are_the_scripts_and_the_units_join_the_frame_and_the_counts() {
     assert_eq!(set("OPTIONAL"), OPTIONAL);
     assert_eq!(table("INPUT_KEYS"), rust(&INPUT_KEYS));
     assert_eq!(table("OPTIONAL_BY_KIND"), rust(&OPTIONAL_BY_KIND));
-    let mut joined: Vec<&str> = FRAME_UNITS
-        .iter()
-        .chain(&COUNTS)
-        .chain(&["extents/object", "mutations/s", "requests/s"])
-        .copied()
-        .collect();
-    joined.sort_unstable();
-    joined.dedup();
-    assert_eq!(joined, *UNITS);
+    assert!(UNITS.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(UNITS.len(), 26);
+    for unit in
+        FRAME_UNITS
+            .iter()
+            .chain(&COUNTS)
+            .chain(&["extents/object", "mutations/s", "requests/s"])
+    {
+        assert!(UNITS.contains(unit), "{unit}");
+    }
 }
 
 #[test]
