@@ -3,10 +3,10 @@
 //! bytes or sentence, where `{root}` denotes the root passed to the function. Each such case checks a row
 //! beside its control, where the row names one, and the two recorded results differ.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
+use crate::recovery_packages::repeat_support::object;
 
 const RECORDED: &str = include_str!("reads_recorded.json");
 
@@ -76,30 +77,21 @@ fn os(string: &Text) -> OsString {
     string.to_os().expect("a recorded name has an encoding")
 }
 
-fn decoded(bytes: &[u8]) -> Value {
-    Value::String(Text::from_os(OsStr::from_bytes(bytes)))
-}
-
 /// `shown` returns the bytes' SHA-256 as `sha256:<hex>` when the row's `digest` is `true`, and their
 /// text otherwise.
 fn shown(row: &Object, bytes: &[u8]) -> Value {
     if flagged(row, "digest", false) {
         Value::String(Text::from(format!("sha256:{}", hexdigest(bytes))))
     } else {
-        decoded(bytes)
+        Value::String(Text::from_os(OsStr::from_bytes(bytes)))
     }
 }
 
-fn mode(value: &Value) -> u32 {
-    u32::from_str_radix(plain(value), 8).expect("a mode is octal")
-}
-
-fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
-    let mut object = Object::new();
-    for (key, value) in pairs {
-        object.insert(key, value);
+fn count(value: &Value) -> u64 {
+    match value {
+        Value::Integer(count) => count.to_string().parse().expect("a count fits a u64"),
+        other => panic!("a count is an integer, not {other:?}"),
     }
-    Value::Object(object)
 }
 
 fn fifo(at: &Path) {
@@ -144,10 +136,7 @@ fn built(row: &Object) -> Tree {
                 fs::write(&at, os(string_of(&entry[2])).as_bytes()).expect("the file is written")
             }
             "sized" => {
-                let size = match &entry[2] {
-                    Value::Integer(size) => size.to_string().parse().expect("a size fits a usize"),
-                    other => panic!("a size is an integer, not {other:?}"),
-                };
+                let size = usize::try_from(count(&entry[2])).expect("a size fits a usize");
                 fs::write(&at, vec![b'x'; size]).expect("the file is written");
             }
             "link" => symlink(os(string_of(&entry[2])), &at).expect("the link is made"),
@@ -161,7 +150,8 @@ fn built(row: &Object) -> Tree {
     }
     for entry in tree.iter().rev().map(items) {
         if matches!(plain(&entry[0]), "dir" | "file" | "sized" | "fifo") {
-            let mode = mode(entry.last().expect("an entry ends with its mode"));
+            let mode = plain(entry.last().expect("an entry ends with its mode"));
+            let mode = u32::from_str_radix(mode, 8).expect("a mode is octal");
             fs::set_permissions(
                 scratch.0.join(os(string_of(&entry[1]))),
                 fs::Permissions::from_mode(mode),
@@ -182,41 +172,41 @@ fn refusal_value(refusal: Refusal) -> Value {
 }
 
 /// `called` returns the result of the function `row` names on `root`, in the shape of the row's
-/// `expected` member. With `before`, it calls the private form of `optional_file`, `runbook_file` or
-/// `readme_text`, which calls `before` ahead of each open of the walk; otherwise, the public function.
-fn called(row: &'static Object, root: &Path, before: Option<&dyn Fn(&Path)>) -> Value {
-    let limit = row.get("limit").map_or(INPUT_LIMIT, |limit| match limit {
-        Value::Integer(limit) => limit.to_string().parse().expect("a limit fits a u64"),
-        other => panic!("a limit is an integer, not {other:?}"),
-    });
+/// `expected` member. With `walk`, it calls `walk` for `open_beneath` and the private form of
+/// `optional_file`, `runbook_file` or `readme_text` with `walk` in place of `open_beneath`; otherwise, the
+/// public function.
+fn called(row: &'static Object, root: &Path, walk: Option<Walk<'_>>) -> Value {
+    let limit = row.get("limit").map_or(INPUT_LIMIT, count);
     let path = || string_of(member(row, "path"));
     let value = |value| object([("value", value)]);
     let bytes_or_null = |data: Option<Vec<u8>>| data.map_or(Value::Null, |data| shown(row, &data));
     match plain(member(row, "function")) {
-        "open_beneath" => match open_beneath(root, path()) {
-            Ok(Reached::Opened(mut file, at)) => {
-                let mut data = Vec::new();
-                file.read_to_end(&mut data).expect("the opened file reads");
-                let outcome = Value::String(Text::from("Opened"));
-                let at = Value::String(Text::from_os(at.as_os_str()));
-                if flagged(row, "bytes", true) {
-                    object([
-                        ("outcome", outcome),
-                        ("path", at),
-                        ("bytes", shown(row, &data)),
-                    ])
-                } else {
-                    object([("outcome", outcome), ("path", at)])
+        "open_beneath" => {
+            match walk.map_or_else(|| open_beneath(root, path()), |walk| walk(root, path())) {
+                Ok(Reached::Opened(mut file, at)) => {
+                    let mut data = Vec::new();
+                    file.read_to_end(&mut data).expect("the opened file reads");
+                    let outcome = Value::String(Text::from("Opened"));
+                    let at = Value::String(Text::from_os(at.as_os_str()));
+                    if flagged(row, "bytes", true) {
+                        object([
+                            ("outcome", outcome),
+                            ("path", at),
+                            ("bytes", shown(row, &data)),
+                        ])
+                    } else {
+                        object([("outcome", outcome), ("path", at)])
+                    }
                 }
+                Ok(Reached::Absent) => object([("outcome", Value::String(Text::from("Absent")))]),
+                Ok(Reached::Other) => object([("outcome", Value::String(Text::from("Other")))]),
+                Err(fault) => panic!("the walk of {} faults: {fault}", name_of(row)),
             }
-            Ok(Reached::Absent) => object([("outcome", Value::String(Text::from("Absent")))]),
-            Ok(Reached::Other) => object([("outcome", Value::String(Text::from("Other")))]),
-            Err(fault) => panic!("the walk of {} faults: {fault}", name_of(row)),
-        },
-        "optional_file" => before
+        }
+        "optional_file" => walk
             .map_or_else(
                 || optional_file(root, plain(member(row, "path")), limit),
-                |before| optional_walked(root, plain(member(row, "path")), limit, before),
+                |walk| optional_walked(root, plain(member(row, "path")), limit, walk),
             )
             .map_or_else(refusal_value, |data| value(bytes_or_null(data))),
         "pinned_files" => {
@@ -244,22 +234,21 @@ fn called(row: &'static Object, root: &Path, before: Option<&dyn Fn(&Path)>) -> 
         }
         "runbook_file" => {
             let name = string_of(member(row, "runbook"));
-            before
-                .map_or_else(
-                    || runbook_file(name, path(), root, limit),
-                    |before| runbook_walked(name, path(), root, limit, before),
-                )
-                .map_or_else(refusal_value, |(data, read)| {
-                    value(Value::Array(vec![
-                        shown(row, &data),
-                        Value::String(Text::from(read)),
-                    ]))
-                })
+            walk.map_or_else(
+                || runbook_file(name, path(), root, limit),
+                |walk| runbook_walked(name, path(), root, limit, walk),
+            )
+            .map_or_else(refusal_value, |(data, read)| {
+                value(Value::Array(vec![
+                    shown(row, &data),
+                    Value::String(Text::from(read)),
+                ]))
+            })
         }
-        "readme_text" => before
+        "readme_text" => walk
             .map_or_else(
                 || readme_text(root, limit),
-                |before| readme_walked(root, limit, before),
+                |walk| readme_walked(root, limit, walk),
             )
             .map_or_else(refusal_value, |read| {
                 value(read.map_or(Value::Null, |read| Value::String(Text::from(read))))
@@ -300,13 +289,16 @@ fn utf8_reason(recorded: &str) -> String {
     format!("the bytes are not UTF-8 from byte {offset}")
 }
 
-/// For ` is unreadable: `, the recorded reason is `[Errno <code>] <reason>: '<path>'`, and the crate
-/// writes `<reason>`.
+/// For ` is unreadable: `, the recorded reason is `[Errno <code>] <reason>: <path>`, with `<path>` in
+/// single or double quotes, and the crate writes `<reason>`. A reason without `] ` stays as recorded.
 fn unreadable_reason(recorded: &str) -> String {
-    let (_, rest) = recorded
-        .split_once("] ")
-        .expect("the error names its number");
-    let (reason, _) = rest.split_once(": '").expect("the error names its path");
+    let Some((_, rest)) = recorded.split_once("] ") else {
+        return recorded.to_owned();
+    };
+    let reason = [": '", ": \""]
+        .iter()
+        .find_map(|quote| rest.split_once(quote))
+        .map_or(rest, |(reason, _)| reason);
     reason.to_owned()
 }
 
@@ -357,45 +349,141 @@ fn held(found: &Value, expected: &Value, name: &str) {
     assert_eq!(found, expected, "{name}");
 }
 
-/// `swapped` runs `row` with a hook that replaces `swap.folder` with a symlink to `swap.to` before the
-/// first open whose name matches the folder's or the file's, or the file's alone where `swap.on` is
-/// `file`. When `swap.every` is `true`, the hook puts the symlink in place before each matching open and
-/// the directory back before each other open and after the call.
-fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
-    let folder = root.join(os(string_of(member(swap, "folder"))));
-    let original = root.join("original");
-    let elsewhere = root.join(os(string_of(member(swap, "to"))));
-    let every = flagged(swap, "every", false);
+/// `Swap` is a row's `swap`: `folder` becomes a symlink to `elsewhere` before the first open whose name
+/// is one of `names`, the folder's and the file's or, where `swap.on` is `"file"`, the file's alone.
+/// Where `every` holds, the symlink goes in place before each such open and the directory comes back
+/// before each other open and after the call.
+struct Swap {
+    folder: PathBuf,
+    original: PathBuf,
+    elsewhere: PathBuf,
+    every: bool,
+    names: Vec<OsString>,
+    linked: Cell<bool>,
+}
+
+impl Swap {
+    fn of(swap: &Object, root: &Path, file: &OsStr) -> Self {
+        let folder = root.join(os(string_of(member(swap, "folder"))));
+        let names = match swap.get("on") {
+            None => vec![
+                folder
+                    .file_name()
+                    .expect("the folder has a name")
+                    .to_owned(),
+                file.to_owned(),
+            ],
+            Some(Value::String(on)) if *on == "file" => vec![file.to_owned()],
+            Some(other) => panic!("swap.on is absent or \"file\", not {other:?}"),
+        };
+        Self {
+            folder,
+            original: root.join("original"),
+            elsewhere: root.join(os(string_of(member(swap, "to")))),
+            every: flagged(swap, "every", false),
+            names,
+            linked: Cell::new(false),
+        }
+    }
+
+    fn link(&self, put: bool) {
+        let is_link =
+            fs::symlink_metadata(&self.folder).is_ok_and(|info| info.file_type().is_symlink());
+        if put && !is_link {
+            fs::rename(&self.folder, &self.original).expect("the directory moves");
+            symlink(&self.elsewhere, &self.folder).expect("the link is made");
+            self.linked.set(true);
+        } else if !put && is_link && self.every {
+            fs::remove_file(&self.folder).expect("the link is removed");
+            fs::rename(&self.original, &self.folder).expect("the directory moves back");
+        }
+    }
+
+    fn before(&self, name: &Path) {
+        if self.every || !self.linked.get() {
+            self.link(
+                name.file_name()
+                    .is_some_and(|name| self.names.iter().any(|named| named == name)),
+            );
+        }
+    }
+}
+
+/// `replace` renames a new file of `bytes` over `leaf` in `leaf`'s directory, so a descriptor open on
+/// `leaf` before the rename reads the earlier file.
+fn replace(leaf: &Path, bytes: &[u8]) {
+    let made = leaf.with_file_name("replacement");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&made)
+        .and_then(|mut file| file.write_all(bytes))
+        .expect("the replacement is written");
+    fs::rename(&made, leaf).expect("the replacement takes the name");
+}
+
+/// `hooked` runs `row` through [`walked`] with the steps its members name: `swap` as [`Swap`] states;
+/// `grown`, a file of that many bytes renamed over the leaf before the leaf's open; and `replaced`, a
+/// file of that text renamed over the leaf at the status read that follows the leaf's open.
+fn hooked(row: &'static Object, root: &Path) -> Value {
     let path = row.get("path").map_or_else(
         || PathBuf::from(README),
         |path| PathBuf::from(os(string_of(path))),
     );
+    let leaf = root.join(&path);
     let file = path.file_name().expect("the path names a file");
-    let names = if swap.get("on").is_some_and(|on| plain(on) == "file") {
-        vec![file]
-    } else {
-        vec![folder.file_name().expect("the folder has a name"), file]
-    };
-    let linked = Cell::new(false);
-    let link = |put: bool| {
-        let is_link = fs::symlink_metadata(&folder).is_ok_and(|info| info.file_type().is_symlink());
-        if put && !is_link {
-            fs::rename(&folder, &original).expect("the directory moves");
-            symlink(&elsewhere, &folder).expect("the link is made");
-            linked.set(true);
-        } else if !put && is_link && every {
-            fs::remove_file(&folder).expect("the link is removed");
-            fs::rename(&original, &folder).expect("the directory moves back");
-        }
-    };
+    let swap = row
+        .get("swap")
+        .map(|swap| Swap::of(members(swap), root, file));
+    let grown = row
+        .get("grown")
+        .map(|size| vec![b'x'; usize::try_from(count(size)).expect("a size fits a usize")]);
+    let replacement = row.get("replaced").map(|bytes| os(string_of(bytes)));
+    let (grew, replaced) = (Cell::new(false), Cell::new(false));
     let before = |name: &Path| {
-        if every || !linked.get() {
-            link(name.file_name().is_some_and(|name| names.contains(&name)));
+        if let Some(swap) = &swap {
+            swap.before(name);
+        }
+        if let Some(bytes) = &grown
+            && !grew.get()
+            && name.file_name() == Some(file)
+        {
+            replace(&leaf, bytes);
+            grew.set(true);
         }
     };
-    let found = called(row, root, Some(&before));
-    link(false);
-    assert!(linked.get(), "{}: the link was put in place", name_of(row));
+    let status = |opened: &File| {
+        if let Some(bytes) = &replacement
+            && !replaced.get()
+        {
+            replace(&leaf, bytes.as_bytes());
+            replaced.set(true);
+        }
+        opened.metadata()
+    };
+    let walk = |root: &Path, path: &Text| walked(root, path, &before, &status);
+    let found = called(row, root, Some(&walk));
+    if let Some(swap) = &swap {
+        swap.link(false);
+        assert!(
+            swap.linked.get(),
+            "{}: the link was put in place",
+            name_of(row)
+        );
+    }
+    assert_eq!(
+        grew.get(),
+        grown.is_some(),
+        "{}: the leaf grew",
+        name_of(row)
+    );
+    assert_eq!(
+        replaced.get(),
+        replacement.is_some(),
+        "{}: the leaf was replaced",
+        name_of(row)
+    );
     found
 }
 
@@ -429,12 +517,14 @@ fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
 }
 
 /// `found_and_expected` returns the result from the row's tree first and its recorded result second,
-/// with `{root}` expanded in a row without `cwd`. A row with `cwd` and `root` names its root relative
-/// to the test's working directory, which is that member's directory of the repository. A row's
-/// `spelled` pairs replace a text of the recorded result with the crate's text for it. The recorded
-/// `path` of an opened file is compared by the bytes of its encoding. A row's `permission` names an
-/// entry under the root that an ordinary open reads after the modes are set: where that open succeeds,
-/// as it does for a process that bypasses the modes, the recorded result is the control's.
+/// with the root written as `{root}` in the result of a row without `cwd`, so a refusal's marker is
+/// found in the row's own text alone. A row with `cwd` and `root` names its root relative to the
+/// test's working directory, whose path ends with `cwd`. A row's `spelled` pairs
+/// replace a text of the recorded result with the crate's text for it. The recorded `path` of an opened
+/// file is compared by the bytes of its encoding. A row's `permission` names a regular file under the
+/// root that an open probes after the modes are set: where the probe opens it, as it does for a process
+/// that bypasses the modes, the recorded result is the control's. After each call on a scratch tree, no
+/// descriptor of the tree stays open.
 fn found_and_expected(row: &'static Object) -> (Value, Value) {
     flagged(row, "digest", false);
     flagged(row, "bytes", true);
@@ -452,29 +542,53 @@ fn found_and_expected(row: &'static Object) -> (Value, Value) {
         (None, Some(root)) => tree.scratch.0.join(os(string_of(root))),
         (_, None) => tree.scratch.0.clone(),
     };
-    let found = match row.get("swap") {
-        Some(swap) => swapped(row, &root, members(swap)),
-        None => bounded(row, root.clone(), &tree.fifos),
+    let found = if ["swap", "grown", "replaced"]
+        .iter()
+        .any(|key| row.get(key).is_some())
+    {
+        hooked(row, &root)
+    } else {
+        bounded(row, root.clone(), &tree.fifos)
     };
+    if row.get("cwd").is_none() {
+        assert_eq!(
+            held_beneath(&tree.scratch.0),
+            0,
+            "{}: no descriptor of the tree stays open",
+            name_of(row)
+        );
+    }
     let recorded = match row.get("permission") {
         None => member(row, "expected"),
-        Some(probe) => match File::open(root.join(os(string_of(probe)))) {
-            Ok(_) => member(named(plain(member(row, "control"))), "expected"),
+        Some(probe) => match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(root.join(os(string_of(probe))))
+        {
+            Ok(opened) => {
+                assert!(
+                    opened.metadata().is_ok_and(|info| info.is_file()),
+                    "{}: the probe opens a regular file",
+                    name_of(row)
+                );
+                member(named(plain(member(row, "control"))), "expected")
+            }
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 member(row, "expected")
             }
             Err(error) => panic!("{}: the open of {probe:?} fails: {error}", name_of(row)),
         },
     };
-    let mut expected = if row.get("cwd").is_some() {
-        recorded.clone()
+    let found = if row.get("cwd").is_some() {
+        found
     } else {
         replaced(
-            recorded,
-            &Text::from("{root}"),
+            &found,
             &Text::from_os(root.as_os_str()),
+            &Text::from("{root}"),
         )
     };
+    let mut expected = recorded.clone();
     for pair in row.get("spelled").map_or(&[][..], items) {
         let [from, to] = items(pair) else {
             panic!("{}: a spelled pair holds two texts", name_of(row));
@@ -537,7 +651,7 @@ fn the_recording_names_its_commit_and_interpreter() {
         "{commit}"
     );
     assert_eq!(plain(member(recorded, "python")), "3.9.25");
-    assert!(plain(member(recorded, "command")).starts_with("python3 -I -B - "));
+    assert!(plain(member(recorded, "command")).starts_with("python3 -I -B -X utf8 - "));
 }
 
 /// A failed status read of the opened file is a fault that names the joined path.
@@ -557,6 +671,7 @@ fn a_failed_status_of_the_opened_file_is_a_fault() {
             " has no status to read: Input/output error"
         )
     );
+    assert_eq!(held_beneath(root), 0, "the fault keeps no descriptor");
     let read = walked(root, &Text::from("a/f"), &|_| {}, &File::metadata);
     assert!(
         matches!(read, Ok(Reached::Opened(..))),
@@ -613,8 +728,9 @@ fn an_interrupted_open_is_made_again() {
     assert_eq!(calls.get(), 1);
 }
 
-/// `held_beneath` counts this process's descriptors whose target lies at or under `root`. Another
-/// thread can close a descriptor between the listing and its lookup, which then finds no entry.
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
 fn held_beneath(root: &Path) -> usize {
     fs::read_dir("/proc/self/fd")
         .expect("the descriptors list")
@@ -623,6 +739,7 @@ fn held_beneath(root: &Path) -> usize {
             match fs::read_link(entry.path()) {
                 Ok(target) => Some(target),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
                 Err(error) => panic!("{}: {error}", entry.path().display()),
             }
         })
@@ -649,11 +766,6 @@ fn the_walk_keeps_open_no_descriptor_of_the_tree_but_the_file_it_returns() {
         );
         assert_eq!(held_beneath(root), 0, "{path}");
     }
-    let failed = walked(root, &Text::from("a/f"), &|_| {}, &|_| {
-        Err(io::Error::from_raw_os_error(libc::EIO))
-    });
-    assert!(failed.is_err(), "the walk faults");
-    assert_eq!(held_beneath(root), 0, "the fault");
     let refused = optional_file(root, "a", INPUT_LIMIT);
     assert!(refused.is_err(), "a directory is refused");
     assert_eq!(held_beneath(root), 0, "the refusal");
@@ -670,8 +782,7 @@ fn the_walk_returns_the_file_it_opened_after_its_name_is_replaced() {
     let root = &tree.scratch.0;
     let replaced = Cell::new(false);
     let replacing = |file: &File| {
-        fs::write(root.join("a/new"), b"other\n").expect("the replacement is written");
-        fs::rename(root.join("a/new"), root.join("a/f")).expect("the replacement takes the name");
+        replace(&root.join("a/f"), b"other\n");
         replaced.set(true);
         file.metadata()
     };
@@ -687,6 +798,56 @@ fn the_walk_returns_the_file_it_opened_after_its_name_is_replaced() {
         fs::read(&at).expect("the joined path reads"),
         b"other\n",
         "the joined path names the replacement"
+    );
+}
+
+/// A middle component opens as a directory: where it is a regular file, the walk ends at its open and
+/// calls the step with no name below it.
+#[test]
+fn a_middle_component_that_is_no_directory_ends_the_walk_at_its_own_open() {
+    for (row, reached) in [("middle a regular file", &["a"][..]), ("base", &["a", "f"])] {
+        let tree = built(named(row));
+        let root = &tree.scratch.0;
+        let names = RefCell::new(Vec::new());
+        let read = walked(
+            root,
+            &Text::from("a/f"),
+            &|name| names.borrow_mut().push(name.to_owned()),
+            &File::metadata,
+        );
+        let names = names.into_inner();
+        assert_eq!(names.first(), Some(root), "{row}: the root comes first");
+        let below: Vec<PathBuf> = reached.iter().map(PathBuf::from).collect();
+        assert_eq!(names[1..], below, "{row}");
+        assert_eq!(
+            matches!(read, Ok(Reached::Opened(..))),
+            row == "base",
+            "{row}: {read:?}"
+        );
+    }
+}
+
+/// The walk of a path of 524,288 `a/` parts and a closing `..` returns `Other` within [`DEADLINE`] and
+/// calls no step.
+#[test]
+fn a_long_path_is_split_within_the_deadline() {
+    let path = Text::from(format!("{}..", "a/".repeat(1 << 19)).as_str());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let steps = Cell::new(0);
+        let read = walked(
+            Path::new("."),
+            &path,
+            &|_| steps.set(steps.get() + 1),
+            &File::metadata,
+        );
+        let _ = sender.send((matches!(read, Ok(Reached::Other)), steps.get()));
+    });
+    assert_eq!(
+        receiver
+            .recv_timeout(DEADLINE)
+            .expect("the walk returns within the deadline"),
+        (true, 0)
     );
 }
 
@@ -722,4 +883,7 @@ cases! {
     each_refusal_fires_beside_its_control,
     an_absent_always_pinned_file_is_refused_as_unreadable,
     the_kept_behaviors_stand_as_the_script_has_them,
+    /// Each reader returns the bytes of the file the walk opened where another file takes the leaf's name
+    /// after its open.
+    each_reader_returns_the_bytes_of_the_file_the_walk_opened,
 }

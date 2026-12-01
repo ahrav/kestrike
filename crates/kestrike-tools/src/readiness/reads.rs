@@ -20,6 +20,8 @@ use crate::text::{Text, text};
 
 type PinnedFiles = Vec<(&'static str, Option<Vec<u8>>)>;
 
+type Walk<'a> = &'a dyn Fn(&Path, &Text) -> Result<Reached, Refusal>;
+
 /// What the walk of [`open_beneath`] reached at a path.
 #[derive(Debug)]
 pub enum Reached {
@@ -55,9 +57,9 @@ pub fn open_beneath(root: &Path, path: &Text) -> Result<Reached, Refusal> {
     walked(root, path, &|_| {}, &File::metadata)
 }
 
-/// `walked` is the walk of [`open_beneath`]. It calls `before` with each name just ahead of opening it:
-/// the pure form of `root`, then each component the walk reaches whose encoding holds no NUL byte. It
-/// reads the opened file's status with `status`.
+/// `walked` is the walk of [`open_beneath`]. It calls `before` once with each name ahead of that name's
+/// open, however often an interrupted open is retried: the pure form of `root`, then each component the
+/// walk reaches whose encoding holds no NUL byte. It reads the opened file's status with `status`.
 fn walked(
     root: &Path,
     path: &Text,
@@ -124,15 +126,17 @@ fn walked(
 /// `components` splits `path` at each `/` and keeps each empty part, so a leading, trailing or doubled
 /// slash gives one.
 fn components(path: &Text) -> Vec<Text> {
-    let mut parts = vec![Text::new()];
+    let mut parts = Vec::new();
+    let mut part = Text::new();
     for code in path.code_points() {
         if code == u32::from(b'/') {
-            parts.push(Text::new());
-        } else if let Some(part) = parts.last_mut() {
+            parts.push(std::mem::take(&mut part));
+        } else {
             part.push_code_point(code)
                 .expect("a code point of a text is at most U+10FFFF");
         }
     }
+    parts.push(part);
     parts
 }
 
@@ -166,17 +170,17 @@ fn opened_retrying(open: &dyn Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd
 /// is `.`. [`read_open`] refuses a file whose size exceeds `limit` before reading it, so the bytes
 /// returned number at most `limit`.
 pub fn optional_file(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>, Refusal> {
-    optional_walked(root, path, limit, &|_| {})
+    optional_walked(root, path, limit, &open_beneath)
 }
 
-/// `optional_walked` reads as [`optional_file`] reads and calls `before` ahead of each open of the walk.
+/// `optional_walked` reads as [`optional_file`] reads, with `walk` in place of [`open_beneath`].
 fn optional_walked(
     root: &Path,
     path: &str,
     limit: u64,
-    before: &dyn Fn(&Path),
+    walk: Walk<'_>,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    match walked(root, &Text::from(path), before, &File::metadata)? {
+    match walk(root, &Text::from(path))? {
         Reached::Absent => Ok(None),
         Reached::Other => Err(Refusal::refused(text!(
             "optional pinned file ",
@@ -240,34 +244,37 @@ pub fn runbook_file(
     root: &Path,
     limit: u64,
 ) -> Result<(Vec<u8>, String), Refusal> {
-    runbook_walked(name, path, root, limit, &|_| {})
+    runbook_walked(name, path, root, limit, &open_beneath)
 }
 
-/// `runbook_walked` reads as [`runbook_file`] reads and calls `before` ahead of each open of the walk.
+/// `runbook_walked` reads as [`runbook_file`] reads, with `walk` in place of [`open_beneath`].
 fn runbook_walked(
     name: &Text,
     path: &Text,
     root: &Path,
     limit: u64,
-    before: &dyn Fn(&Path),
+    walk: Walk<'_>,
 ) -> Result<(Vec<u8>, String), Refusal> {
-    let named = text!(
-        "malformed runbook index: runbook ",
-        name,
-        " names ",
-        path,
-        ", which is no "
-    );
-    let outside = text!(named, "file under ", RUNBOOKS);
+    let refused = |rest: Text| {
+        Refusal::refused(text!(
+            "malformed runbook index: runbook ",
+            name,
+            " names ",
+            path,
+            ", which is no ",
+            rest
+        ))
+    };
+    let outside = |spelling: &str| refused(text!("file under ", RUNBOOKS, spelling));
     if !path.starts_with(&Text::from(RUNBOOKS)) {
-        return Err(Refusal::refused(outside));
+        return Err(outside(""));
     }
-    let Reached::Opened(file, at) = walked(root, path, before, &File::metadata)? else {
-        return Err(Refusal::refused(text!(outside, " in its own spelling")));
+    let Reached::Opened(file, at) = walk(root, path)? else {
+        return Err(outside(" in its own spelling"));
     };
     let data = read_open(file, &at, Form::Path, &text!("runbook ", name), Some(limit))?;
     let decoded = std::str::from_utf8(&data)
-        .map_err(|error| Refusal::refused(text!(named, "UTF-8 text: ", reason(error))))?
+        .map_err(|error| refused(text!("UTF-8 text: ", reason(error))))?
         .to_owned();
     Ok((data, decoded))
 }
@@ -283,17 +290,13 @@ fn runbook_walked(
 /// and `limit`, and `malformed runbook index: docs/runbooks/failover/README.md is no UTF-8 text: the
 /// bytes are not UTF-8 from byte <offset>` for bytes that do not decode.
 pub fn readme_text(root: &Path, limit: u64) -> Result<Option<String>, Refusal> {
-    readme_walked(root, limit, &|_| {})
+    readme_walked(root, limit, &open_beneath)
 }
 
-/// `readme_walked` reads as [`readme_text`] reads and calls `before` ahead of each open of the walk.
-fn readme_walked(
-    root: &Path,
-    limit: u64,
-    before: &dyn Fn(&Path),
-) -> Result<Option<String>, Refusal> {
+/// `readme_walked` reads as [`readme_text`] reads, with `walk` in place of [`open_beneath`].
+fn readme_walked(root: &Path, limit: u64, walk: Walk<'_>) -> Result<Option<String>, Refusal> {
     let refused = |rest: Text| Refusal::refused(text!("malformed runbook index: ", README, rest));
-    let (file, at) = match walked(root, &Text::from(README), before, &File::metadata)? {
+    let (file, at) = match walk(root, &Text::from(README))? {
         Reached::Absent => return Ok(None),
         Reached::Other => return Err(refused(Text::from(" is no file in its own spelling"))),
         Reached::Opened(file, at) => (file, at),

@@ -3035,15 +3035,12 @@ fn descriptors_beneath(top: &Path) -> usize {
             match fs::read_link(entry.path()) {
                 Ok(target) => Some(target),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
                 Err(error) => panic!("{}: {error}", entry.path().display()),
             }
         })
         .filter(|target| target.starts_with(top))
         .count()
-}
-
-fn entry_name(name: &str) -> std::ffi::CString {
-    std::ffi::CString::new(name).expect("the name holds no NUL byte")
 }
 
 #[test]
@@ -3055,14 +3052,20 @@ fn opened_at_opens_each_set_of_flags_its_callers_pass() {
     fs::write(top.join("file"), b"x").expect("the file is written");
     let parent = fs::File::open(top).expect("the top opens");
     for (entry, flags) in [
-        ("file", libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY),
-        ("dir", libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW),
-        ("dir", libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY),
-        ("file", libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK),
-        ("dir", libc::O_DIRECTORY),
+        (c"file", libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY),
+        (c"dir", libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW),
+        (
+            c"dir",
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY,
+        ),
+        (
+            c"file",
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        ),
+        (c"dir", libc::O_DIRECTORY),
     ] {
-        let opened = super::opened_at(parent.as_fd(), &entry_name(entry), flags);
-        assert!(opened.is_ok(), "{entry} with {flags:#o}: {opened:?}");
+        let opened = super::opened_at(parent.as_fd(), entry, flags);
+        assert!(opened.is_ok(), "{entry:?} with {flags:#o}: {opened:?}");
     }
 }
 
@@ -3072,16 +3075,18 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
     let scratch = Scratch::new("opened-at-creation");
     let top = &scratch.0;
     let parent = fs::File::open(top).expect("the top opens");
-    for flags in [
-        libc::O_CREAT | libc::O_RDONLY,
-        libc::O_CREAT | libc::O_WRONLY | libc::O_EXCL,
-        libc::O_TMPFILE | libc::O_RDWR,
+    for (entry, flags) in [
+        (c"new", libc::O_CREAT | libc::O_RDONLY),
+        (c"new", libc::O_CREAT | libc::O_WRONLY | libc::O_EXCL),
+        (c".", libc::O_TMPFILE | libc::O_RDWR),
+        (c".", libc::O_TMPFILE | libc::O_WRONLY),
     ] {
-        let refused = super::opened_at(parent.as_fd(), &entry_name("new"), flags);
+        let refused = super::opened_at(parent.as_fd(), entry, flags)
+            .expect_err("the guard refuses the flags");
         assert_eq!(
-            refused.map_err(|error| error.kind()).err(),
-            Some(std::io::ErrorKind::InvalidInput),
-            "{flags:#o}"
+            (refused.kind(), refused.raw_os_error()),
+            (std::io::ErrorKind::InvalidInput, None),
+            "{entry:?} with {flags:#o}"
         );
         assert!(names_in(top).is_empty(), "{flags:#o} makes no entry");
         assert_eq!(
