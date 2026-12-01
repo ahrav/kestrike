@@ -144,8 +144,7 @@ impl Exercise {
     }
 }
 
-/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
+/// `identity_serial` returns the identity record's serial only if the record matches `base`.
 pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
@@ -161,6 +160,8 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
     Ok(serial.to_owned())
 }
 
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
     match Mappings::read_regular(&mappings_path(dir)) {

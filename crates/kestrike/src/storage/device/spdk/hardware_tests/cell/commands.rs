@@ -364,11 +364,15 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
 }
 
 pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
-    let cleared = boot
-        .ok_or_else(|| "the host's boot id".to_owned())
-        .and_then(|boot| custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))));
-    match cleared {
-        Ok((_, Stopped::Clean)) => took_cleared(dir),
+    let Some(boot) = boot else {
+        eprintln!("cell: the host's boot id");
+        return false;
+    };
+    if !took_cleared(dir) {
+        return false;
+    }
+    match custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))) {
+        Ok((_, Stopped::Clean)) => true,
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) | Err(why) => {
             eprintln!("cell: {why}");
             false
