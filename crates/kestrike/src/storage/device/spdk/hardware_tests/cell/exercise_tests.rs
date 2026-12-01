@@ -1283,8 +1283,8 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             .map(|line| line.session)
             .max()
             .unwrap();
-        noted.session = Some(last + 1);
         noted.generation = Some((last >> 32) + 1);
+        noted.session = Some(last + (1 << 32));
         let scene = Scene {
             pattern: &pattern,
             open: &noted,
