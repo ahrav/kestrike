@@ -5,14 +5,14 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use crate::bind::Mappings;
+use super::binding;
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
-    Mappings::sync_directory_of(&dir.join(OWNER))
+    binding::sync_directory_of(&dir.join(OWNER))
 }
 
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
@@ -26,7 +26,7 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    Mappings::write_bytes(&target, bytes).inspect_err(|_| {
+    binding::write_bytes(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();
         staged.push(".tmp");
         let _ = fs::remove_file(staged);
@@ -72,7 +72,7 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
 }
 
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    match Mappings::discard(&dir.join(name)) {
+    match binding::discard(&dir.join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => sync_directory(dir),
         done => done,
     }

@@ -1,20 +1,126 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.
 
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
+
 use super::owner::Refused;
+use super::record::Binding;
+use super::tools::sha256_of;
 use crate::bind::{
-    BindError, BindRequest, Binder, Controller, DeviceKind, DeviceRequest, Host, Mappings,
-    MappingsError, NvmeBinding, OwnerLock, SysfsKernel, VfioPosture, WcManifest,
+    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,
+    NvmeBinding, SysfsKernel, VfioPosture, WcManifest,
 };
 
-/// The EBS volume a mappings file records.
+pub(crate) const KIND: &str = "ebs";
+const KERNEL_DRIVER: &str = "nvme";
+const MANIFEST_BYTES: u64 = 1 << 20;
+
+#[derive(Debug)]
+pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
+
+#[derive(Debug, Clone)]
+pub(crate) struct Host(pub(crate) bind::Host);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Recorded(NvmeBinding);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved(Controller);
 
-/// `standing` requires `mappings.eni` to be `None` and `mappings.nvme` to contain an EBS binding. It returns the binding with `true` for `Ok(())` and `false` for `Err(MappingsError::Boot)`; other `check` errors fail validation.
-pub(crate) fn standing(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Manifest {
+    wc: WcManifest,
+    sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Binder {
+    host: Host,
+    state_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unbound {
+    pub(crate) why: String,
+    pub(crate) unrestored: bool,
+    pub(crate) manifest: bool,
+}
+
+pub(crate) fn attached(kind: &str) -> Result<(), String> {
+    match kind == KIND {
+        true => Ok(()),
+        false => Err(format!(
+            "kind {kind}: the measure command attaches {KIND} alone"
+        )),
+    }
+}
+
+pub(crate) fn without_eni(var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    match var("KESTRIKE_CELL_ENI") {
+        None => Ok(()),
+        Some(_) => Err("KESTRIKE_CELL_ENI: the measure command binds no ENI".to_owned()),
+    }
+}
+
+fn lower_hex(text: &str) -> bool {
+    (text.bytes()).all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn instance_id(text: &str) -> bool {
+    (text.strip_prefix("i-"))
+        .is_some_and(|digits| matches!(digits.len(), 8 | 17) && lower_hex(digits))
+}
+
+pub(crate) fn boot_id(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    let widths = [8, 4, 4, 4, 12];
+    groups.len() == widths.len()
+        && (groups.iter().zip(widths))
+            .all(|(group, width)| group.len() == width && lower_hex(group))
+}
+
+impl OwnerLock {
+    pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
+        bind::OwnerLock::acquire(state).map(Self)
+    }
+}
+
+impl Host {
+    pub(crate) fn system() -> Self {
+        Self(bind::Host::system())
+    }
+
+    pub(crate) fn sys(&self) -> &Path {
+        &self.0.sys
+    }
+
+    pub(crate) fn dev(&self) -> &Path {
+        &self.0.dev
+    }
+
+    pub(crate) fn instance_and_boot(&self) -> Option<(String, String)> {
+        let (instance, boot) = self.0.shown_instance_and_boot()?;
+        (instance_id(&instance) && boot_id(&boot)).then_some((instance, boot))
+    }
+
+    pub(crate) fn in_initial_pid_namespace(&self) -> io::Result<bool> {
+        self.0.in_initial_pid_namespace()
+    }
+
+    pub(crate) fn on_kernel(&self, bdf: &str) -> bool {
+        self.0.driver(bdf).as_deref() == Some(KERNEL_DRIVER)
+    }
+
+    pub(crate) fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        (self.0.resolve(&DeviceRequest::ebs(serial)))
+            .map(Resolved)
+            .map_err(|error| format!("{error:?}"))
+    }
+}
+
+fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,
 ) -> Result<(Recorded, bool), String> {
@@ -32,14 +138,13 @@ pub(crate) fn standing(
     }
 }
 
-/// `held` returns `Ok(None)` for a missing mappings file. For an accepted record, it returns the volume and a flag indicating whether the recorded boot matches `boot`.
 pub(crate) fn held(
     lock: &OwnerLock,
     (instance, boot): (&str, &str),
 ) -> Result<Option<(Recorded, bool)>, String> {
-    let mappings = match lock.mappings() {
+    let mappings = match lock.0.mappings() {
         Ok(mappings) => mappings,
-        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(None);
         }
         Err(error) => return Err(format!("the mappings file: {error:?}")),
@@ -48,14 +153,13 @@ pub(crate) fn held(
     standing(&mappings, check).map(Some)
 }
 
-/// `admitted_volume` reads the mappings file through `lock` and returns its volume when the file's instance and boot match, the recorded serial equals `serial`, and the record equals `whole` when `whole` is `Some`.
 pub(crate) fn admitted_volume(
     lock: &OwnerLock,
     (instance, boot): (&str, &str),
     serial: &str,
     whole: Option<&Recorded>,
 ) -> Result<Recorded, Refused> {
-    let mappings = lock.mappings().map_err(|_| Refused::new("mappings"))?;
+    let mappings = lock.0.mappings().map_err(|_| Refused::new("mappings"))?;
     let check = mappings.check_current(instance, boot);
     match standing(&mappings, check) {
         Ok((nvme, true))
@@ -68,26 +172,134 @@ pub(crate) fn admitted_volume(
     }
 }
 
-pub(crate) fn resolved(host: &Host, serial: &str) -> Result<Resolved, String> {
-    host.resolve(&DeviceRequest::ebs(serial))
-        .map(Resolved)
-        .map_err(|error| format!("{error:?}"))
+pub(crate) fn reusable(lock: &OwnerLock, host: &Host, manifest: &Manifest) -> Result<(), String> {
+    let mappings = (lock.0.mappings()).map_err(|error| format!("the mappings file: {error:?}"))?;
+    if mappings.wc != manifest.wc {
+        return Err("the standing binding records another manifest".to_owned());
+    }
+    (host.0.check_wc(&manifest.wc)).map_err(|error| format!("{error:?}"))
 }
 
-pub(crate) fn bind(
-    binder: &Binder<SysfsKernel>,
-    serial: &str,
-    manifest: &WcManifest,
-    allow_no_iommu: bool,
-) -> Result<Option<Recorded>, BindError> {
-    let request = BindRequest {
+pub(crate) fn stale_step(requested_on_kernel: bool, recorded_on_kernel: bool) -> Binding {
+    super::record::binding(Some(false), requested_on_kernel && recorded_on_kernel)
+}
+
+pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
+    match step {
+        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(state))
+            .map_err(|error| format!("mappings: {:?}", error.kind())),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
+    bind::prepare_state_dir(state, owner)
+}
+
+pub(crate) fn read_bytes(
+    path: &Path,
+    bound: u64,
+    accept: impl FnOnce(&fs::Metadata) -> bool,
+) -> io::Result<Vec<u8>> {
+    Mappings::read_bytes(path, bound, accept)
+}
+
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    Mappings::write_bytes(path, bytes)
+}
+
+pub(crate) fn discard(path: &Path) -> io::Result<()> {
+    Mappings::discard(path)
+}
+
+pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
+    Mappings::sync_directory_of(path)
+}
+
+pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
+    bind::fixture::spawn_quiet()
+}
+
+impl Manifest {
+    pub(crate) fn read(path: &Path, owner: u32) -> Result<Self, String> {
+        use std::os::unix::fs::MetadataExt;
+        let private = |meta: &fs::Metadata| meta.uid() == owner && meta.mode() & 0o022 == 0;
+        let bytes = Mappings::read_bytes(path, MANIFEST_BYTES, private)
+            .map_err(|error| format!("{:?}", error.kind()))?;
+        let sha256 = sha256_of(&bytes);
+        let text = String::from_utf8(bytes).map_err(|_| "not UTF-8")?;
+        let wc = WcManifest::parse(&text).map_err(|error| format!("{error:?}"))?;
+        Ok(Self { wc, sha256 })
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> BindRequest<'r> {
+    BindRequest {
         device: Some(DeviceRequest::ebs(serial)),
         eni: None,
         posture: VfioPosture { allow_no_iommu },
-        wc: manifest,
+        wc,
         others: &[],
-    };
-    Ok(binder.bind(&request)?.nvme.map(Recorded))
+    }
+}
+
+pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
+    let request = request(serial, &manifest.wc, false);
+    request.device.is_some() && request.eni.is_none() && request.others.is_empty()
+}
+
+impl Binder {
+    pub(crate) fn new(host: Host, state_dir: PathBuf) -> Self {
+        Self { host, state_dir }
+    }
+
+    pub(crate) fn host(&self) -> &Host {
+        &self.host
+    }
+
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    fn product(&self) -> bind::Binder<SysfsKernel> {
+        bind::Binder {
+            host: self.host.0.clone(),
+            kernel: SysfsKernel,
+            state_dir: self.state_dir.clone(),
+        }
+    }
+
+    pub(crate) fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        let request = request(serial, &manifest.wc, allow_no_iommu);
+        match self.product().bind(&request) {
+            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),
+            Err(error) => Err(Unbound {
+                why: error.to_string(),
+                unrestored: matches!(error, BindError::Unrestored(_)),
+                manifest: matches!(error, BindError::Wc(_)),
+            }),
+        }
+    }
+
+    pub(crate) fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<(), String> {
+        let lock = OwnerLock::acquire(&self.state_dir)
+            .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        let (instance, boot) =
+            (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
+        admitted_volume(&lock, (&instance, &boot), serial, whole)
+            .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        drop(lock);
+        (self.product().release(&[])).map_err(|error| format!("release: {error}"))
+    }
 }
 
 impl Recorded {
@@ -128,6 +340,134 @@ impl Resolved {
     }
 }
 
+pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
+
+pub(crate) fn output_quiet(
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Output> {
+    bind::fixture::output_quiet(command)
+}
+
+pub(crate) fn mappings_path(state: &Path) -> PathBuf {
+    bind::mappings_path(state)
+}
+
+impl Host {
+    pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
+        let (sys, proc) = (root.join("sys"), root.join("proc"));
+        let identity = sys.join("devices/virtual/dmi/id");
+        let random = proc.join("sys/kernel/random");
+        fs::create_dir_all(&identity).unwrap();
+        fs::create_dir_all(&random).unwrap();
+        fs::create_dir_all(proc.join("self")).unwrap();
+        fs::write(identity.join("board_asset_tag"), instance).unwrap();
+        fs::write(random.join("boot_id"), boot).unwrap();
+        fs::write(proc.join("self/mounts"), "/dev/root / xfs rw 0 0\n").unwrap();
+        Self(bind::Host {
+            sys,
+            proc,
+            ..bind::Host::system()
+        })
+    }
+
+    pub(crate) fn proc(&self) -> &Path {
+        &self.0.proc
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Current,
+    Boot,
+    Instance,
+    Version,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Record(Mappings);
+
+impl Record {
+    pub(crate) fn sample() -> Self {
+        Self(bind::mappings_tests::sample(None))
+    }
+
+    pub(crate) fn pair(&self) -> (&str, &str) {
+        (&self.0.instance, &self.0.boot)
+    }
+
+    pub(crate) fn write(&self, state: &Path) {
+        self.0.write(&bind::mappings_path(state)).unwrap();
+    }
+
+    pub(crate) fn manifest(&self) -> Manifest {
+        Manifest {
+            wc: self.0.wc.clone(),
+            sha256: sha256_of(b""),
+        }
+    }
+
+    pub(crate) fn standing(&self, check: Check) -> Result<(Recorded, bool), String> {
+        let check = match check {
+            Check::Current => Ok(()),
+            Check::Boot => Err(MappingsError::Boot),
+            Check::Instance => Err(MappingsError::Instance),
+            Check::Version => Err(MappingsError::Version),
+        };
+        standing(&self.0, check)
+    }
+
+    pub(crate) fn with_eni(&self) -> Self {
+        let mut other = self.0.clone();
+        other.eni = Some(bind::mappings_tests::eni(1));
+        Self(other)
+    }
+
+    pub(crate) fn without_volume(&self) -> Self {
+        let mut other = self.0.clone();
+        other.nvme = None;
+        Self(other)
+    }
+
+    pub(crate) fn of_another_manifest(&self) -> Self {
+        let mut other = self.0.clone();
+        other.wc.kernel.push_str("-other");
+        Self(other)
+    }
+
+    pub(crate) fn swapped(&self, serial: &str, bdf: &str) -> Self {
+        let mut other = self.0.clone();
+        if let Some(nvme) = other.nvme.as_mut() {
+            nvme.volume = serial.replacen("vol", "vol-", 1);
+            nvme.serial = serial.to_owned();
+            nvme.bdf = bdf.to_owned();
+        }
+        Self(other)
+    }
+
+    pub(crate) fn of_another_kind(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Nvme;
+        Some(Self(other))
+    }
+
+    pub(crate) fn write_in_the_other_format(&self, state: &Path) {
+        let path = bind::mappings_path(state);
+        self.0.write(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let added = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
+        let (version, fields) = text.split_once('\n').unwrap();
+        assert!(version.ends_with("=4"), "{version}");
+        let lines: Vec<&str> = (fields.lines())
+            .filter(|line| !added.iter().any(|key| line.starts_with(key)))
+            .collect();
+        let version = version.replace("=4", "=3");
+        fs::write(&path, format!("{version}\n{}\n", lines.join("\n"))).unwrap();
+    }
+}
+
 pub(crate) fn moved(recorded: &Recorded, bdf: &str) -> Recorded {
     let mut moved = recorded.clone();
     moved.0.bdf = bdf.to_owned();
@@ -146,20 +486,4 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         serial: held.serial.clone(),
         pci: held.pci,
     })
-}
-
-pub(crate) fn swapped(mappings: &Mappings, serial: &str, bdf: &str) -> Mappings {
-    let mut other = mappings.clone();
-    if let Some(nvme) = other.nvme.as_mut() {
-        nvme.volume = serial.replacen("vol", "vol-", 1);
-        nvme.serial = serial.to_owned();
-        nvme.bdf = bdf.to_owned();
-    }
-    other
-}
-
-pub(crate) fn of_another_kind(mappings: &Mappings) -> Option<Mappings> {
-    let mut other = mappings.clone();
-    other.nvme.as_mut()?.kind = DeviceKind::Nvme;
-    Some(other)
 }

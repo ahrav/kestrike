@@ -65,7 +65,7 @@ pub(crate) fn tool(
         .open(&staged)
         .map_err(failed)?;
     let ended = stage.try_clone().map_err(failed).and_then(|out| {
-        let quiet = crate::bind::fixture::spawn_quiet();
+        let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(&inputs.tools)
             .arg(&inputs.top)
             .args(words)

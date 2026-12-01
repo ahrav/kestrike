@@ -8,23 +8,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{self, Recorded, Resolved, admitted_volume, resolved};
+use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved};
+pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
 use super::inputs::{Inputs, USAGE, Workload};
 use super::owner::{Refused, remove_store};
 use super::phases::{Plan, Ran, five_phases};
-use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
+use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
-use crate::bind::{
-    BindError, Binder, Host, Mappings, OwnerLock, SysfsKernel, WcManifest, mappings_path,
-    prepare_state_dir,
-};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
-const KERNEL_DRIVER: &str = "nvme";
 const BLOCK: usize = 4096;
 const NODE_POLL: Duration = Duration::from_millis(50);
 /// The number of opens in one measure.
@@ -68,30 +64,18 @@ fn usage(why: &str) -> i32 {
 }
 
 fn regular(path: &Path) -> io::Result<Vec<u8>> {
-    Mappings::read_bytes(path, FILE_BYTES, |_| true)
+    binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
 fn attribute(path: &Path) -> Option<String> {
-    let bytes = Mappings::read_bytes(path, ATTRIBUTE_BYTES, |_| true).ok()?;
+    let bytes = binding::read_bytes(path, ATTRIBUTE_BYTES, |_| true).ok()?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
-}
-
-fn manifest(path: &Path) -> Result<WcManifest, String> {
-    let private = |meta: &fs::Metadata| meta.uid() == 0 && meta.mode() & 0o022 == 0;
-    let bytes = Mappings::read_bytes(path, FILE_BYTES, private)
-        .map_err(|error| format!("{:?}", error.kind()))?;
-    let text = String::from_utf8(bytes).map_err(|_| "not UTF-8")?;
-    WcManifest::parse(&text).map_err(|error| format!("{error:?}"))
 }
 
 pub(crate) fn placed(dir: &Path) -> bool {
     let standing = (dir.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
     let resolved = standing.and_then(|level| fs::canonicalize(level).ok());
     outside_run(dir) && resolved.is_some_and(|level| outside_run(&level))
-}
-
-pub(crate) fn stale_step(requested_on_kernel: bool, recorded_on_kernel: bool) -> Binding {
-    binding(Some(false), requested_on_kernel && recorded_on_kernel)
 }
 
 pub(crate) fn outside_run(path: &Path) -> bool {
@@ -153,7 +137,7 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
     marked(&inputs.state, &boot)?;
     let held = binding::held(lock, (&instance, &boot))?;
-    let named = host.sys.join("block").join(&namespace);
+    let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
         match fs::symlink_metadata(&named) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -174,15 +158,16 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             boot,
         });
     }
-    let on_kernel = |bdf: &str| host.driver(bdf).as_deref() == Some(KERNEL_DRIVER);
+    let on_kernel = |bdf: &str| host.on_kernel(bdf);
     let recorded_on_kernel = (held.as_ref()).is_none_or(|(nvme, _)| on_kernel(nvme.bdf()));
     let sysfs = host
-        .sys
+        .sys()
         .join("block")
         .join(&namespace)
         .join("device/serial");
     let serial = attribute(&sysfs).ok_or("the serial is unreadable")?;
-    let controller = resolved(host, &serial).map_err(|error| format!("the controller: {error}"))?;
+    let controller =
+        (host.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
         return Err(format!("the serial resolves to {}", controller.namespace()));
     }
@@ -271,19 +256,11 @@ pub(crate) fn retired(state: &Path) -> Result<(), String> {
     })
 }
 
-pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
-    match step {
-        Binding::RemoveThenBind => Mappings::discard(&mappings_path(state))
-            .map_err(|error| format!("mappings: {:?}", error.kind())),
-        _ => Ok(()),
-    }
-}
-
 pub(crate) fn settled(state: &Path, owner: u32) -> Result<(), String> {
     if !placed(state) {
         return Err("KESTRIKE_CELL_STATE: a directory outside /run".to_owned());
     }
-    prepare_state_dir(state, owner)
+    binding::prepare_state_dir(state, owner)
         .and_then(|()| persisted(state))
         .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))
 }
@@ -315,20 +292,22 @@ pub(crate) enum Standing {
 
 pub(crate) fn bind(
     device: &Device,
-    manifest: &WcManifest,
-    binder: &Binder<SysfsKernel>,
+    manifest: &Manifest,
+    binder: &Binder,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Inputs,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
-    let again = self::device(inputs, &binder.host, &lock).map_err(|why| (why, standing))?;
+    let again = self::device(inputs, binder.host(), &lock).map_err(|why| (why, standing))?;
     if again != *device {
         let why = "the device changed behind its admission".to_owned();
         return Err((why, standing));
     }
     match device.step {
         Binding::Reuse => {
+            binding::reusable(&lock, binder.host(), manifest)
+                .map_err(|why| (format!("wc-manifest: {why}"), standing))?;
             let held = device.bound.clone();
             return held.ok_or_else(|| ("the reused binding".to_owned(), Standing::Stale));
         }
@@ -339,7 +318,7 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, &binder.state_dir).map_err(|why| (why, Standing::Stale))?;
+    cleared(device.step, binder.state_dir()).map_err(|why| (why, Standing::Stale))?;
     drop(lock);
     if !clock().is_some_and(|now| now < limit_us) {
         return Err((
@@ -347,13 +326,17 @@ pub(crate) fn bind(
             Standing::None,
         ));
     }
-    let bound = binding::bind(binder, &device.serial, manifest, no_iommu_allowed());
-    let bound = bound.map_err(|error| {
-        let standing = match &error {
-            BindError::Unrestored(_) => Standing::Unrestored,
-            _ => Standing::None,
+    let bound = binder.bind(&device.serial, manifest, no_iommu_allowed());
+    let bound = bound.map_err(|unbound| {
+        let standing = match unbound.unrestored {
+            true => Standing::Unrestored,
+            false => Standing::None,
         };
-        (format!("bind: {error}"), standing)
+        let step = match unbound.manifest {
+            true => "wc-manifest",
+            false => "bind",
+        };
+        (format!("{step}: {}", unbound.why), standing)
     })?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
     bound.ok_or_else(unrecorded)
@@ -503,6 +486,7 @@ fn driven(
     let guard = AbortOnUnwind;
     let mut rig = Spdk {
         lock: &lock,
+        host: Host::system(),
         env: &env,
         arena: &arena,
         registration: None,
@@ -626,25 +610,25 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
 }
 
 fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<String> {
-    let controller = resolved(host, serial).ok()?;
+    let controller = host.resolved(serial).ok()?;
     if whole.is_some_and(|expected| !controller.same_namespace(expected)) {
         return None;
     }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev.join(controller.namespace()))
+        .open(host.dev().join(controller.namespace()))
         .ok()?;
     let meta = file.metadata().ok()?;
     let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
-    let named = (host.sys.join("block")).join(controller.namespace());
+    let named = (host.sys().join("block")).join(controller.namespace());
     if !meta.file_type().is_block_device()
         || attribute(&named.join("dev")) != Some(number)
-        || attribute(&node_serial(&host.sys, meta.rdev())).as_deref() != Some(serial)
+        || attribute(&node_serial(host.sys(), meta.rdev())).as_deref() != Some(serial)
     {
         return None;
     }
-    let number = attribute(&node_entry(&host.sys, meta.rdev()).join("nsid"));
+    let number = attribute(&node_entry(host.sys(), meta.rdev()).join("nsid"));
     if whole.is_some_and(|expected| number != Some(expected.nsid().to_string())) {
         return None;
     }
@@ -657,22 +641,13 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<St
 pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
-    binder: &Binder<SysfsKernel>,
+    binder: &Binder,
     limit_us: u64,
 ) -> Released {
-    let lock = OwnerLock::acquire(&binder.state_dir)
-        .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
-    let (instance, boot) =
-        (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
-    admitted_volume(&lock, (&instance, &boot), serial, whole)
-        .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
-    drop(lock);
-    binder
-        .release(&[])
-        .map_err(|error| format!("release: {error}"))?;
+    binder.release(serial, whole)?;
     let mut now = clock_us;
     let read = awaited(
-        || kernel_read(&binder.host, serial, whole),
+        || kernel_read(binder.host(), serial, whole),
         &mut now,
         limit_us,
         || std::thread::sleep(NODE_POLL),
@@ -891,10 +866,11 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let manifest = match manifest(&inputs.wc_manifest) {
-        Ok(manifest) => manifest,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error}")),
-    };
+    if let Err(reason) = binding::without_eni(var).and_then(|()| binding::attached(&workload.kind))
+    {
+        return usage(&reason);
+    }
+    let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
@@ -907,6 +883,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         executable_sha256: Some(executable_sha256),
         tools_sha256: Some(tools_sha256.clone()),
         workload_sha256: workload_sha256.clone(),
+        wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
         load_start: load(),
         load_end: None,
@@ -915,11 +892,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         unstopped: false,
         io: None,
     };
-    let binder = Binder {
-        host,
-        kernel: SysfsKernel,
-        state_dir: inputs.state.clone(),
-    };
+    let binder = Binder::new(host, inputs.state.clone());
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
@@ -943,8 +916,11 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         .map_err(|why| (why, standing_of(device.step)))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
+            let unread =
+                |error: &String| (format!("wc-manifest: {error}"), standing_of(device.step));
+            let manifest = manifest.as_ref().map_err(unread)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            bind(&device, &manifest, &binder, lock, clock, &inputs)
+            bind(&device, manifest, &binder, lock, clock, &inputs)
         }) {
         Ok(binding) => {
             let tape = taped(

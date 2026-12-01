@@ -1,40 +1,34 @@
-use super::binding::{admitted_volume, controller_of, moved, of_another_kind, standing};
+use super::binding::{Check, OwnerLock, Record, admitted_volume, controller_of, moved};
 use super::device::{arena, authorities};
 use super::owner::{Refused, Shape};
 use super::owner_tests::{Scratch, shape};
-use crate::bind::mappings_tests::sample;
-use crate::bind::{MappingsError, OwnerLock, mappings_path};
 use crate::storage::owner_fixture::TestPlatform;
 
 #[test]
 fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
-    let mappings = sample(None);
-    let (nvme, current) = standing(&mappings, Ok(())).unwrap();
+    let mappings = Record::sample();
+    let (nvme, current) = mappings.standing(Check::Current).unwrap();
     assert!(current);
-    let stale = standing(&mappings, Err(MappingsError::Boot));
-    assert_eq!(stale, Ok((nvme, false)));
-    assert!(standing(&mappings, Err(MappingsError::Instance)).is_err());
-    assert!(standing(&mappings, Err(MappingsError::Version)).is_err());
-    let mut with_eni = mappings.clone();
-    with_eni.eni = Some(crate::bind::mappings_tests::eni(1));
-    assert!(standing(&with_eni, Ok(())).is_err());
-    let mut empty = mappings.clone();
-    empty.nvme = None;
-    assert!(standing(&empty, Ok(())).is_err());
-    if let Some(local) = of_another_kind(&mappings) {
-        assert!(standing(&local, Ok(())).is_err());
+    assert_eq!(mappings.standing(Check::Boot), Ok((nvme, false)));
+    assert!(mappings.standing(Check::Instance).is_err());
+    assert!(mappings.standing(Check::Version).is_err());
+    let with_eni = mappings.with_eni().standing(Check::Current);
+    assert_eq!(with_eni, Err("the mappings file records an ENI".to_owned()));
+    assert!(mappings.without_volume().standing(Check::Current).is_err());
+    if let Some(local) = mappings.of_another_kind() {
+        assert!(local.standing(Check::Current).is_err());
     }
 }
 
 #[test]
 fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     let scratch = Scratch::new();
-    let mappings = sample(None);
-    let path = mappings_path(scratch.path());
-    mappings.write(&path).unwrap();
+    let mappings = Record::sample();
+    mappings.write(scratch.path());
+    let path = super::binding::mappings_path(scratch.path());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let host = (mappings.instance.as_str(), mappings.boot.as_str());
-    let (held, _) = standing(&mappings, Ok(())).unwrap();
+    let host = mappings.pair();
+    let (held, _) = mappings.standing(Check::Current).unwrap();
     let admitted = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(&held));
     assert_eq!(admitted.as_ref(), Ok(&held));
     let replaced = admitted_volume(&lock, host, "vol0123456789abcdef1", None);
@@ -50,7 +44,7 @@ fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     assert!(!second.same_namespace(&held));
     let resized = controller_of(&held, (held.nsid(), held.capacity() + 4096));
     assert!(!resized.same_namespace(&held));
-    let rebooted = (mappings.instance.as_str(), "another boot");
+    let rebooted = (host.0, "another boot");
     let stale = admitted_volume(&lock, rebooted, "vol0123456789abcdef0", None);
     assert_eq!(stale, Err(Refused::new("mappings")));
     std::fs::remove_file(&path).unwrap();

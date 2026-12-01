@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::binding::{Host, OwnerLock, Record};
 use super::inputs::Inputs;
 use super::measure::{
     Device, Stopped, admit, admitted, admitted_by, advanced, awaited, checked, claimed, cleared,
@@ -21,7 +22,6 @@ use super::record::{Binding, ended, identity};
 use super::state;
 use super::tape::Tape;
 use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
-use crate::bind::OwnerLock;
 
 fn owner(dir: &Path) -> u32 {
     std::fs::metadata(dir).unwrap().uid()
@@ -35,23 +35,12 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
         step,
         bound: None,
         resolved: None,
-        boot: "the boot".to_owned(),
+        boot: super::binding::BOOT.to_owned(),
     }
 }
 
-pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
-    let (sys, proc) = (root.join("sys"), root.join("proc"));
-    let identity = sys.join("devices/virtual/dmi/id");
-    let random = proc.join("sys/kernel/random");
-    std::fs::create_dir_all(&identity).unwrap();
-    std::fs::create_dir_all(&random).unwrap();
-    std::fs::write(identity.join("board_asset_tag"), instance).unwrap();
-    std::fs::write(random.join("boot_id"), boot).unwrap();
-    crate::bind::Host {
-        sys,
-        proc,
-        ..crate::bind::Host::system()
-    }
+pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
+    Host::rooted(root, instance, boot)
 }
 
 #[test]
@@ -60,11 +49,12 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let inputs = inputs(&state);
-    let mappings = crate::bind::mappings_tests::sample(None);
-    mappings.write(&crate::bind::mappings_path(&state)).unwrap();
-    let host = made_host(scratch.path(), &mappings.instance, &mappings.boot);
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
     let lock = OwnerLock::acquire(&state).unwrap();
-    let (nvme, _) = super::binding::standing(&mappings, Ok(())).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
     let reused = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(reused.step, Binding::Reuse);
     assert_eq!(
@@ -72,21 +62,21 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         (nvme.serial(), nvme.capacity())
     );
     assert_eq!(reused.bound, Some(nvme));
-    assert_eq!(reused.boot, mappings.boot);
+    assert_eq!(reused.boot, pair.1);
 
-    let node = host.sys.join("block/nvme1n1");
+    let node = host.sys().join("block/nvme1n1");
     std::fs::create_dir_all(&node).unwrap();
     let live = probed(&inputs, &host, &lock).unwrap_err();
     assert!(live.contains("a live node"), "{live}");
     std::fs::remove_dir(&node).unwrap();
-    let listing = host.sys.join("block");
+    let listing = host.sys().join("block");
     std::fs::remove_dir(&listing).unwrap();
     std::fs::write(&listing, "an entry that is no directory").unwrap();
     let unread = probed(&inputs, &host, &lock).unwrap_err();
     assert!(unread.contains("NotADirectory"), "{unread}");
     std::fs::remove_file(&listing).unwrap();
 
-    mark(&state, &mappings.boot).unwrap();
+    mark(&state, pair.1).unwrap();
     let unstopped = probed(&inputs, &host, &lock).unwrap_err();
     assert!(
         unstopped.contains("reboot the host before the next bind"),
@@ -108,7 +98,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         );
         assert!(state.join("cell-unstopped").exists());
     }
-    mark(&state, &mappings.boot).unwrap();
+    mark(&state, pair.1).unwrap();
     assert_eq!(marked(&state, later), Ok(()));
     assert!(!state.join("cell-unstopped").exists());
     assert_eq!(probed(&inputs, &host, &lock).unwrap().step, Binding::Reuse);
@@ -124,7 +114,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         "{two}"
     );
     assert!(!state.join("cell-identity").exists());
-    let path = crate::bind::mappings_path(&state);
+    let path = super::binding::mappings_path(&state);
     assert!(path.exists());
 
     let lock =
@@ -136,11 +126,10 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert!(linked.starts_with("the mappings file: "), "{linked}");
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = crate::bind::fixture::output_quiet(mkfifo.arg(&path)).unwrap();
+    let made = super::binding::output_quiet(mkfifo.arg(&path)).unwrap();
     assert!(made.status.success());
     let piped = probed(&inputs, &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
-    let pair = (mappings.instance.as_str(), mappings.boot.as_str());
     let refused = super::binding::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
     assert_eq!(refused, Err(Refused::new("mappings")));
     std::fs::remove_file(&path).unwrap();
@@ -186,7 +175,7 @@ pub(crate) fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T,
     }
 }
 
-fn unprobed(_: &crate::bind::OwnerLock) -> Result<Device, String> {
+fn unprobed(_: &OwnerLock) -> Result<Device, String> {
     panic!("the device was probed")
 }
 
@@ -224,7 +213,7 @@ fn a_stale_mappings_file_is_removed_only_with_both_controllers_on_the_kernel_dri
 #[test]
 fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     // `_quiet` serializes this test with spawns that use `spawn_quiet()`: a child forked while the owner lock is held can retain the lock until exec and block reacquisition.
-    let _quiet = crate::bind::fixture::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
@@ -633,7 +622,7 @@ fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1(
 
 #[test]
 fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
-    let _quiet = crate::bind::fixture::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = OwnerLock::acquire(dir).unwrap();
@@ -701,9 +690,9 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
 #[test]
 fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let scratch = Scratch::new();
-    let path = crate::bind::mappings_path(scratch.path());
-    let mappings = crate::bind::mappings_tests::sample(None);
-    mappings.write(&path).unwrap();
+    let path = super::binding::mappings_path(scratch.path());
+    let mappings = Record::sample();
+    mappings.write(scratch.path());
     for step in [Binding::Bind, Binding::Reuse, Binding::Refuse] {
         assert_eq!(cleared(step, scratch.path()), Ok(()));
         assert!(path.exists(), "{step:?}");

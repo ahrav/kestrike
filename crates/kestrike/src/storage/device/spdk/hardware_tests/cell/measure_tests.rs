@@ -335,6 +335,7 @@ pub(crate) fn provenance() -> Provenance {
         executable_sha256: Some("e".repeat(64)),
         tools_sha256: Some("f".repeat(64)),
         workload_sha256: digest(),
+        wc_manifest_sha256: Some("c".repeat(64)),
         samples_sha256: Some("a".repeat(64)),
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),

@@ -1,5 +1,6 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
+use super::binding::{RecordStep, SCRIPT, Script, Scripted};
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
@@ -8,7 +9,6 @@ use super::owner::{
 };
 use super::sim::Sim;
 use super::state;
-use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
