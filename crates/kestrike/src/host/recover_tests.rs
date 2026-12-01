@@ -1870,13 +1870,17 @@ fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_rea
         (elsewhere, VolumeState::Retired, Role::Retired),
         (elsewhere, VolumeState::Fresh, Role::Unnamed),
         (elsewhere, VolumeState::Provisioning, Role::Unnamed),
-        (volume_id(), VolumeState::Active, Role::SingleReach),
-        (volume_id(), VolumeState::Fresh, Role::SingleReach),
-        (volume_id(), VolumeState::Provisioning, Role::SingleReach),
+        (volume_id(), VolumeState::Active, Role::Restart),
+        (volume_id(), VolumeState::Fresh, Role::Restart),
+        (volume_id(), VolumeState::Provisioning, Role::Restart),
     ];
     for reach in [Reach::Instance, Reach::Attached] {
         for attempts in [0, 4] {
             for (active, state, expected) in cases {
+                let expected = match expected {
+                    Role::Restart if attempts == 0 => Role::Fresh,
+                    other => other,
+                };
                 let held = VolumeRecord { state, ..with_c() };
                 let named = ShardRecord {
                     active,
@@ -1894,7 +1898,7 @@ fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_rea
                 assert_eq!(read, Ok(expected), "{context}");
                 assert_eq!(calls, two_reads(), "{context}");
                 let unnamed = match expected {
-                    Role::SingleReach => Role::Unnamed,
+                    Role::Restart | Role::Fresh => Role::Unnamed,
                     other => other,
                 };
                 for other in [b_host(), c_host()] {
