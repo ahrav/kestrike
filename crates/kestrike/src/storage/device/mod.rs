@@ -106,6 +106,7 @@ mod power_cut_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
+mod reach;
 #[cfg(test)]
 mod refused_report_bytes_tests;
 #[cfg(test)]
@@ -147,6 +148,8 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
@@ -184,6 +187,7 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
+pub use reach::SingleReach;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
@@ -201,8 +205,8 @@ pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
-    scripted_device_commanded, scripted_reserving, scripted_silent, scripted_silent_at,
-    scripted_table, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_reserving, scripted_silent,
+    scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
     EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,

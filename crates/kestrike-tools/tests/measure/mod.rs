@@ -1,5 +1,6 @@
 #![cfg(all(
     target_os = "linux",
+    target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
@@ -16,11 +17,15 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+use crate::pre_push_checks::file_size;
+
 mod impls;
+mod judge;
 mod names;
 mod samples;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
 const SEED: &str = "6";
 
 fn package() -> PathBuf {
@@ -88,6 +93,61 @@ fn scratch() -> PathBuf {
     );
     kestrike_tools::temp_dir::make_temp_dir("kestrike-tools-measure-", &parent)
         .expect("the scratch directory is made")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch(scratch())
+    }
+
+    fn admitted(name: &str, length: u64) {
+        let (soft, _) = limits("Max file size");
+        if let Some(soft) = soft.filter(|soft| *soft < length) {
+            panic!(
+                "the soft file size limit of {soft} bytes is below the {length} bytes of {name}"
+            );
+        }
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> String {
+        Scratch::admitted(name, bytes.len() as u64);
+        let path = self.0.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .expect("the scratch file is written");
+        path.to_str().expect("UTF-8").to_owned()
+    }
+
+    fn sparse(&self, name: &str, length: u64) -> String {
+        Scratch::admitted(name, length);
+        let path = self.0.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|file| file.set_len(length))
+            .expect("the sparse scratch file is made");
+        path.to_str().expect("UTF-8").to_owned()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = fs::read_dir(&self.0).and_then(|entries| {
+            for entry in entries {
+                fs::remove_file(entry?.path())?;
+            }
+            fs::remove_dir(&self.0)
+        });
+        if !std::thread::panicking() {
+            removed.expect("the scratch directory is removed");
+        }
+    }
 }
 
 fn integer(value: &Value) -> u64 {
@@ -275,7 +335,7 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
 
 #[test]
 fn the_roots_open_flags_are_libcs_on_the_target_of_this_build() {
-    let root = read(&package().join("src/tools/measure_tape.rs"));
+    let root = read(&package().join("src/measure/input.rs"));
     let root = String::from_utf8(root).expect("UTF-8");
     assert!(root.contains("const O_NONBLOCK: i32 = 0o4000;"));
     assert_eq!(libc::O_NONBLOCK, 0o4000);
@@ -354,11 +414,32 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-#[test]
-fn a_write_to_a_pipe_with_no_reader_exits_3() {
+fn unread_pipe() -> std::io::PipeWriter {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
     drop(reader);
-    let run = tape_to(Stdio::from(writer));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, 0) };
+        assert!(polled >= 0, "{}", std::io::Error::last_os_error());
+        if state.revents & libc::POLLERR != 0 {
+            return writer;
+        }
+        assert!(Instant::now() < deadline, "a reader of the pipe stays open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_write_to_a_pipe_with_no_reader_exits_3() {
+    let run = tape_to(Stdio::from(unread_pipe()));
     assert_eq!(run.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&run.stderr).contains("not written whole"));
 }
@@ -382,9 +463,153 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
+struct Opens(fs::File);
+
+/// `opens_in` counts the `IN_OPEN` records in `events`, the bytes of one read of an inotify
+/// queue. It returns `Err` when a record's mask includes `IN_Q_OVERFLOW`: dropped events
+/// invalidate the count. A record is a header of 16 bytes, with the mask at byte 4 and the name's
+/// length at byte 12, followed by the name.
+fn opens_in(events: &[u8]) -> Result<usize, String> {
+    let word = |at: usize| u32::from_ne_bytes(events[at..at + 4].try_into().expect("four bytes"));
+    let (mut at, mut opens) = (0, 0);
+    while at + 16 <= events.len() {
+        let mask = word(at + 4);
+        if mask & libc::IN_Q_OVERFLOW != 0 {
+            return Err("the inotify queue overflowed and dropped events".to_owned());
+        }
+        opens += usize::from(mask & libc::IN_OPEN != 0);
+        at += 16 + word(at + 12) as usize;
+    }
+    Ok(opens)
+}
+
+fn unavailable(error: &std::io::Error) -> bool {
+    let codes = [
+        libc::ENOSYS,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::ENOSPC,
+    ];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
+fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
+    match watch {
+        Ok(opens) => Some(opens),
+        Err(error) if unavailable(&error) => {
+            eprintln!("{case}: the opens are unobserved, the host gives no inotify watch: {error}");
+            None
+        }
+        Err(error) => panic!("{case}: the watch is not made: {error}"),
+    }
+}
+
+impl Opens {
+    fn watch(path: &Path) -> std::io::Result<Opens> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
+        // SAFETY: the call takes flags alone and returns a new descriptor or -1.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if queue < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `queue` is an open descriptor that this function alone holds.
+        let queue = unsafe { fs::File::from_raw_fd(queue) };
+        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+        let watch =
+            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        match watch < 0 {
+            true => Err(std::io::Error::last_os_error()),
+            false => Ok(Opens(queue)),
+        }
+    }
+
+    /// `taken` drains the queue and returns the number of `IN_OPEN` events read.
+    fn taken(&mut self) -> usize {
+        use std::io::Read;
+        let (mut events, mut opens) = ([0_u8; 4096], 0);
+        loop {
+            let length = match self.0.read(&mut events) {
+                Ok(0) => return opens,
+                Ok(length) => length,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opens,
+                Err(error) => panic!("the inotify queue is not read: {error}"),
+            };
+            opens += opens_in(&events[..length]).unwrap_or_else(|reason| panic!("{reason}"));
+        }
+    }
+
+    fn control(&mut self, path: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut reader = fs::OpenOptions::new();
+        let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(path);
+        reader.expect("the control opens the path");
+        assert_eq!(self.taken(), 1, "the watch counts the control's open");
+    }
+}
+
+#[test]
+fn a_queue_overflow_record_fails_the_count_and_a_host_without_inotify_skips_by_name() {
+    let record = |mask: u32, name: &[u8]| {
+        let mut bytes = (-1_i32).to_ne_bytes().to_vec();
+        bytes.extend(mask.to_ne_bytes());
+        bytes.extend(0_u32.to_ne_bytes());
+        bytes.extend((name.len() as u32).to_ne_bytes());
+        bytes.extend(name);
+        bytes
+    };
+    let open = record(libc::IN_OPEN, b"");
+    let named = record(libc::IN_OPEN | libc::IN_ISDIR, b"name\0\0\0\0");
+    let other = record(libc::IN_IGNORED, b"");
+    let overflow = record(libc::IN_Q_OVERFLOW, b"");
+    assert_eq!(
+        opens_in(&[open.clone(), named, other, open.clone()].concat()),
+        Ok(3)
+    );
+    let dropped = Err("the inotify queue overflowed and dropped events".to_owned());
+    assert_eq!(
+        opens_in(&[open.clone(), overflow.clone()].concat()),
+        dropped
+    );
+    assert_eq!(opens_in(&[overflow, open].concat()), dropped);
+    for code in [
+        libc::ENOSYS,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::ENOSPC,
+    ] {
+        let refused = Err(std::io::Error::from_raw_os_error(code));
+        assert!(held("a case", refused).is_none(), "errno {code}");
+    }
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert!(!unavailable(&absent));
+    match Opens::watch(&package().join("no-such-file")) {
+        Ok(_) => panic!("an absent path takes a watch"),
+        Err(error) if unavailable(&error) => {
+            eprintln!("the absent path is skipped: the host gives no inotify watch: {error}");
+        }
+        Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
+    }
+}
+
+fn admits_first(root: &str) -> bool {
+    let squeezed: String = root.chars().filter(|c| !c.is_whitespace()).collect();
+    let opening = "pubfnrun(_top:&Path,args:&[OsString])->u8{letmuterr=io::stderr();let";
+    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments,){";
+    let first = squeezed
+        .split_once(opening)
+        .and_then(|(_, body)| body.split_once('='));
+    first.is_some_and(|(binding, value)| !binding.contains([';', '{']) && value.starts_with(call))
+}
+
 #[test]
 fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its_arguments() {
-    use kestrike_tools::tools::measure_tape::{admit, supported};
+    use kestrike_tools::measure::input::{admit, supported};
+    use kestrike_tools::tools::measure_tape::arguments;
     use std::ffi::OsString;
     for (os, arch, admitted) in [
         ("linux", "x86_64", true),
@@ -396,16 +621,27 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     ] {
         assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
     }
-    let target = Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned());
+    let target = Err("the tool runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned());
     let none: [OsString; 0] = [];
-    assert_eq!(admit("macos", "aarch64", &none), target);
-    assert_eq!(admit("linux", "riscv64", &none), target);
+    assert_eq!(admit("macos", "aarch64", &none, arguments), target);
+    assert_eq!(admit("linux", "riscv64", &none, arguments), target);
     let usage = Err("the word is missing".to_owned());
-    assert_eq!(admit("linux", "aarch64", &none), usage);
+    assert_eq!(admit("linux", "aarch64", &none, arguments), usage);
     let args = ["tape", "--workload", "w.json", "--seed", "6"].map(OsString::from);
     let read = Ok((PathBuf::from("w.json"), Some(6)));
-    assert_eq!(admit("linux", "x86_64", &args), read);
-    assert_eq!(admit("macos", "x86_64", &args), target);
+    assert_eq!(admit("linux", "x86_64", &args, arguments), read);
+    assert_eq!(admit("macos", "x86_64", &args, arguments), target);
+    let handle = "let mut err = io::stderr();";
+    let read = "let read = arguments(args);";
+    for root in ROOTS {
+        let text = fs::read_to_string(package().join("src/tools").join(root)).expect("UTF-8");
+        assert!(admits_first(&text), "{root}");
+        assert_eq!(text.matches(handle).count(), 1, "{root}");
+        let ahead = text.replacen(handle, &format!("{read}\n    {handle}"), 1);
+        assert!(!admits_first(&ahead), "{root}: a read ahead of the handle");
+        let between = text.replacen(handle, &format!("{handle}\n    {read}"), 1);
+        assert!(!admits_first(&between), "{root}: a read ahead of admit");
+    }
 }
 
 const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
@@ -415,7 +651,7 @@ fn a_started_child_opens_the_path_its_variable_names() {
     let Some(path) = std::env::var_os(OPEN) else {
         return;
     };
-    match kestrike_tools::tools::measure_tape::open_regular(Path::new(&path)) {
+    match kestrike_tools::measure::input::open_regular(Path::new(&path)) {
         Ok(_) => println!("opened"),
         Err(error) => println!("refused: {error}"),
     }
@@ -444,79 +680,31 @@ fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     );
 }
 
-#[test]
-fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
-    use std::time::{Duration, Instant};
-    let scratch = scratch();
-    let fifo = fifo(&scratch, "workload.fifo");
-    let capture = |name: &str| {
-        let mut open = fs::OpenOptions::new();
-        open.read(true).write(true).create_new(true);
-        let path = scratch.join(name);
-        (open.open(&path).expect("the capture file is made"), path)
-    };
-    let ((stdout, stdout_path), (stderr, stderr_path)) = (capture("stdout"), capture("stderr"));
-    let mut child = tape_command(&fifo, SEED)
-        .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .expect("the binary starts");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut blocked = false;
-    while child.try_wait().expect("the child is polled").is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            blocked = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait().expect("the child is reaped");
-    let (out, text) = (
-        read(&stdout_path),
-        String::from_utf8_lossy(&read(&stderr_path)).into_owned(),
-    );
-    for path in [&fifo, &stdout_path, &stderr_path] {
-        fs::remove_file(path).expect("the scratch file is removed");
-    }
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    assert!(!blocked, "the run blocks on the fifo");
-    assert_eq!(status.code(), Some(1));
-    assert!(out.is_empty());
-    assert!(text.contains("the path names no regular file"), "{text}");
-}
-
-/// Opening the FIFO for reading releases the blocked writer.
-#[test]
-fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
-    let scratch = scratch();
-    let fifo = fifo(&scratch, "waited.fifo");
-    let (sender, receiver) = mpsc::channel();
-    let path = fifo.clone();
-    let writer = std::thread::spawn(move || {
-        let opened = fs::OpenOptions::new().write(true).open(&path);
-        let _ = sender.send(opened.is_ok());
+fn refused_unopened(mut opens: Option<Opens>, fifo: &Path, command: Command) {
+    let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+    let opened = opens.as_mut().map(|opens| {
+        let opened = opens.taken();
+        opens.control(fifo);
+        opened
     });
-    std::thread::sleep(Duration::from_millis(100));
-    let run = tape_of(&fifo, SEED);
-    let released = receiver.recv_timeout(Duration::from_millis(500));
-    let mut reader = fs::OpenOptions::new();
-    let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
-    writer.join().expect("the writer ends");
-    drop(reader);
-    fs::remove_file(&fifo).expect("the fifo is removed");
-    fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    assert_eq!(run.status.code(), Some(1));
     let text = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{text}");
+    assert!(run.stdout.is_empty());
     assert!(text.contains("the path names no regular file"), "{text}");
-    assert_eq!(
-        released,
-        Err(RecvTimeoutError::Timeout),
+    assert!(
+        opened.is_none_or(|opened| opened == 0),
         "the run opened the fifo"
     );
+}
+
+#[test]
+fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
+    let scratch = Scratch::new();
+    let fifo = fifo(&scratch.0, "waited.fifo");
+    let case = "a_fifo_at_the_workload_path_is_refused_with_no_open_of_it";
+    refused_unopened(None, &fifo, tape_command(&fifo, SEED));
+    let opens = held(case, Opens::watch(&fifo));
+    refused_unopened(opens, &fifo, tape_command(&fifo, SEED));
 }
 
 #[test]
@@ -579,9 +767,160 @@ fn a_usage_fault_exits_2_with_no_output() {
     let run = tool(&["tape", "--seed", SEED, "--workload", "--seed"]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("\"--workload\" takes a value"), "{text}");
+    for sentence in [
+        "Exit 0 once the tape is written whole.",
+        "These statuses hold for the faults the tool detects.",
+        "an allocation the allocator refuses ends the process by a signal",
+        "standard output may hold part of the tape when a signal ends the run",
+    ] {
+        assert!(text.contains(sentence), "{sentence}: {text}");
+    }
+}
+
+/// `limits` returns `(soft, hard)` in the row's unit; `None` stands for `unlimited`.
+fn limits(name: &str) -> (Option<u64>, Option<u64>) {
+    let text = fs::read_to_string("/proc/self/limits").expect("the process limits read");
+    let row = text.lines().find_map(|line| line.strip_prefix(name));
+    let mut columns = row.expect("the limits hold the row").split_whitespace();
+    let mut limit = || match columns.next().expect("the row holds two limits") {
+        "unlimited" => None,
+        bytes => Some(bytes.parse().expect("a limit is a number")),
+    };
+    (limit(), limit())
+}
+
+/// `SIGXFSZ` has a core-dumping default action. A zero `RLIMIT_CORE` suppresses the core file the
+/// kernel writes directly for a child that ends by the signal; Linux ignores the limit when it
+/// pipes the dump to a handler.
+#[test]
+fn a_child_under_the_file_size_limit_holds_a_core_limit_of_0() {
+    let mut shell = Command::new("sh");
+    shell.args(["-c", "ulimit -c"]);
+    file_size::started(&mut shell, libc::SIG_DFL, Some(0));
+    let run = shell.output().expect("the shell starts");
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n", "{text}");
+}
+
+fn address_space_limited(command: &mut Command, bytes: u64) {
+    use std::os::unix::process::CommandExt;
+    let (soft, hard) = limits("Max address space");
+    let bound = libc::rlimit {
+        rlim_cur: soft.map_or(bytes, |soft| soft.min(bytes)),
+        rlim_max: hard.unwrap_or(libc::RLIM_INFINITY),
+    };
+    // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit`, a
+    // system call that takes no lock and allocates nothing, and reads `errno`.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_AS, &bound) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+}
+
+fn ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch: &Path, tool: &[&str], note: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    let lines = scratch.join("lines.txt");
+    let run = |disposition: libc::sighandler_t| {
+        let mut out = fs::OpenOptions::new();
+        let out = out.write(true).create_new(true).open(&lines);
+        let mut limited = Command::new(BINARY);
+        limited
+            .arg(package().join("../.."))
+            .args(tool)
+            .stdout(out.expect("the output file is made"));
+        file_size::started(&mut limited, disposition, Some(0));
+        let run = limited.output().expect("the tool starts");
+        let written = read(&lines);
+        fs::remove_file(&lines).expect("the output file is removed");
+        let text = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status, text, written)
+    };
+    let (status, text, written) = run(libc::SIG_DFL);
+    assert_eq!(status.signal(), Some(libc::SIGXFSZ), "{text}");
+    assert_eq!(status.code(), None);
+    assert!(written.is_empty());
+    let (status, text, written) = run(libc::SIG_IGN);
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(text.contains(note), "{text}");
+    assert!(written.is_empty());
+}
+
+#[test]
+fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it_is_ignored() {
+    let scratch = Scratch::new();
+    let workload = golden("workload.json");
+    let workload = workload.to_str().expect("UTF-8");
+    let args = [
+        "measure-tape",
+        "tape",
+        "--workload",
+        workload,
+        "--seed",
+        SEED,
+    ];
+    let note = "the tape is not written whole";
+    ends_by_the_signal_and_exits_3_where_it_is_ignored(&scratch.0, &args, note);
+}
+
+fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
+    let kind = fs::symlink_metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .file_type();
+    match (kind.is_symlink(), directory) {
+        (true, _) => Err(format!("{} is a symbolic link", path.display())),
+        (false, true) if kind.is_dir() => Ok(()),
+        (false, false) if kind.is_file() => Ok(()),
+        _ => Err(format!(
+            "{} is no regular file or directory",
+            path.display()
+        )),
+    }
+}
+
+fn walked(root: &Path) -> Result<Vec<PathBuf>, String> {
+    unlinked(root, true)?;
+    let (mut pending, mut files) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let kind = fs::symlink_metadata(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else {
+                unlinked(&path, false)?;
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn walked_name(package: &Path, path: &Path) -> Result<String, String> {
+    let inside = path
+        .strip_prefix(package)
+        .map_err(|_| format!("{path:?} stands outside the package"))?;
+    let inside = inside
+        .to_str()
+        .ok_or_else(|| format!("{path:?} is no UTF-8 path"))?;
+    Ok(format!("crates/kestrike-tools/{inside}"))
+}
+
+fn sealed_text(top: &Path, path: &str) -> String {
+    let full = top.join(path);
+    unlinked(&full, false).unwrap_or_else(|reason| panic!("{reason}"));
+    let real = fs::canonicalize(&full).expect("the path resolves");
+    let expected = fs::canonicalize(top).expect("the top resolves").join(path);
+    assert_eq!(real, expected, "{path} stands behind no link");
+    String::from_utf8(read(&full)).expect("UTF-8")
 }
 
 fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
+    unlinked(dir, true)?;
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -600,7 +939,9 @@ fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
             paths.push(format!("crates/kestrike-tools/src/measure/{name}"));
         }
     }
-    paths.push("crates/kestrike-tools/src/tools/measure_tape.rs".to_owned());
+    for root in ROOTS {
+        paths.push(format!("crates/kestrike-tools/src/tools/{root}"));
+    }
     paths.sort();
     Ok(paths)
 }
@@ -638,7 +979,7 @@ const ACCESSORS: &str = "macro_rules! accessors {
 /// that item included, although Rust resolves the parameter's name afresh inside a nested item.
 fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
-    let submodule = file != "mod.rs" && file != "measure_tape.rs";
+    let submodule = file != "mod.rs" && !ROOTS.contains(&file);
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
     let entries = tokens.entries();
@@ -727,6 +1068,8 @@ fn scan(text: &str, file: &str, modules: &[String]) -> Result<(), String> {
                 "super" => !submodule || word(before) == "::" || behind_path(index),
                 "include" | "include_str" | "include_bytes" | "cfg_attr" | "cfg_select"
                 | "target_os" | "target_family" | "target_vendor" | "target_env" => true,
+                "env" => word(after) != "::" || word(step(after, 1)) != "consts",
+                "time" | "Instant" | "SystemTime" | "UNIX_EPOCH" => true,
                 "cfg" => {
                     let predicate = if word(after) == "!" {
                         step(after, 1)
@@ -837,7 +1180,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "mod.rs defines accessors"
     );
     for path in &paths {
-        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        let text = sealed_text(&top, path);
         assert_eq!(scanned(&text, &file(path)), Ok(()), "{path}");
         let planted = format!("use crate::json;\n{text}");
         let refusal = Err("line 1 names crate::json".to_owned());
@@ -899,6 +1242,16 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "#[cfg(any(test, target_arch = \"aarch64\"))]",
         "let big = cfg!(target_endian = \"big\");",
         "let checked = cfg!(overflow_checks);",
+        "let span = std::env::var(\"SPAN\");",
+        "let args = std::env::args();",
+        "use std::env;",
+        "use std::env::{self, consts};",
+        "use std::env as environment;",
+        "let began = std::time::Instant::now();",
+        "use std::time as clock;",
+        "let began = Instant::now();",
+        "let now = SystemTime::now();",
+        "let since = now.duration_since(UNIX_EPOCH);",
         "macro_rules! root { ($v:tt ($c:tt)) => { $c::json::Value } }\npub type Outside = root!(pub(crate));",
         "macro_rules! up { ($s:tt) => { $s::$s::json::Value } }\npub type Outside2 = up!(super);",
         "macro_rules! ahead { ($c:ident) => { $c::json::Value } }",
@@ -932,7 +1285,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
     }
-    for root in ["mod.rs", "measure_tape.rs"] {
+    for root in ["mod.rs", ROOTS[0], ROOTS[1]] {
         assert!(scanned("use super::args;", root).is_err(), "{root}");
         assert!(scanned("mod tests;", root).is_err(), "{root}");
         assert!(scanned("use crate as k;", root).is_err(), "{root}");
@@ -958,6 +1311,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for visible in [
         "let tested = cfg!(test);",
+        "let os = std::env::consts::OS;",
+        "use std::env::consts::{ARCH, OS};",
         "accessors!(copied {} borrowed {});",
         "let rows = vec![format!(\"{}\", 1)];",
         "if !(a && b) { return !(c); }",
@@ -1036,39 +1391,82 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
+    let mut files = 0;
+    for path in walked(&package.join("src"))? {
+        let name = walked_name(package, &path)?;
+        if !name.ends_with(".rs") || sealed.contains(&name) {
+            continue;
+        }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        if types.iter().any(|name| text.contains(name.as_str())) {
+            impls::outside(&text, types).map_err(|refusal| format!("{name}: {refusal}"))?;
+        }
+        files += 1;
+    }
+    Ok(files)
+}
+
+#[test]
+fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
+    let types = vec!["Workload".to_owned()];
+    let refused = |line: usize, name: &str| Err(format!("line {line}: an impl of {name}"));
+    let late = "type W = Later;\ntype Later = Workload;\nimpl W {}\n";
+    assert_eq!(impls::outside(late, &types), Ok(()));
+    let early = "type Later = Workload;\ntype W = Later;\nimpl W {}\n";
+    assert_eq!(impls::outside(early, &types), refused(3, "W"));
+    let import = "use crate::measure::workload::Workload;\n";
+    let nested = format!("{import}mod fixture {{ pub struct Workload; }}\nimpl Workload {{}}\n");
+    assert_eq!(impls::outside(&nested, &types), Ok(()));
+    let plain = format!("{import}impl Workload {{}}\n");
+    assert_eq!(impls::outside(&plain, &types), refused(2, "Workload"));
+    let marker = "trait Marker<const N: usize> {}\n";
+    let sealed_type = "crate::measure::workload::Workload";
+    let braced = format!("{marker}impl Marker<{{ 1 }}> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&braced, &types), Ok(()));
+    let bare = format!("{marker}impl Marker<1> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&bare, &types), refused(2, "Workload"));
+    let dir = scratch();
+    let src = dir.join("src");
+    fs::create_dir(&src).expect("the directory is made");
+    let made = |name: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(src.join(name))
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+    };
+    made("elsewhere.inc");
+    let unread = impls_outside(&dir, &[], &types);
+    made("plain.rs");
+    let read = impls_outside(&dir, &[], &types);
+    for name in ["elsewhere.inc", "plain.rs"] {
+        fs::remove_file(src.join(name)).expect("the file is removed");
+    }
+    for path in [&src, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+    assert_eq!(unread, Ok(0));
+    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    assert_eq!(read, Err(refusal.to_owned()));
+}
+
 #[test]
 fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let top = package().join("../..");
     let sealed = sealed();
     let mut types = Vec::new();
     for path in &sealed {
-        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        let text = sealed_text(&top, path);
         types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
-    let mut pending = vec![package().join("src")];
-    let mut files = 0;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).expect("the directory lists") {
-            let entry = entry.expect("the entry reads");
-            let path = entry.path();
-            if entry.file_type().expect("the entry's type reads").is_dir() {
-                pending.push(path);
-                continue;
-            }
-            let inside = path.strip_prefix(package()).expect("a path of the package");
-            let name = format!("crates/kestrike-tools/{}", inside.display());
-            if !name.ends_with(".rs") || sealed.contains(&name) {
-                continue;
-            }
-            let text = String::from_utf8(read(&path)).expect("UTF-8");
-            if types.iter().any(|name| text.contains(name.as_str())) {
-                assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
-            }
-            files += 1;
-        }
-    }
-    assert!(files > sealed.len(), "{files} files read");
+    let files = impls_outside(&package(), &sealed, &types);
+    assert!(
+        files.as_ref().is_ok_and(|files| *files > sealed.len()),
+        "{files:?}"
+    );
     let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
     let line = json.lines().count() + 1;
     for (planted, at, name) in [
@@ -1163,11 +1561,9 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let refused =
         ["helper", "helper.rs", "alias.rs"].map(|name| Err(format!("{name} is no regular file")));
     assert_eq!(listings, refused);
-    let expected = [
-        "crates/kestrike-tools/src/measure/tape.rs",
-        "crates/kestrike-tools/src/tools/measure_tape.rs",
-    ];
-    assert_eq!(flat, Ok(expected.map(str::to_owned).to_vec()));
+    let mut expected = vec!["crates/kestrike-tools/src/measure/tape.rs".to_owned()];
+    expected.extend(ROOTS.map(|root| format!("crates/kestrike-tools/src/tools/{root}")));
+    assert_eq!(flat, Ok(expected));
 }
 
 #[test]
@@ -1180,4 +1576,117 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
         .collect();
     paths.sort();
     assert_eq!(paths, sealed());
+}
+
+#[test]
+fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
+    let dir = scratch();
+    let made = |path: &Path, text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
+    };
+    let measure = dir.join("measure");
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir(&measure).expect("the directory is made");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    made(&measure.join("tape.rs"), "pub struct Tape;\n");
+    made(&elsewhere.join("other.rs"), "impl Workload {}\n");
+    assert!(sealed_in(&measure).is_ok());
+    std::os::unix::fs::symlink(elsewhere.join("other.rs"), measure.join("linked.rs"))
+        .expect("the file link is made");
+    assert_eq!(
+        sealed_in(&measure),
+        Err("linked.rs is no regular file".to_owned())
+    );
+    fs::remove_file(measure.join("linked.rs")).expect("the link is removed");
+    std::os::unix::fs::symlink(&elsewhere, measure.join("beside")).expect("the link is made");
+    assert_eq!(
+        sealed_in(&measure),
+        Err("beside is no regular file".to_owned())
+    );
+    assert!(walked(&measure).is_err_and(|reason| reason.ends_with("beside is a symbolic link")));
+    fs::remove_file(measure.join("beside")).expect("the link is removed");
+    let linked_root = dir.join("linked-root");
+    std::os::unix::fs::symlink(&measure, &linked_root).expect("the root link is made");
+    assert!(walked(&linked_root).is_err_and(|reason| reason.ends_with("is a symbolic link")));
+    assert!(sealed_in(&linked_root).is_err());
+    let pipe = fifo(&measure, "waiting.rs");
+    let refused = walked(&measure).expect_err("a FIFO in the tree is refused");
+    assert!(
+        refused.ends_with("waiting.rs is no regular file or directory"),
+        "{refused}"
+    );
+    for path in [&pipe, &linked_root] {
+        fs::remove_file(path).expect("the entry is removed");
+    }
+    fs::remove_file(measure.join("tape.rs")).expect("the file is removed");
+    fs::remove_file(elsewhere.join("other.rs")).expect("the file is removed");
+    for path in [&measure, &elsewhere, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+}
+
+#[test]
+fn a_type_nested_past_the_bound_is_refused_and_the_scan_returns() {
+    let types = vec!["Workload".to_owned()];
+    let nested = |depth: usize| {
+        format!(
+            "impl Marker for {}Workload{} {{}}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    let within = impls::outside(&nested(64), &types);
+    assert_eq!(within, Err("line 1: an impl of Workload".to_owned()));
+    for depth in [65, 66, 10_000] {
+        let past = impls::outside(&nested(depth), &types);
+        assert_eq!(
+            past,
+            Err("line 1: a type nests deeper than 64 groups".to_owned()),
+            "{depth}"
+        );
+    }
+    let empty = format!(
+        "\nimpl Marker for {}{} {{}}\n",
+        "(".repeat(66),
+        ")".repeat(66)
+    );
+    assert_eq!(
+        impls::outside(&empty, &types),
+        Err("line 2: a type nests deeper than 64 groups".to_owned())
+    );
+    let alias = format!(
+        "type W = {}Workload{};\nimpl W {{}}\n",
+        "(".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let small = std::thread::Builder::new().stack_size(256 * 1024);
+    let scanned = small
+        .spawn(move || impls::outside(&alias, &["Workload".to_owned()]))
+        .expect("the thread starts")
+        .join()
+        .expect("the scan returns on a small stack");
+    assert_eq!(
+        scanned,
+        Err("line 1: a type nests deeper than 64 groups".to_owned())
+    );
+}
+
+#[test]
+fn a_walked_name_is_the_whole_utf_8_path_and_another_path_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let package = package();
+    let named = walked_name(&package, &package.join("src/measure/tape.rs"));
+    assert_eq!(
+        named,
+        Ok("crates/kestrike-tools/src/measure/tape.rs".to_owned())
+    );
+    let raw = std::ffi::OsStr::from_bytes(b"src/measure/t\xffpe.rs");
+    let refused = walked_name(&package, &package.join(raw)).expect_err("not UTF-8");
+    assert!(refused.ends_with("is no UTF-8 path"), "{refused}");
+    assert!(walked_name(&package, Path::new("/elsewhere/x.rs")).is_err());
 }

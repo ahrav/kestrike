@@ -2745,7 +2745,7 @@ pub(crate) struct Seed {
     pub(crate) keyed: bool,
     /// The volume holds an earlier build's format ([`earlier_format`]), and the record names the boot checkpoint when
     /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
-    /// format with root A's version field damaged in place of the earlier format.
+    /// format with both roots' version fields damaged in place of the earlier format.
     pub(crate) earlier: Option<(bool, bool)>,
 }
 
@@ -5823,9 +5823,15 @@ impl<'c> Fleet<'c> {
     /// it ran, and the sum over its shards of each shard's largest load on it, a load counting the larger of its
     /// storage's peak window and its device double's read bytes and a load that did not open included. Loads of one
     /// shard never run together, so one shard adds one load. The loads of different shards may lie in different
-    /// windows, so the sum is an upper bound of the host's window.
+    /// windows, so the sum is an upper bound of the host's window. A scenario with no reconciler takes the roles from
+    /// the topology and decodes no stored record for them.
     fn host_use(&self) -> Vec<HostUse> {
-        let now = self.roles_now();
+        let repairs = self.config.scenario.repairs();
+        let now = if repairs {
+            self.roles_now()
+        } else {
+            Vec::new()
+        };
         (self.topology.members.iter().enumerate())
             .map(|(member, of)| {
                 let loads = |cell: &Cell| {
@@ -5834,7 +5840,7 @@ impl<'c> Fleet<'c> {
                 };
                 HostUse {
                     host: of.host,
-                    roles: match self.config.scenario.repairs() {
+                    roles: match repairs {
                         true => (self.peak_roles.get(member).copied())
                             .unwrap_or(0)
                             .max(now[member]),
@@ -6126,7 +6132,10 @@ pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
 /// Counts each read and each write it forwards in `counts`, by key: the store of a tenure's serving duties and of a
 /// standby wait's view period, which aims no stale read. Each exact write of a volume record that drops ended pairs
 /// from the committed version its condition names ([`drops_ended_pairs`]) also counts in `drops`, whether it commits
-/// or loses that version to a later write, and one that commits adds each pair it removed. Each
+/// or loses that version to a later write, and one the store commits inside the write's own call adds each pair it
+/// removed, whatever the reply: the key's versions grew and the last holds the write's bytes. A drop the store holds
+/// commits inside a later request and adds its pairs only where that request is a write of the same bytes through
+/// this store. Each
 /// write whose reply is unknown joins `unknowns`. While `stale` aims at a shard and a record kind, the next read of
 /// such a record of the shard that returns a value returns the record as [`Stale`] names it, clears the aim and marks
 /// the stale read served: an earlier version once two committed versions or more stand, or the current version under
@@ -6230,12 +6239,18 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
-        // The handoff hook acts on shard records alone, so a volume record's outcome is the shared store's own.
-        if let Some(read) = drop
-            && matches!(outcome, Outcome::Committed(_))
-        {
-            let removed = removed_pairs(read, value);
-            (self.drops.borrow_mut().entry(*key).or_default().1).extend(removed);
+        if let Some(read) = drop {
+            // The store committed this drop inside this call when the key's versions grew and the last holds the
+            // drop's bytes. The reply does not say: a commit can come with an unknown reply and a `Committed` reply
+            // with no commit, and a held write the store applies ahead of this reply grows the count beside a
+            // refusal of this one.
+            let store = self.inner.0.borrow();
+            let versions = store.versions(key);
+            let own = versions.last().is_some_and(|item| item.value == *value);
+            if versions.len() > before.1 && own {
+                let removed = removed_pairs(read, value);
+                (self.drops.borrow_mut().entry(*key).or_default().1).extend(removed);
+            }
         }
         if outcome == Outcome::Unknown {
             let changed = conditioned.as_ref() != Some(value);
