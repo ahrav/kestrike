@@ -680,9 +680,6 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let field = |key| integer(members, key, &path);
         let (bytes, runtime) = (field("io_bytes")?, field("runtime")?);
         let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
-        if runtime == 0 {
-            return Err(Refusal::Runtime(job));
-        }
         if field("bw_samples")? == 0 {
             return Err(Refusal::Windows(job));
         }
