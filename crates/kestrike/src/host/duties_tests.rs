@@ -164,7 +164,7 @@ fn serve_turns<'w>(
     served.exit
 }
 
-fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
+pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
         expect: item.version,

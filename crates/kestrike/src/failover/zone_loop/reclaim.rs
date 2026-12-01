@@ -152,7 +152,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
-        let volume = records.record.active;
+        let record = records.record;
+        let volume = record.active;
         let Some((seq, event)) = records.active.latest(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
@@ -163,13 +164,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Settling), None);
         }
         let (ended, relisted) = if gone {
-            match self.reconciler.relisted(volume, host) {
+            match self.reconciler.relisted(&record, volume, host) {
                 Ok(witness) if witness.seq() == seq => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(volume, host) {
+            match self.reconciler.detachable(&record, volume, host) {
                 Ok(witness) if witness.seq() == seq => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -224,7 +225,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
-        let volume = records.record.active;
+        let record = records.record;
+        let volume = record.active;
         let latest = records.active.latest(host);
         let bound = latest.and_then(|(seq, event)| Some((seq, event.instance?)));
         let Some((seq, instance)) = bound else {
@@ -263,7 +265,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if at.saturating_sub(kept.at) < settle_us {
             return (Verdict::Wait(Reason::Settling), None);
         }
-        let witness = match self.reconciler.detachable(volume, host) {
+        let witness = match self.reconciler.detachable(&record, volume, host) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
@@ -282,7 +284,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
-        let released = (self.reconciler).release_attach(gate, &witness, &listings, timing);
+        let released = (self.reconciler).release_attach(gate, &record, &witness, &listings, timing);
         match released {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
