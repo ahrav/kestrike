@@ -1970,7 +1970,15 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     let refused = refused_under(&guard, &undrawn("guard"));
     assert!(refused.contains("the write guard is armed"), "{refused}");
 
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    let agent_plants = [
+        "unbound",
+        "unrevalidated",
+        "published-only",
+        "any-hold",
+        "unordered",
+        "kept-order",
+    ];
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
         assert!(
             refused.contains("a host agent plant is armed"),
@@ -2037,7 +2045,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     let refused = refused_under(&checkpoint, &|| run_shared(&config));
     assert!(refused.contains("checkpoint::PLANT is armed"), "{refused}");
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &|| run_shared(&config));
         assert!(
             refused.contains("a host agent plant is armed"),
