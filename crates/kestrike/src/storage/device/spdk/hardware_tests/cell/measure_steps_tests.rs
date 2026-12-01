@@ -10,7 +10,7 @@ use super::binding::{Host, OwnerLock, Record};
 use super::inputs::Inputs;
 use super::measure::{
     Device, Stopped, admit, admitted, admitted_by, advanced, awaited, checked, claimed, cleared,
-    concluded, custody_begun, custody_ended, device as probed, mark, marked, node_entry,
+    concluded, custody_begun, custody_ended, device as probed, finished, mark, marked, node_entry,
     node_serial, outside_run, persisted, pinned, placed, published, read_label, redrawn, retired,
     sealed, sealed_by, settled, staged, stale_step, unchanged,
 };
@@ -997,4 +997,46 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     assert_eq!(through.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     let kept = std::fs::read_to_string(&record).unwrap();
     assert_eq!(kept, super::measure_tests::WORKLOAD);
+}
+
+#[test]
+fn a_seal_without_the_owner_lock_leaves_another_commands_record_and_prints_exit_1() {
+    let _quiet = crate::bind::fixture::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let ran = whole(&scratch);
+    let mut candidate = inputs.clone();
+    candidate.class = "candidate".to_owned();
+    let none = || Ok(Vec::new());
+    let end = ended(
+        (&candidate, "made"),
+        Ok(&ran),
+        released(),
+        none,
+        provenance(),
+    );
+    assert_eq!(end.exit, 0);
+    let record = dir.join("cell-record");
+    let theirs = "the record of the command that holds the owner lock\n";
+    std::fs::write(&record, theirs).unwrap();
+    let other = freed(|| OwnerLock::acquire(dir).map_err(|_| "the owner lock".to_owned()));
+    let other = other.unwrap();
+    let (sealing, digest) = published(dir, SAMPLES, None);
+    assert!(sealing.is_none() && digest.is_none());
+    let unlocked = sealed(&inputs, end.clone(), sealing.is_some());
+    assert_eq!((unlocked.exit, unlocked.measures.len()), (1, 0));
+    assert_eq!(unlocked.record["unsynced"], "WouldBlock");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), theirs);
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, false, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    let line = printed.strip_prefix("\nRECORD ").unwrap();
+    let shown: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (&shown["exit"], &shown["unsynced"]),
+        (&1.into(), &"WouldBlock".into())
+    );
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), theirs);
+    assert!(!dir.join("cell-record.tmp").exists() && !dir.join("cell-samples").exists());
+    drop(other);
 }
