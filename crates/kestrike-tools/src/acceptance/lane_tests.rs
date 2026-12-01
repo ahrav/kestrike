@@ -532,6 +532,12 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
         let script_said = string_of(Some(recorded)).unwrap_or_default();
         let said = string_of(Some(said)).unwrap_or_default();
         match stated {
+            "read-reason" | "tree-reason" | "parse-reason" | "unassigned" => {
+                assert!(*kind == "sentence" && *library_kind == "sentence", "{name}");
+            }
+            _ => {}
+        }
+        match stated {
             "read-reason" | "tree-reason" => {
                 let at = script_said
                     .find("[Errno ")
@@ -708,14 +714,21 @@ fn awaited(path: &Path) -> String {
     }
 }
 
-#[test]
-fn a_child_that_outlasts_its_limit_is_ended_at_the_limit_before_any_second_read() {
+struct Outlasted {
+    outcome: Result<Value, Refusal>,
+    took: Duration,
+    pid: String,
+    alive: bool,
+    starts: usize,
+}
+
+fn outlasted(limit: Duration) -> Outlasted {
     let bench = Bench::new("lane-limit");
     bench.put(
         "act",
         b"printf '%s' \"$$\" > pid.new && /usr/bin/mv pid.new pid\n/usr/bin/rm lane/receipt.json\nexec /usr/bin/sleep 30\n",
     );
-    let adapter = bench.adapter(Duration::from_secs(1));
+    let adapter = bench.adapter(limit);
     let evidence = bench.text("lane");
     let began = Instant::now();
     let (outcome, pid, alive) = std::thread::scope(|scope| {
@@ -725,17 +738,44 @@ fn a_child_that_outlasts_its_limit_is_ended_at_the_limit_before_any_second_read(
         (call.join().expect("the call returns"), pid, alive)
     });
     let took = began.elapsed();
-    assert_eq!(refused(&outcome), "verify-receipts credit ran past 1 s");
-    assert!(
-        took >= Duration::from_secs(1) && took < Duration::from_secs(20),
-        "{took:?}"
-    );
-    assert!(alive, "the child {pid} stood while the call ran");
     assert!(
         !Path::new(&format!("/proc/{pid}")).exists(),
         "the child {pid} was reaped"
     );
-    assert_eq!(bench.starts().len(), 1, "the child starts once");
+    Outlasted {
+        outcome,
+        took,
+        pid,
+        alive,
+        starts: bench.starts().len(),
+    }
+}
+
+#[test]
+fn a_child_that_outlasts_its_limit_is_ended_at_the_limit_before_any_second_read() {
+    let ended = outlasted(Duration::from_secs(1));
+    assert_eq!(
+        refused(&ended.outcome),
+        "verify-receipts credit ran past 1 s"
+    );
+    assert!(
+        ended.took >= Duration::from_secs(1) && ended.took < Duration::from_secs(20),
+        "{:?}",
+        ended.took
+    );
+    assert_eq!(ended.starts, 1, "the child starts once");
+
+    let held = outlasted(Duration::from_secs(5));
+    assert_eq!(
+        refused(&held.outcome),
+        "verify-receipts credit ran past 5 s"
+    );
+    assert!(
+        held.alive,
+        "the child {} stood while the call ran",
+        held.pid
+    );
+    assert_eq!(held.starts, 1, "the child starts once");
 
     let control = Bench::new("lane-limit-control");
     control.put("act", b"/usr/bin/rm lane/receipt.json\nexit 0\n");

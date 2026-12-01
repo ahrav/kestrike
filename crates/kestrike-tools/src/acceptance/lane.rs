@@ -46,7 +46,8 @@ pub fn lane_pins(catalog: &Path, quint: &Path) -> Result<[Text; 2], Refusal> {
 /// caller's working directory, while the child runs in `top`.
 #[derive(Clone)]
 pub struct LaneAdapter {
-    /// The program that runs the verifier, given the verifier's path as its first argument.
+    /// The program that runs the verifier, given the verifier's path as its first argument, found as
+    /// [`std::process::Command`] finds a program in `top` and under the variables in `environ`.
     pub interpreter: PathBuf,
     /// The verifier the child runs; `judge_sha256` is the digest of its bytes.
     pub verifier: PathBuf,
@@ -69,8 +70,9 @@ impl LaneAdapter {
     /// run of the verifier, and returns the child's report with `receipt_sha256` and `judge_sha256` set
     /// to the SHA-256 of the receipt's and the verifier's first reads.
     ///
-    /// The steps run in this order: the pins of `catalog` and `quint` against `pinned`; [`plain_tree`]
-    /// on the evidence; the read and parse of `receipt.json` in the resolved directory; the read of the
+    /// The steps run in this order: the check that `verifier`, `catalog` and `quint` are absolute; the
+    /// pins of `catalog` and `quint` against `pinned`; [`plain_tree`] on the evidence; the read and
+    /// parse of `receipt.json` in the resolved directory and the check of its `inputs`; the read of the
     /// verifier; the child, given `--module` only for a nonempty `module`; the second reads, receipt
     /// first, then the pins, then the verifier, each against its first read; and the report on the
     /// first line of the child's standard output. The caller keeps every other writer out of the
