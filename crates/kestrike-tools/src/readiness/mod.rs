@@ -10,6 +10,7 @@ mod reads;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
+mod rerun;
 mod scan;
 mod sections;
 
@@ -34,6 +35,7 @@ pub use record::{
     check_pins, dated, distinct_texts, filled, is_name, is_requirement, is_slug, need, need_index,
     pin_digests, runbook_slug, same_person,
 };
+pub use rerun::{ended, judged_record, rerun};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
