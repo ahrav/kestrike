@@ -117,6 +117,10 @@ fn each_recorded_unseen_row_gives_the_recorded_answer() {
 fn the_tables_record_python_3_9_25_with_unicode_13_and_hold_the_four_counts() {
     let source = include_str!("decode_tables.json");
     assert_eq!(source.len(), 46_761);
+    assert_eq!(
+        crate::python::hexdigest(source.as_bytes()),
+        "bac546bceac03b9f7f2cb27e5cfb69cc56a998bd92e6a5213d0b9a872596feba"
+    );
     let Ok(Value::Object(document)) = json::parse_unique(source) else {
         panic!("the decoding tables are a JSON object");
     };
@@ -139,12 +143,13 @@ fn the_tables_record_python_3_9_25_with_unicode_13_and_hold_the_four_counts() {
 
 #[test]
 fn the_two_branches_drop_the_same_ascii_characters() {
-    let differing: Vec<char> = (0..=0x7f_u8)
+    let differing: Vec<(char, bool)> = (0..=0x7f_u8)
         .map(char::from)
-        .filter(|&character| {
-            let dropped = character != '\n'
-                && (character.is_control() || TABLES.format.contains(&u32::from(character)));
-            unseen(&character.to_string()) != dropped
+        .flat_map(|character| [(character, false), (character, true)])
+        .filter(|&(character, blanks)| {
+            let ascii = decoded(&character.to_string(), blanks).expect("no reference");
+            let general = decoded(&format!("{character}\u{e9}"), blanks).expect("no reference");
+            general != format!("{ascii}\u{e9}")
         })
         .collect();
     assert!(

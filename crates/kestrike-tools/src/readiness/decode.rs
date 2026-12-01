@@ -93,15 +93,15 @@ fn numbers(value: &Value) -> HashSet<u32> {
     items.iter().map(number).collect()
 }
 
-/// `unescape` replaces the character references of `text` in one pass from left to right, as Python's
-/// `html.unescape` does. A reference is `&` and the longest of `#` with decimal digits, `#x` or `#X` with
-/// hexadecimal digits, or a name of 1 to [`NAME_LIMIT`] characters outside [`NAME_ENDS`], each including
-/// a trailing `;` if present.
+/// `unescape` replaces the character references of `text` in one pass from left to right. A reference
+/// is `&` and the longest of `#` with decimal digits, `#x` or `#X` with hexadecimal digits, or a name of
+/// 1 to 32 characters other than a tab, a line feed, a form feed, a space, `<`, `&`, `#` and `;`, each
+/// including a trailing `;` if present.
 ///
 /// # Errors
 ///
-/// `unescape` returns [`Refusal::fault`] if a decimal reference contains more than [`DIGITS_LIMIT`]
-/// digits.
+/// `unescape` returns [`Refusal::fault`] if a decimal reference holds more than 4,300 digits, leading
+/// zeros counted.
 pub fn unescape(text: &str) -> Result<String, Refusal> {
     if !text.contains('&') {
         return Ok(text.to_owned());
@@ -139,13 +139,7 @@ fn numbered(after: &str, decoded: &mut String) -> Result<Option<usize>, Refusal>
     };
     let digits = bytes[start..]
         .iter()
-        .take_while(|byte| {
-            if radix == 16 {
-                byte.is_ascii_hexdigit()
-            } else {
-                byte.is_ascii_digit()
-            }
-        })
+        .take_while(|byte| char::from(**byte).is_digit(radix))
         .count();
     if digits == 0 {
         return Ok(None);
@@ -171,11 +165,7 @@ fn numbered(after: &str, decoded: &mut String) -> Result<Option<usize>, Refusal>
     } else if !tables.dropped.contains(&code) {
         decoded.push(char::from_u32(code).expect("a scalar value"));
     }
-    Ok(Some(if bytes.get(end) == Some(&b';') {
-        end + 1
-    } else {
-        end
-    }))
+    Ok(Some(end + usize::from(bytes.get(end) == Some(&b';'))))
 }
 
 /// `after` starts immediately after the `&` of a candidate named reference. `named` appends to
@@ -190,30 +180,30 @@ fn named(after: &str, decoded: &mut String) -> Option<usize> {
         .map(|(at, character)| at + character.len_utf8())
         .collect();
     let last = *ends.last()?;
-    if after[last..].starts_with(';') {
+    let end = if after[last..].starts_with(';') {
         ends.push(last + 1);
-    }
-    let end = *ends.last()?;
+        last + 1
+    } else {
+        last
+    };
     let named = &TABLES.named;
     if let Some(replacement) = named.get(&after[..end]) {
         decoded.push_str(replacement);
         return Some(end);
     }
-    let prefixes = ends.len().saturating_sub(1);
-    let (prefix, replacement) = ends[..prefixes]
-        .iter()
-        .skip(1)
+    let (prefix, replacement) = (2..ends.len())
         .rev()
-        .find_map(|&prefix| Some((prefix, named.get(&after[..prefix])?)))?;
+        .map(|characters| ends[characters - 1])
+        .find_map(|prefix| Some((prefix, named.get(&after[..prefix])?)))?;
     decoded.push_str(replacement);
     decoded.push_str(&after[prefix..end]);
     Some(end)
 }
 
-/// `unquote` decodes the percent escapes of `text` as Python's `urllib.parse.unquote` does: within each
-/// longest run of ASCII characters, `%` and two hexadecimal digits of either case is that byte and any
-/// other byte stands for itself, and the run's bytes decode as UTF-8 with U+FFFD for each maximal
-/// ill-formed part. Characters outside ASCII between two runs stay as they are.
+/// `unquote` decodes the percent escapes in each longest run of ASCII characters of `text`: `%` and two
+/// hexadecimal digits of either case is that byte, any other byte stands for itself, and the run's bytes
+/// decode as UTF-8 with U+FFFD for each maximal ill-formed part. Characters outside ASCII remain
+/// unchanged.
 pub fn unquote(text: &str) -> String {
     if !text.contains('%') {
         return text.to_owned();
@@ -224,7 +214,9 @@ pub fn unquote(text: &str) -> String {
         let ascii = rest
             .find(|character: char| !character.is_ascii())
             .unwrap_or(rest.len());
-        decoded.push_str(&String::from_utf8_lossy(&unquoted(&rest[..ascii])));
+        decoded.push_str(&String::from_utf8_lossy(&unquoted(
+            &rest.as_bytes()[..ascii],
+        )));
         rest = &rest[ascii..];
         let other = rest
             .find(|character: char| character.is_ascii())
@@ -235,34 +227,31 @@ pub fn unquote(text: &str) -> String {
     decoded
 }
 
-/// `run` holds ASCII characters alone, so each byte index of `run` is a character boundary.
-fn unquoted(run: &str) -> Vec<u8> {
-    let bytes = run.as_bytes();
+fn unquoted(bytes: &[u8]) -> Vec<u8> {
+    let hex = |at: usize| {
+        bytes
+            .get(at)
+            .and_then(|&byte| char::from(byte).to_digit(16))
+    };
     let mut unquoted = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        let escaped = (bytes[at] == b'%')
-            .then(|| run.get(at + 1..at + 3))
-            .flatten()
-            .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
-        match escaped {
-            Some(byte) => {
-                unquoted.push(byte);
-                at += 3;
-            }
-            None => {
-                unquoted.push(bytes[at]);
-                at += 1;
-            }
+        if bytes[at] == b'%'
+            && let (Some(high), Some(low)) = (hex(at + 1), hex(at + 2))
+        {
+            unquoted.push(u8::try_from(high << 4 | low).expect("two hexadecimal digits"));
+            at += 3;
+        } else {
+            unquoted.push(bytes[at]);
+            at += 1;
         }
     }
     unquoted
 }
 
-/// `decoded` applies [`unescape`], then with `blanks` replaces each tab and form feed by one space, then
-/// applies [`unquote`], then drops every backslash, every character of the category `Cc` but the line
-/// feed and every character of the category `Cf`.
+/// `decoded` applies [`unescape`]; where `blanks` is true, it replaces each tab and form feed by one
+/// space. It then applies [`unquote`] and drops every backslash, every character of the category `Cc`
+/// but the line feed and every character that Unicode 13.0.0 assigns the category `Cf`.
 ///
 /// # Errors
 ///
