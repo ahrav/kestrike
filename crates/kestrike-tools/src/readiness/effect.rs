@@ -15,7 +15,13 @@ use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
 use crate::text::{Text, text};
 
-pub const EFFECT: &str = "Highest effect and overlays";
+macro_rules! effect {
+    () => {
+        "Highest effect and overlays"
+    };
+}
+
+pub const EFFECT: &str = effect!();
 
 pub const HEADER: [&str; 2] = ["| Row | Content |", "| --- | --- |"];
 
@@ -41,7 +47,9 @@ static HEADER_ROW: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:\| ([A-Za-z][A-Za-z /]*) \|[^<]*)\z"));
 static MILD_ROW: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r"\A(?:\| Highest effect and overlays \| (?:READ-ONLY|REVERSIBLE)",
+        r"\A(?:\| ",
+        effect!(),
+        r" \| (?:READ-ONLY|REVERSIBLE)",
         r"(?:[ ,;()][A-Za-z0-9 ,;()\-]*)? \|)\z",
     ))
 });
@@ -57,59 +65,40 @@ fn other() -> String {
     format!(r#"\]\[|!\[|\]\({DESTINATION}(?:[\s\x1c-\x1f(<>"'\\%&]|\z)"#)
 }
 
+const BLANK: &str = r"[\s\x1c-\x1f&&[^\r\n]]";
+
 /// The words `irreversible` and `high blast radius`, each letter in any case. Between two letters of a
 /// word stand zero or more matches of [`UNSHOWN`]; between two words stand zero or more white space
 /// characters other than a carriage return and a line feed, hyphens, line ends with the quote markers
 /// that open the next line, matches of [`UNSHOWN`] and closed anchors.
 fn risky() -> String {
     let within = format!("(?:{UNSHOWN})*");
-    let between = format!(r"(?:[\s\x1c-\x1f&&[^\r\n]]|-|[\r\n](?:[ \t]*>)*|{UNSHOWN}|{CLOSED})*");
-    let classes = [&["irreversible"][..], &["high", "blast", "radius"]].map(|words| {
+    let between = format!(r"(?:{BLANK}|-|[\r\n](?:[ \t]*>)*|{UNSHOWN}|{CLOSED})*");
+    let word = |word: &str| {
+        word.chars()
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join(&within)
+    };
+    let phrase = |words: &[&str]| {
         words
             .iter()
-            .map(|word| {
-                word.chars()
-                    .map(String::from)
-                    .collect::<Vec<_>>()
-                    .join(&within)
-            })
+            .map(|one| word(one))
             .collect::<Vec<_>>()
             .join(&between)
-    });
-    cased(&classes.join("|"))
+    };
+    folded(&format!(
+        "{}|{}",
+        phrase(&["irreversible"]),
+        phrase(&["high", "blast", "radius"])
+    ))
 }
 
-/// `cased` expands each ASCII letter of `pattern` outside an escape into a class: its two ASCII cases,
-/// with U+0130 and U+0131 beside `i`, U+212A beside `k` and U+017F beside `s`, the code points a
-/// case-insensitive Python 3.9.25 pattern matches for that letter. An escape is a backslash and the
-/// character behind it, and `\x` takes up to two further characters.
-fn cased(pattern: &str) -> String {
-    let mut written = String::with_capacity(pattern.len() * 4);
-    let mut rest = pattern.chars();
-    while let Some(character) = rest.next() {
-        match character {
-            '\\' => {
-                written.push(character);
-                let escaped = rest.next();
-                written.extend(escaped);
-                if escaped == Some('x') {
-                    written.extend(rest.by_ref().take(2));
-                }
-            }
-            'A'..='Z' | 'a'..='z' => {
-                let lower = character.to_ascii_lowercase();
-                let extra = match lower {
-                    'i' => r"\x{130}\x{131}",
-                    'k' => r"\x{212a}",
-                    's' => r"\x{17f}",
-                    _ => "",
-                };
-                written.push_str(&format!("[{lower}{}{extra}]", lower.to_ascii_uppercase()));
-            }
-            other => written.push(other),
-        }
-    }
-    written
+/// `folded` matches `pattern` in any letter case and reads each `i` of `pattern` as a class of `i`,
+/// U+0130 and U+0131, which a case-insensitive Python 3.9.25 pattern matches for `i`. Every `i` of
+/// `pattern` stands as a literal letter, outside an escape and a class.
+fn folded(pattern: &str) -> String {
+    format!("(?i:{})", pattern.replace('i', r"[i\x{130}\x{131}]"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,17 +109,17 @@ pub enum Effect {
     Marked,
 }
 
-/// `stated_effect` returns `Risky` when [`RISKY`] matches `content` or its [`decoded`] form. Otherwise
+/// `stated_effect` returns `Risky` when `RISKY` matches `content` or its [`decoded`] form. Otherwise
 /// it returns `None` unless the first line starts with `# ` and holds no `<`, the second line is empty,
 /// the third and fourth lines are [`HEADER`], and the lines from the fifth up to the next empty line
-/// match [`HEADER_ROW`] whole with the names of [`HEADER_ROWS`] in order, the [`EFFECT`] row also
-/// matching [`MILD_ROW`] whole. For such a header it returns `Mild` when [`plainly`] returns true and
+/// match `HEADER_ROW` whole with the names of [`HEADER_ROWS`] in order, the [`EFFECT`] row also
+/// matching `MILD_ROW` whole. For such a header it returns `Mild` when [`plainly`] returns true and
 /// `Marked` when it returns false.
 ///
 /// # Errors
 ///
 /// `stated_effect` returns the fault of [`decoded`] and of [`plainly`]; [`decoded`] runs only when
-/// [`RISKY`] misses `content`.
+/// `RISKY` misses `content`.
 pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
     if RISKY.is_match(content) || RISKY.is_match(&decoded(content, false)?) {
         return Ok(Some(Effect::Risky));
@@ -142,11 +131,10 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
     {
         return Ok(None);
     }
-    let rest = &lines[4..];
-    let rows = &rest[..rest
-        .iter()
-        .position(|line| line.is_empty())
-        .unwrap_or(rest.len())];
+    let rows = lines[4..]
+        .split(|line| line.is_empty())
+        .next()
+        .unwrap_or_default();
     let held = rows.len() == HEADER_ROWS.len()
         && rows.iter().zip(HEADER_ROWS).all(|(row, name)| {
             HEADER_ROW
@@ -167,8 +155,8 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a
 /// character outside ASCII, holds `&` and [`unescape`] yields a character outside ASCII, holds `<!--`,
 /// or holds three backticks or three tildes and [`inset`] matches a line of `lines`. Otherwise it
-/// returns true when `content` holds no `<` and [`OTHER`] misses it. Otherwise it returns whether
-/// [`bare`] accepts the [`unspanned`] text of every line that [`ODD`] matches, among the [`visible`]
+/// returns true when `content` holds no `<` and `OTHER` misses it. Otherwise it returns whether
+/// [`bare`] accepts the [`unspanned`] text of every line that `ODD` matches, among the [`visible`]
 /// lines when `content` holds three backticks or three tildes and among all of `lines` otherwise.
 ///
 /// # Errors
@@ -201,7 +189,7 @@ pub fn plainly(content: &str, lines: &[&str]) -> Result<bool, Refusal> {
 /// `Readings` stores the [`decoded`], [`plain`] and [`shown`] forms of one text in that order.
 pub type Readings = [String; 3];
 
-/// `plain` is the [`decoded`] form of `text` with every match of [`MARKUP`] removed.
+/// `plain` is the [`decoded`] form of `text` with every match of `MARKUP` removed.
 ///
 /// # Errors
 ///
@@ -324,24 +312,18 @@ fn named(file: &Text) -> Option<&str> {
 }
 
 fn holds_name(form: &str, name: &str) -> bool {
-    let mut dotted: Vec<usize> = Vec::new();
+    let mut past = 0;
     let mut from = 0;
     while let Some(found) = form[from..].find(name) {
         let at = from + found;
-        if dotted.is_empty() {
-            dotted = vec![form.len(); form.len() + 1];
-            for offset in (0..form.len()).rev() {
-                if form.as_bytes()[offset] == b'.' {
-                    dotted[offset] = dotted[offset + 1];
-                } else {
-                    dotted[offset] = offset;
-                }
-            }
+        let end = at + name.len();
+        if end > past {
+            past = end + form[end..].bytes().take_while(|&byte| byte == b'.').count();
         }
         let ahead = form[..at].chars().next_back();
-        let behind = form[dotted[at + name.len()]..].chars().next();
+        let behind = form[past..].chars().next();
         if !ahead.is_some_and(|character| slugged(character) || character == '.')
-            && !behind.is_some_and(|character| slugged(character) || matches!(character, '.' | '/'))
+            && !behind.is_some_and(|character| slugged(character) || character == '/')
         {
             return true;
         }
@@ -356,8 +338,9 @@ fn holds_name(form: &str, name: &str) -> bool {
 const RISKY_NEED: &str = "its IRREVERSIBLE or HIGH-BLAST-RADIUS step asks of it";
 
 const UNSTATED_NEED: &str = concat!(
-    "its header, stating no READ-ONLY or REVERSIBLE effect in the row `Highest effect and overlays` of ",
-    "the table under its title, asks of it",
+    "its header, stating no READ-ONLY or REVERSIBLE effect in the row `",
+    effect!(),
+    "` of the table under its title, asks of it",
 );
 
 const MARKED_NEED: &str = concat!(
@@ -435,6 +418,27 @@ fn indexed<'v>(
     })
 }
 
+fn paged<'r>(alarm: &Text, row: &'r Value) -> Result<Option<&'r Text>, Refusal> {
+    let fault = |what: &str| Refusal::fault(text!("alarm row ", alarm, " ", what));
+    let Value::Object(row) = row else {
+        return Err(fault("is no object"));
+    };
+    let severity = row
+        .get("severity")
+        .ok_or_else(|| fault("holds no severity"))?;
+    if !is(severity, "page") {
+        return Ok(None);
+    }
+    match row.get("runbook") {
+        None => Err(fault("holds no runbook")),
+        Some(Value::Array(_) | Value::Object(_)) => {
+            Err(fault("names its runbook by a list or an object"))
+        }
+        Some(Value::String(runbook)) => Ok(Some(runbook)),
+        Some(Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Null) => Ok(None),
+    }
+}
+
 /// `live_rungs` maps each entry id that needs a live rung to its first reason, in this order: each
 /// entry whose file's [`stated_effect`] is `Risky`; then, for each alarm of `alarms` in the order of
 /// its id whose `severity` is `page` and whose `runbook` is an entry's id, that entry, and where that
@@ -471,7 +475,10 @@ pub fn live_rungs(
             .entry(entry.id.clone())
             .or_insert_with(|| Text::from(RISKY_NEED));
     }
-    let by_id: BTreeMap<&Text, &Entry<'_>> = read.iter().map(|entry| (entry.id, entry)).collect();
+    let mut by_id: BTreeMap<&Text, &Entry<'_>> = BTreeMap::new();
+    for entry in &read {
+        by_id.insert(entry.id, entry);
+    }
     let mut procedures: BTreeMap<&Text, Vec<&Text>> = BTreeMap::new();
     for entry in read.iter().filter(|entry| is(entry.kind, "procedure")) {
         procedures.entry(entry.file).or_default().push(entry.id);
@@ -480,24 +487,8 @@ pub fn live_rungs(
         alarms.map(|rows| rows.iter().collect()).unwrap_or_default();
     rows.sort_by(|one, other| one.0.cmp(&other.0));
     for (alarm, row) in rows {
-        let fault = |what: &str| Refusal::fault(text!("alarm row ", alarm, " ", what));
-        let Value::Object(row) = row else {
-            return Err(fault("is no object"));
-        };
-        if !is(
-            row.get("severity")
-                .ok_or_else(|| fault("holds no severity"))?,
-            "page",
-        ) {
+        let Some(runbook) = paged(alarm, row)? else {
             continue;
-        }
-        let runbook = match row.get("runbook") {
-            None => return Err(fault("holds no runbook")),
-            Some(Value::Array(_) | Value::Object(_)) => {
-                return Err(fault("names its runbook by a list or an object"));
-            }
-            Some(Value::String(runbook)) => runbook,
-            Some(_) => continue,
         };
         let Some(guide) = by_id.get(runbook) else {
             continue;
@@ -520,7 +511,7 @@ pub fn live_rungs(
         let need = match entry.effect {
             None => UNSTATED_NEED,
             Some(Effect::Marked) => MARKED_NEED,
-            Some(_) => continue,
+            Some(Effect::Risky | Effect::Mild) => continue,
         };
         needs
             .entry(entry.id.clone())

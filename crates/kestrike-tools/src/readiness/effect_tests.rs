@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::{
-    Effect, HEADER, HEADER_ROW, HEADER_ROWS, INLINE, MARKUP, MILD_ROW, ODD, OTHER, RISKY, cased,
-    holds_name, live_rungs, plain, plainly, read_lines, readings, routed, shown, stated_effect,
+    BLANK, Effect, HEADER, HEADER_ROW, HEADER_ROWS, INLINE, MARKUP, MILD_ROW, ODD, OTHER, RISKY,
+    folded, holds_name, live_rungs, plain, plainly, read_lines, readings, routed, shown,
+    stated_effect, unlived,
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
@@ -118,6 +119,20 @@ fn used(used: &str, input: &str) -> Result<Value, Refusal> {
         }),
         "routed" => routed(input, &alarm("volume-impaired"), &files()).map(listed),
         "routed_spaced" => routed(input, &alarm("volume impaired"), &files()).map(listed),
+        "routed_accented" => {
+            let files = [Text::from("docs/runbooks/f\u{e4}ilover/x.md")];
+            routed(input, &alarm("volume-impaired"), &files).map(listed)
+        }
+        "routed_short" => {
+            routed(input, &alarm("volume-impaired"), &[Text::from("short")]).map(listed)
+        }
+        "unlived" => {
+            let (name, status) = input.split_once('\t').unwrap_or((input, ""));
+            Ok(Value::String(unlived(
+                &Text::from(name),
+                &Text::from(status),
+            )))
+        }
         other => panic!("a row of the effect has no use {other}"),
     }
 }
@@ -232,7 +247,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 75);
+    assert_eq!(documents_support::pairs_hold(&rows), 79);
 }
 
 #[test]
@@ -252,6 +267,7 @@ fn each_form_and_function_has_rows() {
         "READINGS",
         "READ_LINES",
         "ROUTED",
+        "UNLIVED",
     ] {
         let count = listed_in("rows")
             .iter()
@@ -296,25 +312,25 @@ fn an_entry_whose_id_is_no_text_is_a_fault() {
 #[test]
 fn a_paging_runbook_verified_at_the_tabletop_alone_holds_the_runbooks_gate() {
     let case = "test_a_paging_runbook_verified_at_the_tabletop_alone_holds_the_runbooks_gate";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 2);
 }
 
 #[test]
 fn a_runbook_with_an_irreversible_or_high_blast_radius_step_needs_a_live_rung() {
     let case = "test_a_runbook_with_an_irreversible_or_high_blast_radius_step_needs_a_live_rung";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 3);
 }
 
 #[test]
 fn a_mild_effect_is_read_from_the_header_table_alone_and_a_risky_one_on_any_line() {
     let case = "test_a_mild_effect_is_read_from_the_header_table_alone_and_a_risky_one_on_any_line";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 278);
 }
 
 #[test]
 fn a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung() {
     let case = "test_a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 104);
 }
 
 #[test]
@@ -340,7 +356,7 @@ fn the_header_rows_the_check_reads_are_the_rows_of_the_readmes_header_contract()
 #[test]
 fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title() {
     let case = "test_every_committed_runbook_states_its_effect_in_the_header_table_under_its_title";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 28);
     let committed = object(member(&RECORDED, "committed"));
     let effects = object(member(committed, "effects"));
     let mut stated: BTreeMap<&str, Value> = BTreeMap::new();
@@ -370,7 +386,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
 #[test]
 fn the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links() {
     let case = "test_the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links";
-    assert!(carried(case) > 0);
+    assert_eq!(carried(case), 12);
     let entries: Vec<&Object> = listed_in("index").iter().map(object).collect();
     let by_id: BTreeMap<&str, &Object> = entries
         .iter()
@@ -413,7 +429,7 @@ fn the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_r
 }
 
 #[test]
-fn the_name_test_reads_each_occurrence_in_a_run_of_dots_in_constant_time() {
+fn a_name_of_one_dot_is_held_behind_a_long_run_of_dots_and_a_blank_alone() {
     let dots = ".".repeat(200_000);
     assert!(!holds_name(&format!("{dots}a"), "."));
     assert!(holds_name(&format!("{dots} "), "."));
@@ -424,7 +440,7 @@ fn each_letter_s_class_matches_the_code_points_the_interpreter_folds_to_it() {
     let every: String = ('\0'..=char::MAX).collect();
     for (letter, recorded) in object(member(&RECORDED, "folds")).iter() {
         let letter = letter.to_str().unwrap_or_default();
-        let class = crate::classes::compiled(&cased(letter));
+        let class = crate::classes::compiled(&folded(letter));
         let found: Vec<Value> = class
             .find_iter(&every)
             .flat_map(|matched| matched.as_str().chars())
@@ -432,4 +448,15 @@ fn each_letter_s_class_matches_the_code_points_the_interpreter_folds_to_it() {
             .collect();
         assert_eq!(&Value::Array(found), recorded, "{letter}");
     }
+}
+
+#[test]
+fn the_blank_between_two_words_is_each_code_point_the_interpreter_reads_as_one() {
+    let every: String = ('\0'..=char::MAX).collect();
+    let found: Vec<Value> = crate::classes::compiled(BLANK)
+        .find_iter(&every)
+        .flat_map(|matched| matched.as_str().chars())
+        .map(|character| Value::Integer(u64::from(u32::from(character)).into()))
+        .collect();
+    assert_eq!(&Value::Array(found), member(&RECORDED, "blanks"));
 }
