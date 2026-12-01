@@ -70,12 +70,25 @@ impl Opening {
             _ => return None,
         };
         let (generation, session) = (number("generation")?, number("session")?);
+        let owner_file = object.get("owner_file")?.as_bool()?;
+        let fallback = match object.get("fallback")? {
+            serde_json::Value::Null => false,
+            value => value.as_str()? == "harness" || return None,
+        };
+        let loaded = match open {
+            Opened::Warm => owner_file && !fallback,
+            Opened::Cold => owner_file == fallback,
+            Opened::Refused => true,
+        };
+        if !loaded {
+            return None;
+        }
         let opening = Self {
             open,
             reason_code: object.get("reason_code")?.as_str()?.to_owned(),
             generation,
             session,
-            owner_file: object.get("owner_file")?.as_bool()?,
+            owner_file,
             run: object.get("run")?.as_str()?.to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
@@ -257,7 +270,7 @@ impl Case<'_> {
         }
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
-            Opened::Refused => self.answers.len() <= keys,
+            Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
             _ => self.answers.len() == keys,
         };
         if !counted {
