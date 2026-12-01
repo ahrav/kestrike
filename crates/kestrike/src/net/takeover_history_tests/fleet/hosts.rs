@@ -540,10 +540,12 @@ impl Scenario {
 
     /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az` and
     /// `large` layouts, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index
-    /// the layout it indexes, `tiny` for an enrollment crash cell and a replacement crash cell, `az` for a zone script,
-    /// `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles and `small` for every
-    /// other host or reconciler script. A crash-table scenario, of enrollment or of replacement, needs one reconciler:
-    /// `Fleet::aim` arms a cell only for reconciler 0.
+    /// the layout it indexes, `tiny` for an enrollment crash cell that is not fresh and a replacement crash cell, `az`
+    /// for a zone script, `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles
+    /// and `small` for every other host or reconciler script, a fresh enrollment crash cell among them. A crash-table
+    /// scenario, of enrollment or of replacement, needs one reconciler: `Fleet::aim` arms a cell only for
+    /// reconciler 0. The drawn cycles need one or two reconcilers, since a drawn reconciler fault names one of its
+    /// zone's reconcilers.
     /// A hosted scenario needs at most `DETECT_HOSTS` hosts a zone, the placement bound `watch_bounds` gives each
     /// host's detector.
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
@@ -671,7 +673,11 @@ impl Scenario {
     }
 
     /// Whether the scenario's loss leaves a need the loop reserves a census slot for, which F4's reservation witness
-    /// reads. In the other scenarios the boot census already lists every named standby.
+    /// reads. The third-host cell is one: the loop names s2's third standby after boot, on a slot it reserves once H5
+    /// took s2 over. The drawn cycles are another: after a round that loses a host or moves a shard to its standby,
+    /// the loop names a standby on a slot it reserves, and a run whose rounds leave it none to name, as host restarts
+    /// alone do, reads the witness unrun. In a scenario outside the list the witness is not required: where the loop
+    /// names no standby after boot, the boot census already lists every named standby.
     pub(crate) fn reserves(self) -> bool {
         matches!(
             self,
@@ -687,10 +693,12 @@ impl Scenario {
                 | Self::AttachClosed
                 | Self::Racing
                 | Self::Crash(_)
+                | Self::Cycles
                 | Self::PlaneOutage
                 | Self::StoreOutage
                 | Self::StoreLatency
                 | Self::EnrollOutage
+                | Self::Successive(super::successive::Cell::ThirdHost)
         )
     }
 
@@ -730,7 +738,7 @@ impl Scenario {
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
-            Self::Cycles => !matches!(verdict, "fence before admission" | "untouched shards"),
+            Self::Cycles => verdict != "untouched shards",
             Self::Wave { .. } | Self::WaveCase(_) => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
@@ -1376,7 +1384,8 @@ pub(crate) struct HostLog {
     /// report did not, the boot's first accepted report included.
     pub(crate) held: Vec<(u64, u64, u32)>,
     /// The recovery each entry of [`HostLog::held`] carried in that report, at the same index: its kind, outcome,
-    /// refusing check and next step, as the report reader accepted them.
+    /// refusing check, next step and the class of the store error that check carries, as the report reader accepted
+    /// them.
     pub(crate) held_recovery: Vec<HeldRecovery>,
     pub(crate) handoffs: Vec<super::handoff::Handed>,
     pub(crate) parks: Vec<super::handoff::Park>,
@@ -1497,12 +1506,15 @@ impl core::fmt::Debug for HostLog {
     }
 }
 
-/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step.
+/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step, and the class of
+/// the store error the refusing check carries. A restart's bump refuses with the same kind, outcome, check and next
+/// step for every store error, so the class alone tells an unknown reply from any other refusal of the write.
 pub(crate) type HeldRecovery = (
     Option<report::RecoveryKind>,
     Option<report::RecoveryOutcome>,
     Option<report::RecoveryCheck>,
     Option<report::RecoveryNext>,
+    Option<report::StoreClass>,
 );
 
 /// One entry of [`HostLog::stores`]: the round since the hosts started, the host, the shard, and the entry's store
@@ -1704,8 +1716,7 @@ pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     use super::Verdict;
     let zones = &report.zones;
-    let requests: u32 = zones.down_requests.iter().sum();
-    if zones.down_writes + zones.down_calls + requests as usize > 0 {
+    if zones.down_writes > 0 || zones.down_calls > 0 || zones.down_requests != [0; 3] {
         let at = format!(
             "{} writes, {} provider calls, {:?} requests",
             zones.down_writes, zones.down_calls, zones.down_requests
@@ -2331,10 +2342,6 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let at = format!("shard {shard} moved {} times", moved(shard));
         return Err(Verdict::Fail(HEALTHY_MOVED, at));
     }
-    // The checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
-    if scenario.repairs() && recon.premise_failed {
-        return Err(Verdict::Unrun(PROBER_PREMISE));
-    }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
         return Err(Verdict::Fail(SECOND_VOLUME, at));
@@ -2659,6 +2666,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::ZonePaused => {
             let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
+            // The script pauses member 0, so the leftover entries are that host's, one on each shard the layout
+            // seeds it as owner of. The set comes from the run's shape and from no row of the report, so a report
+            // whose rows name another owner does not move it.
+            let shape = &report.config.shape;
+            let host = shape.host_of(0).map(Host::get);
+            let paused: BTreeSet<(u32, u64)> = (0..shape.shards as usize)
+                .filter_map(|at| shape.seeded(at))
+                .filter(|placement| placement.owner == 0)
+                .filter_map(|placement| Some((placement.shard.get(), host?)))
+                .collect();
             // Each committed end has one planned `End` tick of its shard and host, and the hold held on every tick.
             let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
                 .map(|&(shard, host, ..)| (shard, host))
@@ -2669,7 +2686,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let held = !planned.is_empty()
                 && planned == committed
                 && zones.end_ticks.iter().all(|tick| tick.3);
-            let exact = !ends.is_empty() && ends == leftover && zones.down_ends.len() == ends.len();
+            let exact = !ends.is_empty()
+                && ends == leftover
+                && zones.down_ends.len() == ends.len()
+                && leftover == paused
+                && zones.leftover.len() == leftover.len();
             let every = |count: usize| count > 0 && count == zones.leftover.len();
             let mut witnesses = vec![
                 (zones.returned, AZ_DOWN),
@@ -2792,8 +2813,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
         Scenario::UnknownBump => {
-            // H3's report carries s3's entry in phase `Held` with the restart its bump's unknown reply refused, and
-            // s3's named standby, H0, takes it over.
+            // H3's report carries s3's entry in phase `Held` with the restart its bump refused: a hold, with the
+            // store class of an unknown reply. Every store error refuses the bump as a hold, so the class is what
+            // names the unknown reply. s3's named standby, H0, takes it over.
             let held =
                 (log.held.iter().zip(&log.held_recovery)).any(|(&(_, host, shard), recovery)| {
                     (host, shard) == (UNKNOWN_HOST, 4)
@@ -2803,7 +2825,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                                 Some(report::RecoveryKind::Restart),
                                 Some(report::RecoveryOutcome::Refused),
                                 Some(report::RecoveryCheck::Bump),
-                                _
+                                Some(report::RecoveryNext::Hold),
+                                Some(report::StoreClass::Unknown)
                             )
                         )
                 });
@@ -2826,7 +2849,35 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
         Scenario::Cycles => super::cycles::witnesses(report),
     };
-    if let Some(failed) = super::oracles::degraded(report) {
+    // The dependency-fault judgment and the prober premise stand behind the witnesses: a listed report's witnesses
+    // are built ahead of the judgment's count ceiling, and reading a witness returns nothing, so the judgment's
+    // verdict and the premise's stand ahead of a missing witness.
+    //
+    // The prober premise. A fresh host designated without a prober quorum cannot take its shard over: the shard ends
+    // unserved and the scenario's witnesses stay unreached. The blocked takeover makes no volume and no receipt,
+    // admits no restart, strands no volume, commits nothing in a stopped zone and changes no serving tenure's tables.
+    // So each outcome above holds whatever the probers saw, as does each failure the dependency-fault judgments
+    // return other than the unrecovered shard, and each fails the run ahead of the premise. The premise's `Unrun`
+    // replaces the unrecovered shard, a dependency-fault judgment that reads `Unrun` and a missing witness. Those
+    // judgments return their first verdict, with or without a failed premise: one that reads `Unrun` stands ahead of
+    // the judgments behind it, and so does an unrecovered shard ahead of a later shard, which the premise's arm reads.
+    let degraded = super::oracles::degraded(report);
+    let unrecovered = super::oracles::UNRECOVERED;
+    let outranks =
+        |failed: &&Verdict| matches!(failed, Verdict::Fail(rule, _) if *rule != unrecovered);
+    if let Some(failed) = degraded.as_ref().filter(outranks) {
+        return Err(failed.clone());
+    }
+    if scenario.repairs() && recon.premise_failed {
+        // Behind an unrecovered shard a later one may end under a blocker whose fault lapsed, which no missing quorum
+        // causes: it fails the run here.
+        let masks = |failed: &Verdict| failed.rule() == Some(unrecovered);
+        let lapsed = degraded
+            .filter(masks)
+            .and_then(|_| super::oracles::unexcused(report));
+        return Err(lapsed.unwrap_or(Verdict::Unrun(PROBER_PREMISE)));
+    }
+    if let Some(failed) = degraded {
         return Err(failed);
     }
     // A settled run earns credit once its fixpoint count covered the window, over which LOOP-FIXPOINT judged its
@@ -3388,7 +3439,7 @@ impl<'c> Fleet<'c> {
                         let r = entry.recovery;
                         self.log
                             .held_recovery
-                            .push((r.kind, r.outcome, r.check, r.next));
+                            .push((r.kind, r.outcome, r.check, r.next, r.store));
                     }
                     for entry in &accepted.entries {
                         let store = SealedStore {
@@ -4964,7 +5015,7 @@ impl<'c> Fleet<'c> {
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);
-                self.successive_stopped(at, member, pair);
+                self.successive_stopped(at, member, pair, from);
                 let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.

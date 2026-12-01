@@ -1809,15 +1809,6 @@ impl Fleet<'_> {
         let requests = self.sink();
         let down = self.plane_down(zone);
         let planted = self.outage_call(zone);
-        let ends: Vec<(u32, u64)> = (survey.plan.steps.iter())
-            .filter_map(|step| match step {
-                crate::failover::zone_loop::plan::Step::End { shard, host } => {
-                    Some((shard.get(), host.get()))
-                }
-                _ => None,
-            })
-            .collect();
-        let held = survey.status.holds.zone_host;
         let detach = self.plant_down_detach(zone);
         let log_from = self.zones[at].log.borrow().len();
         let (outcomes, refused, sent, changed) = {
@@ -1897,7 +1888,6 @@ impl Fleet<'_> {
         for (kind, count) in sent.into_iter().enumerate() {
             self.zone_requests[at][kind] += count;
         }
-        self.down_ends(zone, &ends, held);
         self.planted |= planted.is_some();
         let complete = survey.status.complete;
         self.plane_tick(zone, refused, (complete.instances, complete.volumes));
@@ -2132,25 +2122,39 @@ impl Fleet<'_> {
         self.planted = true;
     }
 
-    /// A simulated second writer ends H1's live entry on s2's volume in place once a survey plans the `End` of H1
-    /// from s2, before that survey's actuation (`Plant::EndedElsewhere`).
+    /// A simulated second writer ends one live entry in place once a survey plans its `End`, before that survey's
+    /// actuation (`Plant::EndedElsewhere`): H1's entry on s2's volume in the exhausted-attach case, planned by
+    /// reconciler 0, and in [`Scenario::ZonePaused`] the first leftover entry that a survey of the open outage's zone
+    /// plans to end.
     fn plant_ended_elsewhere(&mut self, r: usize, survey: &Survey) {
         use crate::failover::records::EventKind;
-        if r != 0 || self.planted || !self.config.planted(Plant::EndedElsewhere) {
+        if self.planted || !self.config.planted(Plant::EndedElsewhere) {
             return;
         }
-        let shard = super::hosts::ATTACH_CELL as u32 + 1;
-        let Some(h1) = self.topology.members.get(1).map(|of| of.host) else {
+        let mut ends = (survey.plan.steps.iter()).filter_map(|step| match *step {
+            Step::End { shard, host } => Some((shard, host)),
+            _ => None,
+        });
+        let aimed = if self.config.scenario == Scenario::ZonePaused {
+            let zone = self.reconcilers[r].zone;
+            let leftover = ends.find(|&(shard, host)| self.down_leftover(zone, shard.get(), host));
+            leftover.and_then(|(shard, host)| Some((self.cell_of(shard)?, host)))
+        } else {
+            let at = super::hosts::ATTACH_CELL;
+            let h1 = self.topology.members.get(1).map(|of| of.host);
+            let shard = at as u32 + 1;
+            let planned = ends.any(|(of, host)| of.get() == shard && Some(host) == h1);
+            h1.filter(|_| r == 0 && planned).map(|h1| (at, h1))
+        };
+        let Some((at, host)) = aimed else {
             return;
         };
-        let planned = (survey.plan.steps.iter())
-            .any(|step| matches!(*step, Step::End { shard: of, host } if of.get() == shard && host == h1));
-        let key = Key::Volume(self.cells[super::hosts::ATTACH_CELL].placement.volume);
+        let key = Key::Volume(self.cells[at].placement.volume);
         let item = self.store.0.borrow().current(&key).cloned();
         let item = item.expect("a stored volume record");
         let mut record = VolumeRecord::decode(&item.value).expect("a stored volume record");
-        let entry = (record.events.iter_mut()).rfind(|event| event.host == h1);
-        let Some(entry) = entry.filter(|entry| planned && entry.kind == EventKind::Attach) else {
+        let entry = (record.events.iter_mut()).rfind(|event| event.host == host);
+        let Some(entry) = entry.filter(|entry| entry.kind == EventKind::Attach) else {
             return;
         };
         entry.kind = EventKind::Ended;
@@ -2467,6 +2471,11 @@ impl Fleet<'_> {
             };
             if let Some((phase, host)) = reclaimed {
                 (self.recon.reclaims).push((shard.get(), phase, host.get()));
+                if phase == Reclaim::End {
+                    let zone = self.reconcilers[r].zone;
+                    let held = status.holds.zone_host;
+                    self.down_ends(zone, &[(shard.get(), host.get())], held);
+                }
             }
             match (outcome.step, outcome.verdict) {
                 (Step::Reserve { .. }, Verdict::Advance) => {
