@@ -907,3 +907,62 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
         SingleReachCheck::Statement(crate::failover::single_reach::Statement::Neither)
     );
 }
+
+#[test]
+fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admission_before_the_bump() {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for};
+    use crate::storage::SpdkAttachError;
+    let record = single(fresh_tests::shard_record(0), Reach::Attached);
+    let store = fresh_store(record);
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let fresh = |mapping: Reach, admission: Result<(), SpdkAttachError>| {
+        let (disk, control) = disk_over(&device, Some(mapping), own);
+        let (connected, admitted) = (
+            Rc::new(std::cell::Cell::new(false)),
+            Rc::new(std::cell::Cell::new(false)),
+        );
+        let (called, asked) = (Rc::clone(&connected), Rc::clone(&admitted));
+        let mut fencer = Fencer::single_reach(
+            &gate,
+            &mapped_at(mapping),
+            (
+                move || {
+                    called.set(true);
+                    Ok((disk, own))
+                },
+                Box::new(move || {
+                    asked.set(true);
+                    admission.clone()
+                }),
+            ),
+            &arena,
+        )
+        .expect("a single-reach mapping");
+        let refused = fresh_for(Reach::Attached)
+            .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+            .map(drop)
+            .unwrap_err();
+        assert!(!connected.get(), "{mapping:?}: no connect");
+        assert_eq!(medium(&control), 0, "{mapping:?}");
+        (refused.check, admitted.get())
+    };
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    assert_eq!(
+        fresh(Reach::Instance, Ok(())),
+        (SingleReachCheck::Attach(binding), false),
+        "an instance mapping under an attached record refuses before its admission runs"
+    );
+    assert_eq!(shard_now(&store).attempts, 0, "no bump");
+    let deletion = SpdkAttachError::Authority(AdmissionError::DeleteOnTermination);
+    assert_eq!(
+        fresh(Reach::Attached, Err(deletion.clone())),
+        (SingleReachCheck::Attach(deletion), true),
+        "an attached mapping evaluates the attach's admission, its deletion rule, before any bump"
+    );
+    assert_eq!(shard_now(&store).attempts, 0, "no bump");
+}

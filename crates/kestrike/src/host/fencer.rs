@@ -598,6 +598,18 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer
     }
 }
 
+impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'_, P, D, C> {
+    /// A single-reach fencer refuses a record's `reach` other than the reach of the mapping it was built from.
+    fn reaches(&self, reach: Reach) -> Result<(), Start> {
+        match self.mode {
+            Mode::SingleReach { reach: mapped } if mapped != reach => Err(Start::Attach(
+                SpdkAttachError::Authority(AdmissionError::Binding),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> (Statement, Option<Reach>) {
     let stated = disk
         .single_reach()
@@ -616,7 +628,10 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
         }
     }
 
-    fn admit(&mut self) -> Result<(), Start> {
+    /// A single-reach fencer whose mapped reach differs from `reach` refuses with
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no admission.
+    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+        self.reaches(reach)?;
         match &mut self.admit {
             Some(admit) => admit().map_err(Start::Attach),
             None => Ok(()),
@@ -626,13 +641,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
     /// A single-reach fencer whose mapped reach differs from `reach` refuses with
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
-        if let Mode::SingleReach { reach: mapped } = self.mode
-            && mapped != reach
-        {
-            return Err(Start::Attach(SpdkAttachError::Authority(
-                AdmissionError::Binding,
-            )));
-        }
+        self.reaches(reach)?;
         self.connect()
     }
 

@@ -1043,8 +1043,9 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
 }
 
 /// A restart whose shard record holds `Instance` over the hdd identity row of `Attached` reach the mappings file
-/// now records, through the attach that takes the record's reach when `single` holds and the plain one otherwise. It
-/// returns the run's result, the native calls from the connect on, and a later try of the device lock.
+/// now records, through the attach that takes the record's reach when `single` holds and the plain one otherwise,
+/// while the test holds the device's lock, so a refusal behind the lock reads `DeviceLock`. It returns the run's
+/// result, the native calls from the connect on, and a later try of the device lock.
 fn remapped_restart(
     single: bool,
 ) -> (
@@ -1067,6 +1068,8 @@ fn remapped_restart(
     let store = restart_store(record);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held_lock = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
     let before = calls().len();
     let connect = || {
         ready_reads(3);
@@ -1107,6 +1110,7 @@ fn remapped_restart(
         record,
         "the record stays: no bump"
     );
+    drop(held_lock);
     let relock = if single {
         relocked(&setup, bdf)
     } else {
@@ -1129,8 +1133,14 @@ fn a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the
 }
 
 #[test]
-#[should_panic(expected = "no native call")]
-fn negative_control_a_restart_attach_that_takes_no_record_reach_connects_a_remapped_device() {
-    let (_, log, _) = remapped_restart(false);
-    assert_eq!(log, Vec::<Call>::new(), "no native call");
+#[should_panic(expected = "the refusal comes before the device lock")]
+fn negative_control_a_restart_attach_that_takes_no_record_reach_reaches_the_device_lock() {
+    let (run, _, _) = remapped_restart(false);
+    assert_eq!(
+        run,
+        Err(crate::failover::single_reach::SingleReachCheck::Attach(
+            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding)
+        )),
+        "the refusal comes before the device lock"
+    );
 }

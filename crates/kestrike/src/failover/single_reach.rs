@@ -16,9 +16,9 @@
 //! - ReachBeforeConnect: each sequence hands the shard record's reach to the device seam's start, which ends with
 //!   `SingleReachCheck::Attach` before the device lock and the connect when the mapped device's reach differs
 //!   (`storage::device::spdk::reach_tests::a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock`).
-//! - AdmitBeforeBump: the fresh sequence checks the seam's build and evaluates attach admission before its bump.
-//!   Attach admission uses only reads of the mappings and the assignment. On refusal, the fresh sequence returns the
-//!   attach's code at `E = 0`
+//! - AdmitBeforeBump: the fresh sequence checks the seam's build and evaluates attach admission for the shard
+//!   record's reach before its bump. Attach admission uses only reads of the mappings and the assignment. On refusal,
+//!   the fresh sequence returns the attach's code at `E = 0`
 //!   (`tests::an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure`).
 //! - FenceBeforeFill: each sequence returns success only after every coverage page holds a fence of its session
 //!   (`tests::the_restart_crash_table_reaches_fb_again_from_the_e_it_reads`).
@@ -87,7 +87,7 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn admit(&mut self) -> Result<(), Start>;
+    fn admit(&mut self, reach: Reach) -> Result<(), Start>;
 
     fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
@@ -407,7 +407,7 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
-        device.admit().map_err(|start| Refused {
+        device.admit(shard.value().reach).map_err(|start| Refused {
             check: start.into(),
             recovery: Some(read),
         })?;
@@ -461,6 +461,24 @@ impl Fresh {
                 result => return result.map_err(SingleReachCheck::Confirm),
             }
         }
+        let read = self.reread(client, own, bumped)?;
+        match client.replace(&read, *read.value()) {
+            Err(error @ StoreError::Refused(Refusal::Condition)) => {
+                self.reread(client, own, bumped)?;
+                Err(SingleReachCheck::Confirm(error))
+            }
+            result => result.map_err(SingleReachCheck::Confirm),
+        }
+    }
+
+    /// Reads the shard record again and judges it against the bumped record: a record that moved the tenure ends
+    /// `Superseded`, one that names a checkpoint `Named` and one that names journal ancestry `SuffixOnly`.
+    fn reread<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        own: Target,
+        bumped: &Read<ShardRecord>,
+    ) -> Result<Read<ShardRecord>, SingleReachCheck> {
         let read = client
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(SingleReachCheck::Confirm)?;
@@ -475,9 +493,7 @@ impl Fresh {
         if !record.ancestry.as_slice().is_empty() {
             return Err(SingleReachCheck::SuffixOnly);
         }
-        client
-            .replace(&read, record)
-            .map_err(SingleReachCheck::Confirm)
+        Ok(read)
     }
 }
 
