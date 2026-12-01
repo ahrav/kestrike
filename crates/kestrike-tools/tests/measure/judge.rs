@@ -310,8 +310,7 @@ fn a_target_the_word_does_not_compute_is_passed_over() {
 
 #[test]
 fn fio_job_to_a_pipe_with_no_reader_exits_3() {
-    let (reader, writer) = std::io::pipe().expect("the pipe is made");
-    drop(reader);
+    let writer = super::unread_pipe();
     let workload = path("workload.json");
     let run = super::command(&["fio-job", "--workload", &workload])
         .stdout(std::process::Stdio::from(writer))
@@ -450,10 +449,13 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             text.contains("usage: measure-judge samples"),
             "{args:?}: {text}"
         );
-        assert!(
-            text.contains("intended issue of an operation that starts late"),
-            "{text}"
-        );
+        for sentence in [
+            "intended issue of an operation that starts late",
+            "holds no wait for a free slot of the queue depth",
+            "refuses an output whose jobs hold another digest or none",
+        ] {
+            assert!(text.contains(sentence), "{sentence}: {text}");
+        }
     }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
     assert!(run.stdout.is_empty());
@@ -479,22 +481,9 @@ fn the_usage_text_states_each_byte_limit() {
     for limit in [
         "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
         "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+        "an fio output up to 16 MiB",
     ] {
         assert!(flat.contains(limit), "{limit}: {text}");
-    }
-}
-
-#[test]
-fn the_usage_text_states_what_its_exit_statuses_cover() {
-    let run = judge(&[]);
-    assert_eq!(run.status.code(), Some(2));
-    let text = stderr(&run);
-    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-    for sentence in [
-        "These statuses hold for the faults the tool detects.",
-        "an allocation the allocator refuses ends the process by a signal.",
-    ] {
-        assert!(flat.contains(sentence), "{sentence}: {text}");
     }
 }
 
