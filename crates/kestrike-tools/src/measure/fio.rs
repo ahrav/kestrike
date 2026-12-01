@@ -19,6 +19,7 @@ const BLOCK_MAX: u128 = 0x7fff_0000;
 const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
+const RELEASE: &str = "fio-3.32";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -323,6 +324,7 @@ pub enum Refusal {
     Counts(&'static str, u128, u128),
     Windows(&'static str),
     Idle(&'static str),
+    Release(String),
     Behind(&'static str),
     Overtime(&'static str),
     NoBytes(&'static str),
@@ -385,6 +387,10 @@ impl fmt::Display for Refusal {
             ),
             Refusal::NoBytes(job) => write!(f, "job {job}: its side moved no request"),
             Refusal::Windows(job) => write!(f, "job {job}: bw_samples is 0"),
+            Refusal::Release(read) => write!(
+                f,
+                "output: fio version is {read:?} where the judge takes {RELEASE:?}"
+            ),
             Refusal::Idle(job) => write!(
                 f,
                 "job {job}: a side the job does not drive reports requests"
@@ -479,6 +485,11 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));
     };
+    match get(root, "fio version", "output")? {
+        Value::Text(release) if release == RELEASE => {}
+        Value::Text(release) => return Err(Refusal::Release(release.clone())),
+        _ => return Err(Refusal::Shape("output.fio version".to_owned())),
+    }
     let (global, path) = child(root, "global options", "output")?;
     let span = (u128::from(workload.volume_gib()) << 30).to_string();
     let mut sized = false;
@@ -568,7 +579,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         let (sync, path) = side(job.name, "sync")?;
         let flushed = job.options.iter().any(|(key, _)| *key == "fsync");
-        if !flushed && integer(sync, "total_ios", &path)? != 0 {
+        let (latency, at) = child(sync, "lat_ns", &path)?;
+        let synced = integer(sync, "total_ios", &path)? + integer(latency, "N", &at)?;
+        if !flushed && synced != 0 {
             return Err(Refusal::Idle(job.name));
         }
     }

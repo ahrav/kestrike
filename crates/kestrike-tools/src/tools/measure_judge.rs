@@ -36,7 +36,8 @@ that take a smaller size of the split. fio-job and measure-judge fio refuse a sp
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes.
-measure-judge fio refuses, each by one rule:
+The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
+refused. measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
   counted up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its
   slack over its seconds. The slack is two largest blocks for a byte rate over a split of several
@@ -49,7 +50,7 @@ measure-judge fio refuses, each by one rule:
 - a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
-  request;
+  request, a sync or a sync latency sample where it holds no fsync among them;
 - a prefill whose requests do not give the span in 1 MiB blocks;
 - a timed job whose driven side moved no request, and a job whose side reports a count of latency
   samples other than its requests;

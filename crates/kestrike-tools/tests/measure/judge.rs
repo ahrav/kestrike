@@ -533,6 +533,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a side of one latency sample holds one value in its three percentiles",
             "lies whole steps above its low end, a step being the greatest common divisor",
             "a completion of 0 bytes is not told from fio's totals",
+            "were measured on fio 3.32, and an output of another release is refused",
+            "a sync or a sync latency sample where it holds no fsync",
             "a count of sync latency samples other than its syncs",
             "The job file writes the whole span of DEVICE, the prefill first; its data is lost.",
         ] {

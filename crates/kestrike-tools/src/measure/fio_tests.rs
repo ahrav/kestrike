@@ -2211,6 +2211,8 @@ fn a_missing_or_mistyped_member_that_the_judge_reads_is_refused_with_its_path() 
         }
         let marked = member(OUTPUT, job, "sync", "total_ios", MARK);
         cases.push((false, marked, format!("{path}.sync.total_ios"), "total_ios"));
+        let marked = latency(OUTPUT, job, "sync", "N", MARK);
+        cases.push((false, marked, format!("{path}.sync.lat_ns.N"), "N"));
         let side = match job {
             "prefill" | "write" | "write-rate" => "write",
             _ => "read",
@@ -2238,7 +2240,7 @@ fn a_missing_or_mistyped_member_that_the_judge_reads_is_refused_with_its_path() 
             cases.push((true, marked, path, key));
         }
     }
-    assert_eq!(cases.len(), 6 * 14 + 5 * 3 + 2 + 4);
+    assert_eq!(cases.len(), 6 * 15 + 5 * 3 + 2 + 4);
     for (flushed, marked, path, key) in cases {
         let workload = match flushed {
             true => flushed_mixed(),
@@ -2294,4 +2296,63 @@ fn a_splits_step_is_the_greatest_common_divisor_of_its_sizes_distances_from_the_
             Err(Refusal::Counts("read", 6 * least + off, 6))
         );
     }
+}
+
+#[test]
+fn an_unflushed_job_that_reports_a_sync_sample_is_refused() {
+    for job in [
+        "prefill",
+        "read",
+        "read-large",
+        "write",
+        "read-rate",
+        "write-rate",
+    ] {
+        assert_eq!(sampled(OUTPUT, job, "sync", 0), OUTPUT, "{job}");
+        let output = sampled(OUTPUT, job, "sync", 1);
+        assert_eq!(refused(&output), Refusal::Idle(job), "{job}");
+    }
+    let workload = flushed_mixed();
+    let output = sampled(FLUSHED, "read", "sync", 1);
+    assert_eq!(
+        judge(&workload, output.as_bytes()),
+        Err(Refusal::Idle("read")),
+        "the read job of a flushed workload holds no fsync"
+    );
+}
+
+#[test]
+fn an_output_of_another_fio_release_is_refused() {
+    let version = "\"fio version\" : \"fio-3.32\"";
+    for (output, workload) in [
+        (OUTPUT, made()),
+        (FLUSHED, flushed_mixed()),
+        (PACED, {
+            workload_with(&[
+                (
+                    "\"large_object_bytes\": 1048576",
+                    "\"large_object_bytes\": 12288",
+                ),
+                ("[4096, 1048576]", "[8192, 12288]"),
+                ("[0, 1]", "[1, 4]"),
+                ("\"raw_flush\": false", "\"raw_flush\": true"),
+            ])
+        }),
+    ] {
+        assert_eq!(output.matches(version).count(), 1);
+        assert!(judge(&workload, output.as_bytes()).is_ok());
+    }
+    for release in ["fio-3.33", "fio-3.3", "fio-3.32-1", "3.32", ""] {
+        let other = OUTPUT.replacen(version, &format!("\"fio version\" : \"{release}\""), 1);
+        assert_eq!(refused(&other), Refusal::Release(release.to_owned()));
+    }
+    let path = Refusal::Shape("output.fio version".to_owned());
+    let absent = OUTPUT.replacen(version, "\"version\" : \"fio-3.32\"", 1);
+    assert_eq!(refused(&absent), path);
+    let number = OUTPUT.replacen(version, "\"fio version\" : 332", 1);
+    assert_eq!(refused(&number), path);
+    assert_eq!(
+        Refusal::Release("fio-3.36".to_owned()).to_string(),
+        "output: fio version is \"fio-3.36\" where the judge takes \"fio-3.32\""
+    );
 }
