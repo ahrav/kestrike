@@ -985,14 +985,14 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
     }
     let profile = match disk.attach_facts() {
-        Some(facts) => {
-            PersistenceProfile::derive(facts).map_err(|refusal| format!("profile {refusal:?}"))
-        }
+        Some(facts) => PersistenceProfile::derive(facts)
+            .map(|profile| (profile, facts.block_write))
+            .map_err(|refusal| format!("profile {refusal:?}")),
         None => Err("profile NoAttachFacts".to_owned()),
     };
-    let area = profile.and_then(|profile| {
+    let area = profile.and_then(|(profile, block_write)| {
         let units = end / IO_UNIT as u64;
-        let area = crate::storage::recovery::Area::new(profile, units);
+        let area = crate::storage::recovery::Area::new(profile, units, block_write);
         area.map_err(|refusal| format!("area {refusal:?}"))
     });
     if let Err(refusal) = area {
