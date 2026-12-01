@@ -11,7 +11,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
-use crate::host::link::{Inbound, Link, Message, Request, Status, decode, encode_status};
+use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
 use crate::host::serve::loop_tests::{ROUND_US, Stage, read_held, staged, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
@@ -27,6 +27,11 @@ type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
 const PID: u32 = 42;
 
+/// The run the duties' link is given: process [`PID`] at its test incarnation.
+fn run() -> Run {
+    crate::host::link::tests::run(PID)
+}
+
 fn leaked() -> &'static Link {
     Box::leak(Box::default())
 }
@@ -34,7 +39,7 @@ fn leaked() -> &'static Link {
 fn linked<'w>(link: &'w Link) -> Linked<'w> {
     Linked {
         link,
-        run: crate::host::link::tests::run(PID),
+        run: run(),
         status_us: VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     }
@@ -119,8 +124,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         }
         assert_eq!(status.phase, Phase::Serving);
         assert_eq!(
-            (status.pid, status.shard),
-            (PID, crate::storage::store_tests::shard())
+            (status.run(), status.shard),
+            (run(), crate::storage::store_tests::shard())
         );
         assert_eq!(status.volume, records().holder.volume);
         assert!(status.tenure.is_some() && status.target.is_some());
@@ -259,7 +264,7 @@ fn a_turn_that_ends_on_a_panicked_encode_publishes_the_last_status() {
         let last = duties
             .take_unpublished()
             .expect("the exit turn's status stays with the duties");
-        assert_eq!(last.pid, PID);
+        assert_eq!(last.run(), run());
     });
 }
 
@@ -322,7 +327,7 @@ fn the_turn_that_reads_a_lost_device_publishes_the_last_status_inside_a_period()
                     last
                 }
             };
-            assert_eq!((last.pid, last.phase), (PID, Phase::Serving), "{held}");
+            assert_eq!((last.run(), last.phase), (run(), Phase::Serving), "{held}");
         });
     }
 }
@@ -405,7 +410,7 @@ fn a_held_status_cell_leaves_the_turn_unblocked_and_the_next_period_writes() {
         assert_eq!(served.exit, Exit::Stopped);
         let (at, status) = written.get().unwrap();
         assert!(at > skipped.get().unwrap());
-        assert_eq!(status.pid, PID);
+        assert_eq!(status.run(), run());
         assert_eq!(
             duties.take_unpublished(),
             None,
