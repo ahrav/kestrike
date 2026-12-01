@@ -522,18 +522,9 @@ fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
 }
 
 #[test]
-fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
-    let row = |path: &str, digest: &str| format!("{{\"path\":\"{path}\",\"sha256\":\"{digest}\"}}");
-    let rows = |rows: &[String]| format!("\"inputs\":[{}]", rows.join(","));
-    let upper = ZEROS.replacen('0', "A", 1);
-    let many = format!("\"object_bytes\":[{}]", vec!["4096"; 65].join(","));
+fn a_workload_file_past_a_bound_of_this_harness_is_refused_by_its_key() {
     let kind = |kind: &str| format!("\"kind\":{kind}");
     let cases: Vec<(&str, String, &str)> = vec![
-        (
-            "\"kind\":\"made\"",
-            kind("\"\""),
-            "kind: is not 1 to 32 bytes",
-        ),
         (
             "\"kind\":\"made\"",
             kind("\"Made\""),
@@ -552,6 +543,42 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
         (
             "\"kind\":\"made\"",
             kind(&format!("\"{}\"", "a".repeat(33))),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"volume_gib\":1",
+            "\"volume_gib\":1048576".to_owned(),
+            "sizes.volume_gib: is not an integer from 1 to 1048575",
+        ),
+        (
+            "\"metadata_bytes\":[64,256]",
+            "\"metadata_bytes\":[64,1072693249]".to_owned(),
+            "sizes.metadata_bytes: with its class's object_bytes",
+        ),
+    ];
+    for (from, to, refusal) in cases {
+        let read = refused(from, &to);
+        assert!(read.starts_with(refusal), "{to}: {read}");
+    }
+    let held = changed(
+        "\"metadata_bytes\":[64,256]",
+        "\"metadata_bytes\":[64,1072693248]",
+    );
+    let held = held.replacen("\"concurrency\":2", "\"concurrency\":1", 1);
+    assert!(Workload::parse(held.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
+    let row = |path: &str, digest: &str| format!("{{\"path\":\"{path}\",\"sha256\":\"{digest}\"}}");
+    let rows = |rows: &[String]| format!("\"inputs\":[{}]", rows.join(","));
+    let upper = ZEROS.replacen('0', "A", 1);
+    let many = format!("\"object_bytes\":[{}]", vec!["4096"; 65].join(","));
+    let kind = |kind: &str| format!("\"kind\":{kind}");
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "\"kind\":\"made\"",
+            kind("\"\""),
             "kind: is not 1 to 32 bytes",
         ),
         ("\"kind\":\"made\"", kind("7"), "kind: is not a string"),
@@ -656,11 +683,6 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
             "sizes.volume_gib: is not an integer from 1",
         ),
         (
-            "\"volume_gib\":1",
-            "\"volume_gib\":1048576".to_owned(),
-            "sizes.volume_gib: is not an integer from 1 to 1048575",
-        ),
-        (
             "\"population_objects\":8",
             "\"population_objects\":0".to_owned(),
             "sizes.population_objects: is not an integer",
@@ -754,11 +776,6 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
             "\"seeds\":[6,5]",
             "\"seeds\":6".to_owned(),
             "seeds: is not an array",
-        ),
-        (
-            "\"metadata_bytes\":[64,256]",
-            "\"metadata_bytes\":[64,1072693249]".to_owned(),
-            "sizes.metadata_bytes: with its class's object_bytes",
         ),
         (
             "\"kind\":\"made\",",
