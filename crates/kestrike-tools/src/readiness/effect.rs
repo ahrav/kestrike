@@ -57,8 +57,12 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&risky()));
 static INLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\[[^\[\]\\`<>&]*\]\([A-Za-z0-9._/#\-]*\)"));
 static MARKUP: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"<!--.*?-->|<[^<>\n]*>|[*_~`]"));
-static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"<[^<>\n]*>|[*_~`]"));
+    LazyLock::new(|| classes::compiled(&format!("<!--.*?-->|{TAGGED}")));
+static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(TAGGED));
+
+/// `MARKUP` and `UNCLOSED` match a tag of one line or one of the marks `*`, `_`, `~` and the backtick
+/// through `TAGGED`.
+const TAGGED: &str = r"<[^<>\n]*>|[*_~`]";
 static OTHER: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&other()));
 static ODD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&format!("<|{}", other())));
 
@@ -70,8 +74,8 @@ const BLANK: &str = r"[\s\x1c-\x1f&&[^\r\n]]";
 
 /// The words `irreversible` and `high blast radius`, each letter in any case. Between two letters of a
 /// word stand zero or more matches of [`UNSHOWN`]; between two words stand zero or more white space
-/// characters other than a carriage return and a line feed, hyphens, line ends with the quote markers
-/// that open the next line, matches of [`UNSHOWN`] and closed anchors.
+/// characters other than a carriage return and a line feed, characters from U+001C to U+001F, hyphens,
+/// line ends with the quote markers that open the next line, matches of [`UNSHOWN`] and closed anchors.
 fn risky() -> String {
     let within = format!("(?:{UNSHOWN})*");
     let between = format!(r"(?:{BLANK}|-|[\r\n](?:[ \t]*>)*|{UNSHOWN}|{CLOSED})*");
@@ -191,7 +195,8 @@ pub fn plainly(content: &str, lines: &[&str]) -> Result<bool, Refusal> {
 /// `Readings` stores the [`decoded`], [`plain`] and [`shown`] forms of one text in that order.
 pub type Readings = [String; 3];
 
-/// `plain` is the [`decoded`] form of `text` with every match of `MARKUP` removed.
+/// `plain` decodes `text` and removes each comment from `<!--` to `-->` and each tag from `<` to `>`
+/// within one line, and each mark `*`, `_`, `~` and backtick.
 ///
 /// # Errors
 ///
@@ -200,16 +205,24 @@ pub fn plain(text: &str) -> Result<String, Refusal> {
     Ok(unmarked(&decoded(text, false)?))
 }
 
+/// `unmarked` removes every match of `MARKUP` from `decoded`. Each match lies within one line, and a
+/// comment match ends at a `-->`, so `MARKUP` scans each line up to its last `-->` and `UNCLOSED`,
+/// which holds tags and marks alone, scans the rest of the line.
 fn unmarked(decoded: &str) -> String {
     let mut found = String::with_capacity(decoded.len());
     for line in decoded.split_inclusive('\n') {
         let cut = line.rfind("-->").map_or(0, |at| at + 3);
-        found.push_str(&MARKUP.replace_all(&line[..cut], ""));
-        found.push_str(&UNCLOSED.replace_all(&line[cut..], ""));
+        MARKUP
+            .split(&line[..cut])
+            .chain(UNCLOSED.split(&line[cut..]))
+            .for_each(|part| found.push_str(part));
     }
     found
 }
 
+/// `shown` is the [`decoded`] form of `text` with each plain link's destination removed by
+/// [`unlinked`].
+///
 /// # Errors
 ///
 /// `shown` returns the fault of [`decoded`].
@@ -251,11 +264,15 @@ pub fn read_lines(content: &str) -> Result<(Vec<&str>, Vec<Readings>, bool), Ref
 }
 
 /// `routed` returns all of `files` when [`plainly`] returns false for `content` or [`is_slug`] rejects
-/// `alarm`. Otherwise it selects each line with a form of its [`readings`] for which [`holds_id`]
-/// returns true for `alarm`. If a selected line still holds `[` or `]` once every match of [`INLINE`]
-/// is removed, `routed` searches the [`readings`] of all of `content`; otherwise it searches the
-/// selected lines' readings. It returns each file for which [`holds_name`] returns true in a searched
-/// form for the name that [`named`] gives.
+/// `alarm`. Otherwise it selects each line one of whose [`readings`] holds `alarm` as a whole run of
+/// ASCII letters, digits, `_` and `-`. If a selected line still holds `[` or `]` once every link
+/// `[text](destination)` of `INLINE` is removed, `routed` searches the [`readings`] of all of
+/// `content`; otherwise it searches the selected lines' readings. Each of `files` is a path that
+/// starts with [`RUNBOOKS`]: its name is the rest behind as many code points as [`RUNBOOKS`] holds,
+/// whatever they are. `routed` returns each file whose name stands in a searched form at a start,
+/// overlapping starts included, where the character ahead is absent or other than an ASCII letter, a
+/// digit, `_`, `-` and `.`, and the first character behind the run of `.` that follows the name is
+/// absent or other than an ASCII letter, a digit, `_`, `-` and `/`.
 ///
 /// # Errors
 ///
@@ -319,6 +336,9 @@ fn named(file: &Text) -> Option<&str> {
     std::str::from_utf8(&bytes[at..]).ok()
 }
 
+/// `holds_name` applies the name rule of [`routed`] to `form` and `name`. `past` is the end of the run
+/// of `.` behind the furthest match end; a later match that ends inside that run reuses `past` as the
+/// place of the character behind it.
 fn holds_name(form: &str, name: &str) -> bool {
     let mut past = 0;
     let mut from = 0;
@@ -393,7 +413,7 @@ fn member<'v>(entry: &'v Object, at: usize, name: &str) -> Result<&'v Value, Ref
 fn indexed<'v>(
     at: usize,
     entry: &'v Value,
-    read: &BTreeMap<&'v Text, (&'v str, Option<Effect>)>,
+    stated: &BTreeMap<&'v Text, (&'v str, Option<Effect>)>,
 ) -> Result<Entry<'v>, Refusal> {
     let Value::Object(entry) = entry else {
         return Err(Refusal::fault(text!("runbook entry ", at, " is no object")));
@@ -405,11 +425,11 @@ fn indexed<'v>(
             " holds an id that is no text"
         )));
     };
-    let stated = match member(entry, at, "file")? {
-        Value::String(file) => read.get_key_value(file),
+    let found = match member(entry, at, "file")? {
+        Value::String(file) => stated.get_key_value(file),
         _ => None,
     };
-    let Some((&file, &(content, effect))) = stated else {
+    let Some((&file, &(content, effect))) = found else {
         return Err(Refusal::fault(text!(
             "runbook entry ",
             id,
@@ -450,8 +470,10 @@ fn paged<'r>(alarm: &Text, row: &'r Value) -> Result<Option<&'r Text>, Refusal> 
 /// entry whose file's [`stated_effect`] is `Risky`; then, for each alarm of `alarms` in the order of
 /// its id whose `severity` is `page` and whose `runbook` is an entry's id, that entry, and where that
 /// entry's `kind` is `investigation`, each `procedure` entry of each file [`routed`] returns for the
-/// entry's text and the alarm, files in order; then each entry whose file's effect is `None` and each
-/// whose effect is `Marked`. Where two entries bear one id, the later one is the alarm's entry.
+/// entry's text and the alarm, files in order; then, in one walk of the entries in their order, each
+/// entry whose file's effect is `None` or `Marked`. Where two entries bear one id, the later one is
+/// the alarm's entry. Each `procedure` entry's `file` is a path that starts with [`RUNBOOKS`], as
+/// [`routed`] reads its files.
 ///
 /// # Errors
 ///
@@ -507,11 +529,9 @@ pub fn live_rungs(
             continue;
         }
         let reached = routed(guide.content, alarm, procedures.keys().copied())?;
-        for (_, slugs) in procedures
-            .iter()
-            .filter(|(file, _)| reached.contains(**file))
-        {
-            for slug in slugs {
+        for file in &reached {
+            // `routed` returns a subset of the files it is given, the keys of `procedures`.
+            for slug in &procedures[file] {
                 needs.entry((*slug).clone()).or_insert_with(|| {
                     text!("paging alarm ", alarm, " asks of it through ", guide.id)
                 });
