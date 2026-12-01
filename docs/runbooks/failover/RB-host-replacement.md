@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -51,7 +51,10 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5.
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. No census
+  entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
+  [step 4's precondition](#step-4-retire-the-old-host): where one does, stop here, ahead of the drain and of any
+  added host number, and escalate to `{escalation_owner}` as that precondition states.
 - **Target proof:** the host's number and instance in `{directory_file}`.
 - **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
 - **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
@@ -90,7 +93,9 @@
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
-  `StandbyGate` on this tree); do not retire the host.
+  `StandbyGate` on this tree); do not retire the host. A shard the old host owns whose record states single
+  reach (`Reach::Instance` or `Reach::Attached`) cannot be handed off at all: the loop names no standby for it,
+  and neither a standby's takeover nor a fresh host recovers it (What the code does); do not retire the host.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** a second handoff.
 - **Evidence:** as that runbook.
@@ -126,7 +131,7 @@
   states single reach ([reading a store record](README.md#reading-a-store-record)). Where one does, stop here,
   ahead of the stop of the host's processes and the directory edit, and escalate to `{escalation_owner}` with the
   census entry, the shard record and the volume record: the loop releases no such entry and ends no such attach,
-  and the retirement cannot be undone. In a
+  and the retirement cannot be undone. This read repeats step 1's as this step's fresh proof. In a
   replacement, the replacement host reads live and reports capacity before this step's stop: its reports issued
   after step 3 are accepted under the report key step 3 wrote
   ([reading a host report](README.md#reading-a-host-report)). Its verdict reads live, read as item 2 of
@@ -183,7 +188,8 @@
   host standby runs without a standby that can act. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
-  (`need-fresh`). Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
+  the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
   host only once no record names it owner.

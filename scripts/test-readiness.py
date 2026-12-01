@@ -5684,7 +5684,10 @@ class Runbooks(unittest.TestCase):
                      "(DIRECTORY-SCOPE, `Zone::release_outside` in `failover/zone_loop/plan.rs`)",
                      "behind the steps of the listed shards and the retirement of displaced volumes, on a write "
                      "they leave (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`)",
-                     "The release drops the entry exactly where `Census::released` does",
+                     "For a shard record of shared reach the release drops the entry exactly where "
+                     "`Census::released` does",
+                     "beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`), which "
+                     "`Reconciler::release` refuses with `SingleReach`",
                      "while its shard's record names a standby or holds the entry's `(g, owner, E)`",
                      "or while its host, another host than the owner, holds a live attach of the record's active "
                      "volume and does not read lost",

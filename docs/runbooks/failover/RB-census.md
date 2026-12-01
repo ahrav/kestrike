@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -38,8 +38,11 @@
   last step, the entries taking turns in shard order by the tick number (DIRECTORY-SCOPE,
   `Zone::release_outside` in `failover/zone_loop/plan.rs`). The loop runs that release behind the steps of the
   listed shards and the retirement of displaced volumes, on a write they leave (`ZoneLoop::actuate` in
-  `failover/zone_loop/actuate.rs`), so a tick whose writes they spend releases none. The release drops the entry
-  exactly where `Census::released` does. The census keeps it otherwise: while its shard's record names a standby
+  `failover/zone_loop/actuate.rs`), so a tick whose writes they spend releases none. For a shard record of
+  shared reach the release drops the entry
+  exactly where `Census::released` does. The census keeps it otherwise: beside a shard record of single reach
+  (`Reach::Instance` or `Reach::Attached`), which `Reconciler::release` refuses with `SingleReach`, and, beside
+  a record of shared reach, while its shard's record names a standby
   or holds the entry's `(g, owner, E)`, or while its host, another host than the owner, holds a live attach of
   the record's active volume and does not read lost. On this tree the release takes `StandbyGate`, so no process
   runs it (`TBD - BLOCKS EXECUTION`). So a shard the directory lists reads `CensusFull` under a cap at or above
@@ -172,7 +175,8 @@
   leave, and its place then admits a listed shard; a turn on a kept entry releases none (`Reconciler::release`
   in `failover/reconcile.rs`, which the loop's `Step::Release` calls in `failover/zone_loop/actuate.rs`). Read
   the census record and, for each unlisted entry, its shard record and that record's active volume record, and
-  count the entries the rule keeps (What the code does). On this tree no process runs the release: until the gate opens every unlisted entry
+  count the entries the rule keeps (What the code does); an unlisted entry beside a shard record of single reach
+  counts as kept. On this tree no process runs the release: until the gate opens every unlisted entry
   stays, and the count is all of them. Under that value every shard the directory lists can hold an entry once
   the entries the rule frees have left, so no order of admission and no later need leaves one of them refused.
   Where the cap is at or above the directory's shard count and the rule frees every unlisted entry, do not raise
