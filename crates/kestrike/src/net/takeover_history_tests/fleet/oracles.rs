@@ -5852,7 +5852,7 @@ pub(crate) fn successive_witnesses(
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
 pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
-pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
@@ -5957,10 +5957,16 @@ fn restart_rerun(
 /// nomination, a witness for the shard that host's agent addressed (`HostLog::addressed_witnesses`) in the wait's
 /// round or later and before the takeover's round, naming the target of the record that takeover read
 /// (`Incarnation::replied`), among rows that number the hosts' count of addressed witnesses
-/// (`HostLog::addressed`), runs a takeover of the same host, the shard's third and last incarnation
+/// (`HostLog::addressed`), and after the first nomination, a witness that agent addressed that host for the shard
+/// before the refused takeover's round, naming the same target, runs a takeover of the same host, the shard's third
+/// and last incarnation
 /// over every host and process of the log, after the refused takeover and the wait,
 /// that reads the predecessor's record and returns the tenure one attempt above it, in the boot tenure's generation,
-/// with a returned target that names that tenure and that host and no standby target; that tenure on that host is the shard's one activation after its boot tenure; the shard's
+/// with a returned target that names that tenure and that host and no standby target; the record it read is the one
+/// the store held ([`admitted`]): the first reply to its read is the last version of the shard's record at the
+/// attempt count it read, whole, and that version names its host standby in the generation of the target it
+/// returned, so the target the witness names is the target of a record the store held; that tenure on that host is
+/// the shard's one activation after its boot tenure; the shard's
 /// takeover attempts (`HostLog::takeovers`) are that host's refused `TakeOver` and then that takeover, each with the
 /// reservation commands its incarnation logged.
 fn retake_verdict(
@@ -6016,6 +6022,17 @@ fn retake_verdict(
         let at = format!("{rows} witness rows, {} addressed", report.hosts.addressed);
         return Some(fail(TAKEOVER_RETAKEN, at));
     }
+    // The record the retake read is the predecessor's as the store held it: the first reply to the retake's read is
+    // the last version of the shard's record at the attempt count it read, whole, and that version names the
+    // retake's host standby in the generation of the target the retake returned. The witness below names the target
+    // of that reply, so a reply and a witness that agree on a record the store never held fail here.
+    if !(retake.returned).is_some_and(|target| admitted(report, retake, target)) {
+        let at = format!(
+            "round {}: returned {:?}, the reply is not the record at attempt count {}",
+            retake.round, retake.returned, retake.from
+        );
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
     // The agent of the retake's host addressed it a witness for the shard from the wait's round on, before the retake's
     // round: the repeated nomination the retake read once the round that delivered it had ended. The witness names
     // the target of the record the retake read, the predecessor's.
@@ -6031,6 +6048,19 @@ fn retake_verdict(
         let at = format!(
             "round {}: no witness addressed after the wait",
             retake.round
+        );
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    // The refused takeover ran on a nomination as well: the agent of its host addressed it a witness for the shard
+    // before its round, since the host loop takes a witness once the round that delivered it has ended. Its write
+    // did not commit, so the record stood as the retake read it and that witness names the same target.
+    let nominated = (report.hosts.addressed_witnesses.iter()).any(|&(round, host, of, target)| {
+        (host, of) == (refused.host, shard) && round < refused.round && read == Some(target)
+    });
+    if !nominated {
+        let at = format!(
+            "round {}: no witness addressed before the refused takeover",
+            refused.round
         );
         return Some(fail(TAKEOVER_RETAKEN, at));
     }
