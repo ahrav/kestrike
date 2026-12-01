@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
-use crate::measurement_frame::edits_support::{apply, name, string};
+use crate::json::{self, MAX_DEPTH};
+use crate::measurement_frame::edits_support::{apply, line_of, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::check_classes;
 use crate::readiness::record_support::{CONTEXT, admitted_rows, edited, packages, runbook_ids};
@@ -209,13 +210,6 @@ fn case(case: &str, count: usize) {
     }
 }
 
-fn line(row: &Value) -> Option<u64> {
-    member(row, "line").map(|line| match line {
-        Value::Integer(line) => line.to_string().parse().expect("a line number"),
-        other => panic!("a line is an integer, not {other:?}"),
-    })
-}
-
 /// The row and its passing control share `function` and `arguments`, so the row's outcome comes from
 /// the edits it holds beyond its control's.
 fn beside_its_control(edited: &Value) -> Refusal {
@@ -239,9 +233,77 @@ fn beside_its_control(edited: &Value) -> Refusal {
     found
 }
 
+fn row_named(named: &Value) -> &'static Value {
+    row(&string(named).to_string())
+}
+
+fn number(line: &Value) -> u64 {
+    match line {
+        Value::Integer(line) => line.to_string().parse().expect("a line number"),
+        other => panic!("a line is an integer, not {other:?}"),
+    }
+}
+
+const INPUTS: [&str; 9] = [
+    "record",
+    "arguments",
+    "files",
+    "acceptance",
+    "fis",
+    "gamedays",
+    "catalog",
+    "packages",
+    "runbook_ids",
+];
+
+const SITES: [u64; 43] = [
+    938, 939, 942, 947, 952, 953, 957, 959, 961, 965, 966, 968, 971, 975, 976, 979, 982, 994, 995,
+    996, 997, 1000, 1002, 1003, 1005, 1007, 1009, 1011, 1012, 1013, 1020, 1022, 1027, 1032, 1035,
+    1041, 1044, 1052, 1055, 1060, 1061, 1084, 1087,
+];
+
+const ORDERS: [(u64, u64); 36] = [
+    (994, 995),
+    (995, 996),
+    (996, 997),
+    (997, 1000),
+    (1000, 1002),
+    (1002, 1003),
+    (1003, 1005),
+    (1005, 1009),
+    (1007, 1009),
+    (1009, 1011),
+    (1011, 1012),
+    (1012, 1013),
+    (1013, 938),
+    (947, 952),
+    (952, 953),
+    (947, 957),
+    (959, 961),
+    (965, 966),
+    (966, 968),
+    (975, 976),
+    (1055, 994),
+    (994, 1060),
+    (1060, 1061),
+    (1061, 1020),
+    (1020, 1022),
+    (1022, 1027),
+    (1027, 1041),
+    (1032, 1035),
+    (1035, 1041),
+    (1041, 1044),
+    (1084, 1087),
+    (957, 959),
+    (1041, 1032),
+    (982, 994),
+    (1000, 1007),
+    (1002, 1007),
+];
+
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 390);
+    assert_eq!(rows().len(), 429);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -250,12 +312,24 @@ fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
 #[test]
 fn each_rule_site_fires_beside_a_control_that_passes() {
     let mut lines = BTreeSet::new();
-    for row in rows().iter().filter(|row| line(row).is_some()) {
+    for row in rows().iter().filter(|row| member(row, "line").is_some()) {
         let refusal = beside_its_control(row);
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
-        assert!(lines.insert(line(row)), "{} repeats its line", name(row));
+        assert!(lines.insert(line_of(row)), "{} repeats its line", name(row));
+        let control = row_named(member(row, "control").expect("a line row names its control"));
+        let differing = INPUTS
+            .iter()
+            .filter(|key| member(row, key) != member(control, key))
+            .count();
+        assert_eq!(
+            differing,
+            1,
+            "{} differs from its control in one input",
+            name(row)
+        );
     }
-    assert_eq!(lines.len(), 43);
+    let lines: Vec<u64> = lines.into_iter().flatten().collect();
+    assert_eq!(lines, SITES);
 }
 
 #[test]
@@ -264,7 +338,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 26);
+    assert_eq!(faults.len(), 37);
     for row in faults {
         assert_eq!(beside_its_control(row).kind(), Kind::Fault, "{}", name(row));
     }
@@ -276,16 +350,25 @@ fn of_two_broken_rules_the_earlier_refuses() {
         .iter()
         .filter(|row| member(row, "order").is_some())
         .collect();
-    assert_eq!(ordered.len(), 34);
+    assert_eq!(ordered.len(), ORDERS.len());
+    let mut pairs = Vec::new();
     for both in ordered {
         let refusal = checked(both).expect_err("a row of two broken rules refuses");
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(both));
-        let later =
-            row(&string(member(both, "later").expect("the row names its twin")).to_string());
+        let later = row_named(member(both, "later").expect("the row names its twin"));
         let alone = checked(later).expect_err("the later rule alone refuses");
         assert_eq!(alone.kind(), Kind::Refused, "{}", name(later));
         assert_ne!(alone.sentence(), refusal.sentence(), "{}", name(both));
+        let [first, second] = items(member(both, "order").expect("an order row names two lines"))
+        else {
+            panic!("{} names two lines", name(both));
+        };
+        pairs.push((number(first), number(second)));
     }
+    pairs.sort_unstable();
+    let mut expected = ORDERS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(pairs, expected);
 }
 
 #[test]
@@ -296,9 +379,9 @@ fn a_null_class_reads_an_empty_class_row() {
     .expect("an empty class row asks no requirement");
     beside_its_control(row("census-full-safety names R7, by itself"));
     let _passed = checked(row(
-        "census-full-safety names R7 under a blank class requirement",
+        "census-full-safety names R7 under an empty class requirement",
     ))
-    .expect("a blank class requirement reads as false");
+    .expect("an empty class requirement reads as false");
 }
 
 #[test]
@@ -306,6 +389,11 @@ fn a_cold_of_one_reads_as_cold_and_a_cold_of_zero_as_warm() {
     beside_its_control(row("host-loss starts cold at 1"));
     beside_its_control(row("actual-volume-loss starts cold at 0"));
     beside_its_control(row("actual-volume-loss starts cold at an empty text"));
+    beside_its_control(row("host-loss starts cold at 2"));
+    beside_its_control(row("host-loss starts cold at the text no"));
+    let _cold = checked(row("actual-volume-loss starts cold at 2")).expect("a cold class passes");
+    let _cold =
+        checked(row("actual-volume-loss starts cold at the text no")).expect("a cold class passes");
 }
 
 #[test]
@@ -595,4 +683,185 @@ fn membership_in_a_text_and_equality_across_types_read_as_the_script_reads_them(
         "host-loss-multi-shard excludes the text simulation and keeps staging safety alone",
     ))
     .expect("a text of exclusions that holds simulation stands for a simulation exclusion");
+}
+
+#[test]
+fn a_source_without_a_colon_reads_the_empty_name() {
+    let kept: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| member(row, "kept").is_some())
+        .collect();
+    assert_eq!(kept.len(), 2);
+    for passing in kept {
+        let _passed = checked(passing).expect("an empty key holds the empty name");
+        let beside: Vec<&Value> = rows()
+            .iter()
+            .filter(|row| member(row, "control") == member(passing, "name"))
+            .collect();
+        assert_eq!(beside.len(), 1, "{}", name(passing));
+        assert_eq!(
+            beside_its_control(beside[0]).kind(),
+            Kind::Refused,
+            "{}",
+            name(beside[0])
+        );
+    }
+}
+
+#[test]
+fn a_read_that_faults_and_a_rule_that_refuses_come_in_the_scripts_order() {
+    for (named, kind) in [
+        (
+            "census-full-safety by itself without a floor and without invalidators",
+            Kind::Fault,
+        ),
+        (
+            "census-full-safety by itself without a floor, waived by a text",
+            Kind::Refused,
+        ),
+        (
+            "host-loss-retention's source by itself under a cold host-loss without evidence",
+            Kind::Refused,
+        ),
+        (
+            "no item cites the acceptance record, which holds no classes",
+            Kind::Fault,
+        ),
+        (
+            "no item cites the acceptance record and host-loss-retention is waived",
+            Kind::Refused,
+        ),
+        (
+            "no item cites the acceptance record, which holds no classes, and host-loss-retention is waived",
+            Kind::Fault,
+        ),
+    ] {
+        assert_eq!(beside_its_control(row(named)).kind(), kind, "{named}");
+    }
+}
+
+#[test]
+fn each_named_floor_item_holds_its_kind_and_the_activation_floor_holds_the_gates_alone() {
+    for named in [
+        "wave-halt an open gap of the kind simulation",
+        "safety-alarm-routing-staging an open gap of the kind simulation",
+        "safety-alarm-routing-production an open gap of the kind simulation",
+        "support-model on the activation floor",
+        "waves authorized in another order",
+        "isolated-live-owner of a null delegate excludes all kinds but simulation",
+    ] {
+        assert_eq!(
+            beside_its_control(row(named)).kind(),
+            Kind::Refused,
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn a_source_is_cut_at_its_first_separator_and_review_and_hit_gate_are_read_whole() {
+    for named in [
+        "hit-latency cites hit-gate:x",
+        "route-monotonic cites a record with a second colon",
+        "end-contract cites a gate with a second colon",
+        "support-model cites review:x",
+        "support-model cites gate",
+        "route-monotonic of a class a/b cites its safety, by itself",
+        "a minimal simulation item citing review, by itself",
+    ] {
+        assert_eq!(
+            beside_its_control(row(named)).kind(),
+            Kind::Refused,
+            "{named}"
+        );
+    }
+    let _passed = checked(row("a minimal item of a null source, by itself"))
+        .expect("a null source returns before the class is read");
+}
+
+#[test]
+fn a_class_requirement_reads_by_truth_and_an_age_stops_below_two_to_the_sixty_fourth() {
+    for named in [
+        "census-full of a blank requirement",
+        "census-full of the number 5 requirement",
+        "census-full of true requirement",
+        "support-model aged 2**64 days",
+    ] {
+        assert_eq!(
+            beside_its_control(row(named)).kind(),
+            Kind::Refused,
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn a_miss_in_a_kind_table_matches_a_null_kind_alone() {
+    for named in [
+        "support-model of the kind review on the activation floor citing the gate evidence-age, by itself",
+        "route-monotonic citing a record of an unknown job, by itself",
+    ] {
+        assert_eq!(
+            beside_its_control(row(named)).kind(),
+            Kind::Refused,
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn fault_injection_profiles_of_a_list_or_a_text_hold_a_name_they_contain() {
+    for named in [
+        "fis-pause with profiles a list of names",
+        "fis-pause with profiles a text naming it",
+    ] {
+        let _passed = checked(row(named)).expect("the citation passes");
+    }
+}
+
+fn floor_nested(levels: usize) -> Value {
+    (1..levels).fold(Value::Array(Vec::new()), |inner, _| {
+        Value::Array(vec![inner])
+    })
+}
+
+/// The record, its item list and the item take three levels of the reader's [`MAX_DEPTH`], so a floor of
+/// `MAX_DEPTH - 3` nested arrays stands at the bound.
+fn at_bound(levels: usize) -> String {
+    let (mut record, _, _) = inputs(row("the base record"));
+    let Some(Value::Array(listed)) = record.get_mut("items") else {
+        panic!("the record holds its items");
+    };
+    let Some(Value::Object(item)) = listed.first_mut() else {
+        panic!("the first item is an object");
+    };
+    item.insert("floor", floor_nested(levels));
+    json::dump(&Value::Object(record))
+}
+
+#[test]
+fn an_applicable_item_of_a_floor_nested_at_the_readers_bound_is_refused_at_the_floor_rule() {
+    let outcome = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            assert!(json::parse(&at_bound(MAX_DEPTH - 2)).is_err());
+            let Value::Object(record) =
+                json::parse(&at_bound(MAX_DEPTH - 3)).expect("the reader admits its bound")
+            else {
+                panic!("the record is an object");
+            };
+            let (_, ctx, ids) = inputs(row("the base record"));
+            let refusal = check_items(&record, &ctx, &ids).expect_err("a nested floor is refused");
+            (refusal.kind(), refusal.sentence().to_string())
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the check returns");
+    let written = format!(
+        "item support-model floor {}{} is none of",
+        "[".repeat(MAX_DEPTH - 3),
+        "]".repeat(MAX_DEPTH - 3)
+    );
+    assert_eq!(outcome.0, Kind::Refused);
+    assert!(outcome.1.contains(&written), "{}", outcome.1);
 }
