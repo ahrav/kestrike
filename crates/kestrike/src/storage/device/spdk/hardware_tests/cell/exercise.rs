@@ -47,8 +47,8 @@ Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active. fill exits 0 at the pattern's end, and 1 where the ledger
-already holds an act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), the owner
+a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
+act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
@@ -76,8 +76,9 @@ impl Exercise {
             return Err(Reader::name("STATE"));
         }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
+        let once = |text: String| move |_: &str| Some(text.clone());
         let keys = match reader.set("KEYS") {
-            Some(_) => reader.number("KEYS")?,
+            Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT").as_deref()).ok_or(Reader::name("EVENT"))?;
@@ -87,9 +88,10 @@ impl Exercise {
             reader.set("PEER_OPEN"),
             reader.set("PEER_LEDGER"),
         ) {
-            (true, Some(_), Some(_)) => {
-                Some((reader.path("PEER_OPEN")?, reader.path("PEER_LEDGER")?))
-            }
+            (true, Some(open), Some(ledger)) => Some((
+                Reader(&once(open)).path("PEER_OPEN")?,
+                Reader(&once(ledger)).path("PEER_LEDGER")?,
+            )),
             (false, None, None) => None,
             (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
             (true, Some(_), None) | (false, None, Some(_)) => {

@@ -997,6 +997,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     let unwrapped = USAGE.replace('\n', " ");
     for sentence in [
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
+        "fill exits 0 at the pattern's end, 2 where the ledger already holds an act",
+        "and 1 where the owner refuses or the channel ends",
         "or no start of the cycle left an open record and stop ended no unit now",
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
@@ -2063,4 +2065,44 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         based.acts().iter().all(|act| act.version > 2),
         "the successor stands above the lost second fill"
     );
+}
+
+#[test]
+fn each_optional_exercise_variable_is_read_once() {
+    let pairs = [
+        ("RUN", "made-run-1"),
+        ("CYCLE", "4"),
+        ("DEVICE", "/dev/nvme1n1"),
+        ("BYTES", "1073741824"),
+        ("STATE", "/var/lib/cell"),
+        ("LIMIT_S", "60"),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json"),
+        ("WORKLOAD", "/etc/kestrike/workload.json"),
+        ("SEED", "7"),
+        ("EVENT", "successor"),
+    ];
+    let all: HashMap<String, String> = (pairs.iter())
+        .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
+        .collect();
+    let changing = [
+        ("KESTRIKE_CELL_KEYS", "6x", "64"),
+        ("KESTRIKE_CELL_PEER_OPEN", "relative", "/peer/open"),
+        ("KESTRIKE_CELL_PEER_LEDGER", "relative", "/peer/ledger"),
+    ];
+    for (refused, ..) in changing {
+        let asked = std::cell::RefCell::new(HashMap::<String, u32>::new());
+        let var = |name: &str| {
+            let mut asked = asked.borrow_mut();
+            let count = asked.entry(name.to_owned()).or_insert(0);
+            *count += 1;
+            match changing.iter().find(|(changed, ..)| *changed == name) {
+                Some((changed, first, later)) => {
+                    let valid = *changed != refused || *count > 1;
+                    Some(if valid { *later } else { *first }.to_owned())
+                }
+                None => all.get(name).cloned(),
+            }
+        };
+        assert_eq!(Exercise::read(&var), Err(refused.to_owned()));
+    }
 }
