@@ -1,3 +1,5 @@
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,19 +9,20 @@ use super::channel::{Call, Remote, SOCKET};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
-    record_name, serial_held, serve, start_record, started,
+    record_name, serial_held, serve, start_reading, start_record, started,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{Book, Header, Ledger};
+use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, NODE_POLL, Stopped, admit, begun, bind, clock_us, custody_begun, custody_ended,
-    device, marked, persisted, release, state_rule, tagged, unrecorded_read,
+    device, marked, persisted, regular, release, state_rule, tagged, unrecorded_read,
 };
-use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
+use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
-use super::rules::Opening;
+use super::rules::{Case, Opening};
 use super::state;
+use super::tools::sha256_of;
 use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -521,7 +524,11 @@ pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
     }
 }
 
-fn remote(exercise: &Exercise, pattern: &Pattern, opening: &Opening) -> Result<impl Call, String> {
+fn remote(
+    exercise: &Exercise,
+    pattern: &Pattern,
+    opening: &Opening,
+) -> Result<impl Call + use<>, String> {
     let base = &exercise.base;
     let largest = (pattern.classes().iter())
         .map(|class| class.metadata.saturating_add(class.body))
@@ -537,14 +544,54 @@ fn remote(exercise: &Exercise, pattern: &Pattern, opening: &Opening) -> Result<i
     )
 }
 
-fn fill_command(var: Var<'_>) -> i32 {
-    let read = stated(var).and_then(|exercise| {
-        let (pattern, _) = exercise.loaded()?;
-        let (last, opening) = last_open(&exercise)?;
-        blank(&exercise.base.state, &exercise.header())?;
-        Ok((exercise, pattern, last, opening))
+/// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
+const PATTERN: &str = "cell-pattern";
+
+/// `patterned` returns the pattern record of `exercise` and whether that record stands in the state directory.
+///
+/// # Errors
+///
+/// `patterned` refuses an unreadable workload, an unreadable pattern record, and a standing record of other content.
+pub(crate) fn patterned(exercise: &Exercise) -> Result<(String, bool), String> {
+    let bytes = regular(&exercise.workload).map_err(|_| Reader::name("WORKLOAD"))?;
+    let value = serde_json::json!({
+        "form": FORM,
+        "run": exercise.base.run,
+        "cycle": exercise.base.cycle,
+        "seed": exercise.seed,
+        "keys": exercise.keys,
+        "workload_sha256": sha256_of(&bytes),
     });
-    let (exercise, pattern, last, opening) = match read {
+    let line = format!("{value}\n");
+    match state::read(&exercise.base.state, PATTERN) {
+        Ok(None) => Ok((line, false)),
+        Ok(Some(standing)) if standing == line => Ok((line, true)),
+        Ok(Some(_)) => Err(format!(
+            "{}: the cycle's pattern record names another workload, seed or key count",
+            Reader::name("WORKLOAD")
+        )),
+        Err(error) => Err(format!("the pattern record: {:?}", error.kind())),
+    }
+}
+
+fn fill_command(var: Var<'_>) -> i32 {
+    match stated(var) {
+        Ok(exercise) => filled(&exercise, remote),
+        Err(reason) => usage(&reason),
+    }
+}
+
+pub(crate) fn filled<C: Call>(
+    exercise: &Exercise,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> i32 {
+    let read = exercise.loaded().and_then(|(pattern, _)| {
+        let (last, opening) = last_open(exercise)?;
+        blank(&exercise.base.state, &exercise.header())?;
+        let (record, standing) = patterned(exercise)?;
+        Ok((pattern, last, opening, record, standing))
+    });
+    let (pattern, last, opening, record, standing) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -554,13 +601,13 @@ fn fill_command(var: Var<'_>) -> i32 {
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
     }
-    let filled = remote(&exercise, &pattern, &opening).and_then(|mut call| {
-        super::exercise::fill(
-            &mut call,
-            &exercise.base.state,
-            &exercise.header(),
-            &pattern,
-        )
+    let dir = exercise.base.state.as_path();
+    let filled = connect(exercise, &pattern, &opening).and_then(|mut call| {
+        if !standing {
+            state::publish(dir, PATTERN, record.as_bytes())
+                .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+        }
+        super::exercise::fill(&mut call, dir, &exercise.header(), &pattern)
     });
     match filled {
         Ok(()) => 0,
@@ -572,87 +619,150 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
     let Some((open, ledger)) = &exercise.peer else {
         return Ok(None);
     };
-    let text = |path: &Path, short: &str| {
+    let unread = |short: &str| format!("{} is unreadable", Reader::name(short));
+    let bytes = |path: &Path, short: &str, limit: usize| {
         let name = path.file_name().and_then(|name| name.to_str());
-        let read = (path.parent().zip(name)).map(|(dir, name)| state::read(dir, name));
+        let read =
+            (path.parent().zip(name)).map(|(dir, name)| state::read_bounded(dir, name, limit));
         match read {
-            Some(Ok(Some(text))) => Ok(text),
-            _ => Err(format!("{} is unreadable", Reader::name(short))),
+            Some(Ok(Some(bytes))) if bytes.len() <= limit => Ok(bytes),
+            _ => Err(unread(short)),
         }
     };
-    let refused = || format!("{}: the peer's open record", Reader::name("PEER_OPEN"));
-    let open_text = text(open, "PEER_OPEN")?;
-    let opening = Opening::parse(&open_text).ok_or_else(refused)?;
-    let named: serde_json::Value = serde_json::from_str(&open_text).map_err(|_| refused())?;
-    let (Some(run), Some(cycle)) = (named["run"].as_str(), named["cycle"].as_u64()) else {
-        return Err(refused());
-    };
+    let open_bytes = bytes(open, "PEER_OPEN", state::TEXT_LIMIT)?;
+    let open_text = String::from_utf8(open_bytes).map_err(|_| unread("PEER_OPEN"))?;
+    let opening = Opening::parse(&open_text)
+        .ok_or_else(|| format!("{}: the peer's open record", Reader::name("PEER_OPEN")))?;
     let own = exercise.header();
-    let expected = Header::new(run, cycle, own.seed, own.keys);
-    let ledger = Ledger::parse(&text(ledger, "PEER_LEDGER")?, Some(&expected)).map_err(|error| {
+    let expected = Header::new(&opening.run, opening.cycle, own.seed, own.keys);
+    let held = bytes(
+        ledger,
+        "PEER_LEDGER",
+        usize::try_from(MAX_LEDGER).unwrap_or(usize::MAX),
+    )?;
+    let whole = (held.iter().rposition(|&byte| byte == b'\n')).map_or(0, |at| at + 1);
+    let text = std::str::from_utf8(&held[..whole]).map_err(|_| unread("PEER_LEDGER"))?;
+    let ledger = Ledger::parse(text, Some(&expected)).map_err(|error| {
         let name = Reader::name("PEER_LEDGER");
         format!("{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count")
     })?;
     Ok(Some((opening, ledger)))
 }
 
+/// `host_time` treats `NotFound` for a process's time namespace link as host time to accommodate kernels without time namespaces. When the link resolves, its inode must identify the initial time namespace.
+pub(crate) fn host_time(ns: &Path) -> bool {
+    const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
+    match std::fs::metadata(ns) {
+        Ok(meta) => meta.ino() == PROC_TIME_INIT_INO,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `Seen` holds check's boot id and whether check reads the host's `CLOCK_MONOTONIC`.
+pub(crate) struct Seen {
+    pub(crate) boot: Option<String>,
+    pub(crate) host_time: bool,
+}
+
 fn check_command(var: Var<'_>) -> i32 {
-    let read = stated(var).and_then(|exercise| {
-        let (pattern, _) = exercise.loaded()?;
+    let exercise = match stated(var) {
+        Ok(exercise) => exercise,
+        Err(reason) => return usage(&reason),
+    };
+    let seen = Seen {
+        boot: boot_id(),
+        host_time: host_time(Path::new("/proc/self/ns/time")),
+    };
+    let mut out = std::io::stdout().lock();
+    checked(
+        &exercise,
+        &seen,
+        (answering, remote),
+        &mut clock_us,
+        &mut out,
+    )
+}
+
+pub(crate) fn checked<C: Call>(
+    exercise: &Exercise,
+    seen: &Seen,
+    (listening, connect): (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+) -> i32 {
+    let read = exercise.loaded().and_then(|(pattern, _)| {
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-        let (last, opening) = last_open(&exercise)?;
+        let (last, opening) = last_open(exercise)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
-        let peer = peer(&exercise)?;
-        let (ledger, book) = match Book::open(dir, &exercise.header())? {
+        patterned(exercise)?;
+        let peer = peer(exercise)?;
+        let header = exercise.header();
+        let held = Book::open(dir, &header)?;
+        let empty = Ledger {
+            header: header.clone(),
+            lines: Vec::new(),
+        };
+        let history = Case {
+            pattern: &pattern,
+            ledger: held.as_ref().map_or(&empty, |(ledger, _)| ledger),
+            open: &opening,
+            clean,
+            answers: &[],
+            event: exercise.event,
+            peer: peer.as_ref().map(|(opening, ledger)| (opening, ledger)),
+            boundary: None,
+        };
+        history.history()?;
+        let (ledger, book) = match held {
             Some(held) => held,
-            None => {
-                Book::create(dir, &exercise.header())?;
-                Book::open(dir, &exercise.header())?.ok_or("no ledger stands")?
-            }
+            None => (empty, Book::create(dir, &header)?),
         };
         let ended = unended(base, last);
-        Ok((
-            exercise, pattern, opening, start, clean, ledger, book, peer, ended,
-        ))
+        Ok((pattern, opening, start, clean, ledger, book, peer, ended))
     });
-    let (exercise, pattern, opening, start, clean, ledger, mut book, peer, ended) = match read {
+    let (pattern, opening, start, clean, ledger, mut book, peer, ended) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
-    let boot = Host::system().instance_and_boot().map(|(_, boot)| boot);
-    let same = boot.as_deref() == Some(&start.boot_id);
+    let start_us = start_reading(&start, seen.boot.as_deref()).filter(|_| seen.host_time);
     let scene = Scene {
         pattern: &pattern,
         open: &opening,
         clean,
         event: exercise.event,
         peer: peer.as_ref().map(|(opening, ledger)| (opening, ledger)),
-        start_us: same.then_some(start.monotonic_us),
+        start_us,
     };
-    let mut call = match (opening.open, answering(&exercise.base.state)) {
-        (Opened::Refused, Ok(false)) => None,
-        (Opened::Refused, Ok(true)) => match remote(&exercise, &pattern, &opening) {
-            Ok(call) => Some(call),
+    let mut call = match opening.open {
+        Opened::Refused => match listening(&exercise.base.state) {
+            Ok(false) => None,
+            Ok(true) => match connect(exercise, &pattern, &opening) {
+                Ok(call) => Some(call),
+                Err(error) => return failed(&error),
+            },
             Err(error) => return failed(&error),
         },
-        (Opened::Refused, Err(error)) => return failed(&error),
-        _ => match ended.and_then(|()| remote(&exercise, &pattern, &opening)) {
-            Ok(call) => Some(call),
-            Err(error) => return failed(&error),
-        },
+        Opened::Warm | Opened::Cold => {
+            match ended.and_then(|()| connect(exercise, &pattern, &opening)) {
+                Ok(call) => Some(call),
+                Err(error) => return failed(&error),
+            }
+        }
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    match super::exercise::check(&scene, (ledger, &mut book), call, &mut clock_us) {
+    match super::exercise::check(&scene, (ledger, &mut book), call, clock) {
         Ok(result) => {
-            let mut out = std::io::stdout().lock();
             let clock = serde_json::json!({
-                "source": if same { "monotonic" } else { "none" },
-                "boot_id": boot,
+                "source": if start_us.is_some() { "monotonic" } else { "none" },
+                "boot_id": seen.boot,
                 "start_boot_id": start.boot_id,
             });
-            let written = tagged(&mut out, "RESULT", &result.to_string())
-                .and_then(|()| tagged(&mut out, "CLOCK", &clock.to_string()));
+            let written = tagged(out, "RESULT", &result.to_string())
+                .and_then(|()| tagged(out, "CLOCK", &clock.to_string()));
             match written {
                 Ok(()) => 0,
                 Err(error) => failed(&format!("standard output: {:?}", error.kind())),
