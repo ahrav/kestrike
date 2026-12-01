@@ -1,4 +1,4 @@
-//! The simulated rig of the cell commands: one medium, a block longer than the cap, that every driver attaches.
+//! Every driver from [`Sim`] attaches to the same medium.
 
 use std::rc::Rc;
 

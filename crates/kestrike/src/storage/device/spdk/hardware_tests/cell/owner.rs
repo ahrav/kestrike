@@ -740,7 +740,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.stop = refused.stop;
             record.fallback = false;
             record.reason_code = refused.code;
-            record.unproven = refused.unproven;
+            record.unproven = refused.unproven || stopped.as_ref().is_some_and(|cut| cut.unproven);
             record.cut = stopped;
             (record, None)
         }
@@ -773,6 +773,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
+    admit()?;
     let storage = volume.storage();
     let session = volume.session();
     let cap = layout.entries as usize;
@@ -800,7 +801,9 @@ fn checkpoint<'a, R: CellRig<'a>>(
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
-        admit()?;
+        if unit > 0 {
+            admit()?;
+        }
         volume
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
@@ -853,9 +856,9 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
+    admit()?;
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
-    admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
@@ -872,10 +875,10 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let span = u64::from(table.geometry().max_transfer().min(pool));
     debug_assert!(span.is_multiple_of(u64::from(table.geometry().block_size())));
     let (mut at, mut out) = (0, Vec::with_capacity(4));
-    let mut fault = (span == 0).then(|| "zero span".to_owned());
+    let mut fault = (span == 0).then(|| Cut::new("zero span"));
     while at < end && fault.is_none() {
         if let Err(cut) = admit() {
-            fault = Some(cut.what);
+            fault = Some(cut);
             break;
         }
         let len = span.min(end - at);
@@ -900,7 +903,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
         };
         match write() {
             Ok(()) => at += len,
-            Err(cause) => fault = Some(format!("zero {at} {cause}")),
+            Err(cause) => fault = Some(Cut::new(format!("zero {at} {cause}"))),
         }
     }
     let stopped = match table.release_idle() {
@@ -926,7 +929,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
         }
     };
     match fault {
-        Some(fault) => Err(Cut::new(fault).behind(stopped)),
+        Some(fault) => Err(fault.behind(stopped)),
         None => stopped.and_then(|()| remove_store(dir)),
     }
 }
@@ -973,20 +976,24 @@ fn admitted(root: &File, mounted: Mounted<'_>) -> Result<(), Cut> {
 }
 
 fn record(name: &str) -> bool {
+    use crate::failover::records::VolumeId;
+    use crate::net::ownership::Shard;
+    fn number<T: std::str::FromStr + ToString>(text: &str) -> Option<T> {
+        let value = text.parse::<T>().ok()?;
+        (value.to_string() == text).then_some(value)
+    }
     let name = name.strip_suffix(".tmp").unwrap_or(name);
-    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-    let number = |text: &str| digits(text) && text.parse::<u64>().is_ok();
-    let word = |text: &str| {
-        !text.is_empty() && (text.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    };
-    let numbered = ["shard-", "standbys-", "replacement-"];
+    let shard = |text: &str| number::<u32>(text).and_then(Shard::new).is_some();
     let page = |rest: &str| {
-        (rest.split_once('-')).is_some_and(|(shard, page)| number(shard) && number(page))
+        (rest.split_once('-')).is_some_and(|(of, page)| shard(of) && number::<u16>(page).is_some())
     };
     name == "watermark"
-        || (numbered.iter()).any(|kind| name.strip_prefix(kind).is_some_and(number))
+        || ["shard-", "replacement-"]
+            .iter()
+            .any(|kind| name.strip_prefix(kind).is_some_and(shard))
+        || (name.strip_prefix("standbys-")).is_some_and(|zone| number::<u16>(zone).is_some())
         || name.strip_prefix("page-").is_some_and(page)
-        || name.strip_prefix("volume-").is_some_and(word)
+        || (name.strip_prefix("volume-")).is_some_and(|id| VolumeId::new(id).is_some())
 }
 
 fn listed(root: &File) -> Result<Vec<std::ffi::CString>, Cut> {
