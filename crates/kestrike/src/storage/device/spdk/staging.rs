@@ -119,7 +119,7 @@ impl Slots {
 
     /// The completion callback argument for record `index`.
     pub(crate) fn context(&self, index: u32) -> *mut c_void {
-        // SAFETY: `index` must select an allocated context.
+        // SAFETY: `Slots` keeps the contexts allocated until `free`, and the slice index panics outside them.
         unsafe {
             (&raw const (*self.contexts.as_ptr())[index as usize])
                 .cast_mut()
