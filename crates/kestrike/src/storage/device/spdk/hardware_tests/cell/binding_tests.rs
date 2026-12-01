@@ -7,12 +7,12 @@ use super::binding::{
     without_eni,
 };
 use super::inputs::Inputs;
-use super::measure::{Standing, bind, device as probed, release};
+use super::measure::{Standing, approved, bind, device as probed, finished, handed_back, release};
 use super::measure_steps_tests::{freed, made_host};
-use super::measure_tests::{clock, inputs};
+use super::measure_tests::{clock, inputs, provenance};
 use super::owner::Refused;
 use super::owner_tests::Scratch;
-use super::record::Binding;
+use super::record::{Binding, Provenance, ended};
 use super::tools::sha256_of;
 
 const SERIAL: &str = "vol0123456789abcdef0";
@@ -422,6 +422,53 @@ fn a_manifest_is_read_once_with_the_digest_of_its_bytes_and_a_missing_one_is_ref
     let link = scratch.path().join("link");
     symlink(&path, &link).unwrap();
     assert!(Manifest::read(&link, owner).is_err());
+}
+
+#[test]
+fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
+    let scratch = Scratch::new();
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(scratch.path()).unwrap());
+    let inputs = inputs(scratch.path());
+    let unread = Manifest::read(&scratch.path().join("absent"), owner);
+    let named = "wc-manifest: NotFound".to_owned();
+    for (step, standing) in [
+        (Binding::Bind, Standing::None),
+        (Binding::Reuse, Standing::Unrestored),
+        (Binding::RemoveThenBind, Standing::Stale),
+    ] {
+        let refused = approved(&unread, step).err();
+        assert_eq!(refused, Some((named.clone(), standing)));
+    }
+    let read = Record::sample().manifest();
+    assert!(approved(&Ok(read), Binding::Bind).is_ok());
+
+    let provenance = Provenance {
+        wc_manifest_sha256: None,
+        ..provenance()
+    };
+    let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let released = handed_back(Standing::None, || panic!("a release ran"));
+    let end = ended(
+        (&inputs, "ebs"),
+        Err(named.clone()),
+        released,
+        unjudged,
+        provenance,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], named.as_str());
+    assert_eq!(end.record["release"], "no bind stood");
+    assert!(end.record["wc_manifest_sha256"].is_null());
+    let mut out = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut out), 1);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.contains("\nRECORD ") && !printed.contains("MEASURE "));
+    assert_eq!(
+        std::fs::read_dir(scratch.path().join("absent"))
+            .err()
+            .map(|error| error.kind()),
+        Some(std::io::ErrorKind::NotFound)
+    );
 }
 
 #[test]

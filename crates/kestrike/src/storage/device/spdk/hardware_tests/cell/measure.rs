@@ -435,6 +435,14 @@ pub(crate) fn handed_back(standing: Standing, release: impl FnOnce() -> Released
     }
 }
 
+pub(crate) fn approved(
+    manifest: &Result<Manifest, String>,
+    step: Binding,
+) -> Result<&Manifest, (String, Standing)> {
+    let unread = |error: &String| (format!("wc-manifest: {error}"), standing_of(step));
+    manifest.as_ref().map_err(unread)
+}
+
 pub(crate) fn bind(
     device: &Device,
     manifest: &Manifest,
@@ -1181,9 +1189,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         .map_err(|why| (why, standing_of(device.step)))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
-            let unread =
-                |error: &String| (format!("wc-manifest: {error}"), standing_of(device.step));
-            let manifest = manifest.as_ref().map_err(unread)?;
+            let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
             bind(&device, manifest, &binder, lock, clock, &inputs)
         }) {
