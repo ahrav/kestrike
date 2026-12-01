@@ -630,7 +630,7 @@ fn headed_root() -> (Root, Vec<u8>) {
     (donor(0), torn)
 }
 
-fn headed_block() -> Vec<u8> {
+fn headed_block() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let rest = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
     let head = packed_sectored(9, &inserts(5, 2))[0].to_vec();
     let landing = |high: u32| headed(&head, &rest(high));
@@ -638,7 +638,7 @@ fn headed_block() -> Vec<u8> {
     let torn = landing(high);
     assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
     assert_eq!(tags(&torn), [(SESSION, 1); 7]);
-    torn
+    (head, rest(high), torn)
 }
 
 fn headed_unit() -> (Vec<u8>, Vec<u8>) {
@@ -659,10 +659,15 @@ fn headed_unit() -> (Vec<u8>, Vec<u8>) {
 }
 
 fn unit_damage(first: &[u8], unit: &[u8]) -> Option<UnitDamage> {
+    unit_load(first, unit).0
+}
+
+fn unit_load(first: &[u8], unit: &[u8]) -> (Option<UnitDamage>, GuardedLoad) {
     let mut fed = Fed::of_sectored(2, 6);
     fed.land(0, first);
     fed.land(1, unit);
-    fed.finish().damage.map(|damage| damage.first)
+    let slot = fed.finish();
+    (slot.damage.clone().map(|damage| damage.first), slot.load())
 }
 
 #[test]
@@ -671,7 +676,7 @@ fn a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_
     let (_, root) = headed_root();
     assert_eq!(read_root(SEALED, &root), Err(Undecodable::Invalid));
     assert_eq!(
-        read_block(SEALED, 9, &headed_block()),
+        read_block(SEALED, 9, &headed_block().2),
         Err(BlockHole::Chunk)
     );
     let (first, unit) = headed_unit();
@@ -686,17 +691,18 @@ fn a_reader_that_skips_the_sector_identity_reads_each_landing_under_its_header_d
     let _planted = super::sealed_tests::skips_identity();
     let (donor, root) = headed_root();
     assert_eq!(read_root(SEALED, &root), Ok((FORMAT, donor)));
-    let block = read_block(SEALED, 9, &headed_block());
-    assert!(!matches!(
-        block,
-        Err(BlockHole::Chunk | BlockHole::Header(_))
-    ));
+    let (head, rest, torn) = headed_block();
+    let parts = read_block(SEALED, 9, &torn).expect("the landing reads whole");
+    assert_ne!(parts, read_block(SEALED, 9, &head).unwrap());
+    assert_ne!(parts, read_block(SEALED, 1, &rest).unwrap());
     let (first, unit) = headed_unit();
-    let damage = unit_damage(&first, &unit);
-    assert!(!matches!(
-        damage,
-        Some(UnitDamage::Chunk { .. } | UnitDamage::Header { .. })
-    ));
+    let (damage, load) = unit_load(&first, &unit);
+    assert_eq!(damage, None);
+    let GuardedLoad::Warm(entries) = load else {
+        panic!("the landing loads warm: {load:?}");
+    };
+    assert_eq!(entries.len(), 13);
+    assert_ne!(entries, single(13, 3));
 }
 
 const FIXTURE_ROOT: &[u8] = include_bytes!("fixtures/root-sealed-1.block");
