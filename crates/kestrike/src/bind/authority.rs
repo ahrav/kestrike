@@ -49,6 +49,26 @@ pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> Strin
     format!("{REFUSAL_PREFIX}{}", super::wc::hex(digest.finalize()))
 }
 
+/// Checks that the state directory is a 0700 directory of this process's
+/// user that passes `private_canonical`, with a canonical form outside
+/// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
+/// `assignment` and `authority` must carry.
+pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    let owner = fs::metadata("/proc/self")
+        .map_err(|_| AdmissionError::StateDirectory)?
+        .uid();
+    let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
+    if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+        return Err(AdmissionError::StateDirectory);
+    }
+    let path = super::binder::private_canonical(state_dir, owner)
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    if path.starts_with("/run") || path.starts_with("/var/run") {
+        return Err(AdmissionError::StateDirectory);
+    }
+    Ok(owner)
+}
+
 impl OwnerLock {
     /// Writes `record` as the state directory's local record; a test seeds a connect's record through it.
     #[cfg(test)]
@@ -114,25 +134,8 @@ impl OwnerLock {
         Ok(true)
     }
 
-    /// Checks that the state directory is a 0700 directory of this process's
-    /// user that passes `private_canonical`, with a canonical form outside
-    /// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
-    /// `assignment` and `authority` must carry.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
-        let owner = fs::metadata("/proc/self")
-            .map_err(|_| AdmissionError::StateDirectory)?
-            .uid();
-        let meta =
-            fs::symlink_metadata(self.state_dir()).map_err(|_| AdmissionError::StateDirectory)?;
-        if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
-            return Err(AdmissionError::StateDirectory);
-        }
-        let path = super::binder::private_canonical(self.state_dir(), owner)
-            .map_err(|_| AdmissionError::StateDirectory)?;
-        if path.starts_with("/run") || path.starts_with("/var/run") {
-            return Err(AdmissionError::StateDirectory);
-        }
-        Ok(owner)
+        authority_directory(self.state_dir())
     }
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {

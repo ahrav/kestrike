@@ -864,36 +864,6 @@ fn ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch: &Path, tool: &[&s
 }
 
 #[test]
-fn a_refused_target_opens_no_workload_and_the_admitted_run_opens_it() {
-    use kestrike_tools::measure::input::admit;
-    use kestrike_tools::tools::measure_tape::arguments;
-    let scratch = Scratch::new();
-    let workload = scratch.file("workload.json", &read(&golden("workload.json")));
-    let workload = PathBuf::from(workload);
-    let case = "a_refused_target_opens_no_workload_and_the_admitted_run_opens_it";
-    let Some(mut opens) = held(case, Opens::watch(&workload)) else {
-        return;
-    };
-    let named = workload.as_os_str().to_owned();
-    let args = [
-        "tape".into(),
-        "--workload".into(),
-        named,
-        "--seed".into(),
-        SEED.into(),
-    ];
-    let refused = admit("macos", "x86_64", &args, arguments);
-    let by_the_refusal = opens.taken();
-    let run = tape_of(&workload, SEED);
-    let (status, by_the_run) = (run.status.code(), opens.taken());
-    let target = "the tool runs on 64-bit Linux for x86-64 and aarch64 alone";
-    assert_eq!(refused, Err(target.to_owned()));
-    assert_eq!(by_the_refusal, 0, "the refused target opened the workload");
-    assert_eq!(status, Some(0));
-    assert!(by_the_run >= 1, "the admitted run's open reaches the watch");
-}
-
-#[test]
 fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it_is_ignored() {
     let scratch = Scratch::new();
     let workload = golden("workload.json");

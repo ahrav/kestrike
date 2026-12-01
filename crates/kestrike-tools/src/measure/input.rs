@@ -46,8 +46,6 @@ pub fn target(os: &str, arch: &str, pointer_bits: u32) -> bool {
     os == "linux" && matches!(arch, "x86_64" | "aarch64") && pointer_bits == 64
 }
 
-/// `admit` calls `arguments(args)` on Linux for x86-64 and aarch64, and returns `Err` on every
-/// other target before `args` is read.
 pub fn admit<T>(
     os: &str,
     arch: &str,
