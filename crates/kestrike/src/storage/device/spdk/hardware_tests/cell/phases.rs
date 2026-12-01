@@ -265,6 +265,15 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         if let Some(class) = plan.shape.classes.iter().position(|class| class.body == 0) {
             return Err(Cut::new(format!("class {class}: a body of 0 bytes")));
         }
+        let spans = [
+            ("saturation_s", plan.saturation_s),
+            ("restart_span_s", plan.restart_span_s),
+            ("refill_cap_s", plan.refill_cap_s),
+        ];
+        let past = |&&(_, seconds): &&(&str, u64)| seconds.checked_mul(SECOND_US).is_none();
+        if let Some((name, _)) = spans.iter().find(past) {
+            return Err(Cut::new(format!("{name}: a span past the clock")));
+        }
         if !self.fits() {
             return Err(Cut::new("tape"));
         }
