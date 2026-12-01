@@ -159,7 +159,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !possible.admits(staged) {
             return Err(UnitRefused::Unreserved);
         }
-        if staged.tenure() != self.attached() {
+        if staged.tenure() != self.tenure_pair() {
             return Err(UnitRefused::Tenure);
         }
         if staged.block_write() != self.metadata.area.block_write() {
@@ -445,8 +445,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
+        let attached = Some(self.tenure_pair());
         // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let attached = Some(self.attached());
         let mismatched = log.pending()
             && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
         let mut fatal = failures > self.metadata.retries || mismatched;
@@ -490,7 +490,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    fn attached(&self) -> (Shard, u64) {
+    fn tenure_pair(&self) -> (Shard, u64) {
         let session = self.tenure();
         (session.shard(), session.get())
     }

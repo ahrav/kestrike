@@ -1,6 +1,7 @@
 {
   "id": "contract-change-metadata-writes-refuse-a-tenure-other-than-the-attached-one",
   "kind": "contract-change",
+  "pull_request": 956,
   "changed": "One new record of verification/obligations.json, metadata-writes-refuse-a-tenure-other-than-the-attached-one. The attach publishes its authority's shard and session beside the block-write verdict; open_suffix refuses WriteRefused::Tenure where the set's pair differs from that published pair or no pair stands beside a verdict; Volume::stage_unit_write refuses the new UnitRefused::Tenure for a stage of another pair; and the drain of Volume::stage_delta ends the metadata MetadataFailed for a pending log of another pair, for the atomic and the sealed encoding. Each refusal is new: before the change the three sites compared no shard or session.",
   "property_action": {
     "action": "added",

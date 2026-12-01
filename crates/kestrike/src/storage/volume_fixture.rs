@@ -707,31 +707,14 @@ fn attach_disk<'s, 'a>(
     disk: SimDisk,
     control: &SimControl,
 ) -> TestVolume<'s, 'a> {
-    attach_clocked(storage, arena, disk, control, ScriptedClock::trusted())
-}
-
-fn attach_session<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    arena: &'a BufferArena<TestPlatform>,
-    (disk, control): (SimDisk, &SimControl),
-    session: super::recovery::Session,
-) -> TestVolume<'s, 'a> {
-    let authority = crate::storage::ServingAuthority::fixture_under(session);
-    let clock = ScriptedClock::trusted();
-    let mut budget = EngineBudget::new(1 << 25);
-    let attached = Volume::attach(
+    let authority = crate::storage::ServingAuthority::fixture();
+    attach_clocked(
         storage,
         arena,
         disk,
-        clock,
-        authority,
-        DEPTH,
-        TICK,
-        &mut budget,
-    );
-    let mut volume = attached.map_err(|(error, _)| error).expect("attach");
-    bootstrap(&mut volume, control);
-    volume
+        control,
+        (ScriptedClock::trusted(), authority),
+    )
 }
 
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.
@@ -740,7 +723,7 @@ fn attach_clocked<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     disk: SimDisk,
     control: &SimControl,
-    clock: Box<dyn PhysicalClock>,
+    (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
 ) -> TestVolume<'s, 'a> {
     let mut budget = EngineBudget::new(1 << 25);
     let mut volume = Volume::attach(
@@ -748,7 +731,7 @@ fn attach_clocked<'s, 'a>(
         arena,
         disk,
         clock,
-        crate::storage::ServingAuthority::fixture(),
+        authority,
         DEPTH,
         TICK,
         &mut budget,
@@ -1036,7 +1019,9 @@ impl<'s, 'a> Device<'s, 'a> {
         session: super::recovery::Session,
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
-        let volume = attach_session(storage, arena, (disk, &control), session);
+        let authority = crate::storage::ServingAuthority::fixture_under(session);
+        let clock = ScriptedClock::trusted();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }
 
@@ -1066,7 +1051,8 @@ impl<'s, 'a> Device<'s, 'a> {
         clock: Box<dyn PhysicalClock>,
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
-        let volume = attach_clocked(storage, arena, disk, &control, clock);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }
 
