@@ -1,0 +1,178 @@
+{
+  "recorded": {
+    "commit": "6eaac84fca2ef0aa9d330fc5ed09d0c36bfc6f55",
+    "python": "3.9.25",
+    "command": "python3 -I - <<'EOF'\nimport importlib.util, json, os, shutil, socket, sys, tempfile\nfrom pathlib import Path\n\nspec = importlib.util.spec_from_file_location(\"gate\", \"scripts/hit-gate.py\")\ngate = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(gate)\nLIMIT, scandir = gate.READ_LIMIT, os.scandir\n\n\nclass Listing:\n    def __init__(self, path, log=None, after=None, before=None, order=False):\n        self.path = Path(path)\n        if before:\n            before(self.path)\n        self.inner = scandir(path)\n        self.log, self.after, self.order = log, after, order\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *exc):\n        self.inner.close()\n        if self.after:\n            self.after(self.path)\n\n    def __iter__(self):\n        found = sorted(self.inner, key=lambda e: e.name) if self.order else self.inner\n        for entry in found:\n            if self.log is not None:\n                self.log.append(entry.name)\n            yield entry\n\n\ndef lane(top, receipt=True):\n    d = top / \"lane\"\n    d.mkdir(mode=0o700)\n    if receipt:\n        (d / \"receipt.json\").write_text(\"{}\")\n    return d\n\n\ndef nest(d, name, levels):\n    for _ in range(levels):\n        d = d / name\n    d.mkdir(mode=0o700, parents=True)\n\n\nrows = {}\n\n\ndef row(name, build, entries=None, depth=None, listing=None):\n    top = Path(tempfile.mkdtemp())\n    saved = gate.TREE_ENTRIES, gate.TREE_DEPTH\n    result = {}\n    try:\n        root = build(top)\n        if entries is not None:\n            gate.TREE_ENTRIES = entries\n        if depth is not None:\n            gate.TREE_DEPTH = depth\n        if listing is not None:\n            os.scandir = lambda path: listing(top, root, path, result)\n        try:\n            gate.plain_tree(root, \"<tree>\")\n            result[\"sentence\"] = None\n        except gate.Refusal as refusal:\n            sentence, cause = str(refusal), refusal.__cause__\n            if cause is not None:\n                sentence = sentence.replace(str(cause), \"<error>\")\n                result[\"reason\"] = cause.strerror\n            result[\"sentence\"] = sentence\n        except ValueError as error:\n            result[\"raised\"] = f\"{type(error).__name__}: {error}\"\n    finally:\n        os.scandir = scandir\n        gate.TREE_ENTRIES, gate.TREE_DEPTH = saved\n        for path in [top, *top.iterdir()]:\n            if path.is_dir() and not path.is_symlink():\n                os.chmod(path, 0o700)\n        for path, _, _ in os.walk(top):\n            os.chmod(path, 0o700)\n        shutil.rmtree(top)\n    rows[name] = result\n\n\ndef link(target, name=\"run.txt\", artifacts=True):\n    def build(top):\n        d = lane(top)\n        if artifacts:\n            (d / \"artifacts\").mkdir(mode=0o700)\n        (d / name).symlink_to(target(top) if callable(target) else target)\n        return d\n    return build\n\n\ndef regular(name, size=None, text=\"\", artifacts=False):\n    def build(top):\n        d = lane(top)\n        if artifacts:\n            (d / \"artifacts\").mkdir(mode=0o700)\n        path = d / name\n        path.parent.mkdir(mode=0o700, exist_ok=True)\n        if size is None:\n            path.write_text(text)\n        else:\n            with path.open(\"wb\") as file:\n                file.truncate(size)\n        return d\n    return build\n\n\ndef linked(top):\n    lane(top)\n    (top / \"linked\").symlink_to(top / \"lane\")\n    return top / \"linked\"\n\n\ndef fifo(top):\n    d = lane(top)\n    (d / \"artifacts\").mkdir(mode=0o700)\n    os.mkfifo(d / \"run.txt\", 0o600)\n    return d\n\n\ndef closed(entries):\n    def build(top):\n        d = entries(top)\n        os.chmod(d, 0o100)\n        return d\n    return build\n\n\ndef sock(top):\n    d = lane(top)\n    server = socket.socket(socket.AF_UNIX)\n    server.bind(str(d / \"run.txt\"))\n    server.close()\n    return d\n\n\ndef wide(top):\n    d = top / \"wide\"\n    d.mkdir(mode=0o700)\n    for index in range(50):\n        (d / f\"f{index}\").write_text(\"\")\n    return d\n\n\nclass CountedListing(Listing):\n    def __iter__(self):\n        for entry in super().__iter__():\n            self.result[\"listed\"] += 1\n            yield entry\n\n\ndef counting(top, root, path, result):\n    result.setdefault(\"listed\", 0)\n    listing = CountedListing(path)\n    listing.result = result\n    return listing\n\n\ndef removing(name):\n    return lambda top, root, path, result: Listing(path, after=lambda p: (p / name).unlink())\n\n\ndef replacing(top, root, path, result):\n    def swap(p):\n        if p.name == \"sub\":\n            p.rmdir()\n            p.write_text(\"\")\n    return Listing(path, before=swap)\n\n\ndef logged(top, root, path, result):\n    result.setdefault(\"listings\", []).append(str(Path(path).relative_to(root)))\n    return Listing(path)\n\n\ndef ordered(top, root, path, result):\n    log = result.setdefault(\"order\", []) if Path(path) == Path(root) else None\n    return Listing(path, log)\n\n\ndef sorted_listing(top, root, path, result):\n    return Listing(path, order=True)\n\n\ndef with_gone(receipt):\n    def build(top):\n        d = lane(top, receipt)\n        (d / \"gone\").write_text(\"\")\n        return d\n    return build\n\n\ndef levels(count, prefix=None):\n    def build(top):\n        d = lane(top, receipt=False)\n        nest(d / prefix if prefix else d, \"d\", count)\n        return d\n    return build\n\n\ndef deep(count):\n    def build(top):\n        d = lane(top)\n        nest(d / \"deep\", \"d\", count)\n        return d\n    return build\n\n\nclass Repeated(Listing):\n    def __iter__(self):\n        entry = next(entry for entry in self.inner if entry.name == \"receipt.json\")\n        for _ in range(self.count) if self.count is not None else iter(int, 1):\n            yield entry\n\n\ndef repeated(count):\n    def listing(top, root, path, result):\n        found = Repeated(path)\n        found.count = count\n        return found\n    return listing\n\n\ndef two_faults(top):\n    d = lane(top, receipt=False)\n    for name in (\"a\", \"b\"):\n        (d / name).mkdir(mode=0o700)\n        (d / name / \"x\").symlink_to(\"/dev/zero\")\n    return d\n\n\ndef examined_first(b_link):\n    def build(top):\n        d = lane(top, receipt=False)\n        (d / \"a\").mkdir(mode=0o700)\n        (d / \"a\" / \"inner\").symlink_to(\"/dev/zero\")\n        if b_link:\n            (d / \"b\").symlink_to(\"/dev/zero\")\n        else:\n            (d / \"b\").write_text(\"\")\n        return d\n    return build\n\n\ndef nested(top):\n    d = lane(top, receipt=False)\n    (d / \"a\" / \"b\").mkdir(mode=0o700, parents=True)\n    return d\n\n\nrow(\"absent\", lambda top: top / \"missing\")\nrow(\"linked\", linked)\nrow(\"linked_control\", lambda top: lane(top))\nrow(\"big\", regular(\"big\", LIMIT + 1))\nrow(\"big_control\", regular(\"big\", LIMIT))\nrow(\"deep\", deep(gate.TREE_DEPTH + 1))\nrow(\"deep_control\", deep(gate.TREE_DEPTH - 1))\nrow(\"extra\", regular(\"extra\", text=\"a second entry\"), entries=1)\nrow(\"extra_control\", regular(\"extra\", text=\"a second entry\"), entries=2)\nrow(\"wide\", wide, entries=3, listing=counting)\nrow(\"wide_exact\", wide, entries=50, listing=counting)\nrow(\"wide_under\", wide, entries=49, listing=counting)\nrow(\"zero_link\", link(\"/dev/zero\"))\nrow(\"fifo\", fifo)\nrow(\"input_link\", link(lambda top: top / \"lane\" / \"receipt.json\", \"artifacts/input\"))\nrow(\"input_control\", regular(\"artifacts/input\", text=\"a regular file\"))\nrow(\"run_control\", regular(\"run.txt\", artifacts=True))\nrow(\"run_plain\", regular(\"run.txt\"))\nrow(\"closed\", closed(link(\"/dev/zero\")))\nrow(\"closed_receipt\", closed(lambda top: lane(top)))\nrow(\"gone\", with_gone(True), listing=removing(\"gone\"))\nrow(\"gone_control\", with_gone(True), listing=lambda top, root, path, result: Listing(path))\nrow(\"root_file\", lambda top: (top / \"lane\").write_text(\"\") and top / \"lane\" or top / \"lane\")\nrow(\"slash_link\", lambda top: str(linked(top)) + \"/\")\nrow(\"slash_dir\", lambda top: str(lane(top)) + \"/\")\nrow(\"socket\", sock)\nrow(\"dangling\", link(lambda top: top / \"nothing\", artifacts=False))\nrow(\"undecodable\", link(\"/dev/zero\", os.fsdecode(b\"caf\\xe9\"), artifacts=False))\nrow(\"undecodable_control\", regular(os.fsdecode(b\"caf\\xe9\")))\nrow(\"apostrophe\", link(\"/dev/zero\", \"it's\", artifacts=False))\nrow(\"apostrophe_control\", regular(\"it's\"))\nrow(\"empty\", lambda top: lane(top, receipt=False))\nrow(\"empty_dir\", lambda top: (lane(top, receipt=False) / \"sub\").mkdir(mode=0o700) or top / \"lane\")\nrow(\"two_faults\", two_faults, listing=ordered)\nrow(\"nul\", lambda top: str(lane(top)) + \"\\0x\")\nrow(\"levels_64\", levels(64))\nrow(\"levels_65\", levels(65))\nrow(\"unassigned\", link(\"/dev/zero\", \"\\u0378\", artifacts=False))\nrow(\"assigned\", link(\"/dev/zero\", \"\\u00e9\", artifacts=False))\nrow(\"replaced\", lambda top: (lane(top) / \"sub\").mkdir(mode=0o700) or top / \"lane\", listing=replacing)\nrow(\"replaced_control\", lambda top: (lane(top) / \"sub\").mkdir(mode=0o700) or top / \"lane\",\n    listing=lambda top, root, path, result: Listing(path))\nrow(\"count_first\", with_gone(False), entries=0, listing=removing(\"gone\"))\nrow(\"count_first_control\", with_gone(False), entries=1, listing=removing(\"gone\"))\nrow(\"examined_first\", examined_first(True), listing=sorted_listing)\nrow(\"examined_first_control\", examined_first(False), listing=sorted_listing)\nrow(\"repeated\", lambda top: lane(top), listing=repeated(None))\nrow(\"repeated_exact\", lambda top: lane(top), listing=repeated(gate.TREE_ENTRIES))\nrow(\"unlisted\", nested, depth=1, listing=logged)\nrow(\"unlisted_control\", nested, depth=2, listing=logged)\n\nprint(json.dumps({\"interpreter\": sys.version.split()[0], \"rows\": rows}, indent=1, ensure_ascii=True))\nEOF"
+  },
+  "rows": {
+    "absent": {
+      "reason": "No such file or directory",
+      "sentence": "<tree> cannot be read: <error>"
+    },
+    "linked": {
+      "sentence": "<tree> is a symbolic link or no directory"
+    },
+    "linked_control": {
+      "sentence": null
+    },
+    "big": {
+      "sentence": "<tree> holds 'big', which exceeds 1073741824 bytes"
+    },
+    "big_control": {
+      "sentence": null
+    },
+    "deep": {
+      "sentence": "<tree> holds 'deep/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d', deeper than 64 levels"
+    },
+    "deep_control": {
+      "sentence": null
+    },
+    "extra": {
+      "sentence": "<tree> holds more than 1 entries"
+    },
+    "extra_control": {
+      "sentence": null
+    },
+    "wide": {
+      "listed": 4,
+      "sentence": "<tree> holds more than 3 entries"
+    },
+    "wide_exact": {
+      "listed": 50,
+      "sentence": null
+    },
+    "wide_under": {
+      "listed": 50,
+      "sentence": "<tree> holds more than 49 entries"
+    },
+    "zero_link": {
+      "sentence": "<tree> holds 'run.txt', a symbolic link or special file"
+    },
+    "fifo": {
+      "sentence": "<tree> holds 'run.txt', a symbolic link or special file"
+    },
+    "input_link": {
+      "sentence": "<tree> holds 'artifacts/input', a symbolic link or special file"
+    },
+    "input_control": {
+      "sentence": null
+    },
+    "run_control": {
+      "sentence": null
+    },
+    "run_plain": {
+      "sentence": null
+    },
+    "closed": {
+      "reason": "Permission denied",
+      "sentence": "<tree> holds a directory that cannot be listed: <error>"
+    },
+    "closed_receipt": {
+      "reason": "Permission denied",
+      "sentence": "<tree> holds a directory that cannot be listed: <error>"
+    },
+    "gone": {
+      "reason": "No such file or directory",
+      "sentence": "<tree> holds 'gone', whose type cannot be read: <error>"
+    },
+    "gone_control": {
+      "sentence": null
+    },
+    "root_file": {
+      "sentence": "<tree> is a symbolic link or no directory"
+    },
+    "slash_link": {
+      "sentence": "<tree> is a symbolic link or no directory"
+    },
+    "slash_dir": {
+      "sentence": null
+    },
+    "socket": {
+      "sentence": "<tree> holds 'run.txt', a symbolic link or special file"
+    },
+    "dangling": {
+      "sentence": "<tree> holds 'run.txt', a symbolic link or special file"
+    },
+    "undecodable": {
+      "sentence": "<tree> holds 'caf\\udce9', a symbolic link or special file"
+    },
+    "undecodable_control": {
+      "sentence": null
+    },
+    "apostrophe": {
+      "sentence": "<tree> holds \"it's\", a symbolic link or special file"
+    },
+    "apostrophe_control": {
+      "sentence": null
+    },
+    "empty": {
+      "sentence": null
+    },
+    "empty_dir": {
+      "sentence": null
+    },
+    "two_faults": {
+      "order": [
+        "a",
+        "b"
+      ],
+      "sentence": "<tree> holds 'b/x', a symbolic link or special file"
+    },
+    "nul": {
+      "raised": "ValueError: embedded null byte"
+    },
+    "levels_64": {
+      "sentence": null
+    },
+    "levels_65": {
+      "sentence": "<tree> holds 'd/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d', deeper than 64 levels"
+    },
+    "unassigned": {
+      "sentence": "<tree> holds '\\u0378', a symbolic link or special file"
+    },
+    "assigned": {
+      "sentence": "<tree> holds 'é', a symbolic link or special file"
+    },
+    "replaced": {
+      "reason": "Not a directory",
+      "sentence": "<tree> holds a directory that cannot be listed: <error>"
+    },
+    "replaced_control": {
+      "sentence": null
+    },
+    "count_first": {
+      "sentence": "<tree> holds more than 0 entries"
+    },
+    "count_first_control": {
+      "reason": "No such file or directory",
+      "sentence": "<tree> holds 'gone', whose type cannot be read: <error>"
+    },
+    "examined_first": {
+      "sentence": "<tree> holds 'b', a symbolic link or special file"
+    },
+    "examined_first_control": {
+      "sentence": "<tree> holds 'a/inner', a symbolic link or special file"
+    },
+    "repeated": {
+      "sentence": "<tree> holds more than 1048576 entries"
+    },
+    "repeated_exact": {
+      "sentence": null
+    },
+    "unlisted": {
+      "listings": [
+        ".",
+        "a"
+      ],
+      "sentence": "<tree> holds 'a/b', deeper than 1 levels"
+    },
+    "unlisted_control": {
+      "listings": [
+        ".",
+        "a",
+        "a/b"
+      ],
+      "sentence": null
+    }
+  }
+}

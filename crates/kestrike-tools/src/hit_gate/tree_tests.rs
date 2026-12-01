@@ -1,0 +1,640 @@
+//! Each expected sentence comes from the `sentence` field of a row in `tree_recorded.json`, with
+//! `<tree>` standing for `what` and `<error>` for the row's `reason`. A case builds its arrangement in a
+//! scratch directory of its own, sets each mode itself and asserts the whole sentence.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::{Names, TREE_DEPTH, TREE_ENTRIES, plain_tree, system, walk};
+use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::text::{Text, text};
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse(include_str!("tree_recorded.json")).expect("the recorded file is JSON")
+});
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn row(name: &str) -> &'static Object {
+    let rows = object(&RECORDED).get("rows").expect("the file holds rows");
+    object(
+        object(rows)
+            .get(name)
+            .unwrap_or_else(|| panic!("the row {name} is recorded")),
+    )
+}
+
+fn string(row: &Object, key: &str) -> Option<String> {
+    match row.get(key)? {
+        Value::String(text) => Some(text.to_string()),
+        Value::Null => None,
+        other => panic!("{key} is a string or null, not {other:?}"),
+    }
+}
+
+/// The sentence of the row `name` for `what`, or `None` where the script accepted the tree.
+fn expected(name: &str, what: &Text) -> Option<String> {
+    let row = row(name);
+    let sentence = string(row, "sentence")?.replace("<tree>", &what.to_string());
+    Some(match string(row, "reason") {
+        Some(reason) => sentence.replace("<error>", &reason),
+        None => sentence,
+    })
+}
+
+/// `what` as a caller of the walk writes it for the evidence directory `root`.
+fn what(root: &Path) -> Text {
+    text!("lane evidence ", Text::from_os(root.as_os_str()).repr())
+}
+
+fn sentence(outcome: Result<(), Refusal>) -> Option<String> {
+    outcome.err().map(|refusal| {
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        refusal.sentence().to_string()
+    })
+}
+
+fn judged(name: &str, what: &Text, outcome: Result<(), Refusal>) {
+    assert_eq!(sentence(outcome), expected(name, what), "the row {name}");
+}
+
+/// Walks `root` as the public walk does and asserts the recorded outcome of the row `name`.
+fn agrees(name: &str, root: &Path) {
+    let what = what(root);
+    judged(name, &what, plain_tree(root, &what));
+}
+
+fn directory(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .expect("the directory is made");
+}
+
+fn nest(mut path: PathBuf, levels: usize) {
+    for _ in 0..levels {
+        path.push("d");
+    }
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(path)
+        .expect("the directories are made");
+}
+
+fn created(path: &Path) -> File {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .expect("the file is made")
+}
+
+fn written(path: &Path, bytes: &str) {
+    use std::io::Write;
+    created(path)
+        .write_all(bytes.as_bytes())
+        .expect("the file is written");
+}
+
+fn sparse(path: &Path, size: u64) {
+    created(path).set_len(size).expect("the file is sized");
+}
+
+fn lane(top: &Path, receipt: bool) -> PathBuf {
+    let lane = top.join("lane");
+    directory(&lane);
+    if receipt {
+        written(&lane.join("receipt.json"), "{}");
+    }
+    lane
+}
+
+fn scratch() -> Scratch {
+    Scratch::new("hit-gate-tree")
+}
+
+fn counted<'l>(seen: &'l Cell<usize>) -> impl Fn(&Path) -> io::Result<Names<'l>> {
+    move |path| {
+        Ok(Box::new(
+            system(path)?.inspect(move |_| seen.set(seen.get() + 1)),
+        ))
+    }
+}
+
+fn removing(name: &str) -> impl Fn(&Path) -> io::Result<Names<'static>> + '_ {
+    move |path| {
+        let names: Vec<_> = system(path)?.collect();
+        fs::remove_file(path.join(name)).expect("the entry is removed");
+        Ok(Box::new(names.into_iter()))
+    }
+}
+
+fn sorted(path: &Path) -> io::Result<Names<'static>> {
+    let mut names = system(path)?.collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(Box::new(names.into_iter().map(Ok)))
+}
+
+fn recorded_member(name: &str, key: &str) -> Value {
+    row(name)
+        .get(key)
+        .unwrap_or_else(|| panic!("the row {name} records {key}"))
+        .clone()
+}
+
+fn strings(members: &[String]) -> Value {
+    Value::Array(
+        members
+            .iter()
+            .map(|member| Value::String(Text::from(member.as_str())))
+            .collect(),
+    )
+}
+
+fn unrecorded(file: &Value) -> Vec<&'static str> {
+    let recorded = match file {
+        Value::Object(members) => members
+            .iter()
+            .next()
+            .and_then(|(key, value)| (*key == "recorded").then_some(value)),
+        _ => None,
+    };
+    ["commit", "python", "command"]
+        .into_iter()
+        .filter(|key| {
+            !matches!(
+                recorded.map(object).and_then(|members| members.get(key)),
+                Some(Value::String(text)) if !text.to_string().is_empty()
+            )
+        })
+        .collect()
+}
+
+fn owned_by_root(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).expect("the path has a status").uid() == 0
+}
+
+fn closed(path: &Path, mode: u32) {
+    fs::set_permissions(path, Permissions::from_mode(mode)).expect("the mode is set");
+}
+
+#[test]
+fn the_recorded_file_names_its_commit_interpreter_and_command_and_a_bare_one_is_refused() {
+    assert_eq!(unrecorded(&RECORDED), Vec::<&str>::new());
+    let Value::Object(members) = RECORDED.clone() else {
+        panic!("the recorded file is an object");
+    };
+    let mut bare = members.clone();
+    bare.remove("recorded");
+    assert_eq!(
+        unrecorded(&Value::Object(bare)),
+        ["commit", "python", "command"]
+    );
+    for key in ["commit", "python", "command"] {
+        let mut recorded = object(members.get("recorded").expect("recorded")).clone();
+        recorded.remove(key);
+        let mut lacking = Object::default();
+        lacking.insert(Text::from("recorded"), Value::Object(recorded));
+        lacking.insert(
+            Text::from("rows"),
+            members.get("rows").expect("rows").clone(),
+        );
+        assert_eq!(unrecorded(&Value::Object(lacking)), [key]);
+    }
+}
+
+#[test]
+fn an_absent_root_cannot_be_read_and_passes_once_it_stands() {
+    let top = scratch();
+    agrees("absent", &top.0.join("lane"));
+    agrees("linked_control", &lane(&top.0, true));
+}
+
+#[test]
+fn a_root_that_links_to_a_directory_is_refused_beside_the_directory_itself() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    let linked = top.0.join("linked");
+    symlink(&lane, &linked).expect("the link is made");
+    agrees("linked", &linked);
+    agrees("linked_control", &lane);
+}
+
+#[test]
+fn a_root_that_is_a_regular_file_is_refused_beside_a_directory() {
+    let top = scratch();
+    let root = top.0.join("lane");
+    written(&root, "");
+    agrees("root_file", &root);
+    fs::remove_file(&root).expect("the file is removed");
+    agrees("linked_control", &lane(&top.0, true));
+}
+
+#[test]
+fn a_trailing_slash_leaves_a_linked_root_a_link() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    let linked = top.0.join("linked");
+    symlink(&lane, &linked).expect("the link is made");
+    let slashed = |path: &Path| {
+        let mut bytes = path.as_os_str().to_owned();
+        bytes.push("/");
+        PathBuf::from(bytes)
+    };
+    agrees("slash_link", &slashed(&linked));
+    agrees("slash_dir", &slashed(&lane));
+}
+
+#[test]
+fn a_file_one_byte_past_the_read_limit_is_refused_beside_one_at_the_limit() {
+    for (name, size) in [("big", READ_LIMIT + 1), ("big_control", READ_LIMIT)] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        sparse(&lane.join("big"), size);
+        agrees(name, &lane);
+    }
+}
+
+#[test]
+fn a_directory_sixty_five_levels_below_the_root_is_refused_beside_sixty_four() {
+    let depth = usize::try_from(TREE_DEPTH).expect("the depth fits");
+    for (name, levels) in [("deep", depth + 1), ("deep_control", depth - 1)] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        nest(lane.join("deep"), levels);
+        agrees(name, &lane);
+    }
+    for (name, levels) in [("levels_65", depth + 1), ("levels_64", depth)] {
+        let top = scratch();
+        let lane = lane(&top.0, false);
+        nest(lane, levels);
+        agrees(name, &top.0.join("lane"));
+    }
+}
+
+#[test]
+fn two_entries_pass_a_budget_of_two_and_are_refused_under_a_budget_of_one() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    written(&lane.join("extra"), "a second entry");
+    let what = what(&lane);
+    judged("extra", &what, walk(&lane, &what, 1, TREE_DEPTH, &system));
+    judged(
+        "extra_control",
+        &what,
+        walk(&lane, &what, 2, TREE_DEPTH, &system),
+    );
+}
+
+#[test]
+fn a_wide_directory_is_taken_at_most_one_entry_past_its_budget() {
+    let top = scratch();
+    let wide = top.0.join("wide");
+    directory(&wide);
+    for index in 0..50 {
+        written(&wide.join(format!("f{index}")), "");
+    }
+    let what = what(&wide);
+    for (name, budget) in [("wide", 3), ("wide_exact", 50), ("wide_under", 49)] {
+        let seen = Cell::new(0_usize);
+        let outcome = walk(&wide, &what, budget, TREE_DEPTH, &counted(&seen));
+        judged(name, &what, outcome);
+        assert_eq!(
+            Value::Integer(Integer::from(seen.get())),
+            recorded_member(name, "listed"),
+            "the row {name}"
+        );
+    }
+}
+
+#[test]
+fn the_whole_entry_budget_passes_and_one_entry_more_is_refused() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    let what = what(&lane);
+    let endless = |_: &Path| -> io::Result<Names<'static>> {
+        Ok(Box::new(std::iter::repeat_with(|| {
+            Ok(OsString::from("receipt.json"))
+        })))
+    };
+    let budget = usize::try_from(TREE_ENTRIES).expect("the budget fits");
+    let exact = |_: &Path| -> io::Result<Names<'static>> {
+        Ok(Box::new(
+            std::iter::repeat_with(|| Ok(OsString::from("receipt.json"))).take(budget),
+        ))
+    };
+    judged(
+        "repeated",
+        &what,
+        walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &endless),
+    );
+    judged(
+        "repeated_exact",
+        &what,
+        walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &exact),
+    );
+}
+
+#[test]
+fn the_count_is_refused_ahead_of_the_entry_s_type() {
+    for (name, budget) in [("count_first", 0), ("count_first_control", 1)] {
+        let top = scratch();
+        let lane = lane(&top.0, false);
+        written(&lane.join("gone"), "");
+        let what = what(&lane);
+        let outcome = walk(&lane, &what, budget, TREE_DEPTH, &removing("gone"));
+        judged(name, &what, outcome);
+    }
+}
+
+#[test]
+fn an_entry_removed_behind_the_listing_has_no_readable_type() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    written(&lane.join("gone"), "");
+    let what = what(&lane);
+    judged("gone_control", &what, plain_tree(&lane, &what));
+    let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &removing("gone"));
+    judged("gone", &what, outcome);
+}
+
+#[test]
+fn links_to_a_device_a_file_and_nothing_and_a_socket_are_special_beside_regular_files() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    let run = lane.join("run.txt");
+    directory(&lane.join("artifacts"));
+    symlink("/dev/zero", &run).expect("the link is made");
+    agrees("zero_link", &lane);
+    fs::remove_file(&run).expect("the link is removed");
+    written(&run, "");
+    agrees("run_control", &lane);
+    fs::remove_file(&run).expect("the file is removed");
+    let input = lane.join("artifacts/input");
+    symlink(lane.join("receipt.json"), &input).expect("the link is made");
+    agrees("input_link", &lane);
+    fs::remove_file(&input).expect("the link is removed");
+    written(&input, "a regular file");
+    agrees("input_control", &lane);
+
+    let top = scratch();
+    let lane = self::lane(&top.0, true);
+    let run = lane.join("run.txt");
+    symlink(top.0.join("nothing"), &run).expect("the link is made");
+    agrees("dangling", &lane);
+    fs::remove_file(&run).expect("the link is removed");
+    let socket = UnixListener::bind(&run).expect("the socket is bound");
+    drop(socket);
+    agrees("socket", &lane);
+    fs::remove_file(&run).expect("the socket is removed");
+    written(&run, "");
+    agrees("run_plain", &lane);
+}
+
+#[test]
+fn a_fifo_is_a_special_file() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    directory(&lane.join("artifacts"));
+    let fifo =
+        CString::new(lane.join("run.txt").as_os_str().as_bytes()).expect("no NUL in the path");
+    // SAFETY: `fifo` is a NUL-terminated path that lives across the call.
+    assert_eq!(
+        unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) },
+        0,
+        "the fifo is made"
+    );
+    agrees("fifo", &lane);
+}
+
+#[test]
+fn a_root_of_mode_0100_cannot_be_listed_except_by_root() {
+    let top = scratch();
+    let by_root = owned_by_root(&top.0);
+    let lane = lane(&top.0, true);
+    let what = what(&lane);
+    closed(&lane, 0o100);
+    let outcome = plain_tree(&lane, &what);
+    closed(&lane, 0o700);
+    let name = if by_root {
+        "linked_control"
+    } else {
+        "closed_receipt"
+    };
+    judged(name, &what, outcome);
+    agrees("linked_control", &lane);
+
+    directory(&lane.join("artifacts"));
+    symlink("/dev/zero", lane.join("run.txt")).expect("the link is made");
+    closed(&lane, 0o100);
+    let outcome = plain_tree(&lane, &what);
+    closed(&lane, 0o700);
+    judged(if by_root { "zero_link" } else { "closed" }, &what, outcome);
+    agrees("zero_link", &lane);
+}
+
+#[test]
+fn a_directory_replaced_by_a_file_before_its_listing_cannot_be_listed() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    directory(&lane.join("sub"));
+    let what = what(&lane);
+    judged("replaced_control", &what, plain_tree(&lane, &what));
+    let replacing = |path: &Path| {
+        if path.file_name() == Some(OsStr::new("sub")) {
+            fs::remove_dir(path).expect("the directory is removed");
+            written(path, "");
+        }
+        system(path)
+    };
+    let outcome = walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &replacing);
+    judged("replaced", &what, outcome);
+}
+
+#[test]
+fn names_are_written_by_their_repr_below_the_root() {
+    let undecodable = OsStr::from_bytes(b"caf\xe9");
+    for (name, entry) in [
+        ("undecodable", undecodable),
+        ("apostrophe", OsStr::new("it's")),
+        ("assigned", OsStr::new("\u{e9}")),
+    ] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        symlink("/dev/zero", lane.join(entry)).expect("the link is made");
+        agrees(name, &lane);
+    }
+    for (name, entry) in [
+        ("undecodable_control", undecodable),
+        ("apostrophe_control", OsStr::new("it's")),
+    ] {
+        let top = scratch();
+        let lane = lane(&top.0, true);
+        written(&lane.join(entry), "");
+        agrees(name, &lane);
+    }
+}
+
+/// The walk writes a code point that Unicode 13.0 leaves unassigned as it is, where the recorded
+/// sentence holds its escape; the assigned code point of the row `assigned` agrees byte for byte.
+#[test]
+fn an_unassigned_code_point_in_a_name_is_written_as_it_is() {
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    symlink("/dev/zero", lane.join("\u{378}")).expect("the link is made");
+    let what = what(&lane);
+    let found = sentence(plain_tree(&lane, &what)).expect("the link is refused");
+    let recorded = expected("unassigned", &what).expect("the script refused the link");
+    assert_ne!(found, recorded);
+    assert_eq!(found, recorded.replace("\\u0378", "\u{378}"));
+}
+
+#[test]
+fn empty_directories_pass() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    agrees("empty", &lane);
+    directory(&lane.join("sub"));
+    agrees("empty_dir", &lane);
+}
+
+#[test]
+fn the_directory_listed_last_is_walked_first() {
+    let top = scratch();
+    let lane = lane(&top.0, false);
+    for name in ["a", "b"] {
+        directory(&lane.join(name));
+        symlink("/dev/zero", lane.join(name).join("x")).expect("the link is made");
+    }
+    let listed: Vec<String> = fs::read_dir(&lane)
+        .expect("the root lists")
+        .map(|entry| {
+            entry
+                .expect("the root lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let Value::Array(order) = recorded_member("two_faults", "order") else {
+        panic!("the row two_faults records its order");
+    };
+    let recorded_last = match order.last() {
+        Some(Value::String(text)) => text.to_string(),
+        other => panic!("the script listed two names, not {other:?}"),
+    };
+    let what = what(&lane);
+    let script = expected("two_faults", &what).expect("the script refused the tree");
+    let last = listed.last().expect("the root holds two names");
+    assert!(script.contains(&format!("'{recorded_last}/x'")), "{script}");
+    let expected = script.replace(&format!("'{recorded_last}/x'"), &format!("'{last}/x'"));
+    assert_eq!(sentence(plain_tree(&lane, &what)), Some(expected));
+}
+
+#[test]
+fn every_entry_of_a_listing_is_examined_before_a_directory_below_it_is_listed() {
+    for (name, linked) in [("examined_first", true), ("examined_first_control", false)] {
+        let top = scratch();
+        let lane = lane(&top.0, false);
+        directory(&lane.join("a"));
+        symlink("/dev/zero", lane.join("a/inner")).expect("the link is made");
+        if linked {
+            symlink("/dev/zero", lane.join("b")).expect("the link is made");
+        } else {
+            written(&lane.join("b"), "");
+        }
+        let what = what(&lane);
+        judged(
+            name,
+            &what,
+            walk(&lane, &what, TREE_ENTRIES, TREE_DEPTH, &sorted),
+        );
+    }
+}
+
+#[test]
+fn a_directory_past_the_depth_bound_is_refused_before_it_is_listed() {
+    for (name, deepest) in [("unlisted", 1), ("unlisted_control", 2)] {
+        let top = scratch();
+        let lane = lane(&top.0, false);
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(lane.join("a/b"))
+            .expect("the directories are made");
+        let listings = RefCell::new(Vec::new());
+        let logged = |path: &Path| {
+            let below = path
+                .strip_prefix(&lane)
+                .expect("the walk stays below the root");
+            let shown = below.to_string_lossy();
+            listings.borrow_mut().push(if shown.is_empty() {
+                ".".to_owned()
+            } else {
+                shown.into_owned()
+            });
+            system(path)
+        };
+        let what = what(&lane);
+        judged(
+            name,
+            &what,
+            walk(&lane, &what, TREE_ENTRIES, deepest, &logged),
+        );
+        assert_eq!(
+            strings(&listings.borrow()),
+            recorded_member(name, "listings"),
+            "the row {name}"
+        );
+    }
+}
+
+#[test]
+fn a_root_with_a_nul_byte_is_a_fault_before_any_listing() {
+    assert_eq!(
+        string(row("nul"), "raised").as_deref(),
+        Some("ValueError: embedded null byte")
+    );
+    let top = scratch();
+    let lane = lane(&top.0, true);
+    let mut bytes = lane.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"\0x");
+    let named = PathBuf::from(OsStr::from_bytes(&bytes));
+    let seen = Cell::new(0_usize);
+    let listing = |path: &Path| {
+        seen.set(seen.get() + 1);
+        system(path)
+    };
+    let what = what(&lane);
+    let refusal =
+        walk(&named, &what, TREE_ENTRIES, TREE_DEPTH, &listing).expect_err("the root is refused");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("{what} names a path that holds a NUL byte")
+    );
+    assert_eq!(seen.get(), 0);
+    let root = lane.clone();
+    assert_eq!(
+        walk(&root, &what, TREE_ENTRIES, TREE_DEPTH, &listing),
+        Ok(())
+    );
+    assert_eq!(seen.get(), 1);
+}
