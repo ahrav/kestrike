@@ -451,7 +451,7 @@ pub(crate) fn bind(
     }
     cleared(device.step, binder.state_dir()).map_err(|why| (why, Standing::Stale))?;
     drop(lock);
-    if !clock().is_some_and(|now| now < limit_us) {
+    if !inside(clock(), limit_us) {
         return Err((
             "the limit passed ahead of the bind".to_owned(),
             Standing::None,
@@ -479,7 +479,7 @@ pub(crate) fn timely(
     device: &Device,
     lock: OwnerLock,
 ) -> Result<OwnerLock, (String, Standing)> {
-    if clock().is_some_and(|now| now < limit_us) {
+    if inside(clock(), limit_us) {
         return Ok(lock);
     }
     drop(lock);
