@@ -4,8 +4,8 @@ use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
     Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
 };
-use crate::storage::device::sim::{Captured, SimControl};
-use crate::storage::device::{BlockWrite, Operation};
+use crate::storage::device::sim::{Captured, Fault, SimControl};
+use crate::storage::device::{BlockWrite, DeviceStatus, Operation};
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::readiness::State;
@@ -21,7 +21,7 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 
-use super::bootstrap_tests::{run, writes};
+use super::bootstrap_tests::{run, submitted, writes};
 use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
 
@@ -40,6 +40,22 @@ enum Tail {
     Neither,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    Unit,
+    Block,
+}
+
+impl Failed {
+    fn reads(self, start: u64) -> bool {
+        let unit = start / IO_UNIT as u64;
+        match self {
+            Failed::Unit => start >= ROOT_BYTES && unit < u64::from(block_unit(0)),
+            Failed::Block => unit == u64::from(block_unit(1)),
+        }
+    }
+}
+
 /// One warm load: tenure A writes under `writer`'s verdict, the successor attaches under `reader`'s, and the suffix
 /// at the certified end holds `tail` relative to `writer`.
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +66,7 @@ struct Case {
     certified: bool,
     objects: u8,
     insert: bool,
+    failed: Option<Failed>,
 }
 
 impl Case {
@@ -61,6 +78,7 @@ impl Case {
             certified: false,
             objects: COUNT,
             insert: false,
+            failed: None,
         }
     }
 }
@@ -74,6 +92,7 @@ struct Seen {
     root_reads: Vec<(u64, u32)>,
     wrote: Vec<u64>,
     record_kept: bool,
+    faulted: Option<u64>,
     forced_cold: MetadataOutcome,
     written: Written,
 }
@@ -138,7 +157,7 @@ fn recovered_by(case: Case) -> Seen {
     let version = |at: usize| u16::from_le_bytes(held(at, 8..10).try_into().unwrap());
     let roots = [version(0), version(IO_UNIT)];
     let unit_key = held(row_unit(a.named, 0) as usize * IO_UNIT, 16..24);
-    let suffix = match donor {
+    let mut suffix = match donor {
         Some(entry) => vec![Record::Insert(entry)],
         None => {
             let entry = (a.entries.iter())
@@ -147,6 +166,12 @@ fn recovered_by(case: Case) -> Seen {
             vec![removal_of(entry)]
         }
     };
+    if case.failed == Some(Failed::Block) {
+        let entry = (a.entries.iter())
+            .find(|entry| entry.key == object_key(COUNT))
+            .expect("premise: the checkpoint holds the last object");
+        suffix.push(removal_of(entry));
+    }
     let write = match case.tail {
         Tail::Other => other(case.writer),
         Tail::Own | Tail::Neither => case.writer,
@@ -185,15 +210,24 @@ fn recovered_by(case: Case) -> Seen {
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let before = shard_record(&records);
     let media = a.media.borrow().clone();
-    let (warm, readiness, removed, found, reads, wrote) = {
+    let (warm, readiness, removed, found, reads, wrote, faulted) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
             attach_successor(&storage, &buffers, &a.media, authority, own);
         PARK.with(|park| park.set(true));
+        let mut faulted = None;
         for _ in 0..128 {
             if !volume.readiness().initializing() {
                 break;
+            }
+            if faulted.is_none()
+                && let Some(failed) = case.failed
+                && let Some(&(token, start)) = (submitted(&control, Operation::Read).iter())
+                    .find(|(_, start)| failed.reads(*start))
+            {
+                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                faulted = Some(start);
             }
             tick(&mut volume, &control);
         }
@@ -218,7 +252,7 @@ fn recovered_by(case: Case) -> Seen {
             resident
         };
         PARK.with(|park| park.set(false));
-        (warm, readiness, removed, found, reads, wrote)
+        (warm, readiness, removed, found, reads, wrote, faulted)
     };
     let record_kept = shard_record(&records) == before && *a.media.borrow() == media;
     let storage = storage(1);
@@ -235,6 +269,7 @@ fn recovered_by(case: Case) -> Seen {
         root_reads: reads,
         wrote,
         record_kept,
+        faulted,
         forced_cold,
         written,
     }
@@ -273,6 +308,24 @@ fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_the_next_at
             MetadataOutcome::Open,
             "{area:?}: {seen:?}"
         );
+    }
+}
+
+#[test]
+fn a_failed_read_beside_a_suffix_block_of_the_other_encoding_refuses_the_load_as_unreadable() {
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        for failed in [Failed::Unit, Failed::Block] {
+            let seen = recovered_by(Case {
+                failed: Some(failed),
+                ..Case::of(area, Tail::Other)
+            });
+            let case = format!("{area:?} {failed:?}");
+            assert!(
+                seen.faulted.is_some(),
+                "{case}: the read was failed: {seen:?}"
+            );
+            held_with_nothing_written(&seen, LoadRefusal::Unreadable, &case);
+        }
     }
 }
 
