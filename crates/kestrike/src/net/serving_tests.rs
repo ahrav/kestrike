@@ -5,7 +5,9 @@
 //! and `Serving::signalled`, so a refused start leaves the loop ending on the
 //! SIGTERM it took. The control runs the same steps with no second start.
 
+use std::mem::MaybeUninit;
 use std::panic::catch_unwind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::serving::Serving;
@@ -19,6 +21,8 @@ const CONTROL: &str =
 const REFUSED: &str = "net::serving_tests::a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install";
 const SECOND: &str =
     "net::serving_tests::a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop";
+const REFUSING: &str =
+    "net::serving_tests::a_start_returns_its_guard_installed_when_standard_error_refuses_its_line";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -59,12 +63,106 @@ fn refused_start() -> String {
     let panic = catch_unwind(|| Serving::start(LIMIT))
         .err()
         .expect("a second start beside a live Serving returned a second Serving");
+    panic_message(panic.as_ref()).to_owned()
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
         .downcast_ref::<String>()
         .map(String::as_str)
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or_default()
-        .to_owned()
+}
+
+/// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
+/// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
+/// swap or restore makes `on_standard_error` panic.
+fn on_standard_error<R>(
+    target: std::os::fd::BorrowedFd<'_>,
+    body: impl FnOnce() -> R,
+) -> std::thread::Result<R> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("descriptor 2 is saved");
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(
+        unsafe { libc::dup2(target.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 points at the target"
+    );
+    let result = catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(
+        unsafe { libc::dup2(saved.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 is restored"
+    );
+    result
+}
+
+/// The first SIGPIPE handler invocation to replace `UNSET` in `AT_SIGPIPE` records its SIGTERM query result until reset. `QUERY_FAILED` marks a failed query.
+static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(UNSET);
+const UNSET: usize = usize::MAX;
+const QUERY_FAILED: usize = usize::MAX - 1;
+
+extern "C" fn record_sigterm_handler(_: libc::c_int) {
+    // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition without changing it.
+    let handler = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        match libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action) {
+            0 => action.sa_sigaction,
+            _ => QUERY_FAILED,
+        }
+    };
+    let _ = AT_SIGPIPE.compare_exchange(UNSET, handler, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::sigset_t>) {
+    let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
+    let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; `action`
+    // is a zeroed `sigaction` filled before the call, and `previous` is writable storage for one `sigaction`.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction =
+            record_sigterm_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGPIPE, &action, previous.as_mut_ptr()),
+            0
+        );
+    }
+    // SAFETY: `pipe` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and
+    // `mask` is writable storage for one `sigset_t`.
+    unsafe {
+        let mut pipe: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut pipe);
+        libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &pipe, mask.as_mut_ptr()),
+            0
+        );
+    }
+    (previous, mask)
+}
+
+/// # Safety
+///
+/// `action` and `mask` are the storage one call of `recording_at_sigpipe` returned, unchanged, and the caller
+/// runs on the thread that made that call.
+unsafe fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<libc::sigset_t>) {
+    // SAFETY: `action` is the storage `sigaction` filled for SIGPIPE, and a null old action is valid.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGPIPE, action.as_ptr(), std::ptr::null_mut()) },
+        0
+    );
+    // SAFETY: `mask` is the storage `pthread_sigmask` filled on this thread, and a null old mask is valid.
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask.as_ptr(), std::ptr::null_mut()) },
+        0
+    );
 }
 
 /// A start in a process with no live `Serving`, which then takes one SIGTERM: the guard and the action read while it holds SIGTERM.
@@ -202,6 +300,108 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
             inherited,
             "the later Serving's drop restores the inherited action"
         );
+    });
+}
+
+#[test]
+fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+    crate::exact_child::run(REFUSING, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
+        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
+        // The test drains each pipe after both starts return, so a panic report that exceeds the
+        // remaining pipe capacity can block a start. The hook installed here discards the report.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let ready = on_standard_error(ready_writer.as_fd(), || Serving::start(LIMIT));
+        drop(ready_writer);
+        let held = sigterm_action();
+        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
+        drop(refused_writer);
+        std::panic::set_hook(hook);
+        let ready = ready.unwrap_or_else(|panic| {
+            panic!(
+                "a start onto a pipe panicked with `{}`",
+                panic_message(panic.as_ref())
+            )
+        });
+        assert_ne!(held.0, inherited.0, "the start onto a pipe holds SIGTERM");
+        drop(ready);
+        let message = refused.unwrap_or_else(|panic| {
+            panic!(
+                "a refused start's check panicked with `{}`",
+                panic_message(panic.as_ref())
+            )
+        });
+        assert!(
+            message.contains(OWNERSHIP),
+            "the start beside the live guard panicked with `{message}`"
+        );
+        let mut line = String::new();
+        ready_reader.read_to_string(&mut line).unwrap();
+        assert_eq!(
+            line, "owner serving until 600s or SIGTERM\n",
+            "the start writes its ready mark to descriptor 2"
+        );
+        let mut refused_text = String::new();
+        refused_reader.read_to_string(&mut refused_text).unwrap();
+        assert!(
+            !refused_text.contains("owner serving until"),
+            "a start refused its install writes no ready mark: `{refused_text}`"
+        );
+
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let (reader, gone) = std::io::pipe().unwrap();
+        drop(reader);
+        for (target, errno) in [(full.as_fd(), libc::ENOSPC), (gone.as_fd(), libc::EPIPE)] {
+            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, which
+            // `recording_at_sigpipe` unblocks there, so `record_sigterm_handler` runs inside the
+            // start's write of its line.
+            let piped = (errno == libc::EPIPE).then(recording_at_sigpipe);
+            let started = on_standard_error(target, || {
+                let refusal = std::io::stderr()
+                    .write(b"x")
+                    .err()
+                    .and_then(|error| error.raw_os_error());
+                AT_SIGPIPE.store(UNSET, Ordering::Relaxed);
+                (refusal, Serving::start(LIMIT))
+            });
+            let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
+            if let Some((action, mask)) = &piped {
+                // SAFETY: `action` and `mask` refer to the unchanged pair that `recording_at_sigpipe` returned on this thread.
+                unsafe { set_sigpipe(action, mask) };
+            }
+            let (refusal, serving) = started.unwrap_or_else(|panic| {
+                panic!(
+                    "the start panicked with `{}`",
+                    panic_message(panic.as_ref())
+                )
+            });
+            assert_eq!(refusal, Some(errno), "standard error refused the write");
+            if piped.is_some() {
+                assert_eq!(
+                    at_write, held.0,
+                    "the handler the guard holds stood for SIGTERM at the start's first write"
+                );
+            }
+            assert_eq!(
+                sigterm_action(),
+                held,
+                "errno {errno}: the returned guard holds the action the start onto a pipe held"
+            );
+            drop(serving);
+            assert_eq!(
+                sigterm_action(),
+                inherited,
+                "errno {errno}: the guard's drop restores the inherited action"
+            );
+        }
     });
 }
 
