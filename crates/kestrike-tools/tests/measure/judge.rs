@@ -498,6 +498,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "DEVICE and every directory of its path exist before fio",
             "hold randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
+            "less than its rate less 1 percent and one request",
+            "below its job_runtime by",
             "the file that fio writes under --output",
             "no identity of the device behind it",
             "the job file makes no file at an absent path",

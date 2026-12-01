@@ -963,11 +963,6 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_re
             judged.is_ok(),
             "{job} with a side that started late: {judged:?}"
         );
-        let idle = moved(OUTPUT, job, side, 1, MIB);
-        assert!(
-            judge(&made(), idle.as_bytes()).is_ok(),
-            "{job} far below its rate"
-        );
     }
     let refusal = Refusal::OverRate("read", 3_208_863, 3_145_728, "bytes");
     assert_eq!(
@@ -1346,9 +1341,10 @@ fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
         ("write", "write", 102, 1_080_033),
     ];
     let mut long = output_of(&workload);
-    for (job, side, _, _) in cases {
+    for (job, side, bound, _) in cases {
         long = whole(&long, job, "job_runtime", 100_000);
         long = member(&long, job, side, "runtime", 100_001);
+        long = moved(&long, job, side, bound, bound * MIB);
     }
     assert!(judge(&workload, long.as_bytes()).is_ok());
     for (job, side, bound, figure) in cases {
@@ -1874,5 +1870,47 @@ fn a_side_whose_runtime_is_below_its_jobs_by_over_one_percent_of_its_seconds_is_
     assert_eq!(
         Refusal::Behind("read").to_string(),
         "job read: runtime is below job_runtime by more than 1 percent of its seconds"
+    );
+}
+
+#[test]
+fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_refused() {
+    const MIB: u128 = 1 << 20;
+    let workload = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 100")]);
+    let cases = [
+        ("read", "read", "bytes", 3 * MIB, 296u128, 3_093_299u128),
+        ("read-large", "read", "requests", 3, 296, 2),
+        ("write", "write", "bytes", MIB, 98, 1_017_118),
+    ];
+    let mut long = output_of(&workload);
+    for (job, side, _, _, bound, _) in cases {
+        long = whole(&long, job, "job_runtime", 100_000);
+        long = member(&long, job, side, "runtime", 100_001);
+        long = moved(&long, job, side, bound + 2, (bound + 2) * MIB);
+    }
+    assert!(judge(&workload, long.as_bytes()).is_ok());
+    for (job, side, unit, rate, bound, figure) in cases {
+        let at = moved(&long, job, side, bound, bound * MIB);
+        let judged = judge(&workload, at.as_bytes());
+        assert!(judged.is_ok(), "{job} at {bound} requests: {judged:?}");
+        let under = moved(&long, job, side, bound - 1, (bound - 1) * MIB);
+        assert_eq!(
+            judge(&workload, under.as_bytes()),
+            Err(Refusal::UnderRate(job, figure, rate, unit)),
+            "{job} one request below its bound"
+        );
+    }
+    for (job, side) in [("read", "read"), ("read-large", "read")] {
+        let slow = moved(OUTPUT, job, side, 4, 4 * MIB);
+        assert!(
+            matches!(refused(&slow), Refusal::UnderRate(name, ..) if name == job),
+            "{job} with four requests in two seconds"
+        );
+        let held = moved(OUTPUT, job, side, 5, 5 * MIB);
+        assert!(judge(&made(), held.as_bytes()).is_ok(), "{job} with five");
+    }
+    assert_eq!(
+        Refusal::UnderRate("read", 2_097_152, 3_145_728, "bytes").to_string(),
+        "job read: 2097152 bytes a second is below its rate of 3145728 less 1 percent and one request"
     );
 }

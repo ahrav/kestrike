@@ -44,7 +44,8 @@ bytes: fio starts a request once the bytes before it fit the rate, so a section'
 rate times its runtime by one request, the gap after a request grows with its size, and the
 requests a second stay at or under requests_per_second on average. measure-judge fio refuses a rated
 section that moved more than its rate plus 1 percent and one request over its job_runtime, counted
-up to its seconds plus 1 ms.
+up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and one request
+over its seconds.
 Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
 less 1 ms or whose side's runtime is 0, above its job_runtime plus 1 ms or below its job_runtime by

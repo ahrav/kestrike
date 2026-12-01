@@ -326,6 +326,7 @@ pub enum Refusal {
     Behind(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
+    UnderRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
     Name(usize),
     Error(&'static str),
@@ -386,6 +387,10 @@ impl fmt::Display for Refusal {
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
                 "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and one request"
+            ),
+            Refusal::UnderRate(job, figure, rate, unit) => write!(
+                f,
+                "job {job}: {figure} {unit} a second is below its rate of {rate} less 1 percent and one request"
             ),
             Refusal::Jobs(count, expected) => {
                 write!(f, "jobs: {count} jobs where the job file holds {expected}")
@@ -622,6 +627,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if above(count, slack, rate, window) {
             let figure = count * 1000 / window;
             return Err(Refusal::OverRate(job.name, figure, rate, unit));
+        }
+        if (count + slack) * 100 < rate * 99 * seconds {
+            let figure = count / seconds;
+            return Err(Refusal::UnderRate(job.name, figure, rate, unit));
         }
     }
     let mut lines = Vec::new();
