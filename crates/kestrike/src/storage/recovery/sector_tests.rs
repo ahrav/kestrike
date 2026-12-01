@@ -833,6 +833,81 @@ fn a_sealed_unit_with_a_nonzero_byte_behind_its_last_row_reads_unit_content_and_
 }
 
 #[test]
+fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_reads_unit_content() {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    use super::checkpoint_tests::SESSION as CAPTURED;
+    const STRIDE: usize = 88;
+    let entries = single(UNIT_ENTRIES as usize + 1, 3);
+    let units = slot(5, &entries, SEALED);
+    assert_eq!(units.len(), 3, "unit 0, a full unit and a unit of one row");
+    let read = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::of_sectored(3, 5);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let slot = fed.finish();
+        (
+            slot.damage
+                .clone()
+                .map(|damage| (damage.first, damage.failed)),
+            slot.load(),
+        )
+    };
+    assert_eq!(read(&units), (None, GuardedLoad::Warm(entries.clone())));
+    let logical = |at: usize| {
+        let mut unit = units[at].clone();
+        gather(&mut unit);
+        unit
+    };
+    let resealed = |mut unit: Box<[u8; UNIT_LEN]>| {
+        spread(&mut unit);
+        let sequence = 5 << 32 | 1;
+        let id = WriteId {
+            session: CAPTURED,
+            sequence,
+        };
+        stamp(&mut unit[..], id);
+        let identity = RecordIdentity {
+            key: unit[16..48].try_into().unwrap(),
+            allocation: sequence,
+            session: CAPTURED,
+            version: 5,
+        };
+        let (_, layout) = super::checkpoint::layout();
+        let first = ExtentPosition::FIRST;
+        encode_header(Crc32c::detect(), &layout, &identity, first, &mut unit[..]).unwrap();
+        assert_eq!(chunk(&unit[..]).0, chunk(&unit[..]).1);
+        let mut edited = units.clone();
+        edited[1] = unit;
+        read(&edited)
+    };
+    assert_eq!(
+        resealed(logical(1)),
+        (None, GuardedLoad::Warm(entries.clone())),
+        "the control reseals unit 1 unchanged"
+    );
+    let content = UnitDamage::Content { unit: 1 };
+    let damaged = (
+        Some((content, vec![1])),
+        GuardedLoad::Warm(entries[UNIT_ENTRIES as usize..].to_vec()),
+    );
+
+    let mut empty = logical(1);
+    empty[HEADER..].fill(0);
+    assert_eq!(resealed(empty), damaged, "a count of zero");
+
+    let mut over = logical(1);
+    let rows = UNIT_ENTRIES as usize;
+    let next = HEADER + 8 + rows * STRIDE;
+    assert_eq!(over[next..next + STRIDE], [0; STRIDE]);
+    let row = logical(2)[HEADER + 8..HEADER + 8 + STRIDE].to_vec();
+    assert!(row.iter().any(|&byte| byte != 0));
+    over[next..next + STRIDE].copy_from_slice(&row);
+    over[HEADER..HEADER + 4].copy_from_slice(&(rows as u32 + 1).to_le_bytes());
+    assert_eq!(resealed(over), damaged, "a count of 42");
+}
+
+#[test]
 fn a_slice_that_is_no_whole_unit_never_reads_as_stamped() {
     let id = WriteId {
         session: 9,
