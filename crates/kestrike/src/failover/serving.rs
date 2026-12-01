@@ -596,7 +596,7 @@ impl Machine {
     fn own_holder(&mut self, report: &OwnReport) -> Outcome {
         use State as S;
         match self.state {
-            state @ (S::Recovering | S::Serving) if self.basis == Some(Basis::Record) => {
+            state @ (S::Recovering | S::Serving) if self.renews_on_reads() => {
                 Outcome::Rejected(Rejection::Unsupported { state })
             }
             S::Recovering | S::Serving => {
