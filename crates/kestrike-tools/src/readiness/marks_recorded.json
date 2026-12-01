@@ -1,4 +1,4 @@
-{"recorded": {"commit": "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9", "python": "3.9.25", "command": "python3 -I -B - < record.py, the recording program the pull request that adds this file gives, run in the checkout's top level at the commit"},
+{"recorded": {"commit": "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9", "python": "3.9.25", "command": "python3 -I -B - < record.py, the recording program the pull request that adds this file gives, run in the checkout's top level at the commit", "script": "0f4e4e2dcf4a6c76ed28e76002f44b675472f26b"},
 "rows": [
 {"pattern": "UNSHOWN", "name": "a destination behind ]", "use": "unshown", "input": "](a)", "pair": "a parenthesis behind a letter", "result": true},
 {"pattern": "UNSHOWN", "name": "a parenthesis behind a letter", "use": "unshown", "input": "x(a)", "result": false},

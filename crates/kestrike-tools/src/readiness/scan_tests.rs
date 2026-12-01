@@ -439,6 +439,10 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
         documents_support::head("commit"),
         "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9"
     );
+    assert_eq!(
+        documents_support::head("script"),
+        "0f4e4e2dcf4a6c76ed28e76002f44b675472f26b"
+    );
     assert_eq!(documents_support::head("python"), "3.9.25");
 }
 

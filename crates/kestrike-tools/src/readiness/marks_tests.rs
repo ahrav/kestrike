@@ -37,6 +37,10 @@ fn the_table_is_recorded_at_the_documents_commit() {
         text_of(head.get("commit")),
         Some(documents_support::head("commit"))
     );
+    assert_eq!(
+        text_of(head.get("script")),
+        Some(documents_support::head("script"))
+    );
     assert_eq!(text_of(head.get("python")), Some("3.9.25"));
 }
 
