@@ -3,11 +3,14 @@ use std::path::PathBuf;
 
 use super::binding::{
     BOOT, Binder, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded, SCRIPT,
-    Scripted, admitted_volume, attached, boot_id, held, mappings_path, moved, output_quiet,
-    requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    Scripted, admitted_volume, attached, boot_id, controller_of, held, mappings_path, moved,
+    output_quiet, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
-use super::measure::{Standing, approved, bind, device as probed, finished, handed_back, release};
+use super::measure::{
+    Device, Standing, approved, as_admitted, bind, device as probed, finished, handed_back,
+    held_to, release,
+};
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
 use super::owner::Refused;
@@ -936,4 +939,47 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         assert!(helpers.contains("Ok(standing) if standing == *record => {}"));
         assert!(helpers.contains("Ok(_) => return Err("));
     }
+}
+
+#[test]
+fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_the_stale_one() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    let stale = moved(&bound.recorded, "0000:00:1d.0");
+    let admitted = Device {
+        serial: SERIAL.to_owned(),
+        namespace: "nvme1n1".to_owned(),
+        size: stale.capacity(),
+        step: Binding::RemoveThenBind,
+        resolved: Some(controller_of(&stale, (stale.nsid(), stale.capacity()))),
+        bound: Some(stale),
+        boot: BOOT.to_owned(),
+    };
+    let (why, standing) = as_admitted(&admitted, bound.recorded.clone()).unwrap_err();
+    assert_eq!(standing, Standing::Unrestored);
+    let before = (bound.record(), listing(&bound.state));
+
+    let label = |released: Result<Recorded, String>| released.map(|_| "released".to_owned());
+    let by_stale = handed_back(standing, || {
+        label(freed(|| binder.release(SERIAL, admitted.bound.as_ref())))
+    });
+    let refusal = "release: the mappings file: mappings-volume";
+    assert_eq!(by_stale, Err(refusal.to_owned()));
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    assert_eq!((bound.record(), listing(&bound.state)), before);
+    let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let inputs = inputs(&bound.state);
+    let end = ended((&inputs, "ebs"), Err(why), by_stale, unjudged, provenance());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["release"], refusal);
+    assert!(end.record["kernel_read"].is_null());
+
+    let whole = held_to(admitted.step, admitted.bound.as_ref());
+    assert_eq!(whole, None);
+    let by_serial = handed_back(standing, || label(freed(|| binder.release(SERIAL, whole))));
+    assert_eq!(by_serial, Ok("released".to_owned()));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert_eq!(bound.record(), None);
+    drop(locked(&bound.state));
 }
