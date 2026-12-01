@@ -98,6 +98,8 @@ pub struct Completeness {
     /// alone leaves each shard's read status unchanged. A lookup or reread the store answered with bytes that do not
     /// decode counts as read here; [`VolumeJudgement::complete`] carries it. A shard whose own records do not decode,
     /// or whose active, spare or later-generation replacement volume has no record, is unread and clears this flag.
+    /// A shard with a census slot and no shard record is unread as well ([`ShardView::unread`]) and keeps this flag
+    /// set: the store answered its read with an absence, and the plan reads the shard `Unobserved`.
     pub store: bool,
 }
 

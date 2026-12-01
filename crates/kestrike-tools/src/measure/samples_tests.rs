@@ -1,4 +1,5 @@
-use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples};
+use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples, unanswered_fill};
+use crate::heap::asked;
 use crate::measure::reader::{self, FaultKind, Value};
 use crate::measure::sha256;
 
@@ -283,7 +284,10 @@ fn the_golden_file_holds_the_rows_the_refusal_cases_edit() {
         Some("fill")
     );
     assert!(fields(row_line(0, 1)).op == "fill" && fields(row_line(2, 1)).op == "get");
-    assert!(command(3).is_some() && command(4).is_some());
+    for phase in [3, 4] {
+        let origin = command(phase).expect("a commanded phase holds command_us");
+        assert!(begin(phase) < origin - 1, "phase {phase}");
+    }
 }
 
 #[test]
@@ -670,7 +674,10 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
             Problem::Shape,
             "line 7: is not a row or a phase line of the samples form",
         ),
-        (Problem::Row, "line 7: is not a row of seven known values"),
+        (
+            Problem::Row,
+            "line 7: is not a row of seven known values with bytes above 0",
+        ),
         (Problem::PastEnd, "line 7: ends after its phase's end_us"),
         (
             Problem::BeforeBegin,
@@ -690,7 +697,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::UnansweredFill,
-            "line 7: is a fill with no miss of its key and intended_us in its phase that ended by its start_us",
+            "line 7: is a fill with no get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us, or a fill past the count of those misses",
         ),
         (
             Problem::CommandBeforeBegin,
@@ -699,7 +706,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         (Problem::LongLine, "line 7: is longer than 4096 bytes"),
         (
             Problem::FillPhaseGet,
-            "line 7: holds a get in load or refill, which hold fills",
+            "line 7: holds a get in load or refill, which hold fills alone",
         ),
         (
             Problem::BeforePrevious,
@@ -800,7 +807,6 @@ fn a_phase_opened_before_the_previous_phase_ends_is_refused_at_its_opening_line(
 #[test]
 fn a_row_intended_before_its_phase_s_origin_is_refused_with_its_number() {
     let origin = command(3).expect("restart holds command_us");
-    assert!(begin(3) < origin - 1);
     for at in [0, 4] {
         let line = row_line(3, at);
         let row = fields(line);
@@ -812,7 +818,6 @@ fn a_row_intended_before_its_phase_s_origin_is_refused_with_its_number() {
         );
     }
     let origin = command(4).expect("refill holds command_us");
-    assert!(begin(4) < origin - 1);
     let line = row_line(4, 0);
     let row = fields(line);
     let early = row.timed(origin - 1, origin - 1, row.end).line();
@@ -904,12 +909,6 @@ fn an_open_loop_fill_with_no_earlier_miss_of_its_key_and_intent_is_refused_at_it
         .expect("a fill may stand before its miss in the file");
     let miss_at = miss_line - opens()[1] - 1;
     assert_eq!(samples.phases()[1].rows()[miss_at].op(), Op::Fill);
-    let again = fill
-        .timed(fill.intended, fill.end + 50, fill.end + 150)
-        .line();
-    let samples =
-        Samples::read(inserted(line + 1, &again).as_bytes()).expect("a retried fill reads");
-    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 1);
     let (last_line, last) = rows_of(1).pop().expect("steady holds rows");
     let mut both = lines();
     both[line - 1] = steady;
@@ -1184,6 +1183,15 @@ fn a_saturation_fill_answers_an_earlier_miss_of_its_key_and_intent() {
     let samples = Samples::read(joined(&rows).as_bytes()).expect("an answering fill reads");
     let read = samples.phases()[2].rows()[2];
     assert!(read.intended_us() < read.start_us());
+    let mut twice = rows.clone();
+    twice.insert(
+        fill_line,
+        fill.timed(fill.intended, fill.end, fill.end).line(),
+    );
+    assert_eq!(
+        refused(&joined(&twice)),
+        (fill_line + 1, Problem::UnansweredFill)
+    );
     rows[fill_line - 1] = fill.timed(fill.intended + 1, fill.start, fill.end).line();
     assert_eq!(
         refused(&joined(&rows)),
@@ -1216,30 +1224,33 @@ fn a_header_of_a_32_byte_kind_reads_at_4096_bytes_and_is_refused_at_4097() {
     let samples =
         Samples::read(replaced(1, &wide).as_bytes()).expect("a header of 4,096 bytes reads");
     assert!(samples.header().run().starts_with('\u{e9}'));
-    let wider = at_limit.replacen('r', "\u{e9}", 1);
+    let wider = at_limit.replacen("\"run\":\"r", "\"run\":\"\u{e9}", 1);
     assert_eq!((wider.len(), wider.chars().count()), (4097, 4096));
+    assert!(wider.starts_with(r#"{"form":1,"kind":""#) && wider.contains(r#","run":""#));
     assert_eq!(refused(&replaced(1, &wider)), (1, Problem::LongLine));
 }
 
 #[test]
 fn a_get_in_load_or_refill_is_refused_with_its_number() {
     for phase in [0, 4] {
-        let line = row_line(phase, 0);
-        let get = Fields {
-            op: "get".to_owned(),
-            outcome: "hit".to_owned(),
-            ..fields(line)
-        };
-        assert_eq!(
-            refused(&replaced(line, &get.line())),
-            (line, Problem::FillPhaseGet),
-            "phase {phase}"
-        );
+        for outcome in ["hit", "miss", "refused", "error"] {
+            let line = row_line(phase, 0);
+            let get = Fields {
+                op: "get".to_owned(),
+                outcome: outcome.to_owned(),
+                ..fields(line)
+            };
+            assert_eq!(
+                refused(&replaced(line, &get.line())),
+                (line, Problem::FillPhaseGet),
+                "phase {phase}, a get that reads {outcome}"
+            );
+        }
     }
 }
 
 #[test]
-fn a_row_of_zero_bytes_is_refused_with_its_number() {
+fn a_row_of_zero_bytes_is_refused_with_its_number_and_a_row_of_one_byte_reads() {
     for line in [row_line(0, 0), row_line(1, 0), first_fill(1).0] {
         let empty = Fields {
             bytes: 0,
@@ -1250,6 +1261,14 @@ fn a_row_of_zero_bytes_is_refused_with_its_number() {
             (line, Problem::Row)
         );
     }
+    let line = row_line(0, 0);
+    let one = Fields {
+        bytes: 1,
+        ..fields(line)
+    };
+    let samples =
+        Samples::read(replaced(line, &one.line()).as_bytes()).expect("a row of one byte reads");
+    assert_eq!(samples.phases()[0].rows()[0].bytes(), 1);
 }
 
 #[test]
@@ -1300,6 +1319,96 @@ fn two_misses_of_one_key_and_intent_answer_a_fill_from_the_earlier_end_and_a_mis
     unfilled.remove(line - 1);
     let samples = Samples::read(joined(&unfilled).as_bytes()).expect("a miss may stay unfilled");
     assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() - 1);
+}
+
+#[test]
+fn fills_of_a_phase_with_no_miss_are_refused_at_the_first_and_one_miss_with_no_fill_reads() {
+    let is = |row: &Fields, op: &str, outcome: &str| row.op == op && row.outcome == outcome;
+    let hit = |row: &Fields| {
+        let hit = Fields {
+            outcome: "hit".to_owned(),
+            ..row.clone()
+        };
+        hit.line()
+    };
+    for phase in [1, 3] {
+        let mut hits = lines();
+        for (number, row) in rows_of(phase) {
+            if is(&row, "get", "miss") {
+                hits[number - 1] = hit(&row);
+            }
+        }
+        assert_eq!(
+            refused(&joined(&hits)),
+            (first_fill(phase).0, Problem::UnansweredFill),
+            "phase {phase}"
+        );
+        let (kept, _) = first(phase, "get", "miss");
+        let mut alone = Vec::new();
+        for (at, text) in lines().into_iter().enumerate() {
+            let number = at + 1;
+            if number <= opens()[phase] || number >= closes()[phase] {
+                alone.push(text);
+                continue;
+            }
+            let row = fields(number);
+            if row.op == "fill" {
+                continue;
+            }
+            alone.push(match is(&row, "get", "miss") && number != kept {
+                true => hit(&row),
+                false => text,
+            });
+        }
+        let samples = Samples::read(joined(&alone).as_bytes()).expect("one miss and no fill reads");
+        let rows = samples.phases()[phase].rows();
+        let misses = rows.iter().filter(|row| row.outcome() == Outcome::Miss);
+        assert_eq!(misses.count(), 1, "phase {phase}");
+        assert!(rows.iter().all(|row| row.op() == Op::Get), "phase {phase}");
+        let unfilled = asked(|| unanswered_fill(&samples.phases()[phase]));
+        assert_eq!(unfilled, (None, 0), "phase {phase} builds no index");
+    }
+}
+
+#[test]
+fn a_fill_beyond_the_misses_of_its_key_and_intent_is_refused_at_its_line() {
+    let ((miss_line, miss), (line, fill)) = answered(1);
+    assert!(miss_line < line);
+    let again = fill
+        .timed(fill.intended, fill.end + 50, fill.end + 150)
+        .line();
+    assert_eq!(
+        refused(&inserted(line + 1, &again)),
+        (line + 1, Problem::UnansweredFill)
+    );
+    let mut rows = lines();
+    rows.insert(line, again);
+    rows.insert(miss_line, miss.line());
+    let samples = Samples::read(joined(&rows).as_bytes()).expect("two misses answer two fills");
+    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 2);
+    let third = fill
+        .timed(fill.intended, fill.end + 200, fill.end + 300)
+        .line();
+    rows.insert(line + 2, third);
+    assert_eq!(refused(&joined(&rows)), (line + 3, Problem::UnansweredFill));
+}
+
+#[test]
+fn repeated_misses_of_one_key_and_intent_leave_the_miss_index_at_one_entry_a_pair() {
+    let ((miss_line, miss), _) = answered(1);
+    let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    let mut rows = lines();
+    for _ in 0..4096 {
+        rows.insert(miss_line, miss.line());
+    }
+    let repeated = Samples::read(joined(&rows).as_bytes()).expect("repeated misses read");
+    let steady = |samples: &Samples| samples.phases()[1].rows().len();
+    assert_eq!(steady(&repeated), steady(&golden) + 4096);
+    let (first, once) = asked(|| unanswered_fill(&golden.phases()[1]));
+    let (second, many) = asked(|| unanswered_fill(&repeated.phases()[1]));
+    assert_eq!((first, second), (None, None));
+    assert!(once > 0, "the index holds the misses of the golden phase");
+    assert_eq!(many, once);
 }
 
 #[test]
