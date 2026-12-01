@@ -1335,7 +1335,7 @@ impl Host {
         assert!(!here.contains('\''), "{here} is quoted whole");
         crate::fixtures::tests::script(
             &scratch.0.join("bin/python3"),
-            &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 \"$@\"\n"),
+            &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 -S \"$@\"\n"),
         );
         fs::write(scratch.0.join("root/tla/check.py"), runner).expect("the runner is written");
         fs::write(scratch.0.join("root/scripts/judge-verus.py"), HOST_JUDGE)

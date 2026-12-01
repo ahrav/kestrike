@@ -422,7 +422,7 @@ impl Fixture {
             )
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();
-                !key.starts_with("GIT_") && !key.starts_with("GITHUB_")
+                !key.starts_with("GIT_") && !key.starts_with("GITHUB_") && !key.starts_with("STUB_")
             })
             .collect();
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -555,6 +555,9 @@ impl Fixture {
             ".child",
             ".leader",
             ".lingering",
+            ".links",
+            ".links-stat",
+            ".links.tmp",
             ".git",
             ".env",
             ".where",

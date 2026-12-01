@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use super::push::{Fixture, LINKS_ANSWERS, LINKS_REGISTRY, STUB, ZERO};
+use super::push::{Fixture, STUB, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const RECONCILE: &str = "judge-verus.py reconcile";
@@ -100,17 +102,24 @@ fn a_new_branch_without_origin_main_runs_every_check() {
     assert_eq!(fx.ran(), strings(&EVERY));
 }
 
+#[cfg(target_os = "linux")]
 const REGISTRY: &str = "verification/models/links.json";
+#[cfg(target_os = "linux")]
 const LINKS: [&str; 1] = ["links child"];
+#[cfg(target_os = "linux")]
 const LINKS_RUN: &str =
     "cargo test --package kestrike-tools --lib --test tools -- links:: model_links::";
+#[cfg(target_os = "linux")]
 const LINKS_FAILED: &str = "failed: bash scripts/tool.sh model-links check";
+#[cfg(target_os = "linux")]
 const LINKS_MODULE: &str = "crates/kestrike-tools/src/links/mod.rs";
+#[cfg(target_os = "linux")]
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// `links` writes the stand-in child's answers, then commits [`LINKS_REGISTRY`], its model, its cited
 /// file, the control model `tla/Other.tla`, and the runner and the second judge as stubs, and returns the
 /// commit.
+#[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
     fs::write(fx.logged(".answers"), LINKS_ANSWERS).expect("the answers are written");
     fx.commit(&[
@@ -127,6 +136,7 @@ fn links(fx: &Fixture) -> String {
 /// push before the check starts its child, and the links check also blocks the push when the child's
 /// answers leave action `A` out of every completing case. The test keeps the passing tip checked out to
 /// show that the links check reads each pushed tip's tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     let fx = Fixture::new();
@@ -174,6 +184,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's cases runs the links cases alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::new();
@@ -209,6 +220,7 @@ fn each_links_input_runs_its_checks() {
 
 /// A registry that is not JSON, not an object, or whose model lacks its path runs the links check, which
 /// refuses it with one line before its child starts.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check() {
     let fx = Fixture::new();
@@ -251,6 +263,7 @@ fn an_unreadable_links_registry_runs_the_links_check() {
 
 /// A change to the links module under a registry that is not JSON runs the check, which refuses the
 /// registry, and the links cases.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_script_change_under_an_unreadable_links_registry_runs_the_self_test() {
     let fx = Fixture::new();
@@ -265,6 +278,7 @@ fn a_script_change_under_an_unreadable_links_registry_runs_the_self_test() {
 
 /// A push that deletes or renames the registry runs the links check, which refuses the tip, also where
 /// the push removes the links module with the registry and so runs the links cases too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
     let fx = Fixture::new();
@@ -303,6 +317,7 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
 
 /// Without `origin/main`, a tip that holds the registry and the tool's cases runs every check and both
 /// links rows.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_registry() {
     let fx = Fixture::new();
@@ -321,6 +336,7 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
 
 /// Without `origin/main`, a tip that holds the links tool and its cases without the registry runs both
 /// links rows, and the check refuses the tip.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_only_the_check() {
     let fx = Fixture::new();

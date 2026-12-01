@@ -236,11 +236,12 @@ pub(super) const LINKS_SCRIPTS: [&str; 3] = [
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`].
-const LINKS_OWN: [&str; 4] = [
+const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
     "crates/kestrike-tools/tests/links/",
     "crates/kestrike-tools/tests/model_links/",
+    "crates/kestrike-tools/tests/process_support/",
 ];
 
 /// The file of the links module's unit cases, which the links cases' row runs with `--lib`.

@@ -118,7 +118,7 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     tree.write_answers();
     let output = command(
         &tree,
-        &tree.root,
+        &tree.root.join("docs"),
         &["check".as_ref(), "--root".as_ref(), "root".as_ref()],
     )
     .current_dir(&tree.scratch.0)
@@ -233,6 +233,7 @@ fn cyclic_root() {
 enum Sink {
     Full,
     Closed,
+    ReadOnly,
     Null,
 }
 
@@ -249,6 +250,12 @@ impl Sink {
         match self {
             Self::Full => device("/dev/full"),
             Self::Null => device("/dev/null"),
+            Self::ReadOnly => Stdio::from(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .open("/dev/null")
+                    .expect("the device opens"),
+            ),
             Self::Closed => {
                 let (reader, writer) = std::io::pipe().expect("the pipe is made");
                 drop(reader);
@@ -258,9 +265,9 @@ impl Sink {
     }
 }
 
-/// When `model-links` writes to `/dev/full` or a pipe with no reader, it exits with status 120 for
-/// checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a passing check or help and
-/// 2 for a failed check or usage error.
+/// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
+/// exits with status 120 for checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a
+/// passing check or help and 2 for a failed check or usage error.
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
     let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
@@ -297,7 +304,12 @@ fn a_line_that_cannot_be_written_exits_120() {
         ),
     ];
     for (label, on_stdout, prepared, args, code) in runs {
-        for (sink, expected) in [(Sink::Full, 120), (Sink::Closed, 120), (Sink::Null, code)] {
+        for (sink, expected) in [
+            (Sink::Full, 120),
+            (Sink::Closed, 120),
+            (Sink::ReadOnly, 120),
+            (Sink::Null, code),
+        ] {
             let tree = passing(label);
             prepared(&tree);
             tree.write_answers();

@@ -2021,8 +2021,10 @@ require:
   built into `target/tools` as the host stop controller's row below is, at any
   tip, for a change at or under `crates/kestrike-tools/src/links/`,
   `crates/kestrike-tools/src/tools/model_links/`,
-  `crates/kestrike-tools/tests/links/` or
-  `crates/kestrike-tools/tests/model_links/`, or to
+  `crates/kestrike-tools/tests/links/`,
+  `crates/kestrike-tools/tests/model_links/` or
+  `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
+  cases read, or to
   `crates/kestrike-tools/src/links_tests.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;

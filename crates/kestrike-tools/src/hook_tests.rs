@@ -463,6 +463,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         "crates/kestrike-tools/src/tools/model_links/command.rs",
         "crates/kestrike-tools/tests/links/support.rs",
         "crates/kestrike-tools/tests/model_links/mod.rs",
+        "crates/kestrike-tools/tests/process_support/mod.rs",
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&links)),

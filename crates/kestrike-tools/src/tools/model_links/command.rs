@@ -1,14 +1,15 @@
 //! The tool's entry: the command word `check` and its option `--root`.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::links::{Outcome, check};
 use crate::paths::resolve;
 use crate::process::{INTERRUPT, install_handlers, refuse_ignored_sigchld};
+use crate::stream::{catch_file_size_signal, emit};
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
 const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
@@ -37,6 +38,13 @@ const CHECK: [Opt; 2] = [
 /// `run` reads the command word and `--root` from `args`, then checks the root `--root` names, or `top`
 /// where it names none. A refusal of the arguments returns the reader's code.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    if let Err(error) = catch_file_size_signal() {
+        return written(
+            io::stderr().as_fd(),
+            &[format!("{PREFIX}SIGXFSZ cannot be caught: {error}\n")],
+            2,
+        );
+    }
     let help = format!(
         "{USAGE}\n\n{}\npositional arguments:\n  {{check}}\n    check     check the registry against \
          the models, the runner and the code\n\noptional arguments:\n  -h, --help  show this help \
@@ -59,8 +67,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }];
     let commands = Commands::new(super::NAME, USAGE, &help, &words);
     match commands.parse(args) {
-        Parsed::Help(text) => written(&mut io::stdout().lock(), &[text], 0),
-        Parsed::Refused { code, text } => written(&mut io::stderr().lock(), &[text], code),
+        Parsed::Help(text) => written(io::stdout().as_fd(), &[text], 0),
+        Parsed::Refused { code, text } => written(io::stderr().as_fd(), &[text], code),
         Parsed::Run((_, values)) => {
             let root = values
                 .get("--root")
@@ -92,7 +100,7 @@ fn checked(root: &Path) -> u8 {
     let lines = match (INTERRUPT.recorded(), outcome) {
         (Some(signal), _) => return signalled(signal),
         (None, Outcome::Refused(lines)) if lines.is_empty() => {
-            return written(&mut io::stdout().lock(), &[PASS.to_owned()], 0);
+            return written(io::stdout().as_fd(), &[PASS.to_owned()], 0);
         }
         (None, Outcome::Refused(lines)) => lines,
         (None, Outcome::Ended(line)) => vec![line],
@@ -102,25 +110,22 @@ fn checked(root: &Path) -> u8 {
         .iter()
         .map(|line| format!("{PREFIX}{line}\n"))
         .collect();
-    written(&mut io::stderr().lock(), &lines, 2)
+    written(io::stderr().as_fd(), &lines, 2)
 }
 
 fn refused(line: &str) -> u8 {
-    written(&mut io::stderr().lock(), &[format!("{PREFIX}{line}\n")], 2)
+    written(io::stderr().as_fd(), &[format!("{PREFIX}{line}\n")], 2)
 }
 
-/// `written` writes `lines` in order and returns `code`. Before each line and after the last, a recorded
-/// signal returns its status; a write or a flush that fails returns that status or [`UNWRITTEN`].
-fn written(stream: &mut impl Write, lines: &[String], code: u8) -> u8 {
+/// `written` writes `lines` in order to a duplicate of `stream`, so a descriptor opened read-only fails
+/// the write, and returns `code`. Before each line and after the last, a recorded signal returns its
+/// status; a write that fails returns that status or [`UNWRITTEN`].
+fn written(stream: BorrowedFd<'_>, lines: &[String], code: u8) -> u8 {
     for line in lines {
         if let Some(signal) = INTERRUPT.recorded() {
             return signalled(signal);
         }
-        if stream
-            .write_all(line.as_bytes())
-            .and_then(|()| stream.flush())
-            .is_err()
-        {
+        if emit(stream, line).is_err() {
             return INTERRUPT.recorded().map_or(UNWRITTEN, signalled);
         }
     }
