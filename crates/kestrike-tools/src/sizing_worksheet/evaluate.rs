@@ -727,5 +727,8 @@ fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result
 }
 
 #[cfg(test)]
+#[path = "evaluate_missing_tests.rs"]
+mod missing;
+#[cfg(test)]
 #[path = "evaluate_tests.rs"]
 mod tests;
