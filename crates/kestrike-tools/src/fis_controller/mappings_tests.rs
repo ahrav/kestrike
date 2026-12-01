@@ -295,6 +295,11 @@ fn the_version_of_a_file_holds_its_change_time() {
         seen.ctime(),
         "the modification time and the change time differ in their seconds"
     );
+    assert_ne!(
+        seen.mtime_nsec(),
+        seen.ctime_nsec(),
+        "the modification time and the change time differ in their nanoseconds"
+    );
     let held = version(&seen);
     assert_eq!((held.3, held.4), (seen.ctime(), seen.ctime_nsec()));
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
