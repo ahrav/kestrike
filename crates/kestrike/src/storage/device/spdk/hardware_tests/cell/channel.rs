@@ -184,7 +184,9 @@ impl Desk {
             at_us,
             bytes,
         };
-        format!("{}\n", serde_json::to_string(&told).unwrap_or_default())
+        let mut line = serde_json::to_string(&told).unwrap_or_default();
+        line.push('\n');
+        line
     }
 
     pub(crate) fn request(
