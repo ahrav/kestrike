@@ -15,7 +15,7 @@ use crate::storage::{
 
 pub(crate) const TRIES: usize = 2;
 pub(crate) const SHARDS: usize = 1;
-const STAGED_LIMIT: usize = 1 << 30;
+pub(crate) const STAGED_LIMIT: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -59,6 +59,12 @@ impl Outcome {
 pub(crate) struct Class {
     pub(crate) metadata: usize,
     pub(crate) body: usize,
+}
+
+impl Class {
+    pub(crate) fn staged(&self) -> usize {
+        self.metadata.saturating_add(self.body)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +191,7 @@ struct Reading {
     id: u64,
     key: u64,
     op: ReadOp,
-    len: usize,
+    class: Class,
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
@@ -270,12 +276,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
-                let len = class.metadata + class.body;
                 self.reads.push(Reading {
                     id,
                     key,
                     op,
-                    len,
+                    class,
                     seen: 0,
                     pattern: None,
                     matched: true,
@@ -293,8 +298,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn fill(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
         let Request { key, version, .. } = request;
-        let len = class.metadata + class.body;
-        if self.staged.saturating_add(len) > self.staged_limit {
+        if self.staged.saturating_add(class.staged()) > self.staged_limit {
             return Some(Outcome::Refused);
         }
         self.reclaim();
@@ -446,7 +450,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let whole = reading.matched && reading.seen == reading.len;
+    let Class { metadata, body } = reading.class;
+    let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
+    let whole = reading.matched && split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
