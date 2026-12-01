@@ -1086,7 +1086,7 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
 }
 
 /// Holding the second RESET lets the serving window expire before the load completes.
-fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World)) {
+fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World), closes: bool) {
     use crate::storage::Operation;
     let world = World::new();
     let mut client = world.client();
@@ -1139,6 +1139,13 @@ fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World)) {
             Readiness::Loaded,
             "premise: the load completed"
         );
+        if closes {
+            let close = crate::failover::serving::Event::Close;
+            owner.authority_event(close, world.now());
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+            assert!(matches!(rising, Rising::Short(_)), "{rising:?}");
+            return;
+        }
         heal(&world);
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let sent_at = renewal.sent_at().expect("the naming read");
@@ -1155,6 +1162,16 @@ fn a_load_that_completes_after_an_unavailable_read_stays_short_of_live_until_a_n
     held_final_reset(
         |world| world.timed.outage.set((world.now(), u64::MAX)),
         |world| world.timed.outage.set((0, 0)),
+        false,
+    );
+}
+
+#[test]
+fn a_loaded_record_basis_bring_up_whose_authority_closed_ends_short_of_live() {
+    held_final_reset(
+        |world| world.timed.outage.set((world.now(), u64::MAX)),
+        |_| {},
+        true,
     );
 }
 
@@ -1163,6 +1180,7 @@ fn a_load_that_completes_after_its_last_naming_read_aged_past_the_window_stays_s
     held_final_reset(
         |world| world.timed.latency.set(DELTA + 1),
         |world| world.timed.latency.set(0),
+        false,
     );
 }
 
