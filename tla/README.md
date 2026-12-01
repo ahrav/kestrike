@@ -806,9 +806,10 @@ before any serve; this bounds what they require. A
 RESET root removes the saved state its device held, so an enrollment over a
 device with valid roots would serve nothing of a lower generation: with
 `Draw`'s blank-device guard removed `Safety` still holds. The
-`OtherDevice` refusal rests on the definition of `RefuseOther`; three
-witnesses reach it, one under no label, one under a pending label and one
-under a committed label, and a witness shows that a refusal is reachable,
+`OtherDevice` refusal rests on the definition of `RefuseOther`; four
+witnesses reach it, one under no label, one under a pending label, one
+under a committed label and one on a device that holds saved state of a
+lower generation, and a witness shows that a refusal is reachable,
 not that every such open refuses. The model
 is not enrolled in [the model links registry](../verification/models/links.json),
 so its pairing with code is unchecked. The
@@ -820,28 +821,33 @@ the provider's statement disables; `device-old-serve` completes with the
 statement false, checks `TypeOK` alone and covers every action, `OldServe`
 included. The witnesses in
 [DeviceMC.tla](DeviceMC.tla) reach an `OtherDevice` refusal under a
-pending label and one under a committed label, a `BlankDevice`
-refusal, two devices that each served, a refused device that holds saved
-state of a lower generation, a label redrawn within one generation, the
-last generation and, as violated action properties, an `OtherDevice` refusal
-step that starts under no label and a decider that loses
-with the record one generation and one version past its read, which is the
-loser of two deciders on one read version. Each mutation removes one rule from its action and must
-violate its invariant or action property; a mutation case checks `TypeOK` and its named
-property alone. Each violation case, witness or mutation, names the action
-of its counterexample's last step:
+pending label (last step `RefuseOther`) and one under a committed label
+(`RefuseOther`), a `BlankDevice` refusal (`RefuseBlank`), two devices that
+each served (`Serve`), a refused device that holds saved state of a lower
+generation (`RefuseOther`), a label redrawn within one generation (`Draw`),
+the last generation (`Succeed`) and, as violated action properties, an
+`OtherDevice` refusal step that starts under no label (`RefuseOther`) and a
+decider that loses with the record one generation and one version past its
+read, which is the loser of two deciders on one read version (`Lose`). Each
+mutation removes one rule from its action and must violate its invariant or
+action property; a mutation case checks `TypeOK` and its named property
+alone. Each violation case, witness or mutation, declares in the `ends`
+field of its case in [check.py](check.py) the action that takes its
+counterexample's last step, and the runner refuses a counterexample that
+ends with another action. The parentheses above give each witness's action,
+and the table's last column gives each mutation's:
 
-| Case | Rule removed | Violates |
-|---|---|---|
-| `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` |
-| `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` |
-| `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` |
-| `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` |
-| `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` |
-| `stale-successor-enrolls-twice` | the same mutation of `Succeed` | `EnrollsOneDevice` |
-| `attach-keeps-old-tenure` | `Attach` leaves the old tenures on its device running | `LowerRootsNeverServed` |
-| `provider-statement-false` | `OldServe` loses its guard on the provider's statement, so an old tenure serves behind the successor write | `ServedWhereWritten` |
-| `commit-after-one-root` | `Commit` follows the first RESET root | `CommitAfterBothRoots` |
+| Case | Rule removed | Violates | Last step |
+|---|---|---|---|
+| `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` | `Serve` |
+| `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` | `Serve` |
+| `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` | `Serve` |
+| `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` | `Serve` |
+| `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` | `Succeed` |
+| `stale-successor-enrolls-twice` | the same mutation of `Succeed` | `EnrollsOneDevice` | `Commit` |
+| `attach-keeps-old-tenure` | `Attach` leaves the old tenures on its device running | `LowerRootsNeverServed` | `Serve` |
+| `provider-statement-false` | `OldServe` loses its guard on the provider's statement, so an old tenure serves behind the successor write | `ServedWhereWritten` | `OldServe` |
+| `commit-after-one-root` | `Commit` follows the first RESET root | `CommitAfterBothRoots` | `Commit` |
 
 The label compare, the cleared label and the version condition are the
 model's three rules. The skipped compare cannot violate `BlankNeverServed`

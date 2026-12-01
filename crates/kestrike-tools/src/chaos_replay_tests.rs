@@ -948,10 +948,10 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
                 until("the replaying thread pauses in its capture", || {
                     pausing(thread)
                 });
+                ARMED.store(thread, Ordering::SeqCst);
                 // SAFETY: `replayer` is the thread that runs this scope, and the scope joins the
                 // signalling thread before the scope returns, so `replayer` remains valid during
                 // `pthread_kill`.
-                ARMED.store(thread, Ordering::SeqCst);
                 assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
                 until("the replaying thread is held", || {
                     STALLED.load(Ordering::SeqCst)

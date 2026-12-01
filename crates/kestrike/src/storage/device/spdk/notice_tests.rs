@@ -73,7 +73,7 @@ fn attach_with<'l>(
     registration: &mut ArenaRegistration<'_>,
     config: SpdkConfig,
 ) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
-    SpdkDisk::<Scripted>::attach_qualification(
+    SpdkDisk::<Scripted>::attach_without_authority(
         setup.host(),
         &setup.lock,
         registration,
@@ -142,7 +142,7 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
     // SAFETY: `opts` and `trid` are valid, sized structures, and `Scripted::process_admin_completions` receives the
     // opaque handle returned by `Scripted::connect`.
     let polled = unsafe {
-        Scripted::connect_options(&mut opts, *b"persisted-exhid!");
+        Scripted::connect_options(&mut opts, Some(*b"persisted-exhid!"));
         let ctrlr = Scripted::connect(&trid, &opts);
         Scripted::process_admin_completions(ctrlr)
     };

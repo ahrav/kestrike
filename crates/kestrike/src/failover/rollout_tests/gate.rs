@@ -7,7 +7,7 @@ pub(crate) const SLOT: &str = "an action left flight with no verified evidence a
 pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
-pub(super) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     let observation = world.observation();
     gate.tick(&observation, commands)
 }
@@ -26,13 +26,13 @@ fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static st
     }
 }
 
-pub(super) fn solo() -> World {
+pub(crate) fn solo() -> World {
     let mut world = World::new();
     world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, B);
     world
 }
 
-pub(super) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
+pub(crate) fn admitted_pairs(outcome: &TickOutcome) -> Vec<(u64, u32)> {
     (outcome.admitted.iter())
         .map(|action| (action.host.get(), action.shard.0.get()))
         .collect()
@@ -294,7 +294,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let current = FormatSet::current();
     assert_eq!(compatible(&current, &current), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 3), (2, 3)));
+    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 3)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 3), (2, 3)));
     let one = |family| current.versions(family).writes;
@@ -302,7 +302,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!(one(Family::Probe), (probe, probe));
     let request = u32::from(crate::failover::planned::SCHEMA);
     assert_eq!(one(Family::Request), (request, request));
-    let ahead = with_volume(current, (2, 4), (4, 4));
+    let ahead = with_volume(current, (2, 5), (5, 5));
     assert_eq!(
         compatible(&current, &ahead),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
@@ -326,6 +326,40 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
 }
 
+/// This build reads volume format 4 and writes none, so the gate admits it beside the build before it, which reads
+/// and writes formats 2 and 3, and beside a build that writes format 4, each in both directions. The build before it
+/// beside that writer is refused, whichever of the two is the target: the writer's format-4 record is one it cannot
+/// read.
+#[test]
+fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
+    let reader = FormatSet::current();
+    let before = with_volume(reader, (2, 3), (2, 3));
+    let writer = with_volume(reader, (2, 4), (2, 4));
+    let unread = Family::VolumeRecord;
+    for (what, present, target, expected) in [
+        ("the reader as the target", before, reader, Ok(())),
+        ("the reader rolled back", reader, before, Ok(())),
+        ("the writer as the target", reader, writer, Ok(())),
+        ("the writer rolled back", writer, reader, Ok(())),
+        (
+            "the writer over the build before the reader",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back past the reader",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+/// Each family's read range and write range are its codec's versions. The volume record's read range alone runs
+/// past its write range, to the format that names a shard.
 #[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
@@ -392,14 +426,20 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
+        let reads = match family {
+            Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
+            _ => range,
+        };
         assert_eq!(
             (versions.reads, versions.writes),
-            (range, range),
+            (reads, range),
             "{family:?}"
         );
     }
 }
 
+/// A build that writes the version one past this build's read range, in any one family, is refused as the target
+/// and as the present build.
 #[test]
 fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
     let current = FormatSet::current();
@@ -407,7 +447,7 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
     for family in versioned {
         let mut rows = Family::ALL.map(|at| current.versions(at));
         let row = &mut rows[family.position()];
-        let next = row.writes.1 + 1;
+        let next = row.reads.1 + 1;
         *row = Versions {
             reads: (row.reads.0, next),
             writes: (next, next),

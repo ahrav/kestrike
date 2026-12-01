@@ -19,7 +19,9 @@ use sys::{
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
 
-use super::super::acceptance::{AcceptedIdentity, DeviceAcceptance, Mechanism, Supply, mechanism};
+use super::super::acceptance::{
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, mechanism,
+};
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -40,11 +42,14 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
     refusal_for,
 };
+use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
-use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, OwnerLock};
+use crate::bind::{
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
+};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
@@ -140,6 +145,34 @@ pub enum SpdkAttachError {
     KernelBinding,
     /// A recorded [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) stops attachment before Get Features and qpair creation.
     Unsupplied(Box<DeviceAcceptance>),
+}
+
+/// The code is the variant's name in lowercase words joined by `-`.
+impl std::fmt::Display for SpdkAttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config => f.write_str("config"),
+            Self::Authority(error) => write!(f, "authority error={error:?}"),
+            Self::ExtendedReportUnsupported => f.write_str("extended-report-unsupported"),
+            Self::ReservationLimits => f.write_str("reservation-limits"),
+            Self::Mappings => f.write_str("mappings"),
+            Self::Stale => f.write_str("stale"),
+            Self::AlreadyAttached => f.write_str("already-attached"),
+            Self::DeviceLock(kind) => write!(f, "device-lock error={kind:?}"),
+            Self::Connect => f.write_str("connect"),
+            Self::Identity(part) => write!(f, "identity {part}"),
+            Self::Limits(error) => write!(f, "limits error={error:?}"),
+            Self::Geometry => f.write_str("geometry"),
+            Self::Capture => f.write_str("capture"),
+            Self::Qpair => f.write_str("qpair"),
+            Self::HostIdMismatch => f.write_str("host-id-mismatch"),
+            Self::HostIdUnconfirmed(failure) => {
+                write!(f, "host-id-unconfirmed failure={failure:?}")
+            }
+            Self::KernelBinding => f.write_str("kernel-binding"),
+            Self::Unsupplied(record) => write!(f, "unsupplied\n{record}"),
+        }
+    }
 }
 
 /// Why the attach-time Get Features left the host identifier unconfirmed.
@@ -260,7 +293,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     limits: Limits,
     reservation_limits: Option<ReservationLimits>,
     /// Host ID and key of the own Report record.
-    own: Pair,
+    own: Option<Pair>,
     state: State,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
@@ -393,7 +426,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (authority.pair(), Some(&authority.record.binding().volume)),
+            (
+                Some(authority.pair()),
+                Checked::Volume(&authority.record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(authority);
@@ -433,7 +469,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (record.pair(), Some(&record.binding().volume)),
+            (
+                Some(record.pair()),
+                Checked::Volume(&record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(AttachAuthority { record });
@@ -444,8 +483,26 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
+    pub(crate) fn inspect(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        provenance: Provenance<'_>,
+        nvme: &NvmeBinding,
+        limits: ReservationLimits,
+    ) -> Result<Inspected<'l, N>, SpdkAttachError> {
+        let read = Checked::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+        };
+        Self::connect_locked(host, lock, registration, config, (None, read), limits)
+            .map(Inspected::new)
+    }
+
     #[cfg(test)]
-    pub(crate) fn attach_qualification(
+    pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
@@ -453,31 +510,43 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        Self::connect_locked(host, lock, registration, config, (own, None), limits)
+        let held = (Some(own), Checked::Nothing);
+        Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`. With `admitted`, the volume an attach
-    /// checked its record against, a file that now records another volume refuses `Binding` before the device lock
-    /// and the connect, so the check and the connect agree on one mapping.
+    /// Connects the controller the locked mappings file records under `own`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, admitted): (Pair, Option<&str>),
+        (own, checked): (Option<Pair>, Checked<'_>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
         let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if let Checked::Read {
+            instance,
+            boot,
+            nvme,
+        } = checked
+            && (mappings.instance != instance
+                || mappings.boot != boot
+                || mappings.nvme.as_ref() != Some(nvme))
+        {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if admitted.is_some_and(|volume| volume != binding.volume) {
+        if let Checked::Volume(volume) = checked
+            && volume != binding.volume
+        {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
@@ -503,7 +572,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // this address, in this process or another, from connecting to it while this driver lives. Setting one byte of
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
         let ctrlr = unsafe {
-            N::connect_options(&mut opts, own.exhid.bytes());
+            N::connect_options(&mut opts, own.map(|own| own.exhid.bytes()));
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
             // skip its Get Log Page of the Changed Namespace List, whose late completion the pinned release copies into
             // a list it freed; the handler still reads the active list and the namespaces again. The option holds for
@@ -534,6 +603,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
+/// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
+#[derive(Clone, Copy)]
+enum Checked<'a> {
+    /// An attach supplies its local record's volume.
+    Volume(&'a str),
+    /// An inspection supplies the instance, the boot and the NVMe binding it read.
+    Read {
+        instance: &'a str,
+        boot: &'a str,
+        nvme: &'a NvmeBinding,
+    },
+    #[cfg(test)]
+    Nothing,
+}
+
 /// What configuring a connected controller produced.
 struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
@@ -557,8 +641,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry `own`'s extended host
-    /// ID, with no qpair allocated and no callback registered, and is polled
+    /// When `own` is `Some(pair)`, the connection options for `ctrlr` carry
+    /// `pair`'s extended host ID. `ctrlr` has no qpair allocated and no
+    /// callback registered, and is polled
     /// only on this thread; `expected.address` is marked attached for it, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
@@ -574,7 +659,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        own: Pair,
+        own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
@@ -587,7 +672,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 expected,
                 config,
                 reservation_limits,
-                own.exhid,
+                own.map(|own| own.exhid),
                 request,
             )
         } {
@@ -608,8 +693,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 return Err(error);
             }
         };
-        // SAFETY: `configure` succeeded only after the Get Features callback ran, so SPDK holds no pointer to the
-        // request.
+        // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
         let lease = registration.device_attached();
         let ready = registration.readiness();
@@ -655,8 +739,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry the extended host ID
-    /// `exhid`, with no qpair allocated and no callback registered, and is
+    /// When `exhid` is `Some`, the connection options for `ctrlr` carry that
+    /// extended host ID. `ctrlr` has no qpair allocated and no callback registered, and is
     /// polled only on this thread. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
     /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
@@ -670,7 +754,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        exhid: Exhid,
+        exhid: Option<Exhid>,
         request: NonNull<AdminRequest<16>>,
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
@@ -691,14 +775,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
+        let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
         // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
-        let facts = unsafe {
-            N::namespace_facts(
-                ctrlr.as_ptr(),
-                ns.as_ptr(),
-                &mut sys::spdk_nvme_io_qpair_opts::default(),
-            )
-        };
+        let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut defaults) };
         let limits = facts
             .limits(config.queue_depth)
             .map_err(SpdkAttachError::Limits)?;
@@ -739,22 +818,32 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
-        // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
-        // `request`, is the only application callback its admin polls run, and it leaves the controller connected.
-        // `namespace_unchanged` reads SPDK's cache after the confirmation polls process pending notices.
-        unsafe {
-            confirm_host_id::<N>(
-                ctrlr,
-                exhid,
-                request,
-                Duration::from_micros(config.timeout_admin_us),
-            )
-        }?;
-        // SAFETY: `configure`'s contract keeps `ctrlr` exclusive to this thread, and `confirm_host_id` returned `Ok`
-        // after admin polls that each succeeded, so the controller is still connected.
-        let (ns, mut qopts) = unsafe {
-            namespace_unchanged::<N>(ctrlr, expected.nsid, attach_facts.identify.raw(), facts)
-        }?;
+        let (ns, mut qopts) = match exhid {
+            Some(exhid) => {
+                // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
+                // `request`, is the only application callback its admin polls run, and it leaves the controller connected.
+                // `namespace_unchanged` reads SPDK's cache after the confirmation polls process pending notices.
+                unsafe {
+                    confirm_host_id::<N>(
+                        ctrlr,
+                        exhid,
+                        request,
+                        Duration::from_micros(config.timeout_admin_us),
+                    )
+                }?;
+                // SAFETY: `configure`'s contract keeps `ctrlr` exclusive to this thread, and `confirm_host_id` returned `Ok`
+                // after admin polls that each succeeded, so the controller is still connected.
+                unsafe {
+                    namespace_unchanged::<N>(
+                        ctrlr,
+                        expected.nsid,
+                        attach_facts.identify.raw(),
+                        facts,
+                    )
+                }?
+            }
+            None => (ns, defaults),
+        };
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         // A submit writes its queue entry; the next completion poll rings the
@@ -976,10 +1065,10 @@ impl<N: Native> SpdkDisk<'_, N> {
             slots: Some(Slots::new(limits.depth)),
             limits,
             reservation_limits: None,
-            own: Pair {
+            own: Some(Pair {
                 exhid: Exhid::new([1; 16]).unwrap(),
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-            },
+            }),
             state: State::Running,
             registered: None,
             medium_withheld: false,
@@ -1007,13 +1096,14 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Takes `authority` as this attach's and closes the medium gate until a gate pass for the own pair.
     fn install_authority(&mut self, authority: AttachAuthority) {
-        self.own = authority.pair();
+        self.own = Some(authority.pair());
         self.authority = Some(authority);
         self.medium_withheld = true;
     }
 
     pub fn own(&self) -> Pair {
         self.own
+            .expect("every driver outside an inspection connects under its pair")
     }
 
     #[cfg(test)]
@@ -1023,7 +1113,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_own(&mut self, own: Pair) {
-        self.own = own;
+        self.own = Some(own);
     }
 
     /// Returns the attachment pair persisted before connect.
@@ -1237,7 +1327,8 @@ impl<N: Native> SpdkDisk<'_, N> {
         &mut self,
         registration: &ArenaRegistration<'_>,
     ) -> Result<(), SubmitRefusal> {
-        if registration.id() != self.registration || !registration.is_ready() {
+        if self.own.is_none() || registration.id() != self.registration || !registration.is_ready()
+        {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         self.reservation_registered = Some(registration.range());
@@ -1468,7 +1559,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// refused a namespace formatted with metadata or protection information
     /// ([`super::limits::NamespaceFacts::limits`], `Formatted`), so each transfer moves exactly its sector count.
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
-        if gate.own() != self.own {
+        if Some(gate.own()) != self.own {
             return;
         }
         if let Some(range) = self.reservation_registered {
@@ -1484,7 +1575,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         let limits = self
             .reservation_limits
             .expect("reservation Reports have validated limits");
-        check_report_identity(bytes, limits, self.own)
+        let own = self
+            .own
+            .ok_or(super::super::reservation::ReportError::Unchecked)?;
+        check_report_identity(bytes, limits, own)
     }
 
     unsafe fn submit_reservation(
@@ -1510,6 +1604,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             ReservationCommand::PreemptLineage(lineage) => lineage.pair() != a.pair(),
             ReservationCommand::PreemptEnded(ended) => ended.pair() != a.pair(),
         }) {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        if self.own.is_none() {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         let limits = self
