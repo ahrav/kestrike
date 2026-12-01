@@ -1629,3 +1629,38 @@ fn a_limit_reached_ahead_of_the_bind_names_what_stands_for_each_step() {
         assert!(kept.is_ok() && OwnerLock::acquire(dir).is_err());
     }
 }
+
+#[test]
+fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let store = scratch.path().join("soak-store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), "7").unwrap();
+    let (workload, plan, filling) = super::inputs_tests::single_extent(1450);
+    let began = |_: &super::phases::Plan| -> Result<(super::phases::Ran, Stopped), String> {
+        panic!("a tenure began behind a refused tape")
+    };
+    let ran = staged(Ok(filling), &mut || Some(1), 20, |tape| {
+        began(&workload.sized(&plan, tape)?)
+    });
+    let releases = Cell::new(0);
+    let end = concluded(ran, || {
+        releases.set(releases.get() + 1);
+        released()
+    });
+    assert_eq!(releases.get(), 1);
+    assert_eq!(
+        (end.unstopped, end.teardown.clone(), end.released.clone()),
+        (false, None, released())
+    );
+    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
+    assert_eq!(end.ran.as_ref().err().map(String::as_str), Some(refused));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let cut = end.ran.as_ref().map_err(Clone::clone);
+    let record = ended((&inputs, "made"), cut, end.released, unstarted, provenance());
+    assert_eq!((record.exit, record.measures.len()), (1, 0));
+    assert_eq!(record.record["cut"], refused);
+    let kept = std::fs::read_to_string(store.join("watermark")).unwrap();
+    assert_eq!(kept, "7");
+}
