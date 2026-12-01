@@ -2,9 +2,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{Binder, Host, Manifest, OwnerLock, mappings_path, prepare_state_dir};
+use super::binding::{Binder, Host, Manifest, OwnerLock};
 use super::channel::{Call, Remote, SOCKET};
-use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
+use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
     record_name, serial_held, serve, start_record, started,
@@ -12,8 +12,8 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger};
 use super::measure::{
-    Admitted, NODE_POLL, Stopped, admit, begun, bind, clock_us, custody_begun, custody_ended,
-    device, marked, persisted, release, state_rule, tagged, unrecorded_read,
+    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, admit, bind, clock_us,
+    custody_begun, custody_ended, marked, release, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -62,12 +62,28 @@ fn renewed<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, limit_s: u64) -> R
     Ok(units.limit_us)
 }
 
-fn ruled(base: &Base) -> Result<(), String> {
-    state_rule(&base.state, 0).map_err(|why| format!("{}: {why}", Reader::name("STATE")))
+const ROOTED: &str = "the command runs as root in the host's PID namespace";
+
+pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
+    let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
+    let spelled: std::path::PathBuf = base.state.components().collect();
+    if spelled.as_os_str() != base.state.as_os_str() {
+        return Err(stated("a path spelled as its components".to_owned()));
+    }
+    state_rule(&base.state, owner).map_err(stated)?;
+    crate::bind::private_state_dir(&base.state, owner)
+        .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
-/// `stated` requires a root-owned state directory of mode 0700 outside `/run` before any read of a record, the
-/// mappings, the socket or the ledger there.
+fn ruled(base: &Base) -> Result<(), String> {
+    ruled_by(base, 0)?;
+    match rooted(&Host::system()) {
+        true => Ok(()),
+        false => Err(ROOTED.to_owned()),
+    }
+}
+
+/// `stated` requires the command to run as root in the host's PID namespace.
 pub(crate) fn stated(var: Var<'_>) -> Result<Exercise, String> {
     let exercise = Exercise::read(var)?;
     ruled(&exercise.base)?;
@@ -122,43 +138,166 @@ fn rooted(host: &Host) -> bool {
     root && host.in_initial_pid_namespace().is_ok_and(|own| own)
 }
 
-fn held(base: &Base, host: &Host) -> Result<Admitted, String> {
+fn held(base: &Base, host: &Host) -> Result<(), String> {
     if !rooted(host) {
-        return Err("the command runs as root in the host's PID namespace".to_owned());
+        return Err(ROOTED.to_owned());
     }
-    prepare_state_dir(&base.state, 0)
-        .and_then(|()| persisted(&base.state))
-        .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))?;
-    admit(base, 0, |lock| device(base, host, lock))
+    prepared_by(base, 0)
 }
 
-/// A release runs where the mappings file stands; either way the volume's block node must answer a read inside the limit.
-fn settled(base: &Base, serial: &str, binder: &Binder, limit_us: u64) -> Released {
-    let standing = std::fs::symlink_metadata(mappings_path(&base.state));
-    match standing {
-        Ok(_) => release(serial, None, binder, limit_us),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut now = clock_us;
-            let read = super::measure::awaited(
-                || unrecorded_read(binder.host(), serial),
-                &mut now,
-                limit_us,
-                || std::thread::sleep(NODE_POLL),
-            );
-            read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+pub(crate) fn prepared_by(base: &Base, owner: u32) -> Result<(), String> {
+    let upward = |part| part == std::path::Component::ParentDir;
+    if base.state.components().any(upward) {
+        return Err(format!(
+            "{}: a path with no parent step",
+            Reader::name("STATE")
+        ));
+    }
+    super::measure::settled(&base.state, owner)
+}
+
+/// `admitted_start` reads the start history under the owner lock before calling `probe` and returns the next start's
+/// ordinal with the device and lock. It returns error code 1 when `admit` reports an unsynced identity record and code
+/// 2 for all other errors.
+pub(crate) fn admitted_start(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
+) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
+    let mut next = None;
+    let admitted = admit(base, owner, |lock| {
+        let last = last_start(&base.state)
+            .map_err(|error| format!("the start history: {:?}", error.kind()))?;
+        next = Some(
+            last.checked_add(1)
+                .ok_or("the cycle's starts are past u64")?,
+        );
+        probe(lock)
+    });
+    let Admitted { device, lock, left } = admitted.map_err(|why| (2, why))?;
+    if let Some(left) = left {
+        return Err((1, format!("{IDENTITY_UNSYNCED}: {left}")));
+    }
+    let next = next.ok_or((2, "the start history".to_owned()))?;
+    Ok((device, lock, next))
+}
+
+/// `stop`'s step for the mappings file it reads under the owner lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Settle {
+    /// A binding from the current boot requires a release attempt.
+    Release,
+    /// When the mappings file is missing or belongs to an earlier boot, `stop` reads the block node directly.
+    Read,
+    Refuse(String),
+}
+
+pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
+    match held {
+        Ok(Some(true)) => Settle::Release,
+        Ok(Some(false) | None) => Settle::Read,
+        Err(why) => Settle::Refuse(why),
+    }
+}
+
+pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
+    let held = OwnerLock::acquire(dir)
+        .map_err(|error| format!("the owner lock: {:?}", error.kind()))
+        .and_then(|lock| {
+            let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
+            let held = super::binding::held(&lock, (&instance, &boot))?;
+            Ok(held.map(|(_, current)| current))
+        });
+    if let Ok(Some(false)) = held {
+        eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
+    }
+    settle_step(held)
+}
+
+/// `within_state` reports whether `path`, as its entry or as the file it resolves to, lies under the state directory
+/// `state`.
+pub(crate) fn within_state(state: &Path, path: &Path) -> bool {
+    let Ok(state) = std::fs::canonicalize(state) else {
+        return false;
+    };
+    let entry = (path
+        .parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok()))
+    .zip(path.file_name())
+    .map(|(parent, name)| parent.join(name));
+    let target = std::fs::canonicalize(path).ok();
+    [entry, target]
+        .into_iter()
+        .flatten()
+        .any(|resolved| resolved.starts_with(&state))
+}
+
+fn settled(
+    base: &Base,
+    serial: &str,
+    binder: &Binder,
+    limit_us: u64,
+) -> (String, Result<(), String>) {
+    settled_by(
+        settle_of(&base.state, binder.host().instance_and_boot()),
+        || release(serial, None, binder, limit_us),
+        || unrecorded_read(binder.host(), serial),
+        (&mut clock_us, limit_us),
+    )
+}
+
+/// The label and status are independent: a block-node label can accompany an error. A refused release still waits
+/// up to `limit_us` for `read` to return a label, and a read with no release settles only where its label is `ok`.
+pub(crate) fn settled_by(
+    step: Settle,
+    release: impl FnOnce() -> Released,
+    read: impl FnMut() -> Option<String>,
+    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+) -> (String, Result<(), String>) {
+    let refused = match step {
+        Settle::Release => match release() {
+            Ok(label) => return (label, Ok(())),
+            Err(why) => Err(why),
+        },
+        Settle::Read => Ok(()),
+        Settle::Refuse(why) => Err(why),
+    };
+    let pause = || std::thread::sleep(NODE_POLL);
+    match (
+        super::measure::awaited(read, clock, limit_us, pause),
+        refused,
+    ) {
+        (Some(label), refused) => {
+            let verified = match label.as_str() {
+                "ok" => Ok(()),
+                other => Err(format!("the volume's block node read {other}")),
+            };
+            (label, refused.and(verified))
         }
-        Err(error) => Err(format!("the mappings file: {:?}", error.kind())),
+        (None, refused) => {
+            let late = "the volume's block node did not return inside the limit";
+            let why = refused
+                .err()
+                .map_or_else(|| late.to_owned(), |why| format!("{why}; {late}"));
+            ("Unopened".to_owned(), Err(why))
+        }
     }
 }
 
 fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
-    let released = settled(base, serial, &binder(base), limit_us);
+    let settled = settled(base, serial, &binder(base), limit_us);
+    released_by(settled, &mut std::io::stdout().lock())
+}
+
+pub(crate) fn released_by(
+    (read, released): (String, Result<(), String>),
+    out: &mut impl std::io::Write,
+) -> bool {
     if let Err(error) = &released {
         eprintln!("cell: {error}");
     }
-    let read = released.clone().unwrap_or_else(|_| "Unopened".to_owned());
     let line = serde_json::json!({"kernel_read": read}).to_string();
-    let written = tagged(&mut std::io::stdout().lock(), "RELEASE", &line);
+    let written = tagged(out, "RELEASE", &line);
     if let Err(error) = &written {
         eprintln!("cell: standard output: {:?}", error.kind());
     }
@@ -183,39 +322,79 @@ fn boot_id() -> Option<String> {
     Host::system().instance_and_boot().map(|(_, boot)| boot)
 }
 
-/// `custody_held` reads the measure command's custody mark: true where a mark of `boot` stands, where it cannot be read, or where the boot id is unknown.
-pub(crate) fn custody_held(dir: &Path, boot: Option<&str>) -> bool {
-    boot.is_none_or(|boot| marked(dir, boot).is_err())
+pub(crate) fn custody_held(dir: &Path, boot: &str) -> bool {
+    marked(dir, boot).is_err()
 }
 
-/// `stop` exits 1 when the host lacks an IOMMU and the current boot's custody mark holds; otherwise `stop` exits `exit`.
 pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: bool) -> i32 {
-    if no_iommu && custody_held(dir, boot) {
-        1
-    } else {
-        exit
-    }
+    let held = match boot {
+        Some(boot) => custody_held(dir, boot),
+        None => no_iommu,
+    };
+    if held { 1 } else { exit }
 }
 
-fn custody_cleared(dir: &Path) {
+/// When `no_iommu_allowed()` returns true, `custody_cleared` attempts to clear the current boot's custody mark and reports failure on stderr. Otherwise, it returns true.
+fn custody_cleared(_lock: &OwnerLock, dir: &Path) -> bool {
     if !no_iommu_allowed() {
-        return;
+        return true;
     }
-    let cleared = boot_id()
+    mark_cleared(dir, boot_id())
+}
+
+pub(crate) fn took_record(ordinal: u64, boot: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"ordinal": ordinal, "boot_id": boot})
+    )
+}
+
+/// On refusal, `refused_cleared` uses start's took record of `ordinal` and `boot` as proof of custody before
+/// attempting to clear the custody mark.
+pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
+    let name = record_name("took", ordinal);
+    let own = boot.as_deref().is_some_and(|boot| {
+        let read = state::read(dir, &name);
+        read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()))
+    });
+    if !own {
+        eprintln!("cell: the custody mark stays: no {name} of this boot stands");
+        return false;
+    }
+    mark_cleared(dir, boot)
+}
+
+pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
+    let cleared = boot
         .ok_or_else(|| "the host's boot id".to_owned())
-        .and_then(|boot| custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))).map(drop));
-    if let Err(error) = cleared {
-        eprintln!("cell: {error}");
+        .and_then(|boot| custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))));
+    match cleared {
+        Ok((_, Stopped::Clean)) => true,
+        Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) | Err(why) => {
+            eprintln!("cell: {why}");
+            false
+        }
     }
 }
 
-/// The binding the owner attaches: the mappings file's volume of this boot whose serial is the held one, read under the owner lock.
-fn binding_of(dir: &Path, serial: &str) -> Result<super::binding::Recorded, Refused> {
-    let lock = OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
-    let (instance, boot) = Host::system()
-        .instance_and_boot()
-        .ok_or_else(|| Refused::new("host"))?;
-    super::binding::admitted_volume(&lock, (&instance, &boot), serial, None)
+fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir.join(record_name("tenure", ordinal))) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("an owner of start {ordinal} has run")),
+    }
+}
+
+/// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
+/// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
+pub(crate) fn entered(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
+    if last != ordinal {
+        return Err(Refused::new("superseded"));
+    }
+    unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    let line = format!("{ordinal}\n");
+    state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
+        .map_err(|_| Refused::new("entry"))
 }
 
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
@@ -224,17 +403,47 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         let line = open_record(base, ordinal, record);
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
-    let (mut lock, env) = match binding_of(dir, serial).and_then(|binding| bound(dir, &binding)) {
+    let handed = |lock: OwnerLock| {
+        if no_iommu_allowed() {
+            refused_cleared(dir, ordinal, boot_id());
+        }
+        drop(lock);
+        let released = window(&mut clock_us, base.limit_s)
+            .ok_or_else(|| "the clock".to_owned())
+            .and_then(|limit| release(serial, None, &binder(base), limit));
+        if let Err(error) = released {
+            eprintln!("cell: {error}");
+        }
+    };
+    let Ok(lock) = OwnerLock::acquire(dir) else {
+        noted(&refusal("lock"));
+        return false;
+    };
+    if let Err(refused) = entered(dir, ordinal, &lock) {
+        noted(&refusal(&refused.code));
+        return false;
+    }
+    let binding = (Host::system().instance_and_boot())
+        .ok_or_else(|| Refused::new("host"))
+        .and_then(|(instance, boot)| {
+            super::binding::admitted_volume(&lock, (&instance, &boot), serial, None)
+        });
+    let binding = match binding {
+        Ok(binding) => binding,
+        Err(refused) => {
+            noted(&refusal(&refused.code));
+            handed(lock);
+            return false;
+        }
+    };
+    drop(lock);
+    let (mut lock, env) = match bound(dir, &binding) {
         Ok(bound) => bound,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            let released = window(&mut clock_us, base.limit_s)
-                .ok_or_else(|| "the clock".to_owned())
-                .and_then(|limit| release(serial, None, &binder(base), limit));
-            if let Err(error) = released {
-                eprintln!("cell: {error}");
+            if let (false, Ok(lock)) = (refused.code == "lock", OwnerLock::acquire(dir)) {
+                handed(lock);
             }
-            custody_cleared(dir);
             return false;
         }
     };
@@ -244,7 +453,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         Err(refused) => {
             noted(&refusal(&refused.code));
             match unbound(env) {
-                Ok(()) => custody_cleared(dir),
+                Ok(()) => handed(lock),
                 Err(unfinished) => eprintln!("cell: {unfinished}"),
             }
             return false;
@@ -266,6 +475,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    reported(&mut rig.started);
     let served = match (tenure, noted(&record)) {
         (Some(tenure), true) => serve(
             &mut rig,
@@ -296,12 +506,12 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         std::mem::forget(lock);
         return false;
     }
-    custody_cleared(dir);
+    let cleared = custody_cleared(&lock, dir);
     drop(lock);
     let freed = binder(base)
         .release(serial, None)
         .map_err(|error| eprintln!("cell: release: {error}"));
-    served && freed.is_ok()
+    served && freed.is_ok() && cleared
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -313,14 +523,12 @@ fn owner_command(var: Var<'_>) -> i32 {
         let (_, shape) = exercise.loaded()?;
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
         started(&exercise.base.state, ordinal, &exercise.base)?;
+        unentered(&exercise.base.state, ordinal)?;
         Ok((ordinal, shape, serial))
     });
     let (ordinal, shape, serial) = match read {
         Ok(read) => read,
-        Err(reason) => {
-            custody_cleared(&exercise.base.state);
-            return usage(&reason);
-        }
+        Err(reason) => return usage(&reason),
     };
     let serving = Serving::start(Duration::MAX);
     let ended = match tenure(&exercise, ordinal, &serial, &shape) {
@@ -338,6 +546,60 @@ fn owner_command(var: Var<'_>) -> i32 {
     }
 }
 
+fn idle<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, base: &Base) -> Result<(), i32> {
+    match renewed(units, base.limit_s).and_then(|_| units.active(&prefix(base))) {
+        Ok(live) if live.is_empty() => Ok(()),
+        Ok(live) => {
+            let live = super::units::named(&live);
+            Err(usage(&format!("the unit {live} is still active")))
+        }
+        Err(error) => Err(failed(&error)),
+    }
+}
+
+pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
+
+/// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
+/// holder has it. The returned `File` keeps the lock held.
+pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(LIFECYCLE))?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    file.try_lock()?;
+    Ok(file)
+}
+
+/// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
+/// `Standing::Unrestored`.
+pub(crate) fn prelaunch<T>(
+    bound: Result<T, (String, Standing)>,
+    custody: impl FnOnce() -> Result<(), String>,
+    release: impl FnOnce() -> bool,
+) -> Option<i32> {
+    let why = match bound.map(drop) {
+        Ok(()) => match custody() {
+            Ok(()) => return None,
+            Err(why) => why,
+        },
+        Err((why, standing)) if standing != Standing::Unrestored => {
+            eprintln!("cell: {why}");
+            return Some(1);
+        }
+        Err((why, _)) => why,
+    };
+    eprintln!("cell: {why}");
+    release();
+    Some(1)
+}
+
 fn start_command(var: Var<'_>) -> i32 {
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let (first, booted, wall) = (
@@ -346,6 +608,16 @@ fn start_command(var: Var<'_>) -> i32 {
         micros(libc::CLOCK_REALTIME),
     );
     let read = Exercise::read(var).and_then(|exercise| {
+        let (state, given) = (&exercise.base.state, ["WORKLOAD", "WC_MANIFEST"]);
+        let paths = [&exercise.workload, &exercise.base.wc_manifest];
+        if let Some((short, _)) =
+            (given.iter().zip(paths)).find(|(_, path)| within_state(state, path))
+        {
+            return Err(format!(
+                "{}: a path outside the state directory",
+                Reader::name(short)
+            ));
+        }
         exercise.loaded()?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, 0)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
@@ -370,25 +642,28 @@ fn start_command(var: Var<'_>) -> i32 {
         clock: clock_us,
         limit_us: 0,
     };
-    let listed = renewed(&mut units, base.limit_s).and_then(|_| units.active(&prefix(base)));
-    match listed {
-        Ok(live) if live.is_empty() => {}
-        Ok(live) => {
-            let live = super::units::named(&live);
-            return usage(&format!("the unit {live} is still active"));
-        }
-        Err(error) => return failed(&error),
+    if let Err(exit) = idle(&mut units, base) {
+        return exit;
     }
-    let Admitted { device, lock, left } = match held(base, &host) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
+    if let Err(reason) = held(base, &host) {
+        return usage(&reason);
+    }
+    let _cycle = match lifecycle(dir) {
+        Ok(cycle) => cycle,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            return usage("another start of this state directory runs");
+        }
+        Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    let Ok(last) = last_start(dir) else {
-        return usage("the state directory is unreadable");
-    };
-    let Some(ordinal) = last.checked_add(1) else {
-        return usage("the cycle's starts are past u64");
-    };
+    if let Err(exit) = idle(&mut units, base) {
+        return exit;
+    }
+    let (device, lock, ordinal) =
+        match admitted_start(base, 0, |lock| super::measure::device(base, &host, lock)) {
+            Ok(admitted) => admitted,
+            Err((1, reason)) => return failed(&reason),
+            Err((_, reason)) => return usage(&reason),
+        };
     let record = start_record(base, ordinal, &boot, (first, booted, wall));
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
@@ -396,15 +671,20 @@ fn start_command(var: Var<'_>) -> i32 {
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
         return failed("the clock");
     };
-    if let Err((error, _)) = begun(dir, &device, left) {
-        return failed(&error);
-    }
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
-    if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock, clock, base) {
-        return failed(&error);
-    }
-    if let Err(error) = custody_begun(dir, &boot, no_iommu_allowed()) {
-        return failed(&error);
+    let bound = bind(&device, &manifest, &binder(base), lock, clock, base);
+    let custody = || {
+        custody_begun(dir, &boot, no_iommu_allowed())?;
+        let took = took_record(ordinal, &boot);
+        state::publish(dir, &record_name("took", ordinal), took.as_bytes())
+            .map_err(|error| format!("the took record: {:?}", error.kind()))
+    };
+    let handed = || {
+        window(&mut clock_us, base.limit_s)
+            .is_some_and(|limit| released(base, &device.serial, limit))
+    };
+    if let Some(exit) = prelaunch(bound, custody, handed) {
+        return exit;
     }
     let mut env = unit_env(var, ordinal);
     if no_iommu_allowed() {
@@ -447,9 +727,6 @@ fn stop_command(var: Var<'_>) -> i32 {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
-    if !rooted(&Host::system()) {
-        return usage("the command runs as root in the host's PID namespace");
-    }
     let base = &base;
     let mut units = Systemd {
         clock: clock_us,
