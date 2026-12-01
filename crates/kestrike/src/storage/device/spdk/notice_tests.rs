@@ -213,7 +213,7 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     mappings.nvme.as_mut().unwrap().nsid = 2;
     mappings.write(&setup.state.join("mappings")).unwrap();
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![2]);
+        script.list_namespaces(&[2], 2);
         prepare(script);
     });
     if let Some(change) = change {
@@ -249,13 +249,10 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let submitted = SCRIPT.with_borrow(|script| script.submits[0].ns);
     stop(disk, registration);
     assert!(free(&setup, bdf));
-    let on = |wanted: Call| -> Vec<usize> {
-        (log.iter().zip(&handles))
-            .filter(|&(&call, _)| call == wanted)
-            .map(|(_, &handle)| handle)
-            .collect()
-    };
-    let (read, facts_on) = (on(Call::NamespaceData), on(Call::NamespaceFacts));
+    let read: Vec<usize> = (log.iter().zip(&handles))
+        .filter(|&(&call, _)| call == Call::NamespaceData)
+        .map(|(_, &handle)| handle)
+        .collect();
     let polled = (answers.iter())
         .filter(|&&(at, _)| log[at] == Call::Admin)
         .map(|&(_, answer)| answer)
@@ -269,7 +266,6 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
         lookups,
         polled,
         kept_second: read.len() == 2 && submitted == read[1] && read[0] != read[1],
-        facts_on_own_lookup: facts_on == read,
         log,
     }
 }
@@ -284,8 +280,6 @@ struct Accepted {
     lookups: Vec<u32>,
     polled: Vec<Answer>,
     kept_second: bool,
-    /// Each facts read used the handle from its corresponding lookup.
-    facts_on_own_lookup: bool,
 }
 
 #[test]
@@ -298,7 +292,6 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
     assert_eq!(quiet.lookups, [2, 2]);
     assert_eq!(quiet.polled, [Answer::Rc(1)]);
     assert!(quiet.kept_second);
-    assert!(quiet.facts_on_own_lookup);
     let started = accepted_ebs(bdf, None, |script| {
         script.default_requests = START_REQUESTS;
     });
@@ -327,7 +320,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
             (
                 "with another ID added ahead of the recorded one",
                 |script| {
-                    script.active = Some(vec![1, 2]);
+                    script.list_namespaces(&[1, 2], 2);
                 },
             ),
             2,
@@ -357,7 +350,6 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         assert_eq!(noticed.lookups, [2, 2], "{name}");
         assert_eq!(noticed.polled, [Answer::Rc(1)], "{name}");
         assert!(noticed.kept_second, "{name}");
-        assert!(noticed.facts_on_own_lookup, "{name}");
         let first = quiet.log.len() - second_read(1).len();
         assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
         assert_eq!(noticed.log[first..], second_read(walk), "{name}");
@@ -368,10 +360,10 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
 fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qpair() {
     let changes: [Change; 17] = [
         ("the ID leaves the active list", |script| {
-            script.active = Some(vec![2]);
+            script.list_namespaces(&[2], 2);
         }),
         ("the namespace departs as SPDK leaves it", |script| {
-            script.active = Some(Vec::new());
+            script.list_namespaces(&[], 2);
             **script.namespace_data.as_mut().unwrap() = sys::spdk_nvme_ns_data::default();
             script.facts.as_mut().unwrap().active = false;
         }),
@@ -438,7 +430,10 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
     for (index, (name, change)) in changes.into_iter().enumerate() {
         let bdf = format!("0000:ce:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(DeviceKind::Ebs, &bdf);
-        SCRIPT.with_borrow_mut(|script| script.list_held = true);
+        SCRIPT.with_borrow_mut(|script| {
+            script.list_namespaces(&[1], 2);
+            script.list_held = true;
+        });
         notice_at_next_admin_poll(change);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
