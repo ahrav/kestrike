@@ -807,21 +807,37 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
                     .get(name)
                     .expect("the chain holds the input");
                 admit(&Text::from(*name), entry, &documents.scenario, &mut context)
-                    .map(|(value, _)| value.is_some())
-                    .map_err(|refusal| refusal.kind())
+                    .map(|(value, conditions)| (value.is_some(), conditions.len()))
+                    .map_err(|refusal| (refusal.kind(), refusal.sentence().to_string()))
             })
             .collect::<Vec<_>>()
     };
+    let bound = |input: &str| {
+        Err((
+            Kind::Fault,
+            format!("sizing input '{input}': the call follows more at inputs than MAX_AT_INPUTS"),
+        ))
+    };
+    let leaf = match &outcomes(&chained(0, 1), &["m0"])[..] {
+        [Ok((true, conditions))] => *conditions,
+        other => panic!("one input admits, not {other:?}"),
+    };
     let deepest = chained(64, 1);
-    assert_eq!(outcomes(&deepest, &["m0", "m0"]), vec![Ok(true), Ok(true)]);
+    assert_eq!(
+        outcomes(&deepest, &["m0", "m0"]),
+        vec![Ok((true, 65 * leaf)), Ok((true, 65 * leaf))]
+    );
     let past = chained(65, 1);
     assert_eq!(
         outcomes(&past, &["m0", "m1", "m0"]),
-        vec![Err(Kind::Fault), Ok(true), Err(Kind::Fault)]
+        vec![bound("m64"), Ok((true, 65 * leaf)), bound("m64")]
     );
-    assert_eq!(outcomes(&chained(5, 2), &["m0"]), vec![Ok(true)]);
+    assert_eq!(
+        outcomes(&chained(5, 2), &["m0"]),
+        vec![Ok((true, 63 * leaf))]
+    );
     assert_eq!(
         outcomes(&chained(6, 2), &["m0", "m1"]),
-        vec![Err(Kind::Fault), Ok(true)]
+        vec![bound("m1"), Ok((true, 63 * leaf))]
     );
 }
