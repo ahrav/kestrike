@@ -40,12 +40,31 @@ fn overflow_uid() -> u32 {
         .unwrap()
 }
 
-type Taken = (
-    u32,
-    Result<(), io::ErrorKind>,
-    Result<(), io::ErrorKind>,
-    Result<(), io::ErrorKind>,
-);
+fn another_user(owner: u32) -> u32 {
+    let overflow = overflow_uid();
+    [0, 1, 2]
+        .into_iter()
+        .find(|&other| other != owner && other != overflow)
+        .unwrap()
+}
+
+/// `dir` must be canonical because procfs reports the resolved path for directory descriptors.
+fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
+    let entries = fs::read_dir("/proc/thread-self/fd").map_err(|error| error.kind())?;
+    Ok(entries
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == dir)
+        .count())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Taken {
+    mode: u32,
+    listing: Result<(), io::ErrorKind>,
+    first: Result<(), io::ErrorKind>,
+    second: Result<(), io::ErrorKind>,
+    entry_is_a_file_within_0o600: bool,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
@@ -102,7 +121,15 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
         let listing = kind(&fs::read_dir(&dir));
         let first = DeviceLock::acquire_expecting_owner(&dir, BDF, owner);
         let second = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, owner));
-        (mode, listing, kind(&first), second)
+        let entry_is_a_file_within_0o600 = fs::symlink_metadata(&entry)
+            .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o7177 == 0);
+        Taken {
+            mode,
+            listing,
+            first: kind(&first),
+            second,
+            entry_is_a_file_within_0o600,
+        }
     });
     set_mode(&dir, 0o700);
     fs::remove_dir_all(&dir).unwrap();
@@ -131,12 +158,13 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
             unowned_at_link: refusals,
             owned_at_link: Err(Some(libc::ELOOP)),
             target_absent: true,
-            taken: [(0o700, Ok(())), (0o300, probe)].map(|(mode, listing)| (
+            taken: [(0o700, Ok(())), (0o300, probe)].map(|(mode, listing)| Taken {
                 mode,
                 listing,
-                Ok(()),
-                Err(io::ErrorKind::WouldBlock)
-            )),
+                first: Ok(()),
+                second: Err(io::ErrorKind::WouldBlock),
+                entry_is_a_file_within_0o600: true,
+            }),
         }
     );
 }
@@ -279,6 +307,10 @@ const HELD: [&str; 8] = [
 
 const ENTRY_ARGUMENT: [&str; 7] = ["Path", "::", "new", "(", "&", "path", ")"];
 
+const MODE_CHECK: [&str; 10] = ["meta", ".", "mode", "(", ")", "&", "0o077", "!", "=", "0"];
+
+const OWNER_CHECK: [&str; 10] = ["if", "meta", ".", "uid", "(", ")", "!", "=", "owner", "{"];
+
 fn body<'a>(tokens: &[&'a str], function: &str) -> Option<Vec<&'a str>> {
     let name = tokens
         .windows(2)
@@ -333,6 +365,12 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     if count(&body, &["let", "meta"]) != 1 || count(&body, &META) != 1 {
         found.push("meta is not read once from held's descriptor".to_owned());
     }
+    if count(&body, &MODE_CHECK) != 1 {
+        found.push("meta's mode is not masked once with 0o077".to_owned());
+    }
+    if count(&body, &OWNER_CHECK) != 1 {
+        found.push("meta's user ID is not compared once with the expected owner".to_owned());
+    }
     if count(&body, &HELD) != 1 {
         found.push("held is not the open_directory descriptor of dir".to_owned());
     }
@@ -382,6 +420,14 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             format!("// {OWNER_READ}\n        let owner = fs::metadata(\"/proc/self\")?"),
         ),
         ("held.metadata()?", "fs::metadata(dir)?".to_owned()),
+        (
+            "meta.mode() & 0o077",
+            "fs::symlink_metadata(dir)?.mode() & 0o077".to_owned(),
+        ),
+        (
+            "if meta.uid() != owner",
+            "if meta.gid() != owner".to_owned(),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -397,6 +443,8 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 "the owner is not read once from /proc/thread-self and passed on".to_owned(),
                 "meta is not read once from held's descriptor".to_owned(),
+                "meta's mode is not masked once with 0o077".to_owned(),
+                "meta's user ID is not compared once with the expected owner".to_owned(),
             ]
             .map(|finding| (true, vec![finding]))
         )
@@ -432,4 +480,101 @@ fn an_expected_owner_equal_to_the_overflow_user_id_is_refused_before_the_directo
             Vec::<String>::new()
         )
     );
+}
+
+#[test]
+fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
+    let _live = Live::enter();
+    let dir = fs::canonicalize(scratch("lock-directory-closed")).unwrap();
+    let owner = fs::metadata(&dir).unwrap().uid();
+    let other = another_user(owner);
+    let control = fs::File::open(&dir);
+    let seen = descriptors_of(&dir);
+    drop(control);
+    let before = descriptors_of(&dir);
+    let first = DeviceLock::acquire_expecting_owner(&dir, BDF, owner);
+    let taken = (kind(&first), descriptors_of(&dir));
+    let second = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, owner));
+    let held = (second, descriptors_of(&dir));
+    drop(first);
+    let third = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, other));
+    let unowned = (third, descriptors_of(&dir));
+    set_mode(&dir, 0o710);
+    let fourth = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, owner));
+    let open_to_group = (fourth, descriptors_of(&dir));
+    set_mode(&dir, 0o700);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (seen, before, taken, held, unowned, open_to_group),
+        (
+            Ok(1),
+            Ok(0),
+            (Ok(()), Ok(0)),
+            (Err(io::ErrorKind::WouldBlock), Ok(0)),
+            (Err(io::ErrorKind::PermissionDenied), Ok(0)),
+            (Err(io::ErrorKind::PermissionDenied), Ok(0))
+        )
+    );
+}
+
+#[test]
+fn a_lock_directory_an_acquisition_makes_is_the_caller_s_own_and_passes_through_the_owner_check() {
+    let _live = Live::enter();
+    let base = scratch("lock-directory-made");
+    let owner = fs::metadata(&base).unwrap().uid();
+    let other = another_user(owner);
+    let dir = base.join("above").join("locks");
+    let refused = DeviceLock::acquire_expecting_owner(&dir, BDF, other)
+        .map(drop)
+        .map_err(|error| (error.kind(), error.to_string()));
+    let made = fs::symlink_metadata(&dir)
+        .map(|meta| (meta.is_dir(), meta.mode() & 0o7777, meta.uid()))
+        .map_err(|error| error.kind());
+    let left = fs::read_dir(&dir)
+        .map(Iterator::count)
+        .map_err(|error| error.kind());
+    let taken = kind(&DeviceLock::acquire(&dir, BDF));
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (refused, made, left, taken),
+        (
+            Err((
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} has owner {owner}, expected owner {other}",
+                    dir.display()
+                )
+            )),
+            Ok((true, 0o700, owner)),
+            Ok(0),
+            Ok(())
+        )
+    );
+}
+
+#[test]
+fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
+    let base = scratch("lock-directory-foreign");
+    let own = fs::metadata(&base).unwrap().uid();
+    fs::remove_dir(&base).unwrap();
+    let dir = Path::new("/proc/1/fd");
+    let foreign = fs::symlink_metadata(dir)
+        .ok()
+        .filter(|meta| meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() != own)
+        .map(|meta| meta.uid());
+    let observed = foreign.map(|_| {
+        let refused = DeviceLock::acquire(dir, BDF)
+            .map(drop)
+            .map_err(|error| (error.kind(), error.to_string()));
+        let entry_made = fs::symlink_metadata(dir.join(format!("{BDF}.lock"))).is_ok();
+        (refused, entry_made)
+    });
+    let expected = foreign.map(|owner| {
+        let message = format!(
+            "device lock directory {} has owner {owner}, expected owner {own}",
+            dir.display()
+        );
+        (Err((io::ErrorKind::PermissionDenied, message)), false)
+    });
+    assert_eq!(observed, expected);
 }

@@ -497,6 +497,55 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 }
 
 #[test]
+fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    std::fs::create_dir_all(&locks).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut attach = |mode: u32| {
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(mode)).unwrap();
+        SCRIPT.take();
+        let error = SpdkDisk::<Scripted>::attach_qualification(
+            &host,
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            own(),
+            crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
+        )
+        .err();
+        let entries = std::fs::read_dir(&locks).map(Iterator::count).ok();
+        (error, calls().is_empty(), attached().contains(bdf), entries)
+    };
+    let open_to_group = attach(0o710);
+    let private = attach(0o700);
+    assert_eq!(
+        open_to_group,
+        (
+            Some(SpdkAttachError::DeviceLock(
+                std::io::ErrorKind::PermissionDenied
+            )),
+            true,
+            false,
+            Some(0)
+        )
+    );
+    assert_eq!(
+        private,
+        (Some(SpdkAttachError::Connect), false, false, Some(1)),
+        "with the group bit cleared the same attach takes the lock and reaches its connect"
+    );
+}
+
+#[test]
 fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_before_connecting() {
     use crate::failover::record::{Binding, LocalRecord};
     let setup = crate::bind::authority_tests::Setup::new();
