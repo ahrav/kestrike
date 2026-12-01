@@ -656,7 +656,7 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
     let mut authority = ServingAuthority::fixture();
-    authority.pending_fence = Some(Fenced::assumed());
+    authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
     let mut volume = attach_with(&storage, &arena, disk, authority);
     control.set_gone();
     ticks(&mut volume, &control, 8);
