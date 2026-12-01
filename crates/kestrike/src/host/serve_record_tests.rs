@@ -1876,7 +1876,9 @@ fn warm_bring_up<R>(
 /// reading `r` of the turn that reaches `Live`, a second bring-up advances the clock by `2 * DELTA` at `r`. Exactly
 /// one `r` ends its turn at `Rising::Initializing` in `Readiness::Replaying` with `record_window_open` false. During
 /// a store outage that owner stays in `Readiness::Replaying` and `turn_up` keeps sending reads. After the outage, a
-/// naming read opens the window at its `sent_at` and the owner reaches `Readiness::Live`.
+/// naming read opens the window at its `sent_at` and the owner reaches `Readiness::Live`. In a third bring-up that
+/// advances the clock at the same `r`, `Event::Close` in `Readiness::Replaying` makes the next turn return
+/// `Rising::Short(Exit::Held)` at the tenure's target.
 #[test]
 fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_waits_in_replaying_for_a_naming_read()
  {
@@ -1894,7 +1896,7 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
         );
         (before + 1, after)
     });
-    let mut waited = 0;
+    let mut waits = Vec::new();
     for reading in first..=last {
         let jump = Some((reading, 2 * DELTA));
         warm_bring_up(
@@ -1903,7 +1905,7 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
                 if (rising, owner.readiness()) != (Rising::Initializing, Readiness::Replaying) {
                     return;
                 }
-                waited += 1;
+                waits.push(reading);
                 assert!(
                     !owner.record_window_open(world.now()),
                     "the window closed before the replay completed"
@@ -1935,7 +1937,20 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
         );
     }
     assert_eq!(
-        waited, 1,
+        waits.len(),
+        1,
         "one reading of the last turn lies between the replay's begin and its completion"
     );
+    let jump = Some((waits[0], 2 * DELTA));
+    warm_bring_up(jump, |world, owner, control, (gate, renewal), _| {
+        assert_eq!(owner.readiness(), Readiness::Replaying, "premise");
+        let recovery = owner.tenure().target();
+        owner.authority_event(crate::failover::serving::Event::Close, world.now());
+        assert_eq!(
+            turn(owner, control, gate, Some(&mut *renewal), world),
+            Rising::Short(Exit::Held { recovery }),
+            "a waiting replay whose authority closed ends short of Live"
+        );
+        assert_eq!(owner.readiness(), Readiness::Replaying);
+    });
 }
