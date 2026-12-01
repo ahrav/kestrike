@@ -870,6 +870,9 @@ FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,
                                 r"untouched shards passed in ([0-9]{1,9}) runs; ")
 # The zones of the drawn cycles' layout (`Config::large`); a test of the fleet module reads it here.
 FLEET_CYCLE_ZONES = 2
+# The reconcilers a zone of the drawn cycles on two reconcilers a zone (`cycles::reconciled_config`); the same test
+# reads it here.
+FLEET_CYCLE_RECONCILERS = 2
 # The most rounds of a kind one run of the drawn cycles draws: one zone loss, one volume loss and one control-plane
 # outage a zone.
 FLEET_CYCLE_MOST = {"zone-loss": 1, "volume-loss-released": 1, "control-plane-outage": FLEET_CYCLE_ZONES}
@@ -1048,7 +1051,8 @@ FLEET_CYCLE_SETS = {
         "prefix": "fleet: cycles-reconcilers",
         "root": re.compile(rf"^fleet: cycles-reconcilers root {FLEET_COUNT}: credit pass; reconcilers ticked {FLEET_COUNT}; reconciler faults {FLEET_COUNT} reached {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
         "closing": re.compile(rf"^fleet: cycles-reconcilers: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {FLEET_COUNT}, each reaching its named reconciler$"),
-        "keeps": lambda ticked, faults, reached: ticked == 4 and reached == faults,
+        # Every reconciler of the layout ticked, and each drawn fault reached its named reconciler.
+        "keeps": lambda ticked, faults, reached: ticked == FLEET_CYCLE_RECONCILERS * FLEET_CYCLE_ZONES and reached == faults,
         "drawn": 1,
         "summed": (1,),
         "nonzero": (0,),

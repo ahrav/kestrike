@@ -13,6 +13,7 @@
 //! still lacks the thread that stays. The case without exits requires the
 //! pass to answer.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -24,6 +25,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::Kernel;
 use crate::bind::fixture::{Fixture, TRACER};
 use crate::exact_child;
 
@@ -193,14 +195,19 @@ fn shows(tid: u32, name: &str) -> bool {
     })
 }
 
-/// Runs the ring pass over this process alone, through its real `task`
-/// directory, while a thread that started before the pass and stays to its
-/// end holds a ring with [`HELD`] registered in a table of its own. With
-/// `exits` set, threads the listing has already named exit while it stands
-/// between two `getdents64` calls, in each of the pass's two runs. With
-/// `starts` set as well, as many threads start in the same gap as exited
-/// there, and stay. Returns the pass's answer and whether the staying
-/// thread's table showed the ring before and after the pass.
+/// Makes the runs of a ring pass (`Host::ring_runs`) over this process
+/// alone, through its real `task` directory, while a thread that started
+/// before the runs and stays to their end holds a ring with [`HELD`]
+/// registered in a table of its own. With `exits` set, threads the listing
+/// has already named exit while it stands between two `getdents64` calls,
+/// in each of the two runs. With `starts` set as well, as many threads
+/// start in the same gap as exited there, and stay. Returns the runs'
+/// answer and whether the staying thread's table showed the ring before
+/// and after the runs.
+///
+/// A whole pass follows its runs with a closing pass, which lists the
+/// `task` directory once more after the timed exits and would report the
+/// ring whatever the runs read. The cases therefore judge the runs alone.
 fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
     let fixture = Fixture::new(4096);
     let pid = std::process::id();
@@ -275,7 +282,7 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
         step.compare_exchange(from, from + 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     };
-    let reported = fixture.host.registered(|name| {
+    let matches = |name: &str| {
         // Run one: the listing's second call has returned, and its third
         // has not begun. Run two: the first has returned, and the second
         // has not begun.
@@ -286,12 +293,17 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
             replace(&exit_second);
         }
         name == HELD
-    });
+    };
+    let kernel = Kernel::read(&fixture.host.proc);
+    let mut names = BTreeSet::new();
+    let reported = (fixture.host)
+        .ring_runs(kernel, &matches, &mut names)
+        .map(|()| names.into_iter().collect());
     let after = shows(holder.tid, HELD);
     assert_eq!(
         step.load(Ordering::Acquire),
         if exits { 2 } else { 0 },
-        "premise: the pass read both rings beside the listing, in order"
+        "premise: the runs read both rings beside the listing, in order"
     );
     end(batch_one);
     end(exit_first.into_inner().unwrap());
@@ -307,26 +319,26 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
     (reported, before && after)
 }
 
-/// The judgment the cases share: the thread held its ring through the pass,
-/// and the pass either failed or reported the ring's registered file. A pass
-/// that no thread starts or exits beside has no reason to fail, so it must
-/// answer.
+/// The judgment the cases share: the thread held its ring through the runs,
+/// and the runs either failed or reported the ring's registered file. Runs
+/// that no thread starts or exits beside have no reason to fail, so they
+/// must answer.
 fn judge(exits: bool, starts: bool) {
     let (reported, held) = pass_beside(exits, starts);
     assert!(
         held,
-        "premise: the thread's own table shows its ring before and after the pass"
+        "premise: the thread's own table shows its ring before and after the runs"
     );
     assert!(
         exits || reported.is_some(),
-        "no thread started or exited beside the ring pass, and it failed"
+        "no thread started or exited beside the runs of the ring pass, and they failed"
     );
     assert!(
         reported
             .as_ref()
             .is_none_or(|names| names.iter().any(|name| name == HELD)),
         "a thread held a ring with {HELD} registered, in a table of its own, from before \
-         the ring pass to after it, and the pass answered {reported:?} without it"
+         the runs of the ring pass to after them, and the runs answered {reported:?} without it"
     );
 }
 

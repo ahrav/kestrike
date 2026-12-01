@@ -112,6 +112,8 @@ fn up() -> String {
 
 const AT: &str = "kernels/src/planted.rs";
 
+const LONE: &str = "a carriage return with no line feed behind it";
+
 type Attributes = Vec<(usize, Option<String>)>;
 
 fn planted_check(text: &str) -> (Value, u8) {
@@ -266,11 +268,6 @@ fn each_agreement_shape_reads_the_same_sites_and_passes() {
         ("braces", "check!{a, c\"m\"}\n", 1),
         ("a trailing comma", "check!(a, c\"m\",);\n", 1),
         ("a raw name", "r#check!(a, c\"m\");\n", 1),
-        (
-            "a lone carriage return behind a line comment",
-            "// note\rcheck!(a, c\"m\");\n",
-            0,
-        ),
         (
             "a line feed behind a line comment",
             "// note\ncheck!(a, c\"m\");\n",
@@ -543,7 +540,7 @@ fn each_disagreement_is_refused_beside_a_control_that_passes() {
             "a condition alone behind a line comment",
             "// note\ncheck!(state == c\"wanted\");\n",
             vec![counted(2, 1, 0, "wanted")],
-            "// note\rcheck!(state == c\"wanted\");\n",
+            "// note check!(state == c\"wanted\");\n",
         ),
     ];
     for (label, row, expected, control) in rows {
@@ -675,19 +672,7 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
         "cfg_attr(a, ".repeat(depth),
         ")".repeat(depth)
     );
-    let rows: [(&str, &str, Vec<String>, &str); 8] = [
-        (
-            "a lone carriage return ahead of it",
-            "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
-            vec![
-                attributes(key, 1, 0, 1, "spare.rs"),
-                format!(
-                    "{}, which the include scan reads as line 2",
-                    attributes(key, 1, 1, 0, "spare.rs")
-                ),
-            ],
-            "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0;\n",
-        ),
+    let rows: [(&str, &str, Vec<String>, &str); 7] = [
         (
             "a raw string",
             "#[path = r\"spare.rs\"]\nmod m0;\n",
@@ -1332,26 +1317,13 @@ fn opposite_disagreements_in_two_sources_draw_a_sentence_for_each() {
 }
 
 #[test]
-fn a_path_attribute_behind_a_lone_carriage_return_cancels_none_on_another_line() {
+fn a_conditional_attribute_with_two_paths_cancels_none() {
     let key = "src/planted.rs";
     let planted = |text: &str| {
         let scratch = planted_package(&[], Some(text));
         write(&package_of(&scratch).join("src/spare.rs"), "");
         checked(&scratch, vec![])
     };
-    let (report, code) =
-        planted("// a\r#[path = \"spare.rs\"]\n#\u{200e}[path = \"spare.rs\"]\nmod s;\n");
-    assert_eq!(code, 1, "{report:?}");
-    assert_eq!(
-        scope(&report),
-        [
-            format!(
-                "{}, which the include scan reads as line 2",
-                attributes(key, 1, 1, 0, "spare.rs")
-            ),
-            attributes(key, 2, 0, 1, "spare.rs"),
-        ]
-    );
     let (report, code) =
         planted("#[cfg_attr(a, cfg_attr(b, path = \"spare.rs\"), path = \"spare.rs\")]\nmod m0;\n");
     assert_eq!(code, 1, "{report:?}");
@@ -1394,17 +1366,14 @@ fn a_path_attribute_cancels_no_include_match_at_another_place_of_its_line() {
     let controls = [
         "\nmod inner {\n#[path = \"spare.rs\"]\nmod spare; }\n",
         "mod a {}\r\nmod b {}\r\n#[path = \"spare.rs\"]\r\nmod m0;\r\n",
-        "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0; // a\rb\n",
+        "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0; // a\r\n",
     ];
     for text in controls {
         let (report, code) = planted(text);
         assert_eq!(code, 0, "{text:?}: {report:?}");
         assert!(scope(&report).is_empty(), "{text:?}: {report:?}");
     }
-    assert_eq!(
-        super::fed_lines("a\r\nb\rc\n\r\nd"),
-        [(1, 0), (2, 1), (2, 1), (3, 1), (4, 2)]
-    );
+    assert_eq!(super::returns_ahead("a\r\nb\nc\n\r\nd"), [0, 1, 1, 1, 2]);
 }
 
 #[test]
@@ -1551,5 +1520,91 @@ fn the_keyword_table_is_of_the_kernel_packages_edition() {
             .filter_map(|line| line.strip_prefix("edition = "))
             .collect();
         assert_eq!(editions, [format!("\"{}\"", super::EDITION)], "{manifest}");
+    }
+}
+
+#[test]
+fn a_kernel_source_with_a_lone_carriage_return_is_refused_beside_its_crlf_control() {
+    let planted = |text: &str| {
+        let scratch = planted_package(&[], Some(text));
+        write(&package_of(&scratch).join("src/spare.rs"), "");
+        checked(&scratch, vec![])
+    };
+    let fed = |text: &str, end: &str| {
+        text.replace("\r\n", "\u{1}")
+            .replace('\r', end)
+            .replace('\u{1}', "\r\n")
+    };
+    let rows = [
+        (
+            "an include behind a line comment",
+            "// a\r/*\ninclude!(\"spare.rs\");\n// */\n",
+            1,
+        ),
+        (
+            "a check behind a line comment",
+            "// note\rcheck!(a, c\"m\");\n",
+            1,
+        ),
+        (
+            "a path attribute behind a line comment",
+            "// a\r#[path = \"spare.rs\"]\n#\u{200e}[path = \"spare.rs\"]\nmod s;\n",
+            1,
+        ),
+        (
+            "a path attribute behind a module item",
+            "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
+            1,
+        ),
+        (
+            "between two tokens outside a comment",
+            "check!(a,\rc\"m\");\n",
+            1,
+        ),
+        ("the file's last byte", "check!(a, c\"m\");\n\r", 2),
+        (
+            "behind a line that ends in a carriage return and a line feed",
+            "mod a {}\r\n#[path = \"spare.rs\"]\nmod m0; // a\rb\n",
+            3,
+        ),
+    ];
+    for (label, text, line) in rows {
+        let (report, code) = planted(text);
+        assert_eq!(code, 1, "{label}: {report:?}");
+        assert_eq!(
+            refusals(&report),
+            [("scope file".to_owned(), format!("{AT}:{line}: {LONE}"))],
+            "{label}"
+        );
+        assert_eq!(
+            planted(&fed(text, "\r\n")),
+            planted(&fed(text, "\n")),
+            "{label}'s control"
+        );
+    }
+    let (report, code) = planted(&fed(rows[0].1, "\n"));
+    assert_eq!(code, 0, "{report:?}");
+    assert!(refusals(&report).is_empty(), "{report:?}");
+    let scanned = "#[path = \"a\u{0}b\"]\nmod m0; // a\rb\n";
+    assert!(rust_tokens::read(scanned).is_ok());
+    let (report, code) = planted(scanned);
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        refusals(&report),
+        [("scope file".to_owned(), format!("{AT}:2: {LONE}"))]
+    );
+    for end in ["\n", "\r\n"] {
+        let (report, code) = planted(&fed(scanned, end));
+        assert_eq!(code, 2, "{end:?}: {report:?}");
+        let Value::Object(report) = report else {
+            panic!("the report is an object");
+        };
+        assert_eq!(
+            report.get("error"),
+            Some(&Value::String(Text::from(
+                "unreadable kernel package: the include path 'a\\x00b' holds a NUL byte"
+            ))),
+            "{end:?}"
+        );
     }
 }

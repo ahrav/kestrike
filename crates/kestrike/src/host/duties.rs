@@ -81,11 +81,27 @@
 //! steps go out while it runs. After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
-//! [`Duties::roll_due`]. Duties built through [`Duties::rolling`] then roll the tenure once a record read names a
-//! standby and the duties' read names that record's checkpoint and cut: stop fills, publish a capture unless a capture start with no free checkpoint slot or a stage refused for
+//! [`Duties::roll_due`]. Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure
+//! once a record read names a standby and the duties' read names that record's checkpoint and cut: stop fills,
+//! publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
 //! `Cause::Planned` and end with [`Rerun::Planned`]. Either placement condition suppresses the roll's Publish for the
 //! rest of the tenure. Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound.
+//!
+//! A bound roll starts only for duties built through both of those builders (ROLL-START in `duties_roll.rs`), and
+//! `roll_due`, once set, stays set for the rest of the tenure. A requested restart or transfer drains only under a
+//! capture policy and otherwise resumes `cut` before any drain stage (REQUEST-START), so duties with no capture
+//! policy complete no planned exit: at a suffix bound they set `roll_due` and serve hits, and the log refuses each
+//! mutation at the bound before its acknowledgment, until the tenure ends another way. A restart of such an owner
+//! clears the flag and keeps the bound: no Publish moved the record's floor, and once the reserved end stands at the
+//! capacity over that floor the next tenure's suffix reservation is refused. The refusal stops the open of duties
+//! with no capture policy, and a stopped open runs no step, so that tenure reports the flag unavailable while its
+//! log stays closed and refuses mutations. A Publish by a tenure with a capture policy moves the bound. While an
+//! owner's report reads the flag set, the deploy gate refuses the restart of its standby's host (`Reason::Roll` in
+//! `failover/rollout/gate.rs`). The builders accept any subset and check none of this, so the code that builds an
+//! owner's duties carries the requirement: duties of an owner whose standby's host the deploy gate restarts are built
+//! through both `capturing` and `rolling`. With either builder missing no bound roll starts, so `roll_due`, once set,
+//! holds that host's restart for the rest of the tenure.
 //!
 //! Duties built through [`Duties::requesting`] take each authenticated planned request the inbox delivers into the
 //! same machine: a transfer drains, publishes, certifies, withdraws and transfers the shard to the named standby
@@ -1329,7 +1345,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Adopts a step's completion. A store error may follow a request that committed, so the next view's read of
     /// this tenure replaces the duties' read; a tenure mismatch stops the duties' shard-record writes, as it stops the
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
-    /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`].
+    /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
+    /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1415,10 +1432,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// A latched request to roll to a new tenure, set by a due handoff, a capture start refused with no free
-    /// checkpoint slot, a stage refused for placement, or, for duties with no capture policy, a due publication. The
-    /// tenure keeps serving hits; the log refuses a mutation only at its own bound. The roll that clears it starts a
-    /// new tenure.
+    /// Whether the tenure stands at a bound that asks for a planned same-host restart: latched by a due handoff, a
+    /// capture start refused with no free checkpoint slot, a stage refused for placement, or, for duties with no
+    /// capture policy, a due publication. The tenure keeps serving hits; the log refuses a mutation only at its own
+    /// bound. The flag stays set for the rest of the tenure. Duties built through [`Duties::capturing`] and
+    /// [`Duties::rolling`] start the roll that ends the tenure; duties of any other build serve at the bound until
+    /// the tenure ends another way.
     pub fn roll_due(&self) -> bool {
         self.roll_due
     }

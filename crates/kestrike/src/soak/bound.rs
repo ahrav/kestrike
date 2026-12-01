@@ -250,12 +250,13 @@ const STAT_BYTES: u64 = 4096;
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
 /// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
 pub(super) fn current_cpu() -> Option<u32> {
-    cpu_in(std::fs::File::open("/proc/thread-self/stat").ok()?)
+    cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
-    let text = Host::bounded(stat, STAT_BYTES)?;
-    let (_, after_name) = text.rsplit_once(')')?;
+    let bytes = Host::bytes_within(stat, STAT_BYTES).ok()??;
+    let close = bytes.iter().rposition(|&byte| byte == b')')?;
+    let after_name = std::str::from_utf8(&bytes[close + 1..]).ok()?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 
@@ -556,6 +557,10 @@ pub fn names_mappings(mappings: &Path) -> bool {
 ///
 /// `mappings` lacks a parent, `OwnerLock::acquire` fails, or the parent violates the directory requirements above.
 pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
+    owner_lock_on(&Host::system(), mappings)
+}
+
+pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, String> {
     if !names_mappings(mappings) {
         return Err(format!(
             "a mappings path whose last component is `mappings`: {}",
@@ -574,10 +579,21 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     let owner = std::fs::metadata("/proc/self")
         .map_err(|error| refused(&error.kind()))?
         .uid();
-    let state = private_canonical_outside_proc(state, owner).map_err(|component| {
+    let proc_mounts = host
+        .proc_mounts()
+        .map_err(|error| format!("state directory: the mount table: {error}"))?;
+    let state = private_canonical_outside_proc(state, owner, &proc_mounts).map_err(|component| {
         if component.starts_with("/proc") {
             return format!(
                 "state directory: a path that reads no entry under /proc: {component:?}"
+            );
+        }
+        if proc_mounts
+            .iter()
+            .any(|mount| component.starts_with(mount))
+        {
+            return format!(
+                "state directory: a path that reads no entry of a proc file system: {component:?}"
             );
         }
         match std::fs::canonicalize(state) {
