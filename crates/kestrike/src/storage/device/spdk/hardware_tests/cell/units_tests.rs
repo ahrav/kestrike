@@ -836,3 +836,22 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
     assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
     assert!(units.live.is_empty());
 }
+
+#[test]
+fn the_owners_drain_through_settled_ends_inside_half_the_stop_timeout() {
+    for limit_s in [4, 5, 7, 59, 60, 61, 3_600, 604_800] {
+        let (mut now, tick) = (0_u64, 100_000);
+        let mut clock = || {
+            now += tick;
+            Some(now)
+        };
+        let settled =
+            super::exercise::settled(&mut (), |_| 1, |_, _| {}, &mut clock, drain_s(limit_s));
+        assert!(!settled);
+        let half_stop_us = stop_timeout_ms(limit_s) * 1_000 / 2;
+        assert!(
+            now <= half_stop_us + tick,
+            "limit {limit_s}: drained to {now}"
+        );
+    }
+}
