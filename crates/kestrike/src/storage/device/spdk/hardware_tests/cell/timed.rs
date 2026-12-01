@@ -176,8 +176,9 @@ pub(crate) fn run(
         (Some(begin_us), Some(until)) if at >= until => {
             let unstarted = rows.get(next..).unwrap_or_default().iter();
             let due = unstarted.map_while(|row| due(begin_us, row).filter(|&due| due < until));
-            let overdue = |due: &u64| due.checked_add(BARREN_US).is_some_and(|edge| edge <= until);
-            Some((until, due.filter(overdue).count())).filter(|&(_, rows)| rows > 0)
+            let slack = BARREN_US.min(until.saturating_sub(begin_us) / 10);
+            let overdue = |due: &u64| due.checked_add(slack).is_some_and(|edge| edge <= until);
+            Some((until, slack, due.filter(overdue).count())).filter(|&(.., rows)| rows > 0)
         }
         _ => None,
     };
@@ -185,12 +186,14 @@ pub(crate) fn run(
         if cycle && ids > 0 && !accepted {
             return Err(Cut::new("starts-refused"));
         }
-        match behind(at, next) {
-            Some((until, rows)) => Err(Cut::new(format!(
-                "replay-behind: {} reached its cutoff {until} with {rows} rows unstarted that were due a second or more before it",
+        let end_us = last.unwrap_or(at);
+        match (behind(at, next), mode) {
+            (Some((until, slack, rows)), _) => Err(Cut::new(format!(
+                "replay-behind: {} reached its cutoff {until} with {rows} rows unstarted that were due {slack} us or more before it",
                 bounds.phase
             ))),
-            None => Ok(last.unwrap_or(at)),
+            (None, Mode::Cycle { until_us }) if at >= until_us => Ok(end_us.max(until_us)),
+            (None, _) => Ok(end_us),
         }
     };
     let mut at = timely(now()?)?;

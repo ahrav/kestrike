@@ -620,15 +620,45 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
         }
         let until_us = command_us + span_us;
         let open = taped(TAPE, "open");
-        let due = open.iter().filter(|row| row.0 + SECOND_US <= span_us);
+        let due = open.iter().filter(|row| row.0 + 300_000 <= span_us);
         let named = format!(
-            "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due a second or more before it",
+            "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due 300000 us or more before it",
             due.count()
         );
         assert_eq!(cut_of(&watch.ran), Some(named.as_str()));
         assert!(restart.end_us.is_none() && restart.rows.is_empty());
         assert_eq!(names(&ran), PHASES[..4]);
     }
+}
+
+#[test]
+fn a_restart_of_one_second_that_stalls_behind_its_first_row_is_cut_for_the_rows_it_left() {
+    let short = Plan {
+        steady_s: 3,
+        restart_span_s: 1,
+        ..plan()
+    };
+    let whole = watched(&short, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(whole.ran.cut, None);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let restart = &phases[3];
+    let command_us = restart.command_us.unwrap();
+    let first = restart.rows.iter().map(|row| row.start_us).min().unwrap();
+    assert_eq!(offsets(restart, command_us), taped(TAPE, "open")[..3]);
+    let stalled = Faults {
+        jump: Some((reading_of(&whole, first) + 1, SECOND_US)),
+        ..Faults::default()
+    };
+    let watch = watched(&short, TAPE, &Scratch::new(), stalled);
+    let until_us = command_us + SECOND_US;
+    let named = format!(
+        "replay-behind: restart reached its cutoff {until_us} with 2 rows unstarted that were due 100000 us or more before it"
+    );
+    assert_eq!(cut_of(&watch.ran), Some(named.as_str()));
+    let (_, _, cut) = form(watch.ran.samples.text());
+    assert_eq!(names(&cut), PHASES[..4]);
+    assert!(cut[3].end_us.is_none() && cut[3].gets().len() == 1);
+    assert_eq!(watch.starts, watch.stops);
 }
 
 /// A restart span of two seconds replays the six open rows whose instants lie inside it and starts none at or past `command_us` plus the span.
@@ -1114,7 +1144,12 @@ fn each_phase_ends_at_the_instant_its_last_operation_ended() {
     assert_eq!(names(&phases), PHASES);
     for phase in &phases {
         let last = phase.rows.iter().map(|row| row.end_us).max();
-        assert_eq!(phase.end_us, last, "{}", phase.name);
+        let cutoff = phase.begin_us + plan().saturation_s * SECOND_US;
+        let end = match phase.name.as_str() {
+            "saturation" => last.map(|last| last.max(cutoff)),
+            _ => last,
+        };
+        assert_eq!(phase.end_us, end, "{}", phase.name);
     }
     assert_eq!(watch.starts, watch.stops);
 }
