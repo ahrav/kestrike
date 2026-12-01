@@ -1150,12 +1150,16 @@ impl Fleet<'_> {
             return Ok(());
         }
         // A boundary samples the fleet at rest. Until then the host loop heals the fired episodes and runs the queued
-        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`).
-        if !self.rested() {
+        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`). A tenure
+        // that named its exit and waits for the turn that tears it down (`Fleet::ending`) is not at rest either: the
+        // teardown queues its process's next incarnation, which reads the shard's records, and the sample would
+        // read the tables of an owner about to close. The drain's turns can leave such a tenure behind, once the GET
+        // its teardown waited for has settled.
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.drain(live)?;
-        if !self.rested() {
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.sample_boundary(live);
@@ -1168,7 +1172,9 @@ impl Fleet<'_> {
     /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
     /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
     /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
-    /// restart.
+    /// restart. The queues hold what the host loop has yet to run and no tenure's own state: a tenure that named its
+    /// exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the live tenures
+    /// (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
@@ -1469,8 +1475,10 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 /// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
 /// root and its reason, the run lines so far and the report lines of the first of them that ended with a report; a
 /// stopped run has none. The first passing run's report returns the error of [`controls`], which refuses a report
-/// with no boundary sample and a planted form that reads otherwise than its own, each passing run's report the
-/// error of [`unwindowed`], and a census that refuses the runs returns its refusal.
+/// with no boundary sample and a planted form that reads otherwise than its own, and each passing run's report the
+/// error of [`unwindowed`]; either error is followed by the count of the runs that failed ahead of that report,
+/// each with its root and its reason, when there are any. No run to judge, with `configs` empty, is an error, and
+/// a census that refuses the runs returns its refusal.
 pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
     discover_by(configs, replay)
 }
@@ -1512,10 +1520,18 @@ pub(crate) fn discover_by(
             first.get_or_insert_with(|| report.lines().join("\n"));
             continue;
         }
-        if reports.is_empty() {
-            controls(&report)?;
+        let checked = if reports.is_empty() {
+            controls(&report)
+        } else {
+            Ok(())
+        };
+        if let Err(why) = checked.and_then(|()| unwindowed(&report)) {
+            if failed.is_empty() {
+                return Err(why);
+            }
+            let count = failed.len();
+            return Err(format!("{why}\n{count} runs failed: {}", failed.join("; ")));
         }
-        unwindowed(&report)?;
         reports.push(Ran {
             identity: report.identity,
             reached: report.cycles.reached,
@@ -1534,6 +1550,9 @@ pub(crate) fn discover_by(
             failed.join("; "),
             lines.join("\n")
         ));
+    }
+    if reports.is_empty() {
+        return Err("no run to judge".to_owned());
     }
     let rows =
         census(&reports).map_err(|refused| format!("the census refused the runs: {refused:?}"))?;

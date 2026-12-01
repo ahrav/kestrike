@@ -300,7 +300,8 @@ use loom::sync::Mutex;
 #[cfg(all(test, loom))]
 use walk_model::{Flag as AtomicBool, Once as OnceLock, Word as AtomicUsize, idle as yield_now};
 
-use super::host::Host;
+use super::host::{Host, STATUS_BYTES};
+use super::joined_threads::joined;
 
 #[cfg(all(test, not(loom)))]
 mod closing_tests;
@@ -774,13 +775,16 @@ impl Host {
     /// one, each of [`ROUNDS`] listings finds a process no earlier one
     /// listed or follows, within two rounds, a fall of the last task ID
     /// `proc` reports, `proc`'s `stat` shows no count of entered tasks, or
-    /// that count moved across each of [`CLOSINGS`] closing passes. Every
-    /// walker has finished walking before `opened` returns; the walker
-    /// threads exit afterward.
+    /// that count moved across each of [`CLOSINGS`] closing passes. Each
+    /// round joins the walkers it started, so every walker thread has
+    /// exited before the calling thread reads on behind the round, and
+    /// before `opened` returns.
     ///
     /// # Panics
     ///
-    /// With the panic of a thread that read start ticks for a listing.
+    /// With the panic of a thread that read start ticks for a listing, or
+    /// with a panic that a walker thread's walk did not catch, once every
+    /// walker of its round has exited.
     pub(crate) fn opened(&self, matches: impl Fn(Node) -> bool + Sync) -> Option<Vec<Node>> {
         if !traces_every_process(&self.proc) {
             return None;
@@ -835,14 +839,21 @@ impl Host {
             let listed = queue.list(&os, &table, seen);
             if queue.queued.load(Ordering::Acquire) != 0 {
                 thread::scope(|scope| {
-                    // The scope waits for every walker's closure, not for its
-                    // thread to exit, so a round ends while the kernel tears the
-                    // threads down.
-                    for _ in 0..walkers {
-                        if thread::Builder::new().spawn_scoped(scope, walk).is_err() {
-                            keep(&found, None);
-                        }
-                    }
+                    let started: Vec<_> = (0..walkers)
+                        .filter_map(|_| {
+                            let walker = thread::Builder::new().spawn_scoped(scope, walk);
+                            if walker.is_err() {
+                                keep(&found, None);
+                            }
+                            walker.ok()
+                        })
+                        .collect();
+                    // Each walker is joined before its handle goes, so the
+                    // round ends once the kernel has ended every walker
+                    // thread: a handle that drops unjoined detaches a walker
+                    // that may be exiting. The calling thread has no share
+                    // of a round's work.
+                    joined(started, || ());
                 });
             }
             // The walkers open and close descriptors in this process's own
@@ -2177,10 +2188,8 @@ impl AsRawFd for Directory {
 /// ID identifies this process's namespace.
 pub(super) fn numbers_tasks_as_kcmp(proc: &Path) -> bool {
     let own = std::process::id().to_string();
-    Host::read(&proc.join("self/status")).is_some_and(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("NStgid:"))
+    Host::bytes_of(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
+        Host::status_field(&status, "NStgid:")
             .is_some_and(|ids| ids.split_whitespace().eq([own.as_str()]))
     })
 }
@@ -2199,10 +2208,8 @@ fn traces_every_process(proc: &Path) -> bool {
     let initial =
         fs::metadata(proc.join("self/ns/user")).is_ok_and(|meta| meta.ino() == PROC_USER_INIT_INO);
     initial
-        && Host::read(&proc.join("thread-self/status")).is_some_and(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("CapEff:"))
+        && Host::bytes_of(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
+            Host::status_field(&status, "CapEff:")
                 .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())
                 .is_some_and(|set| set & (1 << CAP_SYS_PTRACE) != 0)
         })

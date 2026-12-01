@@ -38,10 +38,17 @@
 //! a retained set to be served or to lie on an injected unit. The client high-water rule spans every key of the
 //! shard, so [`check_clients`] first judges the client's acceptances over the whole recorded history. The oracle
 //! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
-//! many objects, every group beside the activations and the damage rows, and the accounts of one activation are
-//! summed over the groups; each object is in exactly one group. Each tenure that serves looks up every object it
-//! knows, so a key's own first lookup, which bounds the damage that excuses it, is in its group. `World::judged`
-//! asserts that premise for every tenure that read before a damage row.
+//! many objects, every group beside the activations, the damage rows and the cut records, and the accounts of one
+//! activation are summed over the groups; each object is in exactly one group. Each tenure that serves looks up
+//! every object it knows, so a key's own first lookup, which bounds the damage that excuses it, is in its group.
+//! `World::judged` asserts that premise for every tenure that read before a damage row.
+//!
+//! A cut the history records holds the entries its capture found, which can be no key of a group and can be no
+//! entry at all. The World therefore writes one cut record, the row of the cut's existence, where it records a
+//! cut: for the seeded cut with the seeded captures, and for a published checkpoint at its observation
+//! ([`World::record_cut`]). The row names no key, so every group's history holds it, and an activation of a
+//! recorded cut that captured no key of a group is judged against that cut in the group as in the whole history:
+//! its retained set there is empty. An activation of a cut the history never recorded stays a cold start.
 //!
 //! When the client judgment and every group's judgment pass, `World::judged` returns the ownership monitor's verdict
 //! over the volume's steps: each takeover and restart that returns its capability emits `Fenced`, each owner turn
@@ -194,6 +201,8 @@ enum Event {
         units: (u32, u32),
         cut: CutId,
     },
+    /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
+    Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
     /// An eviction of an object's label before the host loss; `durable` when its removal record reached the media.
@@ -232,7 +241,9 @@ impl Event {
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
-            Self::Damaged { .. } | Self::VolumeLost | Self::Activate { .. } => None,
+            Self::Cut { .. } | Self::Damaged { .. } | Self::VolumeLost | Self::Activate { .. } => {
+                None
+            }
         }
     }
 
@@ -250,6 +261,7 @@ impl Event {
             } => {
                 script.captured(EVIDENCE, (KeyId(*n), *label), *cut, *units);
             }
+            Self::Cut { cut } => script.cut_recorded(EVIDENCE, *cut),
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
@@ -346,7 +358,8 @@ struct World {
     strategy: Strategy,
     bounds: crate::failover::bounds::Bounds,
     /// Each checkpoint the history recorded a capture of, with its oracle cut: the seeded checkpoint as [`CUT`], then
-    /// each checkpoint a tenure's serving duties published, in publication order ([`World::note_capture`]).
+    /// each checkpoint a tenure's serving duties published, in publication order ([`World::note_capture`]). The
+    /// history holds one cut record for each ([`World::record_cut`]).
     cuts: Vec<(NamedCheckpoint, CutId)>,
     /// Each checkpoint the history named, with its oracle cut, in the order it first named them: the seeded
     /// checkpoint as [`CUT`], then each checkpoint a fence read from the shard record, a tenure's warm source carried
@@ -412,8 +425,9 @@ impl World {
     }
 
     /// The world uses `a`'s media, `records`, and the volume reservation table `reservation` for `shard`, and its
-    /// clients share `routes`. Its history starts with a publication and a capture of each object of `a`'s
-    /// checkpoint under the object's first label; `later` gives an object its later label and that label's payload
+    /// clients share `routes`. Its history starts with a publication of each object of `a`'s checkpoint under the
+    /// object's first label, the cut record of the seeded cut and that cut's capture of each object; `later` gives
+    /// an object its later label and that label's payload
     /// unit. The caller seeds the records and fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
     /// `takeover`, `restart_of_a` and `evidence` serve only a world `over` built.
     fn assemble(
@@ -450,7 +464,9 @@ impl World {
             units: o.units.expect("a captured object"),
             cut: CUT,
         });
-        let events = published.chain(captured).collect();
+        let events = (published.chain([Event::Cut { cut: CUT }]))
+            .chain(captured)
+            .collect();
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
         Self {
@@ -506,7 +522,8 @@ impl World {
 
     /// Records the capture of a checkpoint `serving`'s serving duties published, once, when the shard record names a
     /// checkpoint the history holds no capture of: the checkpoint takes its oracle cut ([`World::cut_of`]), the next
-    /// one unless a fence or an activation named the checkpoint first, and each entry the checkpoint's units hold on
+    /// one unless a fence or an activation named the checkpoint first, the history gains that cut's record
+    /// ([`World::record_cut`]), and each entry the checkpoint's units hold on
     /// the media ([`checkpoint_entries`]) becomes one `Captured` row of that cut. A capture
     /// pass encodes one row per one-extent entry in capture order, so the `i`th entry's row lies on the published
     /// slot's `i`th entry row, and its payload unit is the unit its extent names. An object's label is its later
@@ -522,7 +539,7 @@ impl World {
             return;
         }
         let cut = self.cut_of(named);
-        self.cuts.push((named, cut));
+        self.record_cut(named, cut);
         let entries = checkpoint_entries(serving.storage, &self.a.media, (self.shard, named));
         for (index, entry) in entries.iter().enumerate() {
             let captured = |o: &&Object| object_key(o.n) == entry.key;
@@ -538,6 +555,17 @@ impl World {
                 cut,
             });
         }
+    }
+
+    /// Records that the history holds the capture of checkpoint `named` as cut `cut`: the cut joins
+    /// [`World::cuts`] and the history gains its cut record, ahead of the cut's `Captured` rows. The record states
+    /// that the cut exists whatever entries it holds, so an activation of it is judged against the cut in a group
+    /// that holds none of its keys, and in the whole history when the cut holds no entry. The record vouches for
+    /// no recovery: the ownership monitor fails an activation of any cut but the durable cut of its tenure's fence,
+    /// whatever the history records of it.
+    fn record_cut(&mut self, named: NamedCheckpoint, cut: CutId) {
+        self.cuts.push((named, cut));
+        self.events.push(Event::Cut { cut });
     }
 
     /// The object whose key routes to the resident slot of `fingerprint` in `serving`'s storage.
@@ -757,8 +785,8 @@ impl World {
         }
     }
 
-    /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations and
-    /// the damage rows.
+    /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
+    /// the damage rows and the cut records.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         let mut script = Script::new();
         for event in &self.events {
@@ -812,7 +840,7 @@ impl World {
         }
     }
 
-    /// The verdict of the history of `group` beside the activations and the damage rows.
+    /// The verdict of the history of `group` beside the activations, the damage rows and the cut records.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -1969,7 +1997,7 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
         if later == "renamed" {
             let cut = world.cut_of(other);
             assert_ne!(cut, CUT, "the second checkpoint has a cut of its own");
-            world.cuts.push((other, cut));
+            world.record_cut(other, cut);
             for n in [1, 2] {
                 let (label, units) = (first(n), world.units(n));
                 world.events.push(Event::Captured {
@@ -2016,9 +2044,9 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
 }
 
 /// A fence that names a checkpoint ahead of its capture gives it the cut its tenure's activation names. The history
-/// has named one other checkpoint, and holds no capture, when C's takeover fences, so the fence's read gives the
-/// seeded checkpoint the second cut. The case then places the seeded capture's rows under that cut, where an
-/// observation of the capture after the fence records them
+/// has named one other checkpoint, and holds no capture and no cut record, when C's takeover fences, so the fence's
+/// read gives the seeded checkpoint the second cut. The case then places the seeded capture's cut record and rows
+/// under that cut, where an observation of the capture after the fence records them
 /// (`fleet::driven::a_published_capture_records_its_checkpoints_entries_after_the_resident_set_changed` runs that
 /// observation). C's load opens with no device write and serves every object; its `Recovered` step and each
 /// `Restore` row name the second cut, as its `Fenced` step does; the ownership monitor passes and the history
@@ -2037,7 +2065,7 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     let second = CutId(CUT.0 + 1);
     let (mut captures, earlier): (Vec<Event>, Vec<Event>) = (std::mem::take(&mut world.events)
         .into_iter())
-    .partition(|event| matches!(event, Event::Captured { .. }));
+    .partition(|event| matches!(event, Event::Captured { .. } | Event::Cut { .. }));
     world.events = earlier;
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("the takeover");
@@ -2047,12 +2075,13 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
         *world.steps.borrow().list,
         [Step::Fenced { tenure, durable }]
     );
+    captures.retain(|event| matches!(event, Event::Captured { .. }));
     for capture in &mut captures {
         if let Event::Captured { cut, .. } = capture {
             *cut = second;
         }
     }
-    world.cuts.push((seeded, second));
+    world.record_cut(seeded, second);
     world.events.extend(captures);
     serve(
         &mut world,
@@ -2095,7 +2124,7 @@ fn a_warm_load_names_the_checkpoint_of_its_warm_source_not_the_one_the_fence_rea
         ..seeded
     };
     let cut = world.cut_of(other);
-    world.cuts.push((other, cut));
+    world.record_cut(other, cut);
     rewrite(&world.records, |record| ShardRecord {
         checkpoint: Some(other),
         ..record
@@ -2776,6 +2805,114 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
         violated(world.ownership()),
         (Obligation::Restart, recovered)
     );
+}
+
+/// The seeded cut's record lets a group that holds none of its keys judge an activation of it. Before the host loss
+/// the history gains object 200, which the seeded checkpoint does not hold and which stands alone in its group, and
+/// a second recorded cut that captured it. C's takeover reads a record that names the seeded checkpoint, loads it
+/// warm and serves the four seeded objects; object 200 misses. Its group's history holds a capture before the
+/// activation and no entry of the activated cut, and the history passes with the four retained members served: the
+/// seeded cut's retained set in that group is empty. In the control the seeded cut's record is taken out of the
+/// events before the takeover, and the same history fails "host loss activated a cut no capture recorded".
+#[test]
+fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_key_of() {
+    for recorded in [true, false] {
+        let mut world = World::new(4, false);
+        let (n, label) = (200, first(200));
+        let tenure = None;
+        world.events.push(Event::Publish { n, label, tenure });
+        world.objects.push(Object {
+            n,
+            units: None,
+            later: None,
+        });
+        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        let seeded = world.checkpoint_named().expect("the seeded checkpoint");
+        let other = NamedCheckpoint {
+            capture: seeded.capture + 1,
+            ..seeded
+        };
+        let cut = world.cut_of(other);
+        assert_ne!(cut, CUT, "the second checkpoint has a cut of its own");
+        world.record_cut(other, cut);
+        let (row, payload) = world.units(1);
+        let units = (row + 64, payload + 64);
+        world.events.push(Event::Captured {
+            n,
+            label,
+            units,
+            cut,
+        });
+        if !recorded {
+            let before = world.events.len();
+            (world.events).retain(|event| !matches!(event, Event::Cut { cut } if *cut == CUT));
+            assert_eq!(world.events.len(), before - 1, "the seeded cut's record");
+        }
+        let served = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+            assert_eq!(outcome, MetadataOutcome::Open, "{recorded}");
+            serving.read_all(world)
+        });
+        assert_eq!(served, [1, 2, 3, 4], "{recorded}");
+        if recorded {
+            let account = account(world.judged());
+            assert_eq!((account.members, account.served), (4, 4));
+        } else {
+            let rule = "host loss activated a cut no capture recorded";
+            assert_eq!(violated(world.judged()), (Obligation::Restart, rule));
+        }
+    }
+}
+
+/// The control "a cut record vouches for a recovery": a cut record excuses no recovery from a cut the store did not
+/// name. C's takeover fences on a record that names the seeded checkpoint, attaches with no warm source and serves
+/// nothing, every GET a miss, as in the cold-start control. The events are then altered to disguise the cold start
+/// as a recovery from a cut of no entry: the activation and the `Recovered` step name a second cut, and the history
+/// fails "host loss activated a cut no capture recorded" until a cut record of that cut precedes the activation.
+/// With the record the history rows pass, since the retained set of a recorded cut of no entry is empty, and the
+/// ownership monitor fails "a successor recovered from a cut other than the one its volume last made durable": the
+/// fence's durable cut is the seeded one. `World::judged` returns the monitor's verdict.
+#[test]
+fn control_a_cut_record_of_a_cut_the_store_did_not_name_fails_the_ownership_monitor() {
+    let mut world = World::new(4, false);
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("the takeover");
+    let tenure = serve(
+        &mut world,
+        taken,
+        Source::Cold,
+        |world, serving, outcome| {
+            assert_eq!(outcome, MetadataOutcome::Open, "the cold attach opens");
+            assert!(serving.read_all(world).is_empty(), "every lookup misses");
+            serving.tenure
+        },
+    );
+    let cut = CutId(CUT.0 + 1);
+    let unnamed = Some(cut);
+    let at = (world.events.iter()).position(|event| matches!(event, Event::Activate { .. }));
+    let at = at.expect("the activation");
+    let cold = matches!(world.events[at], Event::Activate { cut: None, .. });
+    assert!(cold, "the cold attach activated from no cut");
+    world.events[at] = Event::Activate {
+        tenure,
+        cut: unnamed,
+    };
+    for step in &mut world.steps.borrow_mut().list {
+        if let Step::Recovered { cut, .. } = step {
+            *cut = unnamed;
+        }
+    }
+    let unrecorded = "host loss activated a cut no capture recorded";
+    assert_eq!(
+        violated(world.judged_history()),
+        (Obligation::Restart, unrecorded)
+    );
+    world.events.insert(at, Event::Cut { cut });
+    let account = account(world.judged_history());
+    assert_eq!((account.tenure, account.members), (tenure, 0));
+    let recovered =
+        "a successor recovered from a cut other than the one its volume last made durable";
+    assert_eq!(violated(world.judged()), (Obligation::Restart, recovered));
 }
 
 /// The takeover's tenure, attached with its entries found as `attached`, once its bootstrap ended.

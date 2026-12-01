@@ -274,7 +274,7 @@ macro_rules! dataplane {
     };
     ($mappings:expr, $env:ident, $arena:ident, $registration:ident, $view:ident, $pools:ident, $port:ident, disk = $disk:ident, $lock:expr) => {
         dataplane!(@up $mappings, $env, $arena, $registration, $view, $pools, $port, Arc::new(Unexpected), {
-            let mut $disk = $crate::storage::SpdkDisk::<$crate::storage::device::Spdk>::attach_qualification(&$crate::bind::Host::system(), &$lock, &mut $registration, SPDK, $crate::failover::evidence::Pair { exhid: $crate::failover::identity::Exhid::new([1; 16]).unwrap(), key: $crate::failover::identity::Key::decode((1 << 32) | 1).unwrap() }, reservations()).unwrap();
+            let mut $disk = $crate::storage::SpdkDisk::<$crate::storage::device::Spdk>::attach_without_authority(&$crate::bind::Host::system(), &$lock, &mut $registration, SPDK, $crate::failover::evidence::Pair { exhid: $crate::failover::identity::Exhid::new([1; 16]).unwrap(), key: $crate::failover::identity::Key::decode((1 << 32) | 1).unwrap() }, reservations()).unwrap();
         }, {
             let canary = $arena.acquire($crate::storage::PoolKind::ReadResponse).unwrap();
             $disk.enable_reservations(&$registration).unwrap();
