@@ -81,8 +81,9 @@
 //! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner. A
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
-//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
-//!   [`SHARD_CREATE_MAX`], the highest shard version `FormatSet::current` declares written. The store client's
+//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable_within`] holds for a record whose format lies in the client's
+//!   supplied shard write range. [`SHARD_CREATE_MAX`] is the highest shard version `FormatSet::current` declares
+//!   written. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
@@ -704,6 +705,8 @@ pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
+pub(crate) const SHARD_WRITES: std::ops::RangeInclusive<u16> = SHARD_VERSION..=SHARD_CREATE_MAX;
+pub(crate) const SHARD_READS: std::ops::RangeInclusive<u16> = SHARD_VERSION..=SINGLE_REACH_VERSION;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 /// The volume format of a record that names its shard: format 3's layout followed by the shard.
@@ -1083,8 +1086,8 @@ impl ShardRecord {
         }
     }
 
-    pub(crate) fn creatable(&self) -> bool {
-        self.format().0 <= SHARD_CREATE_MAX
+    pub(crate) fn creatable_within(&self, writes: &std::ops::RangeInclusive<u16>) -> bool {
+        writes.contains(&self.format().0)
     }
 }
 

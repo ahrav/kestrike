@@ -4868,3 +4868,46 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
         }
     }
 }
+
+#[test]
+fn a_composition_s_declared_write_range_bounds_its_creates() {
+    use crate::failover::records::Reach;
+    let record = single_reach(Reach::Instance);
+    let store = Shared::new();
+    store.schedule(Arm::Unavailable);
+    let mut shipped = client(&store);
+    assert_eq!(
+        shipped.create_shard(record).map(drop),
+        Err(StoreError::Codec(CodecError::Version)),
+        "a format-4 create is refused under the range 2 to 3"
+    );
+    unused_arm(&store);
+    let store = Shared::new();
+    let mut declared = client(&store)
+        .with_shard_writes(2..=4)
+        .expect("a readable range");
+    assert_eq!(
+        declared.create_shard(record).map(Read::into_value),
+        Ok(record),
+        "a composition that declares 2 to 4 creates a single-reach record"
+    );
+    let store = Shared::new();
+    let mut narrow = client(&store)
+        .with_shard_writes(4..=4)
+        .expect("a readable range");
+    assert_eq!(
+        narrow.create_shard(single_reach(Reach::Shared)).map(drop),
+        Err(StoreError::Codec(CodecError::Version)),
+        "a create below the declared range is refused"
+    );
+    let (high, low) = (3, 2);
+    for range in [1..=3, 2..=5, high..=low] {
+        assert_eq!(
+            client(&Shared::new())
+                .with_shard_writes(range.clone())
+                .map(drop),
+            Err(CodecError::Version),
+            "{range:?}"
+        );
+    }
+}
