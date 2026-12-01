@@ -1714,6 +1714,32 @@
    }
   },
   {
+   "row": "203 owner holds a list with an unassigned code point",
+   "edits": [],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "owner": {
+    "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery": [
+     "͸"
+    ]
+   },
+   "expected": [
+    {
+     "refused": "malformed acceptance record: record warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery belongs to sources ['\\u0378'] and cycles"
+    }
+   ],
+   "owner_after": {
+    "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery": [
+     "͸"
+    ],
+    "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary": "cycles"
+   }
+  },
+  {
    "row": "205 simulation source over a quint record",
    "edits": [
     [
@@ -3818,6 +3844,37 @@
    "expected": [
     {
      "refused": "malformed acceptance record: class host-loss cites ['model'] source components under model: a column credits only its own evidence kind (P-N-341)"
+    }
+   ]
+  },
+  {
+   "row": "224 source kind is a list with an unassigned code point",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "components",
+      "kind"
+     ],
+     [
+      "͸"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "model",
+     "safety",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss cites ['\\u0378'] source components under model: a column credits only its own evidence kind (P-N-341)"
     }
    ]
   },

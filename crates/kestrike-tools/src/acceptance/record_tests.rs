@@ -38,8 +38,15 @@ const UNASSIGNED: [&str; 2] = [
     "273 a list stratum with an unassigned code point beside its raw spelling",
 ];
 
+/// Each row writes the list `['\u0378']` into its refusal: an owner entry of a record at 203 and a
+/// source's kind at 224. The interpreter writes the escape and the library the code point itself.
+const ESCAPED: [&str; 2] = [
+    "203 owner holds a list with an unassigned code point",
+    "224 source kind is a list with an unassigned code point",
+];
+
 fn stated(row: &Object) -> bool {
-    STATED.contains(&name(row)) || UNASSIGNED.contains(&name(row))
+    STATED.contains(&name(row)) || UNASSIGNED.contains(&name(row)) || ESCAPED.contains(&name(row))
 }
 
 fn rows() -> &'static [Value] {
@@ -187,7 +194,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 344, "the count of recorded rows");
+    assert_eq!(rows().len(), 346, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -782,6 +789,36 @@ fn a_list_stratum_with_an_unassigned_code_point_names_its_row_with_the_code_poin
     );
     assert_eq!(run(raw).0, passed);
     assert_eq!(run(row("class same-host-restart passes")).0, passed);
+}
+
+/// The library's refusal on each row is the recorded sentence with the escape `\u0378` replaced by
+/// U+0378, and the 203 row's final owner matches `owner_after`.
+#[test]
+fn a_list_with_an_unassigned_code_point_is_written_with_the_code_point() {
+    for row in ESCAPED.map(row) {
+        let recorded = expected(row);
+        let recorded = object(&recorded[0])
+            .get("refused")
+            .map(text)
+            .and_then(Text::to_str)
+            .unwrap_or_else(|| panic!("{} records a refusal", name(row)));
+        assert!(
+            recorded.contains(r"['\u0378']"),
+            "{} records the escape: {recorded}",
+            name(row)
+        );
+        let (outcomes, owner) = run(row);
+        let refused = object(&outcomes[0]).get("refused").map(text);
+        assert_eq!(
+            refused.and_then(Text::to_str),
+            Some(recorded.replace(r"\u0378", "\u{378}").as_str()),
+            "{} refuses with the code point",
+            name(row)
+        );
+        if let Some(after) = row.get("owner_after") {
+            assert_eq!(owner, *after, "{} leaves the recorded owner", name(row));
+        }
+    }
 }
 
 fn replaced(row: &Object, key: &str, value: Value) -> Object {
