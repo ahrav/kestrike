@@ -348,6 +348,88 @@ fn stale_view_of(isolated: &Report) -> Report {
     report
 }
 
+/// A tenure with no serving duties takes no turn of the serving loop between two Reports
+/// (`actors::duties_between_reports`), so its owner takes no poll there. A single-shard tenure runs no duties and
+/// reports each round. Its device has answered the Report of its last round, which a poll at that round's time
+/// would take, moving the authority's Report age. The turn names no exit and leaves the count of Reports the
+/// tenure's table logged, the volume's ownership steps and the owner's authority report as they were.
+#[test]
+fn a_tenure_with_no_duties_takes_no_turn_between_two_reports() {
+    use super::super::{World, c_host, honest, reports, serve_taken};
+    let mut world = World::new(4, false);
+    world.set_moving_clock(honest(0));
+    serve_taken(&mut world, c_host(), |_, serving, _| {
+        assert!(serving.duties.is_none(), "a tenure with duties");
+        serving.device_round(serving.deposed());
+        let submitted = reports(serving);
+        let steps = serving.steps.borrow().list.clone();
+        let authority = serving.owner.authority_report();
+        assert_eq!(actors::duties_between_reports(serving), None);
+        assert_eq!(reports(serving), submitted, "the turn submitted a Report");
+        assert_eq!(serving.steps.borrow().list, steps);
+        let after = serving.owner.authority_report();
+        assert_eq!(after, authority, "the owner took a poll");
+    });
+}
+
+/// A Report the predecessor's owner submits in its turn before a takeover's period lies outside the period's command
+/// window. In the stale-view cell with no fault scripted, the reservation double of s2's volume delivers no
+/// completion for one round, so s2's owner on H0 holds a Report in flight and submits none in that round. H5, s2's
+/// standby, then takes a witness that lapsed: before its period, the owner's device answers the Report and the
+/// owner's turn submits the one that fell due, under the owner's pair. The period logs no command of its own and
+/// ends with no takeover attempt, and the fleet counts the lapse and no act on the witness, so the run fails no
+/// host rule, `LAPSED_ACTED` among them.
+#[test]
+fn a_report_of_the_predecessors_turn_before_a_lapsed_period_is_no_act_of_the_period() {
+    let (at, member) = (hosts::TAKEN, hosts::TAKER);
+    let config = Config::successive(1, Cell::StaleView);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let table = std::rc::Rc::clone(&fleet.cells[at].world.reservation);
+        let submitted = table.borrow().reports();
+        table.borrow_mut().budget = Some(0);
+        fleet.turn(live);
+        table.borrow_mut().budget = None;
+        assert_eq!(
+            table.borrow().reports(),
+            submitted,
+            "a Report behind one in flight"
+        );
+        let before = fleet.record_now(at);
+        let lapsed = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: 0,
+        };
+        let logged = table.borrow().log.len();
+        fleet.take_over(live, slots, member, (before.active, lapsed, 0))?;
+        // The one command the table logged over the call is the predecessor's Report.
+        let owner = live[at].as_ref().expect("s2's serving tenure").own;
+        assert_eq!(super::owners::commands_since(&table, logged), ["report"]);
+        assert_eq!(table.borrow().issuers[logged..], [owner]);
+        let periods = &fleet.degraded.restarts.incarnations;
+        let [period] = &periods[..] else {
+            panic!("one incarnation, the lapsed period: {periods:?}");
+        };
+        assert!(period.takeover && period.commands.is_empty(), "{period:?}");
+        assert!(fleet.log.takeovers.is_empty(), "{:?}", fleet.log.takeovers);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!((report.hosts.lapsed, report.hosts.lapsed_acted), (1, 0));
+    let outcome = hosts::expected(&report);
+    assert_eq!(outcome.rule(), None, "{outcome:?}");
+}
+
 #[test]
 fn an_old_host_that_returns_before_the_takeover_commits_keeps_its_shard_and_one_that_returns_after_waits()
  {
@@ -3452,5 +3534,46 @@ fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun
             Some(hosts::RETURN_BEFORE_COMMIT),
             "{which}"
         );
+    }
+}
+
+/// A cell's report that lacks the row of its judged shard gets a verdict from the host rules, the failure the
+/// dependency-fault judgment gives it, and reaches no host rule and no witness of the cell: those read a cell's
+/// row by its place in the report's shard rows. A successive cell's report cut ahead of the taken shard's row
+/// holds a history of a shard it places no more, a takeover cell's cut there holds no takeover of the shard, and
+/// a restart cell's cut ahead of the restarting shard's row holds no incarnation of it.
+#[test]
+fn a_cell_s_report_with_its_judged_shard_s_row_cut_is_judged_ahead_of_its_witnesses() {
+    use super::restarting::{Cell as Restart, Takeover};
+    let cells = [
+        (
+            Config::successive(1, Cell::Returning),
+            hosts::TAKEN,
+            oracles::SUCCESSIVE_TWO_WINNERS,
+        ),
+        (
+            Config::takeover(1, Takeover::Outage),
+            hosts::TAKEN,
+            oracles::TAKEOVER_UNJUDGED,
+        ),
+        (
+            Config::restart(1, Restart::Outage),
+            hosts::FAULTED,
+            oracles::RESTART_UNJUDGED,
+        ),
+    ];
+    for (config, cell, rule) in cells {
+        let report = passing(&config);
+        let id = report.config.scenario;
+        assert_eq!(hosts::expected(&report), Verdict::Pass, "{id:?}");
+        let mut short = report.clone();
+        short.shards.truncate(cell);
+        let failed = oracles::degraded(&short);
+        assert_eq!(
+            failed.as_ref().and_then(Verdict::rule),
+            Some(rule),
+            "{id:?}"
+        );
+        assert_eq!(Some(hosts::expected(&short)), failed, "{id:?}");
     }
 }

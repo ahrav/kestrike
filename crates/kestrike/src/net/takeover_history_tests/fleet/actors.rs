@@ -35,7 +35,9 @@ pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
 
 /// `duties_between_reports` runs one turn of the serving loop at the time of `serving`'s owner's last round, with no
 /// device round: the owner's poll at that time and then one [`Duties::turn`](crate::host::Duties::turn) at that
-/// time, the loop's order. The owner's Report period is one round, so a poll at the time its last Report was
+/// time, the loop's order. A tenure with no serving duties takes no turn, so its owner takes no poll here: its owner
+/// turns are those of its rounds (`Serving::turn_owner`), which run a rising tenure's bring-up in place of the poll
+/// and emit each turn's steps. The owner's Report period is one round, so a poll at the time its last Report was
 /// submitted finds the next Report not due: the turn is one the loop runs between two Reports. As in [`duties`], a
 /// turn whose duties withdrew the authority emits the tenure's `Commands` and `Withdrawn` steps at once, and the turn
 /// takes its exit the same way. Returns the exit of this turn, which `serving` keeps with the shard's records as
@@ -45,8 +47,9 @@ pub(super) fn duties_between_reports(serving: &mut Serving<'_>) -> Option<crate:
         return None;
     }
     let now = serving.now.get();
+    let duties = serving.duties.as_mut()?;
     serving.owner.poll(now);
-    let named = serving.duties.as_mut()?.turn(&mut serving.owner, now);
+    let named = duties.turn(&mut serving.owner, now);
     serving.note_late_withdrawal();
     let exit = crate::host::serve::ended(&serving.owner).or(named)?;
     serving.duty_exit = Some(exit.clone());
@@ -56,8 +59,9 @@ pub(super) fn duties_between_reports(serving: &mut Serving<'_>) -> Option<crate:
 
 /// `duties_after_report` runs `serving`'s device round and then one turn of the serving loop at the time of its
 /// owner's last round ([`duties_between_reports`]): the device answers the Report that round's poll submitted, and
-/// this turn's poll takes the answer, so the owner has no Report in flight and none due before the next round.
-/// Returns the exit of this turn, which `serving` keeps.
+/// this turn's poll takes the answer, so the owner has no Report in flight and none due before the next round. A
+/// tenure with no serving duties takes the device round alone, and the answer waits for its next round. Returns
+/// the exit of this turn, which `serving` keeps.
 pub(super) fn duties_after_report(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
     let deposed = serving.deposed();
     serving.device_round(deposed);
