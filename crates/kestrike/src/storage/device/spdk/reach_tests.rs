@@ -1,5 +1,6 @@
 use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
 use super::attach_tests::{CONFIG, bind_driver};
+use super::connect::connect_single_restart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::Setup;
@@ -701,15 +702,18 @@ fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_re
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     for incarnation in 0..2 {
         let before = calls().len();
-        let mut registration = registration_tests::ready(&env, &arena);
+        let mut registration = registration_tests::registered(&env, &arena);
         let connect = || {
-            ready_reads(3);
-            attach(&setup, &setup.lock, &mut registration)
-                .map(|disk| {
-                    let own = disk.own();
-                    (disk, own)
-                })
-                .map_err(crate::storage::device::connect::ConnectError::Attach)
+            ready_reads(4);
+            let held = (crate::failover::assignment_tests::record(), instance());
+            connect_single_restart::<Scripted>(
+                setup.host(),
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                held,
+                limits(),
+            )
         };
         let (run, disk) = restart_over_native(&store, connect, &arena);
         assert_eq!(run, Ok(()), "{incarnation}: the restart reaches FB");
@@ -750,23 +754,19 @@ fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     let other = Setup::new();
     std::fs::copy(owner.state.join("mappings"), other.state.join("mappings")).unwrap();
     let (second_env, second_arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut second = registration_tests::ready(&second_env, &second_arena);
+    let mut second = registration_tests::registered(&second_env, &second_arena);
     let before = calls();
     assert!(attached().remove(bdf));
     let connect = || {
-        SpdkDisk::<Scripted>::attach_restart(
+        let held = (crate::failover::assignment_tests::record(), instance());
+        connect_single_restart::<Scripted>(
             owner.host(),
             &other.lock,
             &mut second,
             CONFIG,
-            crate::failover::assignment_tests::record(),
+            held,
             limits(),
         )
-        .map(|disk| {
-            let own = disk.own();
-            (disk, own)
-        })
-        .map_err(crate::storage::device::connect::ConnectError::Attach)
     };
     let (run, disk) = restart_over_native(&store, connect, &second_arena);
     attached().insert(bdf.to_owned());
@@ -1081,8 +1081,8 @@ fn remapped_restart(
         ready_reads(3);
         let held = (crate::failover::assignment_tests::record(), instance());
         let (host, lock) = (setup.host(), &setup.lock);
-        let attached = match single {
-            true => SpdkDisk::<Scripted>::attach_single_restart(
+        match single {
+            true => connect_single_restart::<Scripted>(
                 host,
                 lock,
                 &mut registration,
@@ -1097,14 +1097,13 @@ fn remapped_restart(
                 CONFIG,
                 held.0,
                 limits(),
-            ),
-        };
-        attached
+            )
             .map(|disk| {
                 let own = disk.own();
                 (disk, own)
             })
-            .map_err(crate::storage::device::connect::ConnectError::Attach)
+            .map_err(crate::storage::device::connect::ConnectError::Attach),
+        }
     };
     let (run, disk) = restart_over_native(&store, connect, &arena);
     let log = calls()[before..].to_vec();
@@ -1165,11 +1164,11 @@ fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_
     );
     let store = restart_store(record);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
+    let mut registration = registration_tests::registered(&env, &arena);
     let connect = || {
-        ready_reads(3);
+        ready_reads(4);
         let held = (crate::failover::assignment_tests::record(), Reach::Attached);
-        SpdkDisk::<Scripted>::attach_single_restart(
+        connect_single_restart::<Scripted>(
             setup.host(),
             &setup.lock,
             &mut registration,
@@ -1177,11 +1176,6 @@ fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_
             held,
             limits(),
         )
-        .map(|disk| {
-            let own = disk.own();
-            (disk, own)
-        })
-        .map_err(crate::storage::device::connect::ConnectError::Attach)
     };
     let hdd = (DeviceKind::Hdd, (0x1d0f, 0x8061));
     let (run, disk) = restart_over_native_at(&store, connect, &arena, hdd);
