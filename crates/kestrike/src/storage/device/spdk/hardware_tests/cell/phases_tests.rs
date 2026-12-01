@@ -1161,7 +1161,7 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     let ceiling = crate::storage::geometry::OBJECT_LIMIT as usize;
     let mut plan = plan();
     plan.shape.classes[1].body = ceiling + 1 - plan.shape.classes[1].metadata;
-    assert!(plan.shape.prefix().is_ok() && plan.shape.storage().is_err());
+    assert!(plan.shape.prefix().is_err());
     let scratch = Scratch::new();
     state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
     let store = scratch.path().join(crate::soak::STORE_DIR);
@@ -1250,9 +1250,10 @@ fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
         let (_, _, begun) = form(cut.ran.samples.text());
         assert_eq!(names(&begun), names(&phases[..4]));
         let last = cut.ran.opens.last().unwrap();
+        let stopped = last.cut.as_ref().map(|cut| cut.what.as_str());
         assert_eq!(
-            (last.open, last.reason_code.as_str()),
-            (Opened::Refused, named)
+            (last.open, last.reason_code.as_str(), stopped),
+            (Opened::Refused, "attach", Some(named))
         );
         assert_eq!(cut.ran.opens.len(), whole.ran.opens.len());
     }
