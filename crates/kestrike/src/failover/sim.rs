@@ -359,6 +359,7 @@ impl World {
                 era: ERA,
                 instance: None,
             }],
+            shard: None,
         };
         self.reconciler.create(Key::Volume(volume), record).unwrap();
         self.plane

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -175,8 +175,19 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
   resumed in place waits `{wave_retry_us}` for its one retry), `standby-in-flight` and `owner-in-flight` (the
   candidate's partner host is in flight), and a candidate's refusal (`no-standby`, `stale`, `headroom`,
-  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `rebuilding` from a gate
-  that has not yet taken the controller's action log (after `open_deploy` or a refused rebuild) clears only when
+  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. The input of `roll` is
+  the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
+  `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
+  and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
+  where that owner's duties hold a capture policy and a roll cap: the owner starts its bound roll, and the tenure
+  the roll starts reports the flag unavailable or false until it reaches a bound of its own. An owner built
+  without `Duties::capturing` or `Duties::rolling` starts no roll, and no turn of its tenure lowers
+  `entries.roll_due` (ROLL-START in `host/duties_roll.rs`), so a `roll` on that flag stands until the tenure ends.
+  The `handoff-due` row of the deploy guide [RB-route-deploy](RB-route-deploy.md) tells an owner with no capture
+  policy by its `entries.captures.refused`, which reads unavailable; no report field shows a missing roll cap.
+  [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
+  admits no owner of the second kind to a deployed host. `rebuilding` from a gate that has not yet taken the
+  controller's action log (after `open_deploy` or a refused rebuild) clears only when
   `ZoneLoop::rebuild_deploy` succeeds; refer it to the controller's owner. None of these calls for `Resume`. For
   the rest: fix the input by its own runbook ([RB-store-degraded](RB-store-degraded.md),
   [RB-control-plane](RB-control-plane.md)). `authorization` clears only when the gate installs a current
@@ -190,7 +201,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.
-- **Deviation:** the hold outlasts the bound: escalate.
+- **Deviation:** the hold outlasts the bound: escalate. For `roll`, name in the escalation the owner whose entry
+  reads the flag, with what the `handoff-due` row read on it.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reason over time.

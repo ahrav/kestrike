@@ -267,7 +267,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     }
     if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
         return Err(usage(
-            "--volume with --serial needs vol- and 1 to 17 lowercase hexadecimal digits",
+            "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits",
         ));
     }
     // Every argument is checked before the privilege check and any effect.
