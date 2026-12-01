@@ -163,9 +163,16 @@ pub(super) struct Script {
     pub(super) qpair_sizes: Option<(u32, u32)>,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
-    pub(super) active: Option<Vec<u32>>,
+    /// The IDs the active-namespace walk returns, in order.
+    active: Vec<u32>,
+    /// `namespace_count` models Identify Controller's `NN`. While `no_namespace` is false, the namespace lookup answers a handle for each ID in `1..=namespace_count`, active or inactive, and a null pointer for every other ID.
+    pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
     pub(super) lookups: Vec<u32>,
+    /// The previous ID each `next_active_namespace` call named, in call order.
+    pub(super) cursors: Vec<u32>,
+    /// The handle address the last successful namespace lookup answered; `None` before the first one.
+    looked_up: Option<usize>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -196,9 +203,30 @@ thread_local! {
 }
 
 impl Script {
-    fn active_ids(&self) -> &[u32] {
-        self.active.as_deref().unwrap_or(&[1])
+    /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
+    pub(super) fn list_namespaces(&mut self, active: &[u32], count: u32) {
+        self.active = active.to_vec();
+        self.namespace_count = count;
+        if let Some(page) = self.controller.as_mut() {
+            page.nn = count;
+        }
     }
+
+    /// # Panics
+    ///
+    /// `names_looked_up` panics if `looked_up` is `None` or `ns.addr()` differs from the recorded address.
+    fn names_looked_up(&self, ns: *mut sys::spdk_nvme_ns, accessor: &str) {
+        assert_eq!(
+            Some(ns.addr()),
+            self.looked_up,
+            "`{accessor}` takes the handle of the last successful namespace lookup"
+        );
+    }
+}
+
+/// The scripted lookup returns a distinct handle address for each `nsid`.
+pub(super) fn namespace_handle(nsid: u32) -> usize {
+    (1 << 32) + (usize::try_from(nsid).unwrap() << 12)
 }
 
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
@@ -506,13 +534,14 @@ unsafe impl Native for Scripted {
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
         record(Call::ActiveNamespace, ctrlr.addr());
-        SCRIPT.with_borrow(|script| script.active_ids().first().copied().unwrap_or(0))
+        SCRIPT.with_borrow(|script| script.active.first().copied().unwrap_or(0))
     }
 
     unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
         record(Call::ActiveNamespace, ctrlr.addr());
-        SCRIPT.with_borrow(|script| {
-            let ids = script.active_ids();
+        SCRIPT.with_borrow_mut(|script| {
+            script.cursors.push(previous);
+            let ids = &script.active;
             let at = ids.iter().position(|&id| id == previous);
             at.and_then(|at| ids.get(at + 1).copied()).unwrap_or(0)
         })
@@ -520,21 +549,20 @@ unsafe impl Native for Scripted {
 
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
         record(Call::Namespace, ctrlr.addr());
-        let held = SCRIPT.with_borrow_mut(|script| {
+        let handle = SCRIPT.with_borrow_mut(|script| {
             script.lookups.push(nsid);
-            let count = script.active_ids().last().copied().unwrap_or(0);
-            !script.no_namespace && (1..=count).contains(&nsid)
+            let held = !script.no_namespace && (1..=script.namespace_count).contains(&nsid);
+            let handle = held.then(|| namespace_handle(nsid));
+            script.looked_up = handle.or(script.looked_up);
+            handle
         });
-        if held {
-            NonNull::dangling().as_ptr()
-        } else {
-            std::ptr::null_mut()
-        }
+        handle.map_or(std::ptr::null_mut(), std::ptr::without_provenance_mut)
     }
 
     unsafe fn namespace_data(ns: *mut sys::spdk_nvme_ns) -> *const sys::spdk_nvme_ns_data {
         record(Call::NamespaceData, ns.addr());
         SCRIPT.with_borrow(|script| {
+            script.names_looked_up(ns, "namespace_data");
             script
                 .namespace_data
                 .as_deref()
@@ -544,11 +572,12 @@ unsafe impl Native for Scripted {
 
     unsafe fn namespace_facts(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: *mut sys::spdk_nvme_ns,
+        ns: *mut sys::spdk_nvme_ns,
         opts: &mut sys::spdk_nvme_io_qpair_opts,
     ) -> NamespaceFacts {
         record(Call::NamespaceFacts, ctrlr.addr());
         let facts = SCRIPT.with_borrow_mut(|script| {
+            script.names_looked_up(ns, "namespace_facts");
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             facts

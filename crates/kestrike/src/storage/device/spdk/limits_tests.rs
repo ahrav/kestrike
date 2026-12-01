@@ -60,6 +60,22 @@ fn a_boundary_splits_commands_so_depth_counts_child_trackers() {
     let limits = split.limits(1000, Hold::Off).unwrap();
     // A 128 KiB command crosses at most four 32 KiB boundaries: five children and the parent.
     assert_eq!((limits.depth, limits.io_queue_requests), (192 / 5, 38 * 6));
+    // The 255-sector limit rounds down to 124 KiB. A command that starts one sector before a 32 KiB boundary crosses
+    // four boundaries: five children and the parent. A 27-entry qpair has 21 trackers.
+    let mut rounded = facts(512);
+    (
+        rounded.boundary,
+        rounded.max_transfer,
+        rounded.max_queue_size,
+    ) = (64, 255 * 512, 27);
+    let limits = rounded.limits(8, Hold::Off).unwrap();
+    assert_eq!((limits.depth, limits.io_queue_requests), (4, 24));
+    // A 128 KiB command crosses a 256 KiB boundary at most once: two children and the parent. A 12-entry qpair has 9
+    // trackers.
+    let mut wide = facts(512);
+    (wide.boundary, wide.max_queue_size) = (512, 12);
+    let limits = wide.limits(8, Hold::Off).unwrap();
+    assert_eq!((limits.depth, limits.io_queue_requests), (4, 12));
     split.max_queue_size = 4;
     assert_eq!(split.limits(8, Hold::Off), Err(LimitsError::Depth));
     assert_eq!(facts(512).limits(0, Hold::Off), Err(LimitsError::Depth));

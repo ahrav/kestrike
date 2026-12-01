@@ -19,7 +19,8 @@
 //!
 //! `Fleet::report` fills [`Verdicts`]: `one_owner` checks one owner per attempt and per activated tenure,
 //! `keeps_volume` that no record, receipt or flip request moves the volume, `retained` RETAINED-OR-REFUSED over
-//! each sweep and `World::judged`, `settles` the [`SETTLE_ROUNDS`] bound of a restart run and fleet oracle F5 over
+//! each sweep and `World::judged` and, for a history that passes both, each published cut against the entries live
+//! at its walk (`oracles::OFF_WALK`), `settles` the [`SETTLE_ROUNDS`] bound of a restart run and fleet oracle F5 over
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
 //! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
@@ -1458,7 +1459,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v87-held-store-class";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v88-cycles-credit-reads-census";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3190,10 +3191,16 @@ impl Cell {
 
     /// The history oracle's judgment of the shard. A passing history must also account, for each swept recovery,
     /// one activation at that tenure whose members are the objects its sweep counted eligible, every one served
-    /// and none excused.
+    /// and none excused. A history that passes both is violated when the World observed a published cut whose
+    /// entries are not the entries live at its walk ([`oracles::OFF_WALK`]): a recovery restores the cut the store
+    /// names, so a cut that leaves out a live entry loses that entry at the next host loss, whichever tenure
+    /// loads it.
     fn judged(&self) -> Judged {
         match self.world.judged() {
-            Ok(accounts) if accounted(&accounts, &self.warm()) => Judged::Passed,
+            Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
+                [] => Judged::Passed,
+                _ => Judged::Violated(oracles::OFF_WALK),
+            },
             Ok(_) => Judged::Violated(oracles::ACCOUNT),
             Err(verdict) => match verdict.violated() {
                 Some((_, NEVER_SERVED)) => Judged::Unserved(NEVER_SERVED),
@@ -6319,7 +6326,9 @@ fn duty_listing_hold_us() -> u64 {
 /// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing every [`DUTY_LISTING_US`], a store deadline of
 /// one microsecond and a listing deadline of [`DUTY_LISTING_DEADLINE_US`], which `Periods::new` admits under the
 /// fleet's bounds.
-fn duty_periods(bounds: &crate::failover::bounds::Bounds) -> crate::host::duties::Periods {
+pub(super) fn duty_periods(
+    bounds: &crate::failover::bounds::Bounds,
+) -> crate::host::duties::Periods {
     let deadlines = (1, DUTY_LISTING_DEADLINE_US);
     let periods =
         crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, DUTY_LISTING_US, deadlines);
