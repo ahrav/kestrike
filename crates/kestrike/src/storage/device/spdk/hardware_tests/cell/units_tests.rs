@@ -482,9 +482,9 @@ other-4-1.service loaded active running other
             "--nocapture",
         ]
     );
-    let cell = module_path!().strip_suffix("::units_tests").unwrap();
     let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
-    assert_eq!(owner, format!("{cell}::commands::owner"));
+    let case = super::commands::owner;
+    assert_eq!(owner, std::any::type_name_of_val(&case));
 }
 
 #[test]

@@ -657,7 +657,7 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
 
 #[test]
 #[ignore = "needs a cell: root, a bound EBS volume and the KESTRIKE_CELL_* variables of the usage text; start runs it as a unit"]
-fn owner() {
+pub(super) fn owner() {
     run(owner_command);
 }
 
