@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-954",
+  "kind": "contract-change",
+  "pull_request": 954,
+  "changed": "The record soak-single-reach-open-serves-inside-a-record-window is added for the soak's open on a device that one host reaches: the selection by the bound kind's S3 mechanism, the Inputs rule, the store's reach at create and its compare ahead of the bump, the mapped attach, the label decision through the soak's store, the shard-record read once a report period, the record-window check ahead of the replay transition, and the withdrawal on a read that names another tenure; the transition and invariant of soak-receipt-preserves-first-failure gain the kinds its tests run on and the lifecycle line's reason_code; the invariant of single-reach-shard-names-no-second-host reads the soak's refusal of a single-reach record for a device of Shared reach, since the soak now opens a single-reach device over a record of its own reach.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "soak-single-reach-open-serves-inside-a-record-window",
+    "reason": "Its invariant states the new contract of the soak's composition on single reach: the soak serves only inside a window from a shard-record read that named its tenure, ends on a read that names another, and writes nothing to a device whose label decision refuses; its control plants a loop that sends no read."
+  }
+}
