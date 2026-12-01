@@ -230,10 +230,10 @@ fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
 }
 
 #[test]
-fn a_second_start_before_its_step_sends_nothing_and_keeps_the_first() {
+fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply() {
     let scratch = Scratch::new();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
-    let peer = peer(scratch.path(), vec![acked]);
+    let peer = answering(scratch.path(), vec![acked.clone(), acked], |_| {});
     let mut remote = remote(scratch.path());
     assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
     assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
@@ -241,9 +241,12 @@ fn a_second_start_before_its_step_sends_nothing_and_keeps_the_first() {
     let mut ended = Vec::new();
     remote.step(&mut ended);
     assert_eq!(ended, [(0, Outcome::Acked)]);
+    let later = remote.call(asked(Op::Fill, 4, 1));
+    assert_eq!(later.map(|reply| reply.replied), Ok(Replied::Acked));
     drop(remote);
     let heard = peer.join().unwrap();
-    assert_eq!(heard[0].len(), 2, "{heard:?}");
+    let sent = [1, 4].map(|key| request_line(0, "run", 4, asked(Op::Fill, key, 1)));
+    assert_eq!(heard[1..], sent, "{heard:?}");
 }
 
 #[test]
@@ -267,15 +270,45 @@ fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_fee
 }
 
 #[test]
+fn a_connect_dials_a_missing_or_stale_socket_again_until_its_limit() {
+    let scratch = Scratch::new();
+    let stale = scratch.path().join("stale");
+    std::fs::create_dir(&stale).unwrap();
+    drop(UnixListener::bind(stale.join(SOCKET)).unwrap());
+    for dir in [scratch.path().to_owned(), stale] {
+        let readings = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&readings);
+        let mut tick = ticking(10);
+        let clock = move || {
+            read.fetch_add(1, Ordering::Relaxed);
+            tick()
+        };
+        let span = Duration::from_micros(1_000);
+        let refused = Remote::connect(&dir, ("run", 4, 9), 8, (clock, span)).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| error.contains("limit")),
+            "{refused:?}"
+        );
+        assert!(readings.load(Ordering::Relaxed) > 3);
+    }
+    let late = scratch.path().join("late");
+    std::fs::create_dir(&late).unwrap();
+    let there = late.clone();
+    let peer = std::thread::spawn(move || {
+        std::thread::sleep(SLOW);
+        answering(&there, Vec::new(), |_| {}).join().unwrap()
+    });
+    let connected = Remote::connect(&late, ("run", 4, 9), 8, (clock_us, LIMIT));
+    assert!(connected.is_ok(), "{:?}", connected.err());
+    drop(connected);
+    assert_eq!(peer.join().unwrap().len(), 1);
+}
+
+#[test]
 fn each_wait_of_a_remote_ends_at_its_limit() {
     let scratch = Scratch::new();
-    let absent = Remote::connect(
-        scratch.path(),
-        ("run", 4, 9),
-        8,
-        (ticking(1), Duration::from_micros(1)),
-    );
-    assert!(absent.is_err());
     let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     let called = Remote::connect(
         scratch.path(),
