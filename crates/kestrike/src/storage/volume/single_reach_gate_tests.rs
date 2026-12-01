@@ -57,13 +57,42 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
-    let authority = ServingAuthority::fixture_pre_boundary();
-    assert!(authority.pending_fence.is_some());
+    let mut authority = ServingAuthority::fixture_pre_boundary();
+    authority.pending_fence = Some(Fenced::assumed_record_for(super::gate_fixture::own()));
     let mut volume = attach_with(&storage, &arena, disk, authority);
     ticks(&mut volume, &control, 32);
     assert!(volume.metadata.fenced.is_some(), "the gate passed");
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(control.refused(Origin::Model), 0);
+}
+
+#[test]
+fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver() {
+    let own = super::gate_fixture::own();
+    let single = || {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(own));
+        let (disk, control) = single_reach();
+        (authority, disk, control)
+    };
+    let reserving = || {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_record_for(own));
+        let (disk, control) = device_with(7, BUFFER);
+        (authority, disk, control)
+    };
+    for (authority, disk, control) in [single(), reserving()] {
+        let _gated = gated();
+        let (arena, storage) = (arena(), plain(2));
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        );
+        assert!(volume.metadata.fenced.is_none());
+        assert_eq!(medium(&control), 0);
+    }
 }
 
 #[test]

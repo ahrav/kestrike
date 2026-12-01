@@ -149,6 +149,15 @@ impl Fenced {
             basis: Basis::Report,
         }
     }
+
+    /// A single-reach gate for `own` the tests assume.
+    #[cfg(test)]
+    pub(crate) fn assumed_record_for(own: Pair) -> Self {
+        Self {
+            own,
+            basis: Basis::Record,
+        }
+    }
 }
 
 /// The gate's verdict on its Report for the own pair `own`: `succeeded` says whether the Report's status classified as success over its transfer length, and `parsed` holds the parse of its bytes, `Err(Some)` for a parse error or the refusal the table recorded in place of withheld bytes, or `Err(None)` when the driver reports no reservation limits or the table holds neither the bytes nor a refusal.
@@ -235,6 +244,9 @@ enum ReachArm {
     Minted(Fenced),
     /// The pending value or the serving token names a pair other than the stating driver's own.
     Foreign,
+    /// The pending value names the driver's own pair on [`Basis::Report`]; the gate refuses it as
+    /// `GateRefusal::Unsupported`.
+    Unrenewable,
 }
 
 /// One reservation command of the gate's sequence, in issue order.
@@ -274,6 +286,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
                     return 0;
                 }
+                ReachArm::Unrenewable => {
+                    self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
+                    return 0;
+                }
             }
             #[cfg(test)]
             if UNGATED.get() {
@@ -292,6 +308,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         if let Some(fenced) = self.authority.pending_fence.take() {
+            if fenced.basis() != Basis::Report {
+                self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
+                return 0;
+            }
             self.pass_gate(fenced);
             return 0;
         }
@@ -334,10 +354,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let own = reach.own();
         if let Some(pending) = &self.authority.pending_fence {
-            return if pending.own() == own {
-                ReachArm::Pending
-            } else {
-                ReachArm::Foreign
+            return match pending.own() == own {
+                false => ReachArm::Foreign,
+                true if pending.basis() == Basis::Record => ReachArm::Pending,
+                true => ReachArm::Unrenewable,
             };
         }
         match self.serving_token() {
