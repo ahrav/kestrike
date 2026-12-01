@@ -1,5 +1,6 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod citations;
 mod constants;
 mod decode;
 #[cfg(test)]
@@ -11,6 +12,7 @@ mod record;
 pub(crate) mod record_support;
 mod scan;
 
+pub use citations::{linked_source, named, named_sources, production, source_files};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use marks::{
