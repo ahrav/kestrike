@@ -7,7 +7,7 @@ use super::ops::Local;
 use super::owner::{
     CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
-use super::samples::Samples;
+use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Mode, Row, run};
 
@@ -153,7 +153,10 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         );
         drop(ops);
         let ended = ran.and_then(|end_us| samples.end(end_us));
-        let ended = ended.and(samples.rows());
+        let ended = match (ended, samples.rows()) {
+            (Err(cut), written) => Err(unwritten(cut, written)),
+            (Ok(()), written) => written,
+        };
         self.live(tenure, ended).map(|(tenure, ())| tenure)
     }
 

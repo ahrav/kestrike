@@ -9,7 +9,7 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
-use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes};
+use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
 use super::tape::{Header, Tape};
@@ -1209,4 +1209,41 @@ fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
         assert_eq!(samples.staged_bytes(), 0);
     }
     assert_eq!(samples.text().lines().count(), 1 + 2 * 1_002);
+}
+
+#[test]
+fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwritten_rows() {
+    let header = Header {
+        kind: "made".to_owned(),
+        seed: 6,
+        workload_sha256: "ab".to_owned(),
+    };
+    let row = Sample {
+        intended_us: 1,
+        start_us: 1,
+        end_us: 2,
+        op: super::ops::Op::Fill,
+        key: 7,
+        bytes: 4096,
+        outcome: super::ops::Outcome::Acked,
+    };
+    let mut open = Samples::bounded(u64::MAX);
+    open.header(&header, "r").unwrap();
+    open.begin("load", 1, None).unwrap();
+    let mut samples = Samples::bounded(open.text().len() as u64 + 4 * row_bytes(&row));
+    samples.header(&header, "r").unwrap();
+    samples.begin("load", 1, None).unwrap();
+    for _ in 0..4 {
+        samples.take(row).unwrap();
+    }
+    let full = samples.staged_bytes();
+    assert_eq!(full, 4 * std::mem::size_of::<Sample>());
+    let refused = samples.take(row).unwrap_err();
+    assert!(refused.what.starts_with("samples: the file would pass "));
+    assert_eq!(samples.staged_bytes(), full);
+
+    let rows = Cut::new("samples: no memory for the rows");
+    let both = unwritten(Cut::new("limit"), Err(rows));
+    assert_eq!(both.what, "limit; samples: no memory for the rows");
+    assert_eq!(unwritten(Cut::new("limit"), Ok(())).what, "limit");
 }
