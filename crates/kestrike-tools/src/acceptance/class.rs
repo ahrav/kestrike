@@ -1,0 +1,521 @@
+//! This module judges one failure class of the acceptance record from judged evidence.
+//! [`judge_class`] gives, for each of the five [`COLUMNS`], each evidence kind's verdict with its
+//! citations, the column's structural verdict and its quantitative members, then the class's budget
+//! row, sizing scenarios and verdict. [`member_row`] gives one quantitative member's row, and
+//! [`quantitative_gaps`] the open owner inputs that keep every quantitative column from passing.
+//!
+//! The functions read only decoded values. A missing member or a value of the wrong kind gives a
+//! refusal of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault), and a called reader's refusal
+//! passes through. A quantitative member, and a frame class or package that a citation reads as a
+//! key, must be a text, or the read faults.
+
+use super::{
+    COLUMNS, Context, LaneEntry, combine, comparison_read, demoted, lane_verdict, package_verdict,
+};
+use crate::hit_gate::{Refusal, worst};
+use crate::json::{Object, Value};
+use crate::measurement_frame::{
+    F, H, RETAINED, RecordKind, WARM_ONLY, canonical, frame_gaps, inputs,
+};
+use crate::python::{equal, iterated, str_of, truthy};
+use crate::text::{Text, text};
+
+/// The quantitative members whose rows add the preservation handoff to their column's reasons while
+/// the manifest's preservation is unqualified.
+pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
+
+/// The judged evidence of one acceptance run. `packages` holds each package entry under its
+/// package's name and `comparisons` each comparison entry under its class's name; a `null` member
+/// stands for no entry. `sizing` is `None` where the run names no sizing inputs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evidence {
+    pub lanes: Vec<LaneEntry>,
+    pub packages: Object,
+    pub comparisons: Object,
+    pub sizing: Option<Value>,
+}
+
+fn string(value: impl Into<Text>) -> Value {
+    Value::String(value.into())
+}
+
+fn absent(what: &str, key: &Text) -> Refusal {
+    Refusal::fault(text!(
+        "the class judgment reads member ",
+        key.repr(),
+        " of ",
+        what,
+        ", which is no object or holds no such member"
+    ))
+}
+
+fn no_object(what: &str) -> Refusal {
+    Refusal::fault(text!("the class judgment reads ", what, " as an object"))
+}
+
+fn lookup<'v>(value: &'v Value, key: &Text, what: &str) -> Result<&'v Value, Refusal> {
+    match value {
+        Value::Object(object) => object.get_text(key).ok_or_else(|| absent(what, key)),
+        _ => Err(absent(what, key)),
+    }
+}
+
+fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
+    lookup(value, &Text::from(key), what)
+}
+
+fn field<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v Value, Refusal> {
+    object
+        .get(key)
+        .ok_or_else(|| absent(what, &Text::from(key)))
+}
+
+fn object<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(no_object(what)),
+    }
+}
+
+/// `keyed` returns the member of `holder` under a text `key` and `None` for any other hashable key,
+/// since every key of `holder` is a text. An array or an object key cannot be hashed and faults.
+fn keyed<'v>(holder: &'v Object, key: &Value, what: &str) -> Result<Option<&'v Value>, Refusal> {
+    match key {
+        Value::String(key) => Ok(holder.get_text(key)),
+        Value::Array(_) | Value::Object(_) => Err(Refusal::fault(text!(
+            "the class judgment looks up an array or an object among the keys of ",
+            what
+        ))),
+        _ => Ok(None),
+    }
+}
+
+fn key_text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
+    match value {
+        Value::String(text) => Ok(text),
+        other => Err(Refusal::fault(text!(
+            "the class judgment reads ",
+            what,
+            " as a text: ",
+            str_of(other)
+        ))),
+    }
+}
+
+/// `quantitative_gaps` returns the reasons no quantitative column can pass under `ctx`'s records, in
+/// order: a policy whose `class_list` is `null`, the frame's gaps that [`frame_gaps`] gives, then
+/// `familywise_alpha` and `power` where their `status` is other than `accepted`.
+pub fn quantitative_gaps(ctx: &Context) -> Result<Vec<Text>, Refusal> {
+    let document = |kind| ctx.records.get(kind).document();
+    let (frame, statistics) = (
+        document(RecordKind::Frame),
+        document(RecordKind::Statistics),
+    );
+    let mut gaps = Vec::new();
+    if *at(document(RecordKind::Policy), "class_list", "the policy")? == Value::Null {
+        gaps.push(Text::from(
+            "the policy names no readiness-review class list, so no class is accepted for scoring",
+        ));
+    }
+    gaps.extend(frame_gaps(frame)?);
+    for key in ["familywise_alpha", "power"] {
+        let held = at(statistics, key, "the statistics")?;
+        if !equal(at(held, "status", key)?, &string("accepted")) {
+            let value = str_of(at(held, "value", key)?);
+            gaps.push(text!(key, " ", value, " is provisional"));
+        }
+    }
+    Ok(gaps)
+}
+
+/// `member_row` returns the row of the quantitative `member` for `class`. Where the class's frame
+/// class is `null` the row reads `unscored`. Otherwise it holds the member's budget, under
+/// `budget_ms` for [`F`] and `budget` for any other member, and the verdict and reasons that
+/// [`comparison_read`] reads for the member's outcome in `entry`; its extra reasons are one for a
+/// `null` budget of a member other than [`H`], then those of [`inputs`]. The row of [`H`] adds its
+/// source, ceilings, boundary, qualification digest and hit-gate identity, and that of [`F`] its
+/// boundary and percentile.
+pub fn member_row(
+    member: &Text,
+    class: &Object,
+    entry: Option<&Value>,
+    policy: &Value,
+    frame: &Value,
+    revision: &Text,
+) -> Result<Object, Refusal> {
+    let budget_key = if *member == F { "budget_ms" } else { "budget" };
+    let mut row = Object::new();
+    let frame_class = match field(class, "frame", "the class")? {
+        Value::Null => {
+            row.insert(budget_key, Value::Null);
+            row.insert("verdict", string("unscored"));
+            let reason = string("no frame stratum or policy budget row for this class");
+            row.insert("reasons", Value::Array(vec![reason]));
+            return Ok(row);
+        }
+        held => key_text(held, "the class's frame class")?,
+    };
+    let budget = if *member == F {
+        at(
+            at(policy, "f", "the policy")?,
+            "budget_ms",
+            "the policy's f",
+        )?
+    } else {
+        let budgets = at(policy, "budgets", "the policy")?;
+        let budgets = lookup(budgets, frame_class, "the policy's budgets")?;
+        lookup(budgets, member, "the class's budget row")?
+    };
+    let mut extra = Vec::new();
+    if *budget == Value::Null && *member != H {
+        extra.push(text!(member, " declares no accepted budget"));
+    }
+    extra.extend(inputs(member, policy)?);
+    let (verdict, reasons) = comparison_read(entry, revision, frame_class, member, false, &extra)?;
+    row.insert(budget_key, budget.clone());
+    row.insert("verdict", verdict);
+    row.insert("reasons", Value::Array(reasons));
+    if *member == H {
+        let h = at(policy, "h", "the policy")?;
+        let mut ceilings = Object::new();
+        for key in ["nominal", "large_object"] {
+            ceilings.insert(key, at(h, key, "the policy's h")?.clone());
+        }
+        row.insert("source", string("#137"));
+        row.insert("ceilings", Value::Object(ceilings));
+        row.insert("boundary", at(h, "boundary", "the policy's h")?.clone());
+        let gate = at(frame, "hit_gate", "the frame")?;
+        let digest = at(gate, "qualification_sha256", "the frame's hit_gate")?;
+        row.insert("qualification_sha256", digest.clone());
+        row.insert("hit_gate", hit_gate(entry)?);
+    } else if *member == F {
+        let f = at(policy, "f", "the policy")?;
+        for key in ["boundary", "percentile"] {
+            row.insert(key, at(f, key, "the policy's f")?.clone());
+        }
+    }
+    Ok(row)
+}
+
+/// `hit_gate` returns `null` where `entry` is absent or not truthy. Otherwise it returns the
+/// entry's `receipt` where that is not truthy, then the receipt's `hit_gate` where that is not
+/// truthy, each `null` where absent, and else an object of the hit gate's `verdict` and its
+/// `receipt_sha256`, `null` where absent. A truthy entry or receipt that is no object faults.
+fn hit_gate(entry: Option<&Value>) -> Result<Value, Refusal> {
+    let Some(entry) = entry.filter(|entry| truthy(entry)) else {
+        return Ok(Value::Null);
+    };
+    let receipt = object(entry, "the comparison entry")?
+        .get("receipt")
+        .unwrap_or(&Value::Null);
+    if !truthy(receipt) {
+        return Ok(receipt.clone());
+    }
+    let gate = object(receipt, "the comparison receipt")?
+        .get("hit_gate")
+        .unwrap_or(&Value::Null);
+    if !truthy(gate) {
+        return Ok(gate.clone());
+    }
+    let mut identity = Object::new();
+    identity.insert(
+        "verdict",
+        at(gate, "verdict", "the receipt's hit_gate")?.clone(),
+    );
+    let digest = object(gate, "the receipt's hit_gate")?.get("receipt_sha256");
+    identity.insert("receipt_sha256", digest.cloned().unwrap_or(Value::Null));
+    Ok(Value::Object(identity))
+}
+
+struct Held<'e> {
+    package: Option<&'e Value>,
+    package_identity: Value,
+    comparison: Option<&'e Value>,
+    comparison_identity: Value,
+}
+
+fn identity(found: Option<&Value>) -> Value {
+    match found {
+        Some(found @ Value::Object(_)) => found.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn judged(verdict: &str, key: &str, value: Value) -> Value {
+    let mut judged = Object::new();
+    judged.insert("verdict", string(verdict));
+    judged.insert(key, value);
+    Value::Object(judged)
+}
+
+/// `citation` reads one citation `source:item` of the class `name` by its source's judge:
+/// [`lane_verdict`] for `obligation`, [`package_verdict`] over the class's package entry for
+/// `package` and [`comparison_read`] of the hardware row over the class's comparison entry for
+/// `comparison`. A judge that is none of the three faults.
+#[allow(clippy::too_many_arguments)]
+fn citation(
+    cite: &Value,
+    name: &Text,
+    class: &Object,
+    record: &Object,
+    ctx: &Context,
+    evidence: &Evidence,
+    held: &Held,
+    revision: &Text,
+) -> Result<Value, Refusal> {
+    let (source, item) = key_text(cite, "a citation")?.partition(b':');
+    let sources = field(record, "sources", "the record")?;
+    let cited = lookup(sources, &source, "the record's sources")?;
+    let judge = at(cited, "judge", "the cited source")?;
+    let (verdict, reasons, identity) = if equal(judge, &string("obligation")) {
+        lane_verdict(&item, &evidence.lanes, &ctx.catalog)?
+    } else if equal(judge, &string("package")) {
+        let package = key_text(field(class, "package", "the class")?, "the class's package")?;
+        let (verdict, reasons) = package_verdict(held.package, &item, revision, package, name)?;
+        (verdict, reasons, held.package_identity.clone())
+    } else if equal(judge, &string("comparison")) {
+        let frame = key_text(
+            field(class, "frame", "the class")?,
+            "the class's frame class",
+        )?;
+        let (verdict, reasons) =
+            comparison_read(held.comparison, revision, frame, &item, true, &[])?;
+        (verdict, reasons, held.comparison_identity.clone())
+    } else {
+        return Err(Refusal::fault(text!(
+            "the source ",
+            source,
+            " names a judge that is none of obligation, package and comparison"
+        )));
+    };
+    let mut out = Object::new();
+    out.insert("source", Value::String(source));
+    out.insert("issue", at(cited, "issue", "the cited source")?.clone());
+    out.insert("item", Value::String(item));
+    out.insert("verdict", verdict);
+    out.insert("reasons", Value::Array(reasons));
+    out.insert("identity", identity);
+    Ok(Value::Object(out))
+}
+
+fn verdict_of(judged: &Value) -> &Value {
+    match judged {
+        Value::Object(judged) => judged
+            .get("verdict")
+            .expect("each kind and row this module builds holds a verdict"),
+        _ => unreachable!("each kind and row this module builds is an object"),
+    }
+}
+
+/// `judge_class` returns the judgment of the class `name`, whose entry in `record` is `class`, from
+/// `evidence` at `revision`. `ids` holds the evidence's identities under `packages` and
+/// `comparisons`, and `preserved` is whether the manifest's preservation is qualified. The object
+/// holds `frame`, `cold`, `package`, `meaning`, `columns`, `budgets`, `sizing` and `verdict`, in
+/// that order, and `verdict` is [`combine`] of each column part's verdict other than `not claimed`
+/// and `none`.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_class(
+    name: &Text,
+    class: &Object,
+    record: &Object,
+    ctx: &Context,
+    evidence: &Evidence,
+    ids: &Object,
+    revision: &Text,
+    preserved: bool,
+) -> Result<Object, Refusal> {
+    let frame = ctx.records.get(RecordKind::Frame).document();
+    let policy = ctx.records.get(RecordKind::Policy).document();
+    let package = field(class, "package", "the class")?;
+    let identities = |key: &str| object(field(ids, key, "the identities")?, "the identities");
+    let held = Held {
+        package: keyed(&evidence.packages, package, "the packages")?,
+        package_identity: identity(keyed(identities("packages")?, package, "the identities")?),
+        comparison: evidence.comparisons.get_text(name),
+        comparison_identity: identity(identities("comparisons")?.get_text(name)),
+    };
+    let document = &ctx.document;
+    let preservation = at(
+        at(document, "qualification", "the manifest")?,
+        "preservation",
+        "the qualification",
+    )?;
+    let handoff = at(preservation, "handoff", "the preservation")?;
+    let gaps: Vec<Value> = quantitative_gaps(ctx)?
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    let mut out = Object::new();
+    for key in ["frame", "cold", "package", "meaning"] {
+        out.insert(key, field(class, key, "the class")?.clone());
+    }
+    let frame_class = field(class, "frame", "the class")?;
+    let cold = truthy(field(class, "cold", "the class")?);
+    let unrun = object(field(class, "unrun", "the class")?, "the class's unrun")?;
+    let cites = object(
+        field(class, "evidence", "the class")?,
+        "the class's evidence",
+    )?;
+    let quantitative = field(record, "quantitative", "the record")?;
+    let (mut columns, mut verdicts) = (Object::new(), Vec::new());
+    for column in COLUMNS {
+        let mut kinds = Object::new();
+        for (kind, why) in unrun.iter() {
+            kinds.insert(kind.clone(), judged("unrun", "reason", why.clone()));
+        }
+        for (kind, by_column) in cites.iter() {
+            let by_column = object(by_column, "a kind's citations")?;
+            let listed = match by_column.get(column) {
+                None => Vec::new(),
+                Some(listed) => iterated(listed)
+                    .ok_or_else(|| no_list("a column's citations"))?
+                    .into_owned(),
+            };
+            let mut cited = Vec::new();
+            for cite in &listed {
+                cited.push(citation(
+                    cite, name, class, record, ctx, evidence, &held, revision,
+                )?);
+            }
+            let entry = if cited.is_empty() {
+                let reason = text!("no ", kind, " citation for this column");
+                judged("unrun", "reason", Value::String(reason))
+            } else {
+                let found: Vec<Value> = cited.iter().map(|cite| verdict_of(cite).clone()).collect();
+                judged(combine(&found), "citations", Value::Array(cited))
+            };
+            kinds.insert(kind.clone(), entry);
+        }
+        let found: Vec<Value> = kinds
+            .iter()
+            .map(|(_, kind)| verdict_of(kind).clone())
+            .collect();
+        let mut verdict = string(combine(&found));
+        let mut reasons = Vec::new();
+        if column == "retention" && cold {
+            verdict = string("not claimed");
+            reasons.push(string(
+                "actual volume loss starts cold; its retention of S is no claim and certifies no host-loss recovery",
+            ));
+        } else if column == "retention" && !preserved {
+            reasons.push(handoff.clone());
+            verdict = demoted(&verdict, &reasons);
+        }
+        let mut structural = Object::new();
+        structural.insert("verdict", verdict);
+        structural.insert("kinds", Value::Object(kinds));
+        structural.insert("reasons", Value::Array(reasons));
+        let listed = at(quantitative, column, "the record's quantitative")?;
+        let listed = iterated(listed).ok_or_else(|| no_list("a column's quantitative members"))?;
+        let mut members = Object::new();
+        for listed in listed.iter() {
+            if cold && WARM_ONLY.iter().any(|&only| equal(listed, &string(only))) {
+                continue;
+            }
+            let listed = key_text(listed, "a quantitative member")?;
+            let row = member_row(listed, class, held.comparison, policy, frame, revision)?;
+            members.insert(listed.clone(), Value::Object(row));
+        }
+        let mut reasons = gaps.clone();
+        let retains = RETAINS
+            .iter()
+            .any(|&retained| members.get(retained).is_some());
+        if retains && !preserved && !cold {
+            reasons.push(handoff.clone());
+        }
+        let verdict = if members.is_empty() {
+            reasons.clear();
+            string("none")
+        } else {
+            let found: Vec<Value> = members
+                .iter()
+                .map(|(_, row)| verdict_of(row).clone())
+                .collect();
+            demoted(&string(worst(&found)), &reasons)
+        };
+        let mut part = Object::new();
+        part.insert("verdict", verdict);
+        part.insert("members", Value::Object(members));
+        part.insert("reasons", Value::Array(reasons));
+        for judged in [&structural, &part] {
+            let verdict = judged.get("verdict").expect("each part holds a verdict");
+            if !["not claimed", "none"]
+                .iter()
+                .any(|&word| equal(verdict, &string(word)))
+            {
+                verdicts.push(verdict.clone());
+            }
+        }
+        let mut judged = Object::new();
+        judged.insert("structural", Value::Object(structural));
+        judged.insert("quantitative", Value::Object(part));
+        columns.insert(column, Value::Object(judged));
+    }
+    out.insert("columns", Value::Object(columns));
+    let row = if truthy(frame_class) {
+        let budgets = at(policy, "budgets", "the policy")?;
+        lookup(
+            budgets,
+            key_text(frame_class, "the class's frame class")?,
+            "the policy's budgets",
+        )?
+        .clone()
+    } else {
+        Value::Null
+    };
+    let sha256 = if truthy(&row) {
+        string(canonical(&row))
+    } else {
+        row.clone()
+    };
+    let mut budgets = Object::new();
+    budgets.insert("row", row);
+    budgets.insert("sha256", sha256);
+    out.insert("budgets", Value::Object(budgets));
+    out.insert("sizing", Value::Array(sizing(evidence, frame_class)?));
+    out.insert("verdict", string(combine(&verdicts)));
+    Ok(out)
+}
+
+fn no_list(what: &str) -> Refusal {
+    Refusal::fault(text!(
+        "the class judgment iterates ",
+        what,
+        ", which is no text, array or object"
+    ))
+}
+
+/// `sizing` returns an entry of each scenario of the sizing evaluation's `scenarios` whose `class`
+/// equals `frame_class`, with the scenario's `label`, `probability`, `binding` and `withheld`, each
+/// `null` where absent. A `null` frame class gives no entry and reads no scenario.
+fn sizing(evidence: &Evidence, frame_class: &Value) -> Result<Vec<Value>, Refusal> {
+    let Some(held) = evidence.sizing.as_ref().filter(|held| truthy(held)) else {
+        return Ok(Vec::new());
+    };
+    let Some(scenarios) = object(held, "the sizing evaluation")?.get("scenarios") else {
+        return Ok(Vec::new());
+    };
+    let scenarios = object(scenarios, "the sizing scenarios")?;
+    let mut entries = Vec::new();
+    if *frame_class == Value::Null {
+        return Ok(entries);
+    }
+    for (scenario, held) in scenarios.iter() {
+        let held = object(held, "a sizing scenario")?;
+        if !equal(field(held, "class", "a sizing scenario")?, frame_class) {
+            continue;
+        }
+        let mut entry = Object::new();
+        entry.insert("scenario", Value::String(scenario.clone()));
+        for key in ["label", "probability", "binding", "withheld"] {
+            entry.insert(key, held.get(key).cloned().unwrap_or(Value::Null));
+        }
+        entry.insert("verdict", string("none"));
+        entries.push(Value::Object(entry));
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+#[path = "class_tests.rs"]
+mod tests;

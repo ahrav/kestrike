@@ -1,0 +1,515 @@
+//! Each row of `class_recorded.json` holds a function, the edits a case applies to the recorded
+//! world of [`class_support`](super::super::class_support), the arguments and the outcome that the
+//! recorded command read from the script: a `result`, or the class of the exception it `raised`,
+//! which the library gives as a fault. A row's `name` starts with its `function` and a `/`. `alike`
+//! marks a row whose outcome equals that of the row its `control` names, and `stated` a row where
+//! the library's outcome differs from the script's: `fault` where the library faults, `unassigned`
+//! where a reason keeps a code point that Unicode 13.0 leaves unassigned.
+
+use super::{judge_class, member_row, quantitative_gaps};
+use crate::acceptance::class_support::{WIDE_ROWS, lifted, recorded, world};
+use crate::acceptance::context_support::names_context;
+use crate::acceptance::{check_class, check_source};
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{Object, Value};
+use crate::measurement_frame::RecordKind;
+use crate::text::Text;
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} is absent from {value:?}")),
+        other => panic!("{other:?} is no object"),
+    }
+}
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("{other:?} is no object"),
+    }
+}
+
+fn list(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is no array"),
+    }
+}
+
+fn text(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("{other:?} is no text"),
+    }
+}
+
+fn word(value: &Value) -> &str {
+    text(value).to_str().expect("a recorded word is UTF-8")
+}
+
+fn rows() -> &'static [Value] {
+    match recorded().get("rows") {
+        Some(Value::Array(rows)) => rows,
+        _ => panic!("the recorded document holds its rows"),
+    }
+}
+
+fn name(row: &Value) -> &str {
+    word(field(row, "name"))
+}
+
+fn function(row: &Value) -> &str {
+    let function = word(field(row, "function"));
+    match name(row).split_once('/') {
+        Some((prefix, _)) if prefix == function => function,
+        _ => panic!("the row {} is no row of {function}", name(row)),
+    }
+}
+
+fn row_named(wanted: &str) -> &'static Value {
+    rows()
+        .iter()
+        .find(|row| name(row) == wanted)
+        .unwrap_or_else(|| panic!("no row is named {wanted}"))
+}
+
+fn class_of<'r>(record: &'r Object, name: &Text) -> &'r Object {
+    let classes = object(record.get("classes").expect("the record holds its classes"));
+    object(
+        classes
+            .get_text(name)
+            .expect("the record holds the named class"),
+    )
+}
+
+fn read(row: &Value) -> Result<Value, Refusal> {
+    let world = world(list(field(row, "edits")));
+    let arguments = field(row, "arguments");
+    let argument = |key: &str| field(arguments, key);
+    let document = |kind| world.ctx.records.get(kind).document();
+    match function(row) {
+        "quantitative_gaps" => quantitative_gaps(&world.ctx)
+            .map(|gaps| Value::Array(gaps.into_iter().map(Value::String).collect())),
+        "member_row" => member_row(
+            text(argument("member")),
+            class_of(&world.record, text(argument("class"))),
+            world
+                .evidence
+                .comparisons
+                .get_text(text(argument("comparison"))),
+            document(RecordKind::Policy),
+            document(RecordKind::Frame),
+            text(argument("revision")),
+        )
+        .map(Value::Object),
+        "judge_class" => {
+            let name = text(argument("name"));
+            judge_class(
+                name,
+                class_of(&world.record, name),
+                &world.record,
+                &world.ctx,
+                &world.evidence,
+                &world.ids,
+                text(argument("revision")),
+                matches!(argument("preserved"), Value::Bool(true)),
+            )
+            .map(Value::Object)
+        }
+        other => panic!("no function for the row {other:?}"),
+    }
+}
+
+fn outcome(row: &Value) -> Result<Value, Kind> {
+    read(row).map_err(|refusal| refusal.kind())
+}
+
+fn recorded_outcome(row: &Value) -> Result<&Value, &Text> {
+    match (object(row).get("result"), object(row).get("raised")) {
+        (Some(result), None) => Ok(result),
+        (None, Some(raised)) => Err(text(raised)),
+        _ => panic!("the row {} holds one of result and raised", name(row)),
+    }
+}
+
+fn stated(row: &Value) -> Option<&str> {
+    object(row).get("stated").map(word)
+}
+
+/// `identical` compares two values member by member in order, a float by its bits and every NaN
+/// alike, so a reordered object or a signed zero differs.
+fn identical(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Float(left), Value::Float(right)) => {
+            left.to_bits() == right.to_bits() || (left.is_nan() && right.is_nan())
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| identical(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|((lk, lv), (rk, rv))| lk == rk && identical(lv, rv))
+        }
+        _ => left == right,
+    }
+}
+
+fn differences(row: &Value, control: &Value) -> usize {
+    let (edits, control_edits) = (list(field(row, "edits")), list(field(control, "edits")));
+    let changed = edits
+        .iter()
+        .zip(control_edits)
+        .filter(|(edit, other)| !identical(edit, other))
+        .count();
+    let arguments = object(field(row, "arguments"));
+    let control_arguments = object(field(control, "arguments"));
+    let argued = arguments
+        .iter()
+        .filter(|(key, value)| {
+            control_arguments
+                .get_text(key)
+                .is_none_or(|held| !identical(value, held))
+        })
+        .count();
+    let unshared = control_arguments
+        .iter()
+        .filter(|(key, _)| arguments.get_text(key).is_none())
+        .count();
+    changed + edits.len().abs_diff(control_edits.len()) + argued + unshared
+}
+
+fn same_outcome<T: PartialEq>(left: &Result<&Value, T>, right: &Result<&Value, T>) -> bool {
+    match (left, right) {
+        (Ok(left), Ok(right)) => identical(left, right),
+        (Err(left), Err(right)) => left == right,
+        _ => false,
+    }
+}
+
+#[test]
+fn each_row_gives_the_recorded_object_and_a_fault_where_the_script_raised() {
+    let mut wrong = Vec::new();
+    for row in rows().iter().filter(|row| stated(row).is_none()) {
+        let found = outcome(row);
+        let agrees = match (&found, recorded_outcome(row)) {
+            (Ok(value), Ok(result)) => identical(value, result),
+            (Err(kind), Err(_)) => *kind == Kind::Fault,
+            _ => false,
+        };
+        if !agrees {
+            wrong.push(format!("{}: {found:?}", name(row)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(rows().len() > 130, "{} rows", rows().len());
+}
+
+#[test]
+fn each_stated_row_gives_an_outcome_of_its_own_beside_the_scripts() {
+    let stated_rows: Vec<(&str, &str)> = rows()
+        .iter()
+        .filter_map(|row| stated(row).map(|kind| (name(row), kind)))
+        .collect();
+    assert_eq!(
+        stated_rows,
+        [
+            ("quantitative_gaps/power-unassigned", "unassigned"),
+            ("member_row/frame-number", "fault"),
+            ("judge_class/package-citation-null-package", "fault"),
+            ("judge_class/controller-reset-member-number", "fault"),
+            ("judge_class/comparison-citation-null-frame", "fault"),
+            ("judge_class/lane-blocked-nan", "fault"),
+        ]
+    );
+    for (row, kind) in stated_rows {
+        let row = row_named(row);
+        let script = recorded_outcome(row).expect("the script returns an object");
+        if kind == "fault" {
+            assert_eq!(outcome(row), Err(Kind::Fault), "{}", name(row));
+            continue;
+        }
+        let found = outcome(row).expect("the library returns the gaps");
+        let written = Value::String(Text::from("power ['\u{378}'] is provisional"));
+        assert!(identical(&found, &Value::Array(vec![written])), "{found:?}");
+        assert!(!identical(&found, script));
+    }
+}
+
+#[test]
+fn each_row_differs_from_its_control_at_one_place_and_in_outcome_unless_alike() {
+    let mut wrong = Vec::new();
+    for row in rows() {
+        let Some(control) = object(row).get("control") else {
+            assert!(
+                recorded_outcome(row).is_ok(),
+                "the faulting row {} names a control",
+                name(row)
+            );
+            continue;
+        };
+        let control = row_named(word(control));
+        let count = differences(row, control);
+        let alike = matches!(object(row).get("alike"), Some(Value::Bool(true)));
+        let recorded_alike = same_outcome(&recorded_outcome(row), &recorded_outcome(control));
+        let (found, other) = (outcome(row), outcome(control));
+        let library_alike = same_outcome(&found.as_ref(), &other.as_ref());
+        if count != 1
+            || recorded_alike != alike
+            || (stated(row).is_none() && library_alike != alike)
+        {
+            wrong.push(format!(
+                "{} against {}: {count} differences, alike {library_alike}, recorded alike \
+                 {recorded_alike}",
+                name(row),
+                name(control)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_document_names_its_recording_and_the_context_it_lifted() {
+    let (first, head) = recorded()
+        .iter()
+        .next()
+        .expect("the document holds members");
+    assert_eq!(*first, "recorded");
+    let commit = word(field(head, "commit"));
+    assert!(
+        commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{commit}"
+    );
+    for key in ["python", "command"] {
+        assert!(!text(field(head, key)).is_empty(), "{key}");
+    }
+    names_context(recorded());
+    let world = recorded()
+        .get("world")
+        .expect("the document holds its world");
+    let rows = object(field(world, "rows"));
+    assert_eq!(rows.len(), WIDE_ROWS.len());
+    for &(column, fields) in WIDE_ROWS {
+        let mut wanted = fields.to_vec();
+        wanted.sort_unstable();
+        let held: Vec<&str> = list(rows.get(column).expect("each column"))
+            .iter()
+            .map(word)
+            .collect();
+        assert_eq!(held, wanted, "{column}");
+    }
+}
+
+#[test]
+fn the_lifted_pair_checks_under_the_wide_rows_and_not_under_the_record_rows() {
+    let (record, ctx) = lifted();
+    let sources = object(record.get("sources").expect("the record holds its sources"));
+    let mut owner = Object::new();
+    for (name, source) in sources.iter() {
+        check_source(name, source, &record, &ctx, &mut owner).expect("each lifted source checks");
+    }
+    let classes = object(record.get("classes").expect("the record holds its classes"));
+    for (name, class) in classes.iter() {
+        check_class(name, class, &record, &ctx).expect("each lifted class checks");
+    }
+    let mut narrow = ctx.clone();
+    narrow.rows = crate::acceptance::ROWS;
+    let host_loss = classes
+        .get("host-loss")
+        .expect("the lifted record holds host loss");
+    let refusal = check_class(&Text::from("host-loss"), host_loss, &record, &narrow)
+        .expect_err("the record rows read first_safe_hit under progress alone");
+    assert_eq!(refusal.kind(), Kind::Refused);
+}
+
+#[test]
+fn the_lifted_host_loss_passes_every_column_and_each_demotion_beside_it_holds_it_open() {
+    let passing = recorded_outcome(row_named("judge_class/host-loss")).expect("an object");
+    assert_eq!(word(field(passing, "verdict")), "pass");
+    for (column, judged) in object(field(passing, "columns")).iter() {
+        for part in ["structural", "quantitative"] {
+            let verdict = word(field(field(judged, part), "verdict"));
+            assert!(
+                matches!(verdict, "pass" | "none"),
+                "{column:?} {part} {verdict}"
+            );
+        }
+    }
+    for demoted in [
+        "unpreserved",
+        "structural-handoff",
+        "kind-cites-nothing",
+        "kind-cites-empty",
+        "no-comparison",
+        "comparison-missing",
+        "comparison-row-failed",
+        "gap-class-list",
+        "gap-envelope",
+        "gap-population",
+        "gap-alpha",
+        "gap-power",
+        "no-budget",
+        "no-percentile",
+        "lane-refused",
+    ] {
+        let row = row_named(&format!("judge_class/{demoted}"));
+        let found = outcome(row).expect("the library returns an object");
+        assert_ne!(word(field(&found, "verdict")), "pass", "{demoted}");
+    }
+}
+
+#[test]
+fn a_fault_names_the_member_and_its_holder() {
+    for (row, sentence) in [
+        (
+            "quantitative_gaps/absent-class-list",
+            "the class judgment reads member 'class_list' of the policy, which is no object or holds \
+             no such member",
+        ),
+        (
+            "member_row/frame-number",
+            "the class judgment reads the class's frame class as a text: 5",
+        ),
+        (
+            "member_row/h-gate-array",
+            "the class judgment reads member 'verdict' of the receipt's hit_gate, which is no object \
+             or holds no such member",
+        ),
+        (
+            "member_row/h-missing-receipt-array",
+            "the class judgment reads the comparison receipt as an object",
+        ),
+        (
+            "judge_class/judge-of-none",
+            "the source components names a judge that is none of obligation, package and comparison",
+        ),
+        (
+            "judge_class/citation-of-no-source",
+            "the class judgment reads member 'nosuch' of the record's sources, which is no object or \
+             holds no such member",
+        ),
+        (
+            "judge_class/package-citation-null-package",
+            "the class judgment reads the class's package as a text: None",
+        ),
+        (
+            "judge_class/comparison-citation-null-frame",
+            "the class judgment reads the class's frame class as a text: None",
+        ),
+        (
+            "judge_class/controller-reset-member-number",
+            "the class judgment reads a quantitative member as a text: 5",
+        ),
+        (
+            "judge_class/quantitative-column-null",
+            "the class judgment iterates a column's quantitative members, which is no text, array or \
+             object",
+        ),
+        (
+            "judge_class/package-array",
+            "the class judgment looks up an array or an object among the keys of the packages",
+        ),
+        (
+            "judge_class/sizing-scenario-number",
+            "the class judgment reads a sizing scenario as an object",
+        ),
+        (
+            "judge_class/citation-number",
+            "the class judgment reads a citation as a text: 1",
+        ),
+    ] {
+        let refusal = read(row_named(row)).expect_err(row);
+        assert_eq!(refusal.kind(), Kind::Fault, "{row}");
+        assert_eq!(refusal.sentence().to_str(), Some(sentence), "{row}");
+    }
+}
+
+#[test]
+fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
+    for (row, control) in [
+        ("quantitative_gaps/class-list", "quantitative_gaps/lifted"),
+        ("quantitative_gaps/envelope", "quantitative_gaps/lifted"),
+        ("quantitative_gaps/population", "quantitative_gaps/lifted"),
+        ("quantitative_gaps/alpha", "quantitative_gaps/lifted"),
+        ("quantitative_gaps/power", "quantitative_gaps/lifted"),
+        ("member_row/unscored", "member_row/rto"),
+        ("member_row/no-budget", "member_row/rto"),
+        ("member_row/f-no-percentile", "member_row/f"),
+        ("member_row/sustained-no-band", "member_row/sustained"),
+        ("member_row/h-no-entry", "member_row/h"),
+        ("member_row/h-missing", "member_row/h"),
+        ("member_row/h-gate-absent", "member_row/h"),
+        ("member_row/h-gate-no-digest", "member_row/h"),
+        ("member_row/empty-entry", "member_row/rto"),
+        ("judge_class/no-unrun-kind", "judge_class/same-host-restart"),
+        ("judge_class/kind-cites-nothing", "judge_class/host-loss"),
+        ("judge_class/cold-flag-off", "judge_class/cold"),
+        (
+            "judge_class/structural-handoff",
+            "judge_class/structural-preserved",
+        ),
+        (
+            "judge_class/no-retains-unpreserved",
+            "judge_class/retains-unpreserved",
+        ),
+        ("judge_class/no-members", "judge_class/host-loss"),
+        ("judge_class/empty-budget-row", "judge_class/no-members"),
+        ("judge_class/sizing", "judge_class/host-loss"),
+        (
+            "judge_class/package-identity-text",
+            "judge_class/controller-reset",
+        ),
+        (
+            "judge_class/comparison-identity-text",
+            "judge_class/host-loss",
+        ),
+        (
+            "judge_class/package-entry-absent",
+            "judge_class/controller-reset",
+        ),
+        ("judge_class/comparison-missing", "judge_class/host-loss"),
+        ("judge_class/comparison-empty", "judge_class/host-loss"),
+        (
+            "judge_class/package-entry-empty",
+            "judge_class/controller-reset",
+        ),
+        ("judge_class/citation-of-no-source", "judge_class/host-loss"),
+        (
+            "judge_class/sizing-scenario-classless",
+            "judge_class/sizing-no-scenarios",
+        ),
+    ] {
+        let held = object(row_named(row)).get("control").map(word);
+        assert_eq!(held, Some(control), "{row}");
+    }
+    let unscored = recorded_outcome(row_named("member_row/unscored")).expect("an object");
+    assert_eq!(word(field(unscored, "verdict")), "unscored");
+    let empty = recorded_outcome(row_named("judge_class/empty-budget-row")).expect("an object");
+    let budgets = field(empty, "budgets");
+    assert!(identical(
+        field(budgets, "sha256"),
+        &Value::Object(Object::new())
+    ));
+    let cold = recorded_outcome(row_named("judge_class/cold")).expect("an object");
+    let retention = field(field(cold, "columns"), "retention");
+    assert_eq!(
+        word(field(field(retention, "structural"), "verdict")),
+        "not claimed"
+    );
+    let members = object(field(field(retention, "quantitative"), "members"));
+    assert_eq!(
+        members
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>(),
+        [Text::from("origin_demand")]
+    );
+}

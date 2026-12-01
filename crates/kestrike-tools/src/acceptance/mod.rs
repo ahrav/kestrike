@@ -1,10 +1,14 @@
 //! The rules that assemble warm-recovery acceptance by failure class and evidence kind.
 
+mod class;
+#[cfg(test)]
+pub(crate) mod class_support;
 #[cfg(test)]
 pub(crate) mod context_support;
 mod record;
 mod verdict;
 
+pub use class::{Evidence, RETAINS, judge_class, member_row, quantitative_gaps};
 pub use record::{
     CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
     SUBJECT, TERMS, Table, VERDICT, check_citation, check_class, check_source, need,
