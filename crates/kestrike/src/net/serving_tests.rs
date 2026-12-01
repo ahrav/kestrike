@@ -61,12 +61,33 @@ fn refused_start() -> String {
     let panic = catch_unwind(|| Serving::start(LIMIT))
         .err()
         .expect("a second start beside a live Serving returned a second Serving");
+    panic_message(panic.as_ref()).to_owned()
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
         .downcast_ref::<String>()
         .map(String::as_str)
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or_default()
-        .to_owned()
+}
+
+/// Runs `body` with descriptor 2 pointed at `target` and returns its result once descriptor 2 is restored, so a
+/// caller's assertion failures after the call reach the original standard error. `body` must not unwind.
+fn on_standard_error<R>(target: std::os::fd::BorrowedFd<'_>, body: impl FnOnce() -> R) -> R {
+    use std::os::fd::AsRawFd;
+    // SAFETY: descriptor 2 is open; `F_DUPFD_CLOEXEC` copies it to a new close-on-exec number this function owns.
+    let saved = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 0) };
+    assert!(saved >= 0, "descriptor 2 is saved");
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), 2) }, 2);
+    let result = body();
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    let restored = unsafe { libc::dup2(saved, 2) };
+    // SAFETY: `saved` is open and owned by this function alone.
+    let closed = unsafe { libc::close(saved) };
+    assert_eq!((restored, closed), (2, 0), "descriptor 2 is restored");
+    result
 }
 
 /// A start in a process with no live `Serving`, which then takes one SIGTERM: the guard and the action read while it holds SIGTERM.
@@ -209,7 +230,8 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
 
 #[test]
 fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
-    use std::os::fd::AsRawFd;
+    use std::io::Read;
+    use std::os::fd::AsFd;
     crate::exact_child::run(REFUSING, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
@@ -217,26 +239,22 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
             .write(true)
             .open("/dev/full")
             .unwrap();
-        // SAFETY: descriptor 2 is open when `dup` copies it.
-        let saved = unsafe { libc::dup(2) };
-        assert!(saved >= 0, "descriptor 2 is saved");
-        // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
-        assert_eq!(unsafe { libc::dup2(full.as_raw_fd(), 2) }, 2);
-        // SAFETY: the one-byte buffer lives across the call.
-        let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
-        let started = catch_unwind(|| Serving::start(LIMIT));
-        // SAFETY: `saved` is open, and `dup2` only repoints descriptor 2.
-        assert_eq!(unsafe { libc::dup2(saved, 2) }, 2);
-        // SAFETY: `saved` is open and owned by this test alone.
-        assert_eq!(unsafe { libc::close(saved) }, 0);
-        assert_eq!(written, -1, "standard error refused the write");
+        let (written, refusal, started) = on_standard_error(full.as_fd(), || {
+            // SAFETY: the one-byte buffer lives across the call.
+            let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
+            let refusal = std::io::Error::last_os_error().raw_os_error();
+            (written, refusal, catch_unwind(|| Serving::start(LIMIT)))
+        });
+        assert_eq!(
+            (written, refusal),
+            (-1, Some(libc::ENOSPC)),
+            "standard error refused the write"
+        );
         let serving = started.unwrap_or_else(|panic| {
-            let message = panic
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| panic.downcast_ref::<&str>().copied())
-                .unwrap_or_default();
-            panic!("the start panicked with `{message}`")
+            panic!(
+                "the start panicked with `{}`",
+                panic_message(panic.as_ref())
+            )
         });
         assert_ne!(
             sigterm_action().0,
@@ -248,6 +266,17 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
             sigterm_action(),
             inherited,
             "the guard's drop restores the inherited action"
+        );
+
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let later = on_standard_error(writer.as_fd(), || catch_unwind(|| Serving::start(LIMIT)));
+        drop(writer);
+        drop(later.expect("a start onto a pipe returns its guard"));
+        let mut line = String::new();
+        reader.read_to_string(&mut line).unwrap();
+        assert_eq!(
+            line, "owner serving until 600s or SIGTERM\n",
+            "the start writes its ready mark to descriptor 2"
         );
     });
 }

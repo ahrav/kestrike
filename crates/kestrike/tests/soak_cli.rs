@@ -429,15 +429,41 @@ fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writ
 fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_error_refuses_writes() {
     let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     usage.env_clear();
-    let mut name = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    name.env_clear()
+    let mut mappings = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    mappings
+        .env_clear()
         .env("KESTRIKE_MAPPINGS", "notes")
         .env("KESTRIKE_SOAK_RECEIPT", "receipt");
     let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
     error.env_remove("KESTRIKE_N_REG");
-    let ends: Vec<_> = [("usage", usage), ("mappings", name), ("error", error)]
+    let lines = [
+        (
+            usage,
+            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n",
+        ),
+        (
+            mappings,
+            "kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file\n",
+        ),
+        (
+            error,
+            "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n",
+        ),
+    ];
+    let expected = lines.each_ref().map(|&(_, line)| (line, Some(2), vec![]));
+    let ends: Vec<_> = lines
         .into_iter()
-        .map(|(line, mut command)| {
+        .map(|(mut command, line)| {
+            command.current_dir("/");
+            let written = command.output().unwrap();
+            assert_eq!(
+                (
+                    written.status.code(),
+                    String::from_utf8_lossy(&written.stderr)
+                ),
+                (Some(2), line.into()),
+                "the child reaches its line"
+            );
             let full = fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
@@ -446,14 +472,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             (line, output.status.code(), output.stdout)
         })
         .collect();
-    assert_eq!(
-        ends,
-        [
-            ("usage", Some(2), vec![]),
-            ("mappings", Some(2), vec![]),
-            ("error", Some(2), vec![])
-        ]
-    );
+    assert_eq!(ends, expected);
 }
 
 fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
