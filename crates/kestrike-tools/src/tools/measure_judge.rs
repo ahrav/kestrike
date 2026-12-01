@@ -48,7 +48,8 @@ up to its seconds plus 1 ms.
 Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
 less 1 ms or whose side's runtime is 0 or above its job_runtime plus 1 ms, a job with a side that
-reports a short transfer, a latency job whose side moved no request or reports more latency samples
+reports a short transfer or whose undriven side reports a request, a prefill whose requests do not
+give the span in 1 MiB blocks, a latency job whose side moved no request or reports more latency samples
 than requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
 of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
 requests: requests times the

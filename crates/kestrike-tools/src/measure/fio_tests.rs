@@ -1785,3 +1785,49 @@ fn a_sequential_write_section_of_several_sizes_names_its_seed() {
         Err(Refusal::Options("write"))
     );
 }
+
+#[test]
+fn the_prefill_holds_its_requests_to_its_bytes_and_its_block() {
+    assert_eq!(moved(OUTPUT, "prefill", "write", 1024, 1 << 30), OUTPUT);
+    for requests in [1u128, 1023, 1025] {
+        let output = moved(OUTPUT, "prefill", "write", requests, 1 << 30);
+        let refusal = Refusal::Counts("prefill", 1 << 30, requests);
+        assert_eq!(refused(&output), refusal, "{requests} requests");
+    }
+}
+
+#[test]
+fn a_side_the_job_does_not_drive_reports_no_request() {
+    let sides = [
+        ("prefill", "read"),
+        ("read", "write"),
+        ("read-large", "write"),
+        ("write", "read"),
+        ("read-rate", "write"),
+        ("write-rate", "read"),
+    ];
+    for (job, side) in sides {
+        for key in ["total_ios", "io_bytes"] {
+            let output = member(OUTPUT, job, side, key, 4096);
+            assert_ne!(output, OUTPUT);
+            assert_eq!(refused(&output), Refusal::Idle(job), "{job} {side} {key}");
+        }
+        for key in ["total_ios", "io_bytes"] {
+            let output = member(OUTPUT, job, "trim", key, 4096);
+            assert_eq!(refused(&output), Refusal::Idle(job), "{job} trim {key}");
+        }
+        let synced = member(OUTPUT, job, "sync", "total_ios", 1);
+        assert_eq!(refused(&synced), Refusal::Idle(job), "{job} sync");
+    }
+    let workload = flushed_mixed();
+    let synced = member(FLUSHED, "read", "sync", "total_ios", 1);
+    assert_eq!(
+        judge(&workload, synced.as_bytes()),
+        Err(Refusal::Idle("read")),
+        "a sync in a job that holds no fsync"
+    );
+    assert_eq!(
+        Refusal::Idle("read").to_string(),
+        "job read: a side the job does not drive reports requests"
+    );
+}

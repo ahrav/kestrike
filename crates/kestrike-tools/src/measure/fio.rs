@@ -322,6 +322,7 @@ pub enum Refusal {
     Sync(&'static str),
     Counts(&'static str, u128, u128),
     Windows(&'static str),
+    Idle(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -373,6 +374,10 @@ impl fmt::Display for Refusal {
             ),
             Refusal::NoBytes(job) => write!(f, "job {job}: its side moved no request"),
             Refusal::Windows(job) => write!(f, "job {job}: bw_samples is 0"),
+            Refusal::Idle(job) => write!(
+                f,
+                "job {job}: a side the job does not drive reports requests"
+            ),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
                 "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and one request"
@@ -523,12 +528,29 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let (members, path) = whole(job);
         child(members, word, path)
     };
+    let driven = |job: &Job| {
+        let write = job
+            .options
+            .iter()
+            .any(|(key, value)| *key == "rw" && value == "write");
+        if write { "write" } else { "read" }
+    };
     for job in &expected {
         for word in ["read", "write", "trim"] {
             let (members, path) = side(job.name, word)?;
             if integer(members, "short_ios", &path)? != 0 {
                 return Err(Refusal::Partial(job.name));
             }
+            let moved =
+                integer(members, "total_ios", &path)? + integer(members, "io_bytes", &path)?;
+            if word != driven(job) && moved != 0 {
+                return Err(Refusal::Idle(job.name));
+            }
+        }
+        let (sync, path) = side(job.name, "sync")?;
+        let flushed = job.options.iter().any(|(key, _)| *key == "fsync");
+        if !flushed && integer(sync, "total_ios", &path)? != 0 {
+            return Err(Refusal::Idle(job.name));
         }
     }
     let span = u128::from(workload.volume_gib()) << 30;
@@ -544,14 +566,19 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     for job in &expected {
         let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
         let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
+        let (members, path) = side(job.name, driven(job))?;
+        let requests = integer(members, "total_ios", &path)?;
+        let bytes = integer(members, "io_bytes", &path)?;
+        let (low, high) = match number("bs") {
+            Some(block) => (block, block),
+            None => (least, largest),
+        };
+        if bytes < requests * low || bytes > requests * high || bytes % BLOCK != 0 {
+            return Err(Refusal::Counts(job.name, bytes, requests));
+        }
         let Some(seconds) = number("runtime") else {
             continue;
         };
-        let word = match option("rw").is_some_and(|(_, value)| value == "write") {
-            true => "write",
-            false => "read",
-        };
-        let (members, path) = side(job.name, word)?;
         let runtime = integer(members, "runtime", &path)?;
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name));
@@ -563,15 +590,6 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         if runtime > total + 1 {
             return Err(Refusal::Overrun(job.name));
-        }
-        let requests = integer(members, "total_ios", &path)?;
-        let bytes = integer(members, "io_bytes", &path)?;
-        let (low, high) = match number("bs") {
-            Some(block) => (block, block),
-            None => (least, largest),
-        };
-        if bytes < requests * low || bytes > requests * high || bytes % BLOCK != 0 {
-            return Err(Refusal::Counts(job.name, bytes, requests));
         }
         if requests == 0 {
             return Err(Refusal::NoBytes(job.name));
