@@ -1,5 +1,5 @@
 //! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
-//! store. `start` saves the whole inherited `sigaction`, handler, flags and
+//! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
 //! mask, and `drop` restores it, so a process that inherited a non-default
 //! action keeps it once the loop ends.
 
@@ -24,15 +24,44 @@ pub(crate) struct Serving {
     limit: Duration,
     #[cfg(test)]
     reported: bool,
+    signal: libc::c_int,
     previous: libc::sigaction,
 }
 
 impl Serving {
     pub(crate) fn start(limit: Duration) -> Self {
-        assert!(
-            !ACTIVE.swap(true, Ordering::Relaxed),
-            "one serving loop owns SIGTERM at a time"
-        );
+        #[cfg_attr(
+            not(test),
+            expect(unused_mut, reason = "only the test build records the limit")
+        )]
+        let mut serving = Self::installed();
+        eprintln!("owner serving until {limit:?} or SIGTERM");
+        #[cfg(test)]
+        {
+            serving.start = Instant::now();
+            serving.limit = limit;
+        }
+        serving
+    }
+
+    pub(crate) fn installed() -> Self {
+        match Self::try_installed() {
+            Ok(serving) => serving,
+            Err(held) if held.raw_os_error().is_none() => panic!("{held}"),
+            Err(_) => panic!("SIGTERM accepts the close handler"),
+        }
+    }
+
+    pub(crate) fn try_installed() -> std::io::Result<Self> {
+        Self::installed_on(libc::SIGTERM)
+    }
+
+    pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return Err(std::io::Error::other(
+                "one serving loop owns SIGTERM at a time",
+            ));
+        }
         REQUESTED.store(false, Ordering::Relaxed);
         // SAFETY: the handler performs one atomic store, which is async-signal-safe; a zeroed
         // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
@@ -42,26 +71,24 @@ impl Serving {
             action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             let mut previous: libc::sigaction = std::mem::zeroed();
-            (
-                libc::sigaction(libc::SIGTERM, &action, &mut previous),
-                previous,
-            )
+            (libc::sigaction(signal, &action, &mut previous), previous)
         };
         if installed != 0 {
+            let refused = std::io::Error::last_os_error();
             // No `Serving` exists yet to release the flag from `Drop`.
             ACTIVE.store(false, Ordering::Relaxed);
-            panic!("SIGTERM accepts the close handler");
+            return Err(refused);
         }
-        eprintln!("owner serving until {limit:?} or SIGTERM");
-        Self {
+        Ok(Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
-            limit,
+            limit: Duration::MAX,
             #[cfg(test)]
             reported: false,
+            signal,
             previous,
-        }
+        })
     }
 
     /// Whether a SIGTERM ended the loop: `keep` saw the request and printed the
@@ -97,8 +124,8 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        // SAFETY: restores the action `start` replaced, handler, flags and mask alike.
-        unsafe { libc::sigaction(libc::SIGTERM, &self.previous, std::ptr::null_mut()) };
+        // SAFETY: `drop` restores the handler, flags and mask saved by `Serving::installed`.
+        unsafe { libc::sigaction(self.signal, &self.previous, std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
     }
 }

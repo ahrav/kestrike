@@ -38,6 +38,16 @@ fn canary_admitted() -> (World, Gate, Action) {
     (world, gate, first.admitted[0])
 }
 
+/// `action`'s grade over `world`, under `plant` when one is given, with the switch's reading after it.
+fn graded(world: &mut World, action: &Action, plant: Option<Plant>) -> (Grade, bool) {
+    let observation = world.observation();
+    let grade = || grade(action, &observation, &bounds());
+    match plant {
+        Some(plant) => under(plant, grade),
+        None => (grade(), false),
+    }
+}
+
 #[test]
 fn the_exclusion_plant_reads_changed_only_where_the_rule_refuses_a_pair_within_the_caps() {
     let pairs = [(host(1), Some(host(3)))];
@@ -63,21 +73,38 @@ fn the_exclusion_plant_reads_changed_only_where_the_rule_refuses_a_pair_within_t
 fn the_unrestarted_healthy_plant_reads_changed_until_the_rule_grades_full_evidence() {
     let (mut world, _, action) = canary_admitted();
     let healthy = Grade::Healthy { full: true };
-    let graded = |world: &mut World, plant: Option<Plant>| {
-        let observation = world.observation();
-        let grade = || grade(&action, &observation, &bounds());
-        match plant {
-            Some(plant) => under(plant, grade),
-            None => (grade(), false),
-        }
-    };
     let plant = Some(Plant::UnrestartedIsHealthy);
-    assert_eq!(graded(&mut world, None).0, Grade::Inconclusive);
-    assert_eq!(graded(&mut world, plant), (healthy, true));
+    assert_eq!(graded(&mut world, &action, None).0, Grade::Inconclusive);
+    assert_eq!(graded(&mut world, &action, plant), (healthy, true));
     world.complete(&action);
-    assert_eq!(graded(&mut world, None).0, healthy);
+    assert_eq!(graded(&mut world, &action, None).0, healthy);
     assert_eq!(
-        graded(&mut world, plant),
+        graded(&mut world, &action, plant),
+        (healthy, false),
+        "the rule grades the restarted shard healthy with full evidence"
+    );
+}
+
+#[test]
+fn the_healthy_at_bump_plant_reads_changed_from_the_bump_until_the_rule_grades_full_evidence() {
+    let (mut world, _, action) = canary_admitted();
+    let healthy = Grade::Healthy { full: true };
+    let plant = Some(Plant::HealthyAtBump);
+    assert_eq!(graded(&mut world, &action, None).0, Grade::Inconclusive);
+    assert_eq!(
+        graded(&mut world, &action, plant),
+        (Grade::Inconclusive, false),
+        "the record keeps the admitted attempt count, so the planted branch is not reached"
+    );
+    // The bump alone: the record names the host at the next attempt count, under the report from before it.
+    world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+    assert_eq!(graded(&mut world, &action, None).0, Grade::Inconclusive);
+    assert_eq!(graded(&mut world, &action, plant), (healthy, true));
+    world.records.get_mut(&shard(1)).unwrap().attempts -= 1;
+    world.complete(&action);
+    assert_eq!(graded(&mut world, &action, None).0, healthy);
+    assert_eq!(
+        graded(&mut world, &action, plant),
         (healthy, false),
         "the rule grades the restarted shard healthy with full evidence"
     );
@@ -217,4 +244,63 @@ fn the_canary_on_basic_plant_reads_changed_only_while_the_canary_holds_basic_evi
     world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
     assert_eq!(ticked(&world, &gate, None, Vec::new()).0, waiting);
     assert_eq!(ticked(&world, &gate, plant, Vec::new()), (next, true));
+}
+
+/// The four-host zone with every restart of color A at full evidence, and the gate once it read that color done.
+fn color_a_done() -> (World, Gate) {
+    let mut world = World::new();
+    let mut gate = gate();
+    let mut commands = vec![start(A, release(1, NEW))];
+    for _ in 0..12 {
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        world.later(20);
+        for action in &outcome.admitted {
+            world.complete(action);
+        }
+        if outcome.state == State::Done {
+            return (world, gate);
+        }
+    }
+    panic!("the gate read color A done in no tick");
+}
+
+#[test]
+fn the_later_color_done_plant_reads_changed_only_where_the_rule_reads_a_later_color_undone() {
+    let plant = Some(Plant::LaterColorDone);
+    let first = vec![start(A, release(1, NEW))];
+    let admitted = (State::Admitting, None, vec![(1, 1)]);
+    assert_eq!(
+        ticked(&World::new(), &gate(), None, first.clone()).0,
+        admitted
+    );
+    assert_eq!(
+        ticked(&World::new(), &gate(), plant, first),
+        (admitted, false),
+        "the planted branch leaves the release's first color to the rule"
+    );
+    // Color B at its start: no shard of H3 and H4 has restarted.
+    let (mut world, mut gate) = color_a_done();
+    let second = vec![start(B, release(1, NEW))];
+    let (starts, _) = ticked(&world, &gate, None, second.clone());
+    assert_eq!(starts, (State::Admitting, None, vec![(3, 3)]));
+    let done = (State::Done, None, vec![]);
+    assert_eq!(
+        ticked(&world, &gate, plant, second.clone()),
+        (done.clone(), true)
+    );
+    // Color B run to its end under the rule: both readings agree.
+    let mut commands = second;
+    for _ in 0..12 {
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        world.later(20);
+        for action in &outcome.admitted {
+            world.complete(action);
+        }
+    }
+    assert_eq!(ticked(&world, &gate, None, Vec::new()).0, done);
+    assert_eq!(
+        ticked(&world, &gate, plant, Vec::new()),
+        (done, false),
+        "the rule reads the second color done"
+    );
 }

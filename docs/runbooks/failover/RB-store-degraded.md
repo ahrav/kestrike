@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
-| Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`). |
-| Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1. |
+| Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry still reads `entries.watermark` `log`, the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it, and the escalation is acknowledged. |
-| Escalation | `{escalation_store}` |
-| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
-| Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`. |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2) and for a restore (steps R2 and R3). |
+| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
+| Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
 ## What the code does during an outage
 
@@ -29,9 +29,11 @@
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
 - INVALIDATEs stay held until their coverage page write is acknowledged. At `INVALIDATIONS` (64) held pairs a new
   INVALIDATE is refused (`net/owner.rs`); `mutation-backlog-full` reads that gauge.
-- Ownership writes wait: a restart bump that fails holds (`hold-store` or `unknown-recovery-write`), a record read
-  that fails ends the process `Rerun::Records`, and the next incarnation runs once the supervisor reruns it
-  (`host/exit.rs`).
+- Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
+  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
+  reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
+  entry reaches a report: a hold that ended `Exit::Held` leaves the host's reports none
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)).
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
   with source `Store` and clears `complete.store`; reads never tally `Unknown`, so
   `store-unknown-rate-reconciler` watches a loop that writes, which the service does not run.
@@ -132,8 +134,11 @@
 - **Deviation:** a restart still holds with `entries.recovery.store` `unknown` after the store answers: open
   [RB-unknown-write](RB-unknown-write.md), which reads the shard record before any other act, since the write
   may have committed. A restart still holds on any other store class: open
-  [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A gauge that
-  stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
+  [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A restart that
+  holds again on such a class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
+  nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
+  denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
+  that stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
   `entries.store.unavailable` still rises past the timeout: that owner's reads still fail, and the outage is not
   over for it; escalate to `{escalation_store}` with the host and return to step 2. An owner's
   `entries.store.refused` still rises past the timeout: a denial is still in force, or a writer's condition
@@ -298,11 +303,19 @@ back to any version at or above them ([the reconciler guide](../../agents/reconc
 ## A host owner's failed watermark log
 
 `store-regression` with `entries.watermark` `log` (page, from the store guide): the owner's store client could not
-make a mark it raised durable in its own watermark log, so it withdrew and stays withdrawn (`record` in
-`storage/store/client.rs`, WATERMARK). Every later request of that client returns `withdrawn` at the client. A
-result whose mark the log did not record returns `log`, and the store may hold that write. The alarm shows a fault
-of the host's own log. It shows no change of the store, so it is no ground for the steps of
-[a store restore](#store-restore).
+make a mark it raised durable in its own watermark log, so it withdrew, and that client stays withdrawn (`record`
+in `storage/store/client.rs`, WATERMARK). Every later request of that client returns `withdrawn` at the client. A
+result whose mark the log did not record returns `log`, and the store may hold that write. The withdrawal ends
+with the incarnation and not with a repair. A completion that shows the client withdrawn ends the tenure
+(`client_withdrawn` in `host/duties.rs`): `Rerun::Withdrawn`, except that a view's completion returns the exit
+its poll names where it names one (`viewed` in `host/duties.rs`). A rerun ends the process. An exit that parks it
+(`Exit::parks` in `host/exit.rs`) holds it until its next role read, which fails on the withdrawn client and
+ends the process `Rerun::Records` (`Rerun` in `host/exit.rs`). The next incarnation the supervisor starts opens a
+client over the watermark the log then holds, and where the log reloads that client starts admitted
+(`Client::open` in `storage/store/client.rs`). After a failed write the log holds each raised mark at its value
+from before the raise or at the raised one (`raise` in `storage/store/watermark.rs`), so that watermark can lack
+the raise the client did not record. The alarm shows a fault of the host's own log. It shows no change of the
+store, so it is no ground for the steps of [a store restore](#store-restore).
 
 ### Step L1: Read the withdrawal
 
@@ -316,12 +329,24 @@ of the host's own log. It shows no change of the store, so it is no ground for t
   `TBD - BLOCKS EXECUTION`: until it exists, record the raw item and its `ver`, read which tenure serves from
   the fresh reports' entries of the shard (`entries.serving` and `entries.tenure`), and mark the record's tenure
   not read.
-- **Expected invariant:** `entries.watermark` keeps `log`, the first cause that withdrew the client; the withdrawn
-  client issues no store request, so this host writes no record.
+- **Expected invariant:** `entries.watermark` reads `log`, the first cause that withdrew the client, on the
+  reports of the incarnation that raised the mark, and that client issues no store request. `log` sets no
+  `entries.withdrawal`: the duties withdraw the tenure for a regression alone (`client_withdrawn` in
+  `host/duties.rs`). The tenure ends on the completion that shows the withdrawal: `Rerun::Withdrawn`, or the
+  exit a view's poll names (`viewed` in `host/duties.rs`), which can park the process until its next role read
+  ends it `Rerun::Records`. Where a supervisor reruns it and the log reloads, the next incarnation opens an
+  admitted client over the log: its entry can read `entries.watermark` `clear`, and its sequence reads the
+  records again and can write them.
 - **Timeout:** none.
 - **Deviation:** `entries.watermark` reads `regression`, `checkpoint` or `namespace`: follow
   [a store restore](#store-restore). Several hosts read `log` in the same window: escalate to
-  `{escalation_store}` with the hosts.
+  `{escalation_store}` with the hosts. The entry reads `clear` on a later report: a new incarnation runs over the
+  log as it stands, and the alarm's end shows no repair of the log. Record that entry's `entries.tenure` and the
+  shard record's `ver`, and escalate as step L2 states. A later report holds no entry for the volume: the agent
+  seals an entry only from a status no older than `STALE_US`, 3 s (`Agent::seal` in `host/agent.rs`), so no
+  process reports for the volume: the incarnation ended and nothing reran it, or its rerun has not reported.
+  `store-regression` is quiet on a missing entry, and that end of the alarm shows no repair of the log either.
+  Record the last report that held the entry and the shard record's `ver`, and escalate as step L2 states.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry's fields, the shard record or its raw item, and its `ver`.
@@ -332,10 +357,13 @@ of the host's own log. It shows no change of the store, so it is no ground for t
 - **Precondition:** step L1.
 - **Target proof:** the host and its watermark log.
 - **Action:** `TBD - BLOCKS EXECUTION`: no owner process or supervisor ships on this tree, and no command repairs
-  a host's watermark log or starts a client over it. Escalate to `{escalation_store}` with step L1's evidence.
+  a host's watermark log. Where a supervisor runs, it starts the next incarnation, whose client opens over the
+  log as it stands where the log reloads, with no repair (`Rerun::Withdrawn` in `host/exit.rs`). Escalate to
+  `{escalation_store}` with step L1's evidence.
   Never delete or reset the log: a log older than the client's last raise lowers the floor its reads are checked
   against ([a lost watermark file](#a-lost-watermark-file)).
-- **Expected invariant:** the log holds every mark the client raised, or the client stays withdrawn.
+- **Expected invariant:** the log holds every mark the client raised. Until the repair shows that, a rerun opens
+  a client where the log reloads, over a log that can lack the raise the failed write did not record.
 - **Timeout:** none.
 - **Deviation:** none.
 - **Retry or reconcile:** none.

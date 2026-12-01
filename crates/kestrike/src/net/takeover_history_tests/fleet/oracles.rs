@@ -260,8 +260,9 @@ pub(crate) struct Settle {
     /// The blockers the shard's last recovery reported.
     pub(crate) blockers: usize,
     /// The tenures that opened a client session and that the fleet's own close ended with an authority other than
-    /// `Serving`. A tenure that `serve::teardown` ended at a `Rerun` or a `Deposed` exit is judged by that exit
-    /// (`hosts::unscripted_exit`, the first rule of `Report::credit`) and is counted in no shard's withdrawals.
+    /// `Serving`. A tenure whose serving duties named an exit, torn down through `serve::teardown` or dropped in
+    /// its slot, is judged by that exit (`hosts::unscripted_exit`, the first rule of `Report::credit`) and is
+    /// counted in no shard's withdrawals.
     pub(crate) withdrawals: usize,
     pub(crate) rounds: Vec<u64>,
 }
@@ -400,13 +401,16 @@ impl Waits {
     }
 }
 
-/// What a shard's serving duties did on its records over `rounds` fleet rounds: the reads of its volume record, of
-/// its shard record and of any other of its records, the writes of its shard record and coverage pages, and the
-/// writes of its volume record. The duties' one volume-record write is the owner's drop of ended pairs the reclaim
-/// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach. `faulted` counts the rounds of
-/// the interval in which a store outage or latency reaching the duties' actor, or in a run with hosts a store outage
-/// of the duties' holder host, or that window's first recovery window, was in force, and `splits` the windows that
-/// reached them: such a window holds the views back.
+/// What a shard's serving duties did on its records over `rounds` fleet rounds. `volume`, `shard` and `other` hold
+/// the reads of its volume record, of its shard record and of any other of its records. `writes` holds the duties'
+/// writes of its shard record, its volume record, its replacement receipt and its coverage pages, less the drops;
+/// [`untouched`] fails a watch that holds one by [`VIEW_WRITE`]. `drops` holds the volume-record writes that are
+/// drops of ended pairs, classed by the content of each write and not by the job that submits it: an exact write
+/// that names a committed version and writes it with one recorded pair or more removed, each pinning an `Ended`
+/// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
+/// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
+/// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
+/// force, and `splits` the windows that reached them: such a window holds the views back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -1067,7 +1071,8 @@ pub(crate) const RECOVERY_REQUEST: &str = "witness first-recovery-request missin
 pub(crate) const PLANE_REPAIR: &str =
     "a zone loop planned a step other than a census release during its control-plane outage";
 pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
-pub(crate) const UNPLANNED: &str = "a reconciler tick's plan holds census reservations or releases that the reconcilers' log does not count";
+pub(crate) const UNPLANNED: &str = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
+pub(crate) const SHARD_ROWS: &str = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row";
 pub(crate) const UNFIRED: &str = "a dependency-fault window fired in another round than the driver logged its episode's trigger holding";
 
 /// The most requests one count row of a report holds. A run sends far fewer, and the judgments' sums of rows at or
@@ -1161,6 +1166,64 @@ fn unclosed(report: &super::Report) -> Option<Verdict> {
     let plane = planes.find(|plane| plane.healed.is_some_and(|healed| healed < plane.fired))?;
     let at = format!("zone {} fired {}", plane.zone, plane.fired);
     Some(fail(UNCOUNTED, at))
+}
+
+/// The failure, by [`UNCOUNTED`], of a run whose store window holds, in its fault span or in its first recovery
+/// window, a row with more stopped requests than reads and writes. A stopped request is one of its row's reads and
+/// writes, so such a row is no count of requests, and it reads as no passed request (`Sent::passed`) to each
+/// judgment and witness that takes a span's passed requests row by row.
+fn overstopped(report: &super::Report) -> Option<Verdict> {
+    let mut windows = report.degraded.windows.iter();
+    let (window, ((actor, key), sent)) = windows.find_map(|window| {
+        let spans = [window.during(), window.first()];
+        let mut rows = spans.into_iter().flatten().flat_map(|(_, sent)| sent);
+        let row = rows.find(|(_, sent)| sent.stopped > sent.reads + sent.writes)?;
+        Some((window, row))
+    })?;
+    let at = format!(
+        "{:?} fired {} actor {actor} {key:?}: {sent:?}: more stopped requests than reads and writes",
+        window.action, window.fired
+    );
+    Some(fail(UNCOUNTED, at))
+}
+
+/// Whether the report's shard rows are its shape's shards, one row a shard from shard 1 on. The host rules and a
+/// scenario's witnesses read a cell's row by its place in those rows, so `hosts::outcome` reads this ahead of them
+/// and leaves a report that fails it to the dependency-fault judgment ([`degraded`]), which fails it by a cell's
+/// rule or by [`SHARD_ROWS`].
+pub(crate) fn listed(report: &super::Report) -> bool {
+    let rows = report
+        .shards
+        .iter()
+        .map(|shard| shard.placement.shard.get());
+    rows.eq(1..=report.config.shape.shards)
+}
+
+/// The failure, by [`SHARD_ROWS`], of a report that holds other shard rows than its shape's shards, one row a shard
+/// from shard 1 on, as the fleet places and reports them: the judgments of each cell, of a restart cell's other
+/// shards and of the duties a store window faults read those rows, and would pass a shard whose row a report lacks
+/// or holds under another shard's number. In a run whose reconcilers run (`Scenario::repairs`) the fleet also writes
+/// one settled row a shard row, in the rows' order, which the recovery judgment ([`UNRECOVERED`]) reads; a run
+/// with no reconciler writes none, and that judgment reads none there.
+fn unlisted(report: &super::Report) -> Option<Verdict> {
+    let rows = || report.shards.iter().map(|shard| shard.placement.shard);
+    let shards = report.config.shape.shards;
+    if !listed(report) {
+        let held: Vec<u32> = rows().map(|shard| shard.get()).collect();
+        return Some(fail(
+            SHARD_ROWS,
+            format!("shard rows {held:?} of {shards} shards"),
+        ));
+    }
+    let settled = || report.evidence.settled.iter().map(|settled| settled.shard);
+    if report.config.scenario.repairs() && !settled().eq(rows()) {
+        let held: Vec<u32> = settled().map(|shard| shard.get()).collect();
+        return Some(fail(
+            SHARD_ROWS,
+            format!("settled rows {held:?} of {shards} shards"),
+        ));
+    }
+    None
 }
 
 /// One episode of a run's script as the dependency-fault judgments read it: its action, its store reach and its heal.
@@ -1447,33 +1510,42 @@ enum Held {
 /// (`HostLog::boot`) whose acknowledged INVALIDATEs hold the workload's object (`ShardReport::invalidated`,
 /// `fleet::BOOT_INVALIDATE`). [`Held::Booted`] holds that and one booted row ([`DegradedLog::booted`]) for each
 /// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by a tick of that
-/// zone in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick, in run order, whose plan
-/// reserved a replacement, which is also the first tick whose requests hold a write of its zone's census: the
-/// replacement's reservation is the loops' first census write. [`Held::AttachRecorded`] holds from the first tick
-/// of the stuck cell's zone loop whose plan holds the recorded attach of the cell's shard
-/// (`degraded::STUCK_CELL`), which is also the loop's first tick whose requests hold a write of that cell's
-/// volume record: the replacement's recorded attach is the loop's first write of that record
-/// ([`planned_write`]). A tick runs in its round after that round's episodes, so a tick's record holds from the
-/// next round's start. `None` when a record is missing, repeated or unbound.
+/// zone's loops ([`of_loop`]) in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick of
+/// a zone's loop, in run order, whose plan reserved a replacement, which is also the run's first tick whose requests
+/// hold a write of its zone's census: the replacement's reservation is the loops' first census write.
+/// [`Held::AttachRecorded`] holds from the first tick of the stuck cell's zone loop whose plan holds the recorded
+/// attach of the cell's shard (`degraded::STUCK_CELL`), which is also the run's first tick whose requests hold a
+/// write of that cell's volume record: the replacement's recorded attach is the first write of that record
+/// ([`planned_write`]). The planning tick is one of its zone's loops ([`of_loop`]), and the write is read over every
+/// tick of the run, so a tick under another actor plans nothing and an earlier write under any actor leaves the
+/// plan unbound. A tick runs in its round after that round's episodes, so a tick's record holds from the next
+/// round's start. `None` when a record is missing, repeated or unbound.
 ///
 /// [`DegradedLog::booted`]: super::degraded::DegradedLog::booted
 fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
     use super::degraded::Kind;
     let degraded = &report.degraded;
-    let mut ticks = ticks_in_order(degraded);
+    let shape = &report.config.shape;
+    let ticks = ticks_in_order(degraded);
     match held {
         Held::Reserved => {
             let census = |tick: &super::degraded::Tick| {
                 crate::storage::store::Key::Standbys(crate::failover::standbys::Zone(tick.zone))
             };
-            return planned_write(&ticks, |&(kind, _)| kind == Kind::Reserve, census);
+            let reserved = |tick: &super::degraded::Tick| {
+                let mut steps = tick.steps.iter();
+                of_loop(shape, tick, tick.zone) && steps.any(|&(kind, _)| kind == Kind::Reserve)
+            };
+            return planned_write(&ticks, reserved, census);
         }
         Held::AttachRecorded => {
             let stuck = &report.shards.get(super::degraded::STUCK_CELL)?.placement;
             let record = crate::storage::store::Key::Volume(stuck.volume);
             let step = (Kind::RecordAttach, stuck.shard.get());
-            ticks.retain(|tick| of_loop(report, tick, stuck.zone.0));
-            return planned_write(&ticks, |of| *of == step, |_| record);
+            let recorded = |tick: &super::degraded::Tick| {
+                of_loop(shape, tick, stuck.zone.0) && tick.steps.contains(&step)
+            };
+            return planned_write(&ticks, recorded, |_| record);
         }
         Held::Acknowledged | Held::Booted => {}
     }
@@ -1491,8 +1563,8 @@ fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
             let (Some(&(_, round)), None) = (rows.next(), rows.next()) else {
                 return None;
             };
-            let ticked =
-                (degraded.ticks.iter()).any(|tick| (tick.zone, tick.round) == (zone, round));
+            let mut ticks = degraded.ticks.iter();
+            let ticked = ticks.any(|tick| of_loop(shape, tick, zone) && tick.round == round);
             (report.recon.booted.contains(&zone) && ticked).then_some(())?;
             from = from.max(round.checked_add(1)?);
         }
@@ -1501,12 +1573,13 @@ fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
     Some(from)
 }
 
-/// The round after the first of `ticks` whose plan holds a step `planned` passes, where that tick is also the first
-/// of `ticks` whose requests hold a write of the key `record` names for it (`Tick::sent`, which the store double
-/// counts). `None` when no tick plans such a step, none sent such a write, or the two are different ticks.
+/// The round after the first of `ticks` that `planned` passes, a tick of a loop whose plan holds the step, where
+/// that tick is also the first of `ticks` whose requests hold a write of the key `record` names for it
+/// (`Tick::sent`, which the store double counts). `None` when no tick plans such a step, none sent such a write, or
+/// the two are different ticks.
 fn planned_write(
     ticks: &[&super::degraded::Tick],
-    planned: impl Fn(&(super::degraded::Kind, u32)) -> bool,
+    planned: impl Fn(&super::degraded::Tick) -> bool,
     record: impl Fn(&super::degraded::Tick) -> crate::storage::store::Key,
 ) -> Option<u64> {
     let wrote = |tick: &&&super::degraded::Tick| {
@@ -1514,7 +1587,7 @@ fn planned_write(
         let mut sent = tick.sent.iter();
         sent.any(|(key, sent)| *key == record && sent.writes > 0)
     };
-    let step = ticks.iter().find(|tick| tick.steps.iter().any(&planned))?;
+    let step = ticks.iter().find(|tick| planned(tick))?;
     let write = ticks.iter().find(wrote)?;
     std::ptr::eq(*step, *write).then(|| step.round.checked_add(1))?
 }
@@ -1678,31 +1751,88 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     Some(fail(UNSCRIPTED, format!("episode {at}: no window")))
 }
 
-/// The failure of a run whose ticks' plans hold other counts of reservation and census-release steps than the
-/// reconcilers' own log of the run: its reservations and its releases, which the fleet counts where a step
-/// advanced. A designation of that log carries its shard, host and round, which the repair witnesses and the
-/// enrollment rule read; the other step kinds have no second record in the report.
-fn unplanned(report: &super::Report) -> Option<Verdict> {
+/// The failure of a run whose logged ticks and whose outcome rows (`ReconLog::outcomes`) are not two records of the
+/// same actuations. A tick logs the steps of the plan its survey made, and a row is one outcome the actuation of
+/// that plan returned, under the tick's round and actor; `ZoneLoop::actuate` returns one outcome for each planned
+/// step, in plan order, and none for a survey it does not actuate. So, in order: a tick that did not actuate holds
+/// no step; every row stands at the round and actor of a tick; the steps of the ticks of one round and actor, in log
+/// order, are the kinds and shards of that round's and actor's rows, in log order, which leaves a tick that did not
+/// actuate no row and a tick logged twice no rows for its second copy; and the log's reservations and census
+/// releases are its `Reserve` and `Release` rows that advanced, since only an advanced step made or observed its
+/// effect. A tick's request bound grants each of its steps a row of the step table ([`span_verdict`]), so a step
+/// that no outcome bears out, of any kind, fails here.
+pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
     use super::degraded::Kind;
-    let log = &report.degraded;
-    if log.ticks.is_empty() {
-        return None;
-    }
-    let steps = |kind: Kind| {
-        let steps = log.ticks.iter().flat_map(|tick| tick.steps.iter());
-        steps.filter(|(of, _)| *of == kind).count()
-    };
+    type Stepped = BTreeMap<(u64, u32), Vec<(Kind, u32)>>;
     let recon = &report.recon;
+    let place = |(round, actor): (u64, u32)| format!("round {round} actor {actor}");
+    let mut planned = Stepped::new();
+    for tick in &report.degraded.ticks {
+        let at = (tick.round, tick.actor);
+        if !tick.actuated && !tick.steps.is_empty() {
+            let idle = format!("{}: did not actuate and holds {:?}", place(at), tick.steps);
+            return Some(fail(UNPLANNED, idle));
+        }
+        let steps = planned.entry(at).or_default();
+        steps.extend(tick.steps.iter().copied());
+    }
+    let mut returned = Stepped::new();
+    for row in &recon.outcomes {
+        let (at, step) = ((row.round, row.actor), row.planned());
+        if !planned.contains_key(&at) {
+            let stray = format!("{}: no tick holds {step:?}", place(at));
+            return Some(fail(UNPLANNED, stray));
+        }
+        returned.entry(at).or_default().push(step);
+    }
+    for (at, steps) in &planned {
+        let outcomes = returned.get(at).map_or(&[][..], Vec::as_slice);
+        if steps != outcomes {
+            let unequal = format!("{}: steps {steps:?}, outcomes {outcomes:?}", place(*at));
+            return Some(fail(UNPLANNED, unequal));
+        }
+    }
+    let advanced = |kind: Kind| {
+        let rows = recon.outcomes.iter().filter(|row| row.advanced());
+        rows.filter(|row| row.planned().0 == kind).count()
+    };
     let counted = [
         (Kind::Reserve, recon.reservations as usize),
         (Kind::Release, recon.releases as usize),
     ];
-    let (kind, logged) = (counted.into_iter()).find(|(kind, logged)| steps(*kind) != *logged)?;
-    let planned = steps(kind);
+    let (kind, logged) = (counted.into_iter()).find(|(kind, logged)| advanced(*kind) != *logged)?;
+    let rows = advanced(kind);
     Some(fail(
         UNPLANNED,
-        format!("{kind:?}: {planned} planned, {logged} logged"),
+        format!("{kind:?}: {rows} advanced, {logged} counted"),
     ))
+}
+
+/// The zone of the reconciler whose store actor is `actor`, as the fleet starts the reconcilers of `shape`:
+/// `Shape::reconcilers` a zone, zone by zone from zone 1, under the actors that follow the members'. `None` for an
+/// actor of no reconciler of the shape.
+pub(crate) fn loop_zone(shape: &super::Shape, actor: u32) -> Option<u16> {
+    let index = actor.checked_sub(shape.members())?;
+    let zone = index.checked_div(u32::from(shape.reconcilers))?;
+    (zone < u32::from(shape.zones)).then(|| zone as u16 + 1)
+}
+
+/// The first of `ticks`, given in the order they ran, that its reconciler ran less than a tick period
+/// (`reconcile::TICK_ROUNDS`) after that reconciler's tick before it, where a bound reads one of the two (`read`),
+/// with the round of that earlier tick. The fleet ticks a reconciler at most once a period, and a bound that allows
+/// one request or one listing a tick bounds a reconciler only over ticks that lie a period apart. `ticks` are the
+/// ticks of the whole run and not those of the bound's span alone: a tick the bound reads and that reconciler's
+/// tick of the same period on the other side of the span's start or end are two ticks of one period as well.
+fn crowded<'a>(
+    ticks: impl IntoIterator<Item = &'a super::degraded::Tick>,
+    read: impl Fn(&super::degraded::Tick) -> bool,
+) -> Option<(&'a super::degraded::Tick, u64)> {
+    let mut last: BTreeMap<u32, &super::degraded::Tick> = BTreeMap::new();
+    ticks.into_iter().find_map(|tick| {
+        let before = last.insert(tick.actor, tick)?;
+        let near = tick.round.abs_diff(before.round) < super::reconcile::TICK_ROUNDS;
+        (near && (read(before) || read(tick))).then_some((tick, before.round))
+    })
 }
 
 /// The run's reconciler ticks in the order they ran: by round, and by log order within one round.
@@ -1724,7 +1854,11 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// the outage whose status read
 /// its instance or its volume listing complete, or a tick with no status, fails [`PLANE_STATUS`]; more instance
 /// listings or more volume listings than the outage's loop ticks, or more attachment listings of one volume than
-/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`], where each counted check of a
+/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`], where the loop ticks are the
+/// ticks that name the zone under the actor of a reconciler the shape runs in it ([`loop_zone`]), one of them that
+/// its reconciler ran less than a tick period from its tick before or after it, inside the outage or past its
+/// firing or its heal ([`crowded`]), fails [`PLANE_BOUND`] before the status rows are
+/// counted against them, and each counted check of a
 /// host and a volume (`Plane::enrolls`) must match one distinct attachment listing the zone double logged under
 /// that host's enrollment check of that volume in the window (`Plane::checks`), or it fails
 /// [`UNCHECKED_ENROLLMENT`]; a window with no closing
@@ -1732,14 +1866,12 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// between the firing and the closing reading fails [`PLANE_CALL`];
 /// and a census entry of the firing that the closing census lacks, whose host does not own the shard then, fails
 /// [`CENSUS_DROPPED`]; and more instance listings or more volume listings in the first recovery window than the
-/// loop's ticks in it fail [`PLANE_HEAL_BOUND`]. The census is read at the firing and at the close alone, so an
+/// loop's ticks in it, counted and read a tick period apart as the outage's are, fail [`PLANE_HEAL_BOUND`]. The census is read at the firing and at the close alone, so an
 /// entry dropped and restored between them passes. The report holds no record of the hosts' enrollment checks in
 /// the first recovery window, so that window's attachment listings are counted and not bounded.
-fn plane_verdict(
-    plane: &super::degraded::Plane,
-    log: &super::degraded::DegradedLog,
-) -> Option<Verdict> {
+fn plane_verdict(plane: &super::degraded::Plane, report: &super::Report) -> Option<Verdict> {
     use crate::failover::zone_loop::tests::world::Event;
+    let log = &report.degraded;
     let at = format!("zone {} fired {}", plane.zone, plane.fired);
     let mutating = |event: &Event| matches!(event, Event::Attach(..) | Event::Detach(..));
     if plane.during.iter().any(mutating) {
@@ -1759,8 +1891,18 @@ fn plane_verdict(
             format!("{at}: {kind:?} of shard {shard}"),
         ));
     }
-    // The outage's ticks are those the log holds inside it: each has one status row, and each allows one listing.
-    let ticks = log.ticks.iter().filter(inside).count();
+    // The outage's ticks are those of the zone's loops that the log holds inside it, a tick period apart for each
+    // loop: each has one status row, and each allows one listing.
+    let shape = &report.config.shape;
+    let looped = |tick: &&super::degraded::Tick| loop_zone(shape, tick.actor) == Some(plane.zone);
+    let ordered = ticks_in_order(log);
+    let ticking = || ordered.iter().copied().filter(looped);
+    if let Some((tick, before)) = crowded(ticking(), |tick| inside(&tick)) {
+        let (actor, round) = (tick.actor, tick.round);
+        let near = format!("{at} actor {actor} rounds {before} and {round}: two ticks of a period");
+        return Some(fail(PLANE_BOUND, near));
+    }
+    let ticks = ticking().filter(inside).count();
     let incomplete = |listed: &(bool, bool)| *listed == (false, false);
     if plane.complete.len() != ticks || !plane.complete.iter().all(incomplete) {
         return Some(fail(PLANE_STATUS, at));
@@ -1819,7 +1961,13 @@ fn plane_verdict(
         let window = healed..healed.saturating_add(super::faults::RECOVERY_ROUNDS);
         let recovering =
             |tick: &&super::degraded::Tick| tick.zone == plane.zone && window.contains(&tick.round);
-        let ticks = log.ticks.iter().filter(recovering).count();
+        if let Some((tick, before)) = crowded(ticking(), |tick| recovering(&tick)) {
+            let (actor, round) = (tick.actor, tick.round);
+            let near =
+                format!("{at} actor {actor} rounds {before} and {round}: two ticks of a period");
+            return Some(fail(PLANE_HEAL_BOUND, near));
+        }
+        let ticks = ticking().filter(recovering).count();
         let instances = first.iter().filter(|event| **event == Event::Instances);
         let volumes = first.iter().filter(|event| **event == Event::Volumes);
         let (instances, volumes) = (instances.count(), volumes.count());
@@ -1831,10 +1979,12 @@ fn plane_verdict(
     None
 }
 
-/// The request bound of one reconciler over one span of a store window. Each tick of the reconciler inside the span
-/// sends on each key at most the reads and writes of its intended operations (`Tick::allowed`), and the ticks'
-/// requests sum to the span's, so the reconciler sent no request outside a tick. A tick whose plan holds a
-/// replacement step, which the table of intended operations does not hold, reads `Unrun` by [`UNTABLED`].
+/// The request bound of one reconciler over one span of a store window. The reconciler's ticks inside the span lie
+/// a tick period apart, and a tick period from its tick before the span and its tick after it ([`crowded`]), each
+/// sends on each key at most the reads and writes of its intended
+/// operations (`Tick::allowed`), and the ticks' requests sum to the span's, so the reconciler sent no request
+/// outside a tick. A tick whose plan holds a replacement step, which the table of intended operations does not
+/// hold, reads `Unrun` by [`UNTABLED`].
 fn span_verdict(
     report: &super::Report,
     actor: u32,
@@ -1845,8 +1995,19 @@ fn span_verdict(
     use crate::storage::store::sim::Sent;
     let log = &report.degraded;
     let mut ticked: BTreeMap<Key, Sent> = BTreeMap::new();
-    let ticks = log.ticks.iter();
-    for tick in ticks.filter(|tick| tick.actor == actor && rounds.contains(&tick.round)) {
+    let ticks = ticks_in_order(log).into_iter();
+    let of_actor: Vec<_> = ticks.filter(|tick| tick.actor == actor).collect();
+    let inside = |tick: &super::degraded::Tick| rounds.contains(&tick.round);
+    // One tick's allowance bounds one tick period: requests logged as two ticks of a period are bounded by neither,
+    // and the span's start or end between the two leaves them two ticks of one period.
+    if let Some((tick, before)) = crowded(of_actor.iter().copied(), inside) {
+        let near = format!(
+            "{at} rounds {before} and {}: two ticks of a period",
+            tick.round
+        );
+        return Some(fail(rule, near));
+    }
+    for tick in of_actor.into_iter().filter(|tick| inside(tick)) {
         if !scoped(report, tick) {
             let scope = format!("{at} round {}: a survey scope past its zone", tick.round);
             return Some(fail(rule, scope));
@@ -1876,10 +2037,11 @@ fn span_verdict(
     (ticked != spanned).then(|| fail(rule, stray))
 }
 
-/// Whether `tick`'s survey scope is its zone's: its shards are the shards the fleet places in its zone, in placement
-/// order, and each volume it names is, for a shard of that scope, the placement's volume or the active or spare
-/// volume of a version of the shard's record. [`Tick::allowed`](super::degraded::Tick::allowed) grants the survey's
-/// reads from this scope.
+/// Whether `tick`'s survey scope is its zone's: it names the zone the shape gives its reconciler ([`of_loop`]),
+/// its shards are the shards the fleet places in that zone, in placement order, and each volume it names is, for a
+/// shard of that scope, the placement's volume or the active or spare volume of a version of the shard's record.
+/// [`Tick::allowed`](super::degraded::Tick::allowed) grants the survey's reads from this scope, the zone's census
+/// among them, so a tick that named another zone would be allowed that zone's census and no shard.
 fn scoped(report: &super::Report, tick: &super::degraded::Tick) -> bool {
     let placed = report.shards.iter().map(|shard| &shard.placement);
     let placed: Vec<_> = placed
@@ -1904,7 +2066,8 @@ fn scoped(report: &super::Report, tick: &super::degraded::Tick) -> bool {
             });
         placement.volume == *volume || recorded
     };
-    shards.eq(tick.shards.iter().copied())
+    of_loop(&report.config.shape, tick, tick.zone)
+        && shards.eq(tick.shards.iter().copied())
         && (tick.volumes.iter()).all(|(volume, shard)| named(volume, *shard))
 }
 
@@ -1952,7 +2115,12 @@ fn faulted(
 /// The request bounds of one store window, for each reconciler it faults: the fault span, from the firing to the
 /// heal or to the end of the run for a window that never healed, by [`FAULT_BOUND`], and then the first recovery
 /// window and the reconciler's first tick at or after the heal, which a latency charge can defer past that window,
-/// by [`HEAL_BOUND`]. A window the report holds open fails [`UNCOUNTED`].
+/// by [`HEAL_BOUND`]; that tick is the reconciler's one tick of its period, so a second one less than a tick period
+/// before or after it ([`crowded`]) fails [`HEAL_BOUND`] too. Each span reads its ticks against the reconciler's
+/// whole run, so two ticks of one period that the heal parts fail [`FAULT_BOUND`], and two that the end of the first
+/// recovery window parts fail [`HEAL_BOUND`]. An outage stops every request of an actor it reaches, so a request of
+/// a faulted reconciler that passed its reach in the fault span of an outage fails [`FAULT_BOUND`]. A window the
+/// report holds open fails [`UNCOUNTED`].
 fn window_verdict(
     window: &super::faults::Window,
     report: &super::Report,
@@ -1969,6 +2137,14 @@ fn window_verdict(
         if let Some(failed) = span_verdict(report, actor, &during, (FAULT_BOUND, &at)) {
             return Some(failed);
         }
+        // An outage stops every request of an actor it reaches before the request reaches the store.
+        let outage = window.action == super::faults::Action::Outage;
+        let passed =
+            (during.1.iter()).find(|((of, _), sent)| outage && *of == actor && sent.passed() > 0);
+        if let Some(((_, key), sent)) = passed {
+            let reached = format!("{at} {key:?}: {sent:?}: a request passed the outage");
+            return Some(fail(FAULT_BOUND, reached));
+        }
         let closed = first.as_ref();
         let failed = closed.and_then(|first| span_verdict(report, actor, first, (HEAL_BOUND, &at)));
         if failed.is_some() {
@@ -1979,6 +2155,20 @@ fn window_verdict(
             let inside = closed.is_some_and(|(rounds, _)| rounds.contains(&tick.round));
             (!inside).then_some(tick)
         });
+        // The tick judged past the first recovery window is the reconciler's one tick of its period: a second one
+        // of that period would take its requests, or stand in its place.
+        let twice = late.and_then(|late| {
+            let of_actor = ticks_in_order(log).into_iter();
+            let of_actor = of_actor.filter(|tick| tick.actor == actor);
+            crowded(of_actor, |tick| std::ptr::eq(tick, late))
+        });
+        if let Some((tick, before)) = twice {
+            let near = format!(
+                "{at} rounds {before} and {}: two ticks of a period",
+                tick.round
+            );
+            return Some(fail(HEAL_BOUND, near));
+        }
         if let Some(tick) = late.filter(|tick| !scoped(report, tick)) {
             let scope = format!("{at} round {}: a survey scope past its zone", tick.round);
             return Some(fail(HEAL_BOUND, scope));
@@ -2003,30 +2193,41 @@ fn window_verdict(
 /// ([`ranged`]), and so does a window or control-plane outage that closes before it fired ([`unclosed`]). Then a
 /// restart, takeover or successive cell's judgment of its owner-process incarnations ([`restart_verdict`],
 /// [`takeover_verdict`], [`successive_verdict`]), which runs in a cell with no store window too, over the whole run.
-/// Then, in a run with a control-plane or store window: a control-plane window of a zone its script fires no outage
-/// for, by [`UNSCRIPTED`], or one that fired in another round than its episode's logged firing, by [`UNFIRED`]
+/// Then, in every run, shard rows other than the shape's shards, or in a run whose reconcilers run settled rows
+/// other than one a shard row, by [`SHARD_ROWS`] ([`unlisted`]): a cell's judgment that read fewer rows than the
+/// shape's shards fails here.
+/// Then, in a run with a control-plane or store window: a row of a store window's fault span or first recovery
+/// window with more stopped requests than reads and writes, by [`UNCOUNTED`] ([`overstopped`]), which runs behind
+/// the cells' judgments, so a cell fails such a row of its owner processes by its own bound; a control-plane window
+/// of a zone its script fires no outage for, by [`UNSCRIPTED`], or one that fired in another round than its
+/// episode's logged firing, by [`UNFIRED`]
 /// ([`unscripted_plane`], [`fired_by_trigger`]); each control-plane window's contract and listing bound
 /// (`plane_verdict`); each store window's request bounds for the reconcilers it faults (`window_verdict`); each
 /// store window's contract, request bounds and release for the serving duties it faults (`owner_verdict`); a store
 /// window that is not its script's episode, by [`UNSCRIPTED`], or one that fired in another round than its
 /// episode's logged firing, by [`UNFIRED`] ([`unscripted_window`], [`fired_by_trigger`]); the stuck-enrollment
-/// scenario's host window (`enroll_verdict`); a plan whose reservations or census releases the reconcilers' log
-/// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby
+/// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, in log order, are not that
+/// round's and actor's outcome rows, an outcome row outside a tick, or a count of reservations or census releases
+/// other than the rows that advanced, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an
+/// enrolled standby
 /// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`], or carries one of the two while
 /// the report's volume log, or its script and receipts (`Report::end_faults`), hold its fault not in force
-/// ([`in_force`]), by [`UNEXCUSED`]. The request bound is one request per intended operation of each tick, read
-/// from the reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run
-/// that is neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two
-/// apart by the scenario's witnesses. A drawn-cycles run with no window is still read against its root's drawn
-/// rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`], [`unscripted_window`]). The unserved shards
-/// of a run with no window are read by neither [`UNRECOVERED`] nor [`UNEXCUSED`] here: F5 judges them, by the same
-/// reading of the two blockers ([`settled`]).
+/// ([`in_force`]), by [`UNEXCUSED`], the first such shard in the report's order ([`unserved`]). The request bound is
+/// one request per intended operation of each tick, read from the reconciler's own counts at its `Faulted` reach.
+/// `None` covers a run whose judgments all hold and a run that is neither a restart, a takeover nor a successive cell
+/// and has no window; `hosts::expected` tells the two apart by the scenario's witnesses. A drawn-cycles run with no
+/// window is still read against its root's drawn rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`],
+/// [`unscripted_window`]). The unserved shards of a run with no window are read by neither [`UNRECOVERED`] nor
+/// [`UNEXCUSED`] here: F5 judges them, by the same reading of the two blockers ([`settled`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
     }
     let failed = restart_verdict(report).or_else(|| takeover_verdict(report));
     if let Some(failed) = failed.or_else(|| successive_verdict(report)) {
+        return Some(failed);
+    }
+    if let Some(failed) = unlisted(report) {
         return Some(failed);
     }
     let log = &report.degraded;
@@ -2036,10 +2237,13 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
         let unscripted = || unscripted_plane(report).or_else(|| unscripted_window(report));
         return drawn.then(unscripted).flatten();
     }
+    if let Some(failed) = overstopped(report) {
+        return Some(failed);
+    }
     if let Some(failed) = unscripted_plane(report) {
         return Some(failed);
     }
-    let failed = (log.planes.iter()).find_map(|plane| plane_verdict(plane, log));
+    let failed = (log.planes.iter()).find_map(|plane| plane_verdict(plane, report));
     if failed.is_some() {
         return failed;
     }
@@ -2062,16 +2266,19 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = unplanned(report) {
         return Some(failed);
     }
-    // A shard that ends unserved under a volume-side blocker F5 leaves carried is F5's to judge while the fault
-    // behind the blocker is in force: an impaired volume with no heal, or a correlated hold the operator has not
-    // released.
-    let mut unserved = report
-        .evidence
-        .settled
-        .iter()
-        .filter(|settled| !settled.served);
+    unserved(report).into_iter().next()
+}
+
+/// The failure of each shard that ends unserved in a dependency-fault run, in the order of the report's settled
+/// shards: [`UNRECOVERED`] with no `VolumeImpaired` or `CorrelatedHold` blocker, and [`UNEXCUSED`] under one of the
+/// two whose fault is not in force ([`in_force`]). A shard that ends unserved under a volume-side blocker F5 leaves
+/// carried is F5's to judge while the fault behind the blocker is in force: an impaired volume with no heal, or a
+/// correlated hold the operator has not released.
+fn unserved(report: &super::Report) -> Vec<Verdict> {
+    let settled = report.evidence.settled.iter();
+    let unserved = settled.filter(|settled| !settled.served);
     let faults = (&report.volumes, &report.end_faults());
-    unserved.find_map(|settled| {
+    let failed = unserved.filter_map(|settled| {
         let shard = settled.shard.get();
         match settled.blocker.filter(|&blocker| standing(blocker)) {
             None => Some(fail(UNRECOVERED, format!("shard {shard}"))),
@@ -2080,25 +2287,52 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
             }
             Some(_) => None,
         }
-    })
+    });
+    failed.collect()
+}
+
+/// The first [`UNEXCUSED`] failure among the shards that end unserved, which [`degraded`] does not reach when an
+/// [`UNRECOVERED`] shard stands ahead of it. `hosts::outcome` reads it where a failed prober premise accounts for
+/// the unrecovered shard and not for a blocker whose fault lapsed.
+pub(crate) fn unexcused(report: &super::Report) -> Option<Verdict> {
+    let mut failed = unserved(report).into_iter();
+    failed.find(|failed| failed.rule() == Some(UNEXCUSED))
 }
 
 /// The shards for which a status row of an actuated tick inside `rounds` named `blocker`: a run of rows that
-/// started before `rounds` counts when one of its ticks falls inside.
+/// started before `rounds` counts when one of its ticks falls inside. The tick is one of the loops of the zone the
+/// report places the shard in ([`of_loop`]): a status row of a shard is its own zone's loop's, so a tick under
+/// another actor carries none, and a tick of another zone's loop that lists the shard carries none of it. The fleet
+/// writes the run and the blocker log's entry from one status row (`Fleet::collect`), a run where the row names
+/// another blocker than the shard's row before it and an entry there too, so a shard's entries name the blockers
+/// of its runs, one entry a run, in the order of the runs: a run counts only for a shard whose entries do. The two
+/// logs share no round and no sequence, so a run moved to other rounds with its entry kept reads as it did.
 pub(crate) fn named(
     report: &super::Report,
     blocker: crate::failover::zone_loop::status::Blocker,
     rounds: std::ops::Range<u64>,
 ) -> BTreeSet<u32> {
     let ticks = &report.degraded.ticks;
+    let entered = |shard: u32| {
+        let entries = report.recon.blockers.iter();
+        let entries = entries.filter(|(_, of, ..)| *of == shard);
+        let runs = report.recon.runs.iter().filter(|(of, ..)| *of == shard);
+        (entries.map(|&(_, _, entry, _)| entry)).eq(runs.map(|&(_, of, ..)| of))
+    };
+    let placed = |shard: u32| {
+        let mut cells = report.shards.iter().map(|cell| &cell.placement);
+        cells.find(|cell| cell.shard.get() == shard)
+    };
     let runs = report.recon.runs.iter();
     let inside = runs.filter(|(shard, of, from, to)| {
         let row = |tick: &&super::degraded::Tick| {
-            let of_shard = tick.actuated && tick.shards.contains(shard);
+            let looped =
+                placed(*shard).is_some_and(|cell| of_loop(&report.config.shape, tick, cell.zone.0));
+            let of_shard = looped && tick.actuated && tick.shards.contains(shard);
             let in_run = tick.round >= *from && to.is_none_or(|to| tick.round < to);
             of_shard && in_run && rounds.contains(&tick.round)
         };
-        *of == blocker && ticks.iter().any(|tick| row(&tick))
+        *of == blocker && entered(*shard) && ticks.iter().any(|tick| row(&tick))
     });
     inside.map(|(shard, ..)| *shard).collect()
 }
@@ -2110,10 +2344,11 @@ fn healed(log: &super::degraded::DegradedLog) -> bool {
     !(log.planes.is_empty() && log.windows.is_empty()) && planes && windows
 }
 
-/// Whether `tick` is a tick of the loop of `zone`: it names that zone under a reconciler's actor.
-fn of_loop(report: &super::Report, tick: &super::degraded::Tick, zone: u16) -> bool {
-    let reconcilers = report.config.shape.members()..super::DUTY_ACTORS;
-    tick.zone == zone && reconcilers.contains(&tick.actor)
+/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler `shape` runs
+/// in it ([`loop_zone`]). A tick that names the zone under a host's actor, under an actor past the shape's
+/// reconcilers or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
+pub(crate) fn of_loop(shape: &super::Shape, tick: &super::degraded::Tick, zone: u16) -> bool {
+    tick.zone == zone && loop_zone(shape, tick.actor) == Some(zone)
 }
 
 /// Whether the loop designated a host after a loss, for one of `shards` when given, at or after round `from`, by a
@@ -2129,7 +2364,7 @@ fn designated(report: &super::Report, shards: Option<&BTreeSet<u32>>, from: u64)
         let mut ticks = report.degraded.ticks.iter();
         placed.is_some_and(|placement| {
             ticks.any(|tick| {
-                let of_zone = of_loop(report, tick, placement.zone.0);
+                let of_zone = of_loop(&report.config.shape, tick, placement.zone.0);
                 of_zone && tick.round == round && tick.steps.contains(&step)
             })
         })
@@ -2236,8 +2471,8 @@ fn repaired(report: &super::Report) -> bool {
 /// tick of the zone's loop inside each outage; takeovers that returned their sessions inside each outage, as many
 /// as the zone's shards whose owner changed between the outage's two readings, each change in the shard's record
 /// history; and, for
-/// each outage, a shard whose status row named `LossUnconfirmed` on a tick inside it and that the loop designated
-/// a host for at or after its heal.
+/// each outage, a shard its zone places whose status row named `LossUnconfirmed` on a tick inside it and that the
+/// loop designated a host for at or after its heal.
 pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use crate::failover::zone_loop::status::Blocker;
     let planes = &report.degraded.planes;
@@ -2245,7 +2480,8 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     let ticked = planes.iter().all(|plane| {
         let outage = plane.fired..plane.healed.unwrap_or(report.degraded.end);
         let mut ticks = report.degraded.ticks.iter();
-        ticks.any(|tick| tick.zone == plane.zone && outage.contains(&tick.round))
+        let shape = &report.config.shape;
+        ticks.any(|tick| of_loop(shape, tick, plane.zone) && outage.contains(&tick.round))
     });
     // A takeover inside the outage moves a shard of the zone to another owner between the outage's two readings,
     // and the shard's record history holds that owner after the one it had at the firing.
@@ -2275,7 +2511,12 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     });
     let deferred = planes.iter().all(|plane| {
         plane.healed.is_some_and(|healed| {
-            let waiting = named(report, Blocker::LossUnconfirmed, plane.fired..healed);
+            // The outage defers the attach of a shard of its own zone.
+            let cells = report.shards.iter().map(|cell| &cell.placement);
+            let cells = cells.filter(|cell| cell.zone.0 == plane.zone);
+            let placed: BTreeSet<u32> = cells.map(|cell| cell.shard.get()).collect();
+            let mut waiting = named(report, Blocker::LossUnconfirmed, plane.fired..healed);
+            waiting.retain(|shard| placed.contains(shard));
             !waiting.is_empty() && designated(report, Some(&waiting), healed)
         })
     });
@@ -2375,14 +2616,25 @@ fn enroll_verdict(window: &super::faults::Window, report: &super::Report) -> Opt
 /// The witnesses of the stuck-enrollment scenario: every fault healed and its first recovery window closed; a
 /// read of the waiting shard's volume record by the host that its outage stopped; a tick whose plan holds the detach
 /// of the shard's ended attach, with the detach request the loop counted for the stuck host; and a tick in a later
-/// round whose plan holds the release of that attach entry. Both ticks are a reconciler's of the shard's zone.
+/// round whose plan holds the release of that attach entry. Both ticks are a reconciler's of the shard's zone. A
+/// report that holds no row of the waiting shard reaches none of the three that read it.
 pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use super::degraded::{Kind, STUCK_CELL, STUCK_HOST, STUCK_HOST_ID};
     use super::reconcile::Reclaim;
     let log = &report.degraded;
     let actor = STUCK_HOST as u32;
+    // The waiting shard's row gives its volume, its number and its zone, which the last three witnesses read.
+    let Some(stuck) = report.shards.get(STUCK_CELL) else {
+        return vec![
+            (healed(log), FAULT_HEALED),
+            (false, ENROLL_HELD),
+            (false, DETACH_REQUESTED),
+            (false, RELEASE_PLANNED),
+        ];
+    };
+    let stuck = &stuck.placement;
     // The held enrollment is the wait's role read the outage stopped: a read of the waiting shard's volume record.
-    let waiting = crate::storage::store::Key::Volume(report.shards[STUCK_CELL].placement.volume);
+    let waiting = crate::storage::store::Key::Volume(stuck.volume);
     let held = log.windows.iter().any(|window| {
         let during = window.during();
         during.is_some_and(|(_, sent)| {
@@ -2391,13 +2643,14 @@ pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'st
             })
         })
     });
-    let shard = report.shards[STUCK_CELL].placement.shard.get();
+    let shard = stuck.shard.get();
     // The loop that plans for the shard is its zone's.
-    let zone = report.shards[STUCK_CELL].placement.zone.0;
+    let zone = stuck.zone.0;
     // The ticks in the order they ran, so the release's tick is later than the detach's by round.
     let ordered = ticks_in_order(log);
     let plans = |kind: Kind| {
-        let mut ticks = (ordered.iter()).filter(|tick| of_loop(report, tick, zone));
+        let shape = &report.config.shape;
+        let mut ticks = (ordered.iter()).filter(|tick| of_loop(shape, tick, zone));
         let tick = ticks.find(|tick| tick.steps.contains(&(kind, shard)))?;
         Some(tick.round)
     };
@@ -2494,7 +2747,7 @@ fn owner_requests(
 /// under an outage or unknown replies, where no charge defers a turn, at least the whole view periods of it; it
 /// wrote neither record; and its coverage reads and its coverage writes each number at most those periods.
 /// `owner_rounds` judges where in the span the requests fall.
-fn owner_span(
+pub(super) fn owner_span(
     report: &super::Report,
     actor: u32,
     (rounds, sent): &super::faults::Span,
@@ -2506,7 +2759,7 @@ fn owner_span(
         Err(other) => return Some(other),
     };
     // Where no charge defers a turn, the duties view their records once in each whole view period of the span.
-    let kept = !undeferred || record.reads + 1 >= periods;
+    let kept = !undeferred || record.reads >= (rounds.end - rounds.start) / VIEW_ROUNDS;
     let views = volume.reads == record.reads && record.reads <= periods && kept;
     let unwritten = volume.writes == 0 && record.writes == 0;
     let covered = pages.reads <= periods && pages.writes <= periods;
@@ -2530,8 +2783,10 @@ fn owner_rewrites(
 }
 
 /// The requests of one owner actor in each round of the span of its store fault, read from the serving log's
-/// requests by round (`degraded::ServingLog::sent`). `Err` when the rounds' requests on a key do not sum to the
-/// span's count of it, so a request falls outside every logged round or a logged one outside the counts. Otherwise
+/// requests by round (`degraded::ServingLog::sent`). `Err` when a logged row holds more stopped requests than reads
+/// and writes, which a sum over the rounds would take for a stopped request of another row, or when the rounds'
+/// requests on a key do not sum to the span's count of it, so a request falls outside every logged round or a
+/// logged one outside the counts. Otherwise
 /// the first round that breaks the spacing: a round whose volume-record and shard-record reads are other than one
 /// view's, one read of each, or none; a round with two coverage reads or two coverage writes; a view fewer than
 /// [`VIEW_ROUNDS`] rounds after the view before it; and a coverage read or a coverage write fewer than `gap`
@@ -2549,6 +2804,13 @@ fn owner_rounds(
     let mut summed: BTreeMap<Key, Sent> = BTreeMap::new();
     let mut by_round: BTreeMap<u64, BTreeMap<(u32, Key), Sent>> = BTreeMap::new();
     for requested in logged {
+        // A stopped request is one of the row's reads and writes.
+        if requested.sent.stopped > requested.sent.reads + requested.sent.writes {
+            let (round, key, sent) = (requested.round, requested.key, requested.sent);
+            return Err(format!(
+                "actor {actor} round {round} {key:?}: {sent:?}: more stopped requests than reads and writes"
+            ));
+        }
         let round = by_round.entry(requested.round).or_default();
         let totals = [
             summed.entry(requested.key).or_default(),
@@ -2640,6 +2902,37 @@ fn sent_inside(window: &super::faults::Window, get: &super::degraded::Get) -> bo
     get.round >= window.fired && healed.is_none_or(|healed| get.round < healed)
 }
 
+/// The requests on `shard`'s records that the reach of the shard's own serving duties passed in `sent`, the counts
+/// of a span: the passed requests (`Sent::passed`) of the duty actor of the shard's cell on the shard's record, its
+/// volume record and its coverage pages. The sum is of the duties alone. A window's snapshots stand at the start of
+/// the round it fires in and of the round it heals in, and a shard's store count takes its marks in those rounds
+/// behind the hosts' and the reconcilers' turns and ahead of the duties' (`Fleet::turn`). So the duties' rows of a
+/// window are requests between the count's two marks, and a host's or a reconciler's rows hold its requests of the
+/// firing round, which the count's rise lacks, and lack those of the heal round, which the rise holds: they bound
+/// the rise from neither side.
+fn duties_passed(
+    report: &super::Report,
+    shard: u32,
+    sent: &[(
+        (u32, crate::storage::store::Key),
+        crate::storage::store::sim::Sent,
+    )],
+) -> u64 {
+    use crate::storage::store::Key;
+    let mut cells = report.shards.iter().enumerate();
+    let Some((cell, of)) = cells.find(|(_, of)| of.placement.shard.get() == shard) else {
+        return 0;
+    };
+    let record = |key: &Key| match key {
+        Key::Shard(at) | Key::Page(at, _) => *at == of.placement.shard,
+        Key::Volume(at) => *at == of.placement.volume,
+        _ => false,
+    };
+    let rows = sent.iter();
+    let rows = rows.filter(|((actor, key), _)| *actor == super::duty_actor(cell) && record(key));
+    rows.map(|(_, sent)| sent.passed()).sum()
+}
+
 /// The contract of the serving phase for `shards`, in order: a faulted shard whose holds are other than two of
 /// distinct objects on one coverage page, the one with the higher key held first, both in the round the window fired
 /// under one tenure the shard activated, whose FILL rows are other than
@@ -2647,10 +2940,11 @@ fn sent_inside(window: &super::faults::Window, get: &super::degraded::Get) -> bo
 /// fails [`OWNER_UNJUDGED`]; a duty exit fails [`OWNER_STOPPED`]; a GET of a held object served
 /// inside the window fails [`OWNER_SERVED_HELD`]; any other GET of the phase unserved, or settled before it went out
 /// or more than [`SETTLE_ROUNDS`](super::degraded::SETTLE_ROUNDS) rounds after it, fails [`OWNER_MISSED`]; an
-/// unpublished FILL fails [`OWNER_FILL`]; a shard's count at the close below its count at the firing fails
-/// [`OWNER_UNJUDGED`]; and a store-double count of a shard's records that rose by more than the actors' reaches
-/// passed from the firing to the close, or under an outage an owner request its reach passed, fails
-/// [`OWNER_STORE`].
+/// unpublished FILL fails [`OWNER_FILL`]; a shard's count at the close below its count at the firing, or a passed
+/// count that rose by less than the requests on the shard's records that its own duties' reach passed inside the
+/// window ([`duties_passed`]), fails [`OWNER_UNJUDGED`]; and a store-double count of a shard's records that rose by
+/// more than the actors' reaches passed from the firing to the close, or under an outage an owner request its reach
+/// passed, fails [`OWNER_STORE`].
 fn owner_contract(
     window: &super::faults::Window,
     report: &super::Report,
@@ -2760,6 +3054,7 @@ fn owner_contract(
     if let Some(count) = unclosed {
         return Some(fail(OWNER_UNJUDGED, format!("{at}: {count:?}")));
     }
+    let during = window.during();
     for count in (serving.store.iter()).filter(|count| shards.contains(&count.shard)) {
         let closed = count.closed.unwrap_or(count.fired);
         let counted = closed.0.checked_sub(count.fired.0);
@@ -2770,6 +3065,14 @@ fn owner_contract(
         };
         if counted != passed {
             return Some(fail(OWNER_STORE, format!("{at}: {count:?}")));
+        }
+        // The requests the shard's own duties passed inside the window reached the store, so they are part of the
+        // rise: a passed count that rose by less is no count of the window's requests.
+        let own = during.as_ref();
+        let own = own.map_or(0, |(_, sent)| duties_passed(report, count.shard, sent));
+        if passed < own {
+            let short = format!("{at}: {count:?}: its duties passed {own} requests");
+            return Some(fail(OWNER_UNJUDGED, short));
         }
     }
     let outage = window.action == Action::Outage;
@@ -2870,7 +3173,8 @@ fn owner_release(
 /// `degraded::ServingLog`, in order: the contract (`owner_contract`); for each owner actor the requests during the
 /// fault over the bound of `owner_span`, which fail [`OWNER_BOUND`], under an outage or unknown replies the coverage
 /// writes over the bound of `owner_rewrites`, which fail [`OWNER_REWRITE`], the requests by round (`owner_rounds`),
-/// which fail [`OWNER_UNJUDGED`] when they do not sum to the fault's counts and [`OWNER_BOUND`] when a round breaks
+/// which fail [`OWNER_UNJUDGED`] when they do not sum to the fault's counts or hold a row with more stopped requests
+/// than reads and writes, and [`OWNER_BOUND`] when a round breaks
 /// the spacing, where the coverage reads and the coverage writes lie a view period apart under an outage or unknown
 /// replies and one to a round under latency, and the requests in the first recovery
 /// window over the bound of `owner_first`, which fail [`OWNER_HEAL_BOUND`]; and the release (`owner_release`). A
@@ -2961,7 +3265,8 @@ fn owner_verdict(window: &super::faults::Window, report: &super::Report) -> Opti
 /// its entry at the hold and held, at the heal, a version after the hold that covers it and whose write returned no
 /// acknowledged commit, at a commit position no higher than the page's commits then, and for every INVALIDATE a read of its page by its owner between the heal and
 /// its acknowledgment; and under latency, for each owner the window charges a duty turn of its own that a charge
-/// deferred, the deferrals and the charged requests summed inside their ranges, and every INVALIDATE acknowledged
+/// deferred, no deferred turn under another key than those owners' actors, the deferrals and the charged requests
+/// summed inside their ranges, and every INVALIDATE acknowledged
 /// inside the
 /// window at least [`LATENCY_ROUNDS`](super::degraded::LATENCY_ROUNDS) rounds after its hold.
 /// The held-object witness requires, for each held INVALIDATE, a missed GET of that INVALIDATE's object sent inside
@@ -3058,6 +3363,10 @@ pub(crate) fn serving_witnesses(report: &super::Report) -> Vec<(bool, &'static s
                     let turns = serving.deferrals.get(actor);
                     turns.is_some_and(|turns| *turns >= 1)
                 });
+                // The deferrals are keyed by the duty actors the window charges: a turn under any other key is no
+                // turn of an owner, and the sum below would count it.
+                let mut keys = serving.deferrals.keys();
+                let keyed = keys.all(|actor| charged.contains(actor));
                 // The witness runs before the judgment's count ceiling (`ranged`), so the sums are checked.
                 let turns = (serving.deferrals.values())
                     .try_fold(0u32, |sum, turns| sum.checked_add(*turns));
@@ -3070,7 +3379,7 @@ pub(crate) fn serving_witnesses(report: &super::Report) -> Vec<(bool, &'static s
                 let summed = turns == Some(serving.deferred)
                     && requests.and_then(|requests| rounds.checked_mul(requests))
                         == Some(serving.charged);
-                let waited = waited && summed;
+                let waited = waited && keyed && summed;
                 witnesses.push((waited && holds && deferred, LATENCY_ACK));
                 witnesses.push((hit, HIT_DURING_FAULT));
             }
@@ -3126,13 +3435,28 @@ fn restart_intended(
 }
 
 /// Whether `of` inherits its shard from another host's session, which is when a restart takes the lineage arm: the
-/// latest tenure the shard activated at or below the record `of` read ran on another host, so that host's pair
-/// holds the reservation `of`'s Report #1 reads.
-fn inherits(report: &super::Report, of: &super::restarting::Incarnation) -> bool {
+/// latest tenure the shard activated at or below the record `of` read, by generation and attempt and whatever the
+/// order of the report's activations, ran on another host, so that host's pair holds the reservation `of`'s
+/// Report #1 reads. The record `of` read is one of its shard's history at the attempt count it read
+/// ([`read_records`]) that holds its volume and its page count, as [`placed`] matches them, and a tenure lies at or
+/// below it by generation and then by attempt: the next generation starts its attempt count at zero, so a tenure
+/// of a later generation stands above the record whatever its attempt. An incarnation whose shard's history holds
+/// no such record, or such records of two generations, inherits nothing: the history names no one generation it
+/// read.
+pub(super) fn inherits(report: &super::Report, of: &super::restarting::Incarnation) -> bool {
+    let held = (of.volume, of.pages);
+    let records = read_records(report, of);
+    let mut records = records.filter(|record| (record.active, record.pages.get()) == held);
+    let Some(generation) = records.next().map(|record| record.generation) else {
+        return false;
+    };
+    if records.any(|record| record.generation != generation) {
+        return false;
+    }
+    let read = (generation.get(), 2 * u64::from(of.from));
     let rows = report.evidence.activations.iter();
-    let read = 2 * u64::from(of.from);
-    let mut rows = rows.filter(|(shard, at, _)| shard.get() == of.shard && at.a <= read);
-    rows.next_back()
+    let rows = rows.filter(|(shard, at, _)| shard.get() == of.shard && (at.g, at.a) <= read);
+    rows.max_by_key(|(_, at, _)| (at.g, at.a))
         .is_some_and(|(.., host)| host.get() != of.host)
 }
 
@@ -3141,13 +3465,22 @@ fn inherits(report: &super::Report, of: &super::restarting::Incarnation) -> bool
 /// writes. An incarnation ends
 /// at its first request an outage stops, and a role read at its first failed request: an unavailable one sends one
 /// read of the volume record, and any other one read of the volume record and one of the shard record, on those
-/// keys and with no write.
-fn restart_over(
+/// keys and with no write. An incarnation whose role read returned a waiting role (`Ending::Waits`,
+/// `Ending::Unnamed`) ran nothing after it, and is bounded by those two reads too, none of them stopped: a stopped
+/// read failed, and a role read that failed ended the incarnation as `Ending::Unread`. An incarnation that
+/// `host::recover` refused at its step-1 record read ran its role read and then step 1's read of the volume record
+/// and of the shard record: two reads of each at most, on those keys and with no write. The ending names the check
+/// (`RecoveryCheck::Records`) and not the read: a restart's `admit` and a takeover's rereads after its
+/// compare-and-swap refuse with the same check when their read fails. Each of those reads stands behind a Report
+/// that returned, which the volume's table logged, and step 1 stands ahead of the first Report, so the refusal was
+/// step 1's when the incarnation logged no reservation command. One refused at that check that logged a command is
+/// bounded as a whole arm ([`restart_intended`]).
+pub(super) fn restart_over(
     report: &super::Report,
     incarnation: &super::restarting::Incarnation,
 ) -> Option<(crate::storage::store::Key, crate::storage::store::sim::Sent)> {
     use super::restarting::Ending;
-    use crate::failover::report::StoreClass;
+    use crate::failover::report::{RecoveryCheck, StoreClass};
     use crate::storage::store::Key;
     // A stopped request is one of the row's reads and writes.
     let mut rows = incarnation.sent.iter();
@@ -3162,17 +3495,31 @@ fn restart_over(
         sum.writes += sent.writes;
         sum.stopped += sent.stopped;
     }
-    if let Ending::Unread { store } = incarnation.ending {
-        // A failed role read is one read of the volume record and then, when that read returned, one of the shard
-        // record; an unavailable one ends at the volume-record read.
-        let unavailable = store == StoreClass::Unavailable;
+    // A role read is one read of the volume record and then, when that read returned, one of the shard record: a
+    // failed one ends there, at the volume-record read when it is unavailable, and so does one that returned a
+    // waiting role. Step 1 of a recovery reads the two records once more, and a failed read of either ends it with
+    // no reservation command logged. Each pair is the reads of the volume record and of the shard record the ending
+    // bounds.
+    let record_reads = match incarnation.ending {
+        Ending::Unread {
+            store: StoreClass::Unavailable,
+        } => Some((1, 0)),
+        Ending::Unread { .. } | Ending::Waits | Ending::Unnamed => Some((1, 1)),
+        Ending::Refused {
+            check: Some(RecoveryCheck::Records),
+            ..
+        } if incarnation.commands.is_empty() => Some((2, 2)),
+        _ => None,
+    };
+    let waited = matches!(incarnation.ending, Ending::Waits | Ending::Unnamed);
+    if let Some((volume, shard)) = record_reads {
         let over = by_key.iter().find(|(key, sent)| {
             let reads = match key {
-                Key::Volume(of) if *of == incarnation.volume => 1,
-                Key::Shard(of) if of.get() == incarnation.shard && !unavailable => 1,
+                Key::Volume(of) if *of == incarnation.volume => volume,
+                Key::Shard(of) if of.get() == incarnation.shard => shard,
                 _ => 0,
             };
-            sent.reads > reads || sent.writes > 0
+            sent.reads > reads || sent.writes > 0 || (waited && sent.stopped > 0)
         });
         if let Some((key, sent)) = over {
             return Some((*key, *sent));
@@ -3211,19 +3558,59 @@ fn placed(report: &super::Report, incarnation: &super::restarting::Incarnation) 
     read_records(report, incarnation).any(|record| (record.active, record.pages.get()) == read)
 }
 
+/// Whether the record `of` read names its host in the role it ran in, under the generation of `target`, the target
+/// its bump returned: the last version of its shard's record at the attempt count it read ([`read_records`]), the
+/// record its bump replaced, is the record the first reply to its own read carried (`Incarnation::replied`), whole,
+/// and names that host owner for a restart and standby for a takeover. `false` in a report with no version at that
+/// count, and for a run with no reply or with a reply that is another record than that version. The reply's store
+/// version (`Incarnation::replied_version`) is not read here.
+fn admitted(
+    report: &super::Report,
+    of: &super::restarting::Incarnation,
+    target: crate::failover::retire::Target,
+) -> bool {
+    read_records(report, of).last().is_some_and(|read| {
+        let named = match of.takeover {
+            true => read.standby,
+            false => Some(read.owner),
+        };
+        let replied = of.replied.as_ref() == Some(read);
+        let named = named.map(|host| host.get()) == Some(of.host);
+        replied && named && read.generation == target.generation
+    })
+}
+
+/// The reads and the writes `of` sent under the keys `on` selects, summed over its rows of them. `None` when a sum
+/// passes `u64`: the scenario's witnesses read these rows ahead of the judgment's count ceiling.
+fn sent_on(
+    of: &super::restarting::Incarnation,
+    on: impl Fn(&crate::storage::store::Key) -> bool,
+) -> Option<(u64, u64)> {
+    let rows = of.sent.iter().filter(|(key, _)| on(key));
+    rows.map(|(_, sent)| sent)
+        .try_fold((0u64, 0u64), |(reads, writes), sent| {
+            Some((
+                reads.checked_add(sent.reads)?,
+                writes.checked_add(sent.writes)?,
+            ))
+        })
+}
+
 /// Whether `incarnation` sent the write of its shard record that its ending names, a bump or a compare-and-swap,
-/// after a read of the volume record and of the shard record.
+/// after a read of the volume record and of the shard record. An incarnation whose rows of either record sum past
+/// `u64` sent no such write.
 fn wrote_record(incarnation: &super::restarting::Incarnation) -> bool {
     use crate::storage::store::Key;
-    let sent = |of: &dyn Fn(&Key) -> bool| {
-        let rows = incarnation.sent.iter().filter(|(key, _)| of(key));
-        rows.fold((0, 0), |(reads, writes), (_, sent)| {
-            (reads + sent.reads, writes + sent.writes)
-        })
-    };
-    let record = sent(&|key| matches!(key, Key::Shard(of) if of.get() == incarnation.shard));
-    let volume = sent(&|key| matches!(key, Key::Volume(of) if *of == incarnation.volume));
-    record.0 >= 1 && record.1 == 1 && volume.0 >= 1
+    let record = sent_on(
+        incarnation,
+        |key| matches!(key, Key::Shard(of) if of.get() == incarnation.shard),
+    );
+    let volume = sent_on(
+        incarnation,
+        |key| matches!(key, Key::Volume(of) if *of == incarnation.volume),
+    );
+    (record.zip(volume))
+        .is_some_and(|(record, volume)| record.0 >= 1 && record.1 == 1 && volume.0 >= 1)
 }
 
 /// Whether the run ended inside `window`, which then took its counts at the end of the run.
@@ -3231,15 +3618,18 @@ fn ended(window: &super::faults::Window) -> bool {
     matches!(window.close, super::faults::Close::Ended { .. })
 }
 
-/// The span every cell is bounded over, and the one span of a cell with no store window: every round of the run,
-/// with each owner actor's whole-run requests (`RestartLog::totals`).
-fn whole_run(log: &super::restarting::RestartLog) -> super::faults::Span {
-    (0..u64::MAX, log.totals.clone())
+/// The request bound of `actor`'s owner process over the whole run, the span every cell is bounded over and the one
+/// span of a cell with no store window: [`restart_span`] over every round a report can hold, with each owner actor's
+/// whole-run requests (`RestartLog::totals`). A span's range is half-open, and this one ends at the last round a
+/// report can hold, so the bound reads that end closed and holds the incarnations of that round.
+fn whole_run(report: &super::Report, actor: u32, rule: &'static str) -> Option<Verdict> {
+    let span = (0..u64::MAX, report.degraded.restarts.totals.clone());
+    restart_span(report, (actor, true), &span, rule)
 }
 
 /// The request bound of a restart cell over one span of its store window: each incarnation inside the span sends at
 /// most its intended operations on each key ([`restart_intended`]), and the requests of `actor`'s incarnations sum to
-/// that actor's requests in the span.
+/// that actor's requests in the span. With `ended` the span holds the incarnations of its end round too.
 fn restart_span(
     report: &super::Report,
     (actor, ended): (u32, bool),
@@ -3250,7 +3640,8 @@ fn restart_span(
     use crate::storage::store::sim::Sent;
     let log = &report.degraded.restarts;
     let mut summed: BTreeMap<Key, Sent> = BTreeMap::new();
-    // A window the run ended in takes its counts at the end of the run, after the last round's incarnations.
+    // `ended` closes the span's end: a window the run ended in takes its counts at the end of the run, after the
+    // last round's incarnations, and the whole run ends at the last round a report can hold.
     let inside = (log.incarnations.iter()).filter(|of| {
         let last = ended && of.round == rounds.end;
         of.actor == actor && (rounds.contains(&of.round) || last)
@@ -3292,8 +3683,8 @@ fn restart_span(
 /// The first failure by `rule` among the owner processes the incarnation log names. Each owner actor is one
 /// member's process, so an incarnation names the host the configured shape gives its actor's member: one under an
 /// actor of no member's owner process, or on another host, fails. Then the whole-run request bound
-/// ([`restart_span`] over [`whole_run`]) holds for every actor the log names, in an incarnation or in its whole-run
-/// counts, other than `judged`.
+/// ([`whole_run`]) holds for every actor the log names, in an incarnation or in its whole-run counts, other than
+/// `judged`.
 fn owners_bound(
     report: &super::Report,
     judged: Option<u32>,
@@ -3316,8 +3707,7 @@ fn owners_bound(
         .chain(counted)
         .filter(|actor| Some(*actor) != judged)
         .collect();
-    (actors.into_iter())
-        .find_map(|actor| restart_span(report, (actor, false), &whole_run(log), rule))
+    (actors.into_iter()).find_map(|actor| whole_run(report, actor, rule))
 }
 
 /// The incarnations of one cell that ran in one host's owner process, in the order they ran: those the log holds
@@ -3342,8 +3732,13 @@ fn own_incarnations(
 }
 
 /// The boot tenure of cell `at`'s shard with the host that started it: the tenure of the shard record that names the
-/// cell's owner at attempt count `from`, the count the boot left. A judged cell's first incarnation read that count,
-/// and it is one above the shard's first record.
+/// cell's owner at attempt count `from`, the count the boot left, in the generation of the shard's first record,
+/// which the boot keeps. A judged cell's first incarnation read that count,
+/// and it is one above the shard's first record: `None` for any other count, which would read a later tenure as
+/// the boot. The first record and the boot's are records of the cell's shard, as the history they are filed under
+/// is: `None` where either names another shard, whose attempt count seeds no boot of this one. `None` too where no
+/// record of the first record's generation holds that count and owner: the next generation starts its attempt
+/// count at zero, so a record of it can hold both.
 fn boot_of(
     report: &super::Report,
     at: usize,
@@ -3352,8 +3747,16 @@ fn boot_of(
     let cell = report.shards.get(at)?;
     let mut histories = report.evidence.histories.iter();
     let (_, history) = histories.find(|(shard, _)| *shard == cell.placement.shard)?;
-    let mut records = history.iter();
-    let record = records.find(|record| (record.attempts, record.owner) == (from, cell.owner))?;
+    let own =
+        |record: &&crate::failover::records::ShardRecord| record.shard == cell.placement.shard;
+    let seeded = history.first().filter(own)?;
+    if seeded.attempts.checked_add(1) != Some(from) {
+        return None;
+    }
+    let boot = (seeded.generation, from, cell.owner);
+    let mut records = history.iter().filter(own);
+    let record =
+        records.find(|record| (record.generation, record.attempts, record.owner) == boot)?;
     let boot = crate::oracle::Tenure {
         g: record.generation.get(),
         a: 2 * u64::from(from),
@@ -3372,6 +3775,24 @@ fn booted(
 ) -> bool {
     let first = activated.first().map(|(_, tenure, host)| (*tenure, *host));
     boot.is_some() && first == boot
+}
+
+/// Whether one of `incarnations` returned the tenure of `activation`, a row of a shard's activations, on that row's
+/// host: its bring-up opened a session under that tenure, and it ran on that host.
+fn returned<'a>(
+    incarnations: impl IntoIterator<Item = &'a &'a super::restarting::Incarnation>,
+    activation: &(
+        crate::net::ownership::Shard,
+        crate::oracle::Tenure,
+        crate::failover::records::Host,
+    ),
+) -> bool {
+    use super::restarting::Ending;
+    let (_, activated, host) = activation;
+    incarnations.into_iter().any(|of| {
+        let tenure = matches!(of.ending, Ending::Tenure { tenure, .. } if tenure == *activated);
+        tenure && of.host == host.get()
+    })
 }
 
 /// The incarnations a restart cell judges: the restarts of the faulted cell's shard in its owner's process.
@@ -3409,10 +3830,11 @@ fn served(of: &super::restarting::Incarnation) -> bool {
 }
 
 /// Whether `of` ran its arm whole: it logged the arm's command sequence and sent exactly the arm's requests of its
-/// volume record and of its shard record ([`restart_intended`]). A restart of a shard its own host last served
-/// reports, preempts its own key and reports again. A takeover, and a restart that inherits its shard from another
-/// host's session ([`inherits`]), takes the lineage arm: Report #1, the Register of its own pair, which no Report #1
-/// of the fleet's cells lists, the lineage preempt and Report #2.
+/// volume record and of its shard record ([`restart_intended`]), so one whose rows of a record sum past `u64` did
+/// not ([`sent_on`]). A restart of a shard its own host last served reports, preempts its own key and reports
+/// again. A takeover, and a restart that inherits its shard from another host's session ([`inherits`]), takes the
+/// lineage arm: Report #1, the Register of its own pair, which no Report #1 of the fleet's cells lists, the lineage
+/// preempt and Report #2.
 fn commanded(report: &super::Report, of: &super::restarting::Incarnation) -> bool {
     use crate::storage::store::Key;
     let commands = match of.takeover || inherits(report, of) {
@@ -3423,11 +3845,8 @@ fn commanded(report: &super::Report, of: &super::restarting::Incarnation) -> boo
     let records = [Some(Key::Volume(of.volume)), shard];
     commands
         && records.into_iter().all(|key| {
-            let rows = of.sent.iter().filter(|(at, _)| Some(*at) == key);
-            let sent = rows.fold((0, 0), |(reads, writes), (_, sent)| {
-                (reads + sent.reads, writes + sent.writes)
-            });
-            key.is_some_and(|key| restart_intended(report, &key, of) == Some(sent))
+            key.and_then(|key| Some((sent_on(of, |at| *at == key)?, key)))
+                .is_some_and(|(sent, key)| restart_intended(report, &key, of) == Some(sent))
         })
 }
 
@@ -3488,7 +3907,8 @@ fn stopped_read(of: &super::restarting::Incarnation) -> bool {
 /// The takeover a held restart caused, if the run holds one. A restart that ends `Exit::Held` publishes its hold, and
 /// the standby the shard record names then takes the shard over on its agent's nomination. The takeover counts when
 /// it ran in that standby's process on its host, at or after the first restart of `restarts` held at its recovery
-/// target under the record it read, which in the lost-write cell is a hold at the coverage check, and inside the
+/// target under the record it read, which in the lost-write cell is a hold at the coverage check of a restart that
+/// sent its bump ([`wrote_record`]), and inside the
 /// cell's store window `during`, read the attempt count the held restart read, and returned a tenure by one write of
 /// the shard record ([`swapped`]) that the shard activated ([`opened`]). The first such takeover counts; the cell's
 /// shard moves once.
@@ -3520,10 +3940,12 @@ fn superseding<'a>(
         })
     };
     // The lost-write cell's restart holds at its coverage fencing, which reads the record its bump left unchanged.
+    // A restart reaches that check only after its bump returned, so the hold is of a restart that sent the bump.
     let lost = report.config.scenario.restart_cell() == Some(super::restarting::Cell::LostWrite);
     let scripted = |of: &super::restarting::Incarnation| {
         let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
-        !lost || matches!(of.ending, Ending::Refused { check, .. } if check == coverage)
+        let fenced = matches!(of.ending, Ending::Refused { check, .. } if check == coverage);
+        !lost || (wrote_record(of) && fenced)
     };
     let mut held = restarts.iter();
     let held = held.find(|of| {
@@ -3541,7 +3963,8 @@ fn superseding<'a>(
 }
 
 /// The contract of a restart cell's incarnations. In order: an incarnation that a failed role read or step-1 read
-/// ended logs no reservation command, and one whose bump a store fault ended logs at most its Report #1, by
+/// ended logs no reservation command, and one whose bump a store fault ended logs its Report #1 and no command after
+/// it, by
 /// [`RESTART_DEVICE`]; an incarnation that acquired a tenure, whether its bring-up opened a session, opened none or
 /// the fleet dropped the tenure, wrote the shard record once, left the record one attempt above the record it read
 /// and returned a tenure that names that attempt, and the tenure a session opened under is that one, by
@@ -3632,9 +4055,9 @@ fn restart_contract(
 /// faulted cell's shard in its owner's process ([`own_restarts`]). In order: a run with no such incarnation, a
 /// window over the owner process other than the one the cell's script names ([`owner_window`], `Cell::window`), or a
 /// window cell with no window or a window the report holds open, fails [`RESTART_UNJUDGED`]; the
-/// contract ([`restart_contract`]); each activation of the shard after its boot tenure is a tenure one of those
-/// incarnations returned, or the tenure of the takeover a held restart caused ([`superseding`]), by
-/// [`RESTART_MINTED`]; every other shard keeps its boot tenure and serves every GET offered it, by
+/// contract ([`restart_contract`]); the shard's first activation is its boot tenure ([`boot_of`]), and each later one
+/// is a tenure one of those incarnations returned, or the tenure of the takeover a held restart caused
+/// ([`superseding`]), on the host of the incarnation that returned it ([`returned`]), by [`RESTART_MINTED`]; every other shard keeps its boot tenure and serves every GET offered it, by
 /// [`RESTART_OTHERS`]; the request bound during the fault and in the first recovery window, by [`RESTART_BOUND`] and
 /// [`RESTART_HEAL_BOUND`], and in every cell the same bound over the whole run ([`whole_run`]), which holds the
 /// incarnations outside the two spans, by [`RESTART_BOUND`]; each incarnation of the log under its host's owner
@@ -3647,7 +4070,7 @@ fn restart_contract(
 /// Before that last rule, in every cell, each incarnation after a failed record read is the fleet's rerun of the
 /// process ([`restart_rerun`]), by [`RESTART_RERUN`].
 pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
-    use super::restarting::{Cell, Ending, owner_actor};
+    use super::restarting::{Cell, owner_actor};
     let cell = report.config.scenario.restart_cell()?;
     let log = &report.degraded.restarts;
     let actor = owner_actor(super::hosts::FAULTED);
@@ -3670,11 +4093,8 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     let of_shard: Vec<_> = activated.filter(|(of, ..)| of.get() == shard).collect();
     let rounds = during.as_ref().map(|(rounds, _)| rounds);
     let superseding = superseding(report, &restarts, rounds);
-    let returned = |tenure: &crate::oracle::Tenure| {
-        (restarts.iter().chain(&superseding))
-            .any(|of| matches!(of.ending, Ending::Tenure { tenure: t, .. } if t == *tenure))
-    };
-    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned.
+    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned, on that
+    // incarnation's host.
     if !booted(
         &of_shard,
         boot_of(report, super::hosts::FAULTED, restarts[0].from),
@@ -3685,11 +4105,9 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
             format!("shard {shard} boot {first:?}"),
         ));
     }
-    if let Some((_, tenure, _)) = of_shard
-        .iter()
-        .skip(1)
-        .find(|(_, tenure, _)| !returned(tenure))
-    {
+    let minted = (of_shard.iter().skip(1))
+        .find(|activation| !returned(restarts.iter().chain(&superseding), activation));
+    if let Some((_, tenure, _)) = minted {
         return Some(fail(RESTART_MINTED, format!("shard {shard} {tenure:?}")));
     }
     let judged: Vec<_> = restarts.iter().chain(&superseding).copied().collect();
@@ -3716,7 +4134,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         return Some(failed);
     }
     let (Some(window), Some(during)) = (window, during) else {
-        let bound = restart_span(report, (actor, false), &whole_run(log), RESTART_BOUND);
+        let bound = whole_run(report, actor, RESTART_BOUND);
         let bound = bound.or_else(|| uncommanded(report, &judged, RESTART_MINTED));
         return bound.or_else(|| restart_rerun(report, None));
     };
@@ -3731,7 +4149,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         return failed;
     }
     // The incarnations outside the two spans hold the same bound, over the whole run.
-    if let Some(failed) = restart_span(report, (actor, false), &whole_run(log), RESTART_BOUND) {
+    if let Some(failed) = whole_run(report, actor, RESTART_BOUND) {
         return Some(failed);
     }
     if let Some(failed) = uncommanded(report, &judged, RESTART_MINTED) {
@@ -3750,7 +4168,8 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The witnesses of a restart cell: in a window cell, every fault healed and its first recovery window closed; under
-/// an outage, incarnations inside the window, one in each round from the first one's to the heal, each refused at its one
+/// an outage, incarnations inside the window, one in each round from the first one's to the heal, the first
+/// `restarting::DOWN_ROUNDS` rounds after the firing, in the round the cell's host returns, each refused at its one
 /// stopped read of the volume record; under unknown replies, incarnations that ended at an unknown bump, each inside
 /// the window with its Report #1 and its bump sent after its record reads, and then, when the bump committed, a
 /// later incarnation that returned a tenure one attempt above the record the bump left, and when it did not, the
@@ -3795,11 +4214,15 @@ pub(crate) fn restart_witnesses(
         Cell::Outage => {
             // The outage refuses every restart inside it at its role read's one request, the stopped read of the
             // volume record, and the fleet reruns a refused restart a round later, so the restarts fill the rounds
-            // from the first one to the heal.
+            // from the first one to the heal. The cell's script crashes the host in the round the window fires and
+            // returns it `DOWN_ROUNDS` rounds later, where the first restart runs: the host is down before that
+            // round, so a restart ahead of it is none of the fleet's.
             let within: Vec<_> = restarts.iter().filter(|of| inside(of.round)).collect();
             let rerun = within.first().zip(during.as_ref());
             let rerun = rerun.is_some_and(|(first, rounds)| {
-                (within.iter().map(|of| of.round)).eq(first.round..rounds.end)
+                let returned = rounds.start.saturating_add(super::restarting::DOWN_ROUNDS);
+                first.round == returned
+                    && (within.iter().map(|of| of.round)).eq(first.round..rounds.end)
             });
             let refused = rerun
                 && within.iter().all(|of| {
@@ -3963,8 +4386,8 @@ fn waited_under(report: &super::Report, from: u32, next: &super::restarting::Inc
 /// ([`own_takeovers`]), `None` in every other scenario. In order: a run with no takeover of s2, a window over the
 /// taker's owner process other than the one the cell's script names ([`owner_window`], `Takeover::window`), or a
 /// window cell with no closed window, fails [`TAKEOVER_UNJUDGED`]; a takeover that ended other than with a tenure logged no
-/// reservation command, by [`TAKEOVER_DEVICE`]; each activation of s2 after its boot tenure is a tenure a takeover
-/// or a restart of H5 returned, by [`TAKEOVER_MINTED`]; under latency the takeover's bring-up waited every charged
+/// reservation command, by [`TAKEOVER_DEVICE`]; the first activation of s2 is its boot tenure ([`boot_of`]), and each
+/// later one is a tenure a takeover or a restart of H5 returned, on H5 ([`returned`]), by [`TAKEOVER_MINTED`]; under latency the takeover's bring-up waited every charged
 /// round of its requests, by [`TAKEOVER_LATENCY`]; each takeover whose compare-and-swap's reply was unknown sent
 /// that write after its record reads ([`wrote_record`]) and ended with no hold, and the next by round ([`successor`])
 /// incarnation took the lineage arm one attempt above the committed write and served, or, when the write did not
@@ -4007,13 +4430,10 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
             ));
         }
     }
-    let returned = |tenure: &crate::oracle::Tenure| {
-        (of_shard.iter())
-            .any(|of| matches!(of.ending, Ending::Tenure { tenure: t, .. } if t == *tenure))
-    };
     let activated = report.evidence.activations.iter();
     let activated: Vec<_> = activated.filter(|(of, ..)| of.get() == shard).collect();
-    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned.
+    // The first activation is the shard's boot tenure; every later one is a tenure an incarnation returned, on that
+    // incarnation's host.
     if !booted(
         &activated,
         boot_of(report, super::hosts::TAKEN, of_shard[0].from),
@@ -4024,11 +4444,8 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
             format!("shard {shard} boot {first:?}"),
         ));
     }
-    if let Some((_, tenure, _)) = activated
-        .iter()
-        .skip(1)
-        .find(|(_, tenure, _)| !returned(tenure))
-    {
+    let minted = (activated.iter().skip(1)).find(|activation| !returned(&of_shard, activation));
+    if let Some((_, tenure, _)) = minted {
         return Some(fail(TAKEOVER_MINTED, format!("shard {shard} {tenure:?}")));
     }
     for of in &of_shard {
@@ -4118,7 +4535,7 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         }
     }
     let (Some(window), Some(during)) = (window, during) else {
-        let bound = restart_span(report, (actor, false), &whole_run(log), TAKEOVER_BOUND);
+        let bound = whole_run(report, actor, TAKEOVER_BOUND);
         let bound = bound.or_else(|| owners_bound(report, Some(actor), TAKEOVER_BOUND));
         return bound.or_else(|| uncommanded(report, &of_shard, TAKEOVER_MINTED));
     };
@@ -4133,7 +4550,7 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         return failed;
     }
     // The incarnations outside the two spans hold the same bound, over the whole run.
-    if let Some(failed) = restart_span(report, (actor, false), &whole_run(log), TAKEOVER_BOUND) {
+    if let Some(failed) = whole_run(report, actor, TAKEOVER_BOUND) {
         return Some(failed);
     }
     // Each incarnation runs in its host's owner process, and every other owner process the log names holds the
@@ -4446,7 +4863,8 @@ fn bumped_once(
 /// after its boot tenure, each on its incarnation's host, each activated once and none with the boot tenure's
 /// generation and attempt, every incarnation that acquired a tenure logged the target it returned, which a version of
 /// s2's record names and one bump of the record by that incarnation produced (`wrote_record`, one attempt above the
-/// count it read, a version naming its host owner for a restart and standby for a takeover, under its own host, with
+/// count it read, the last version at that count, the one its own read's first reply carried whole ([`admitted`]),
+/// naming its host owner for a restart and standby for a takeover, under its own host, with
 /// the reservation commands of its arm), a served tenure being that target's, s2's record ends at the last target
 /// returned, and s2 activated its seeded boot tenure once and first, the tenure of the seeded record under the owner
 /// its placement seeds ([`seeded_boot_of`]), by [`SUCCESSIVE_MINTED`]; every recovery of s2 after its boot tenure
@@ -4778,21 +5196,10 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
                 .any(|own| of.commands == resumed_commands(*own)),
         };
         let own = target.owner.get() == of.host && target.attempts == of.to;
-        // The record it read, the last version at the count it read, names its host in the role it ran in, the
-        // owner for a restart and the standby for a takeover, under the returned target's generation.
-        let read = versions.and_then(|(_, versions)| {
-            let mut read = versions
-                .iter()
-                .filter(|version| version.attempts == of.from);
-            read.next_back()
-        });
-        let admitted = read.is_some_and(|read| {
-            let named = match of.takeover {
-                true => read.standby,
-                false => Some(read.owner),
-            };
-            named.map(|host| host.get()) == Some(of.host) && read.generation == target.generation
-        });
+        // The record it read, the last version at the count it read and the one its own read's first reply
+        // carried, names its host in the role it ran in, the owner for a restart and the standby for a takeover,
+        // under the returned target's generation.
+        let admitted = admitted(report, of, target);
         wrote_record(of) && of.from.checked_add(1) == Some(of.to) && own && arm && admitted
     };
     let written = |target: crate::failover::retire::Target| {
@@ -4890,22 +5297,27 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 
 /// The witnesses of a successive cell: in the isolated-owner cell, one deposed tenure offered a FILL and an INVALIDATE
 /// for each of H0's three shards, each of them its shard's boot tenure ([`seeded_boot_of`]), deposed by a takeover
-/// that served through its lineage preempt by one bump ([`bumped_once`]) to a target a version of the shard's record
-/// names, and whose tenure the shard activated on its host, and the first of them alone holding its INVALIDATE,
+/// on another host than the boot tenure's that served through its lineage preempt by one bump ([`bumped_once`]) to a
+/// target a version of the shard's record names, from a record that names the takeover's host standby under that
+/// target's generation ([`admitted`]), and whose tenure, of a fence above the deposed tenure's, the shard activated
+/// on its host, and the first of them alone holding its INVALIDATE,
 /// unacknowledged, and every deposed tenure that held none met a command its device completed with Reservation
 /// Conflict (`reservation-conflict`); in the deposed-stale-view cell, exactly one deposed tenure for each of H0's
 /// three shards, its shard's boot tenure ([`seeded_boot_of`]) and first activation on the seeded owner's host, whose
 /// duties, acting on their last record view between two Reports of the owner, its count of submitted Reports the
-/// same before and after the offer, held their INVALIDATE unacknowledged and met no Reservation Conflict,
-/// whose requests by key over the offer are reads and writes of the shard's coverage page 0 alone, at least one of
-/// each, the offers' requests lying inside the reads and the writes the duties sent over the run, whose authority
-/// names the withdrawal cause of a fence on coverage page 0 that is the session of the tenure the shard activated
-/// next and last, the one a takeover of the shard returned by one bump through its lineage preempt to a target a
-/// version of the shard's record names, and whose coverage pages, one row of as many pages as the most any version of
-/// the shard's record names, each hold in their committed versions a version of the deposed tenure's session, from
-/// it on that session's fence and the successor's alone, no fence below the version before it and that successor's
-/// fence last (`deposed-fenced`); in the returning cell, a restart of
-/// H0 for s2 that returned a tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's
+/// same before and after the offer, held their INVALIDATE unacknowledged, met no Reservation Conflict and named one
+/// exit over the run, `Exit::Deposed`, in a turn in which the shard's record named the tenure the shard activated
+/// next (`ExitRecords::named`), whose requests by key over the offer are reads and writes of the shard's
+/// coverage page 0 alone, at least one of each, the offers' requests lying inside the reads and the writes the duties
+/// sent over the run, whose authority names the withdrawal cause of a fence on coverage page 0 that is the session of
+/// the tenure the shard activated next and last, on another host than the seeded owner's, the one a takeover of the
+/// shard on that host returned by one bump through its lineage preempt to a target a version of the shard's record
+/// names, from a record that names the takeover's host standby under that target's generation ([`admitted`]), and
+/// whose coverage pages, one row of as many pages as the most any version of the shard's record names, each hold in
+/// their committed versions a version of the deposed tenure's session, from it on that session's fence and the
+/// successor's alone, no fence below the version before it and that successor's fence, above the deposed tenure's,
+/// last (`deposed-fenced`); in the returning cell, a restart of H0 for s2 that returned a tenure by one bump through
+/// its preempt ([`bumped_once`]), for a shard whose standby's
 /// takeover, on the seeded standby's host, ended before it in the log, refused by the store outage of H5's owner
 /// process inside that window, an outage window, with at least one request, every request stopped and no reservation
 /// command, and followed by a takeover of that standby for the shard whose own read of the shard's record returned
@@ -4979,20 +5391,32 @@ pub(crate) fn successive_witnesses(
             // Each observed shard's takeover served through its lineage preempt, between both Reports (the
             // commands of a takeover stopped at its second Report), by one write of the shard record, a version
             // of the shard's record names the target it returned, and the shard activated that target's tenure on
-            // its host.
+            // its host. That host is another than the boot tenure's, the record the takeover read names it
+            // standby under the generation of the target it returned, and the tenure's fence is above the deposed
+            // tenure's.
             let fenced = log.deposed.iter().all(|of| {
+                let boot = seeded_boot_of(report, of.shard);
                 incarnations.iter().any(|taken| {
                     let served = bumped_once(taken, stopped_commands(true));
                     let mut activations = report.evidence.activations.iter();
+                    let moved = boot.is_some_and(|(_, boot)| taken.host != boot);
                     taken.shard == of.shard
                         && taken.takeover
+                        && moved
                         && served.is_some_and(|(tenure, target)| {
                             let activated = activations.any(|(at, activated, host)| {
                                 at.get() == of.shard
                                     && *activated == tenure
                                     && host.get() == taken.host
                             });
-                            activated && written(of.shard, target)
+                            // The successor's fence is above the deposed tenure's: a takeover that returned
+                            // the deposed tenure's own attempt deposes no write.
+                            let own = super::degraded::fence_of(of.tenure);
+                            let above = own < super::degraded::fence_of(tenure);
+                            activated
+                                && written(of.shard, target)
+                                && admitted(report, taken, target)
+                                && above
                         })
                 })
             });
@@ -5031,15 +5455,21 @@ pub(crate) fn successive_witnesses(
                 let boot =
                     seeded.is_some_and(|seeded| seeded.0 == of.tenure && first == Some(seeded));
                 let next = activated.next().filter(|&(tenure, host)| {
-                    incarnations.iter().any(|taken| {
+                    // The successor serves on another host than the boot tenure's, and the record its takeover
+                    // read names that host standby under the generation of the target it returned.
+                    let moved = seeded.is_some_and(|(_, boot)| host != boot);
+                    let taken = incarnations.iter().any(|taken| {
                         let served = bumped_once(taken, stopped_commands(true));
                         taken.shard == of.shard
                             && taken.takeover
                             && taken.host == host
                             && served.is_some_and(|(returned, target)| {
-                                returned == tenure && written(of.shard, target)
+                                returned == tenure
+                                    && written(of.shard, target)
+                                    && admitted(report, taken, target)
                             })
-                    })
+                    });
+                    moved && taken
                 });
                 // The shard activated no third tenure.
                 let next = next.filter(|_| activated.next().is_none());
@@ -5072,7 +5502,10 @@ pub(crate) fn successive_witnesses(
                 let row = rows.next().filter(|_| rows.next().is_none());
                 let uncommitted = row.is_some_and(|(_, pages)| {
                     let own = super::degraded::fence_of(of.tenure);
-                    Some(pages.len()) == named
+                    // The successor's fence is above the deposed tenure's: a fence equal to it deposes no write.
+                    let above = fence.is_some_and(|fence| own < fence);
+                    above
+                        && Some(pages.len()) == named
                         && pages.iter().all(|versions| {
                             // From the deposed tenure's first version on, the page holds that session's fence and
                             // then the successor's alone.
@@ -5087,12 +5520,23 @@ pub(crate) fn successive_witnesses(
                 // No Report of the owner went out over the offer.
                 let between = of.reports.0 == of.reports.1;
                 let unconflicted = of.conflicted == 0 && between;
+                // The tenure's serving duties named one exit over the run, `Exit::Deposed`, in a turn in which the
+                // shard's record named the successor's tenure: the loop whose coverage write met the newer fence
+                // ended deposed by that successor, and not by a rerun of its host or under a later tenure.
+                let successor = next.map(|(tenure, _)| (tenure.g, tenure.a));
+                let mut ended = (report.duties.exits.iter())
+                    .filter(|(at, tenure, ..)| (*at, *tenure) == (of.shard, of.tenure))
+                    .map(|(_, _, exit, records)| (exit, records.named));
+                let deposed = successor.is_some()
+                    && ended.next() == Some((&crate::host::Exit::Deposed, successor))
+                    && ended.next().is_none();
                 boot && stale
                     && uncommitted
                     && unconflicted
                     && of.held
                     && !of.acknowledged
                     && fenced
+                    && deposed
             });
             // The offers' requests lie inside the reads and the writes the duties sent over the run.
             let mut sent = log.deposed.iter().flat_map(|of| of.requests.iter());
@@ -5280,8 +5724,8 @@ pub(crate) fn successive_witnesses(
 }
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
-pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
-pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
@@ -5304,11 +5748,15 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// at or before the first incarnation's round, and, in the unknown-reply and lost-write cells, whose script returns
 /// it a second time, once more after that round. Each incarnation after the first runs one round after one a failed
 /// record read ended, as the fleet's rerun of the process, or, in the cell whose unknown bump committed, follows the
-/// second return. The fleet counted exactly
+/// second return. No return of the host lies after an incarnation a failed record read ended and at or before the
+/// next one: the fleet drops the rerun of a process whose host's return has the cell's restart queued and counts
+/// none (`Fleet::rerun_refused`), so an incarnation on a return is no rerun. The fleet counted exactly
 /// one rerun (`HostLog::refused_reruns`) for each incarnation that follows a failed record read. The last
-/// incarnation is none such a read ended before `window`'s heal, or in a cell with no store window (`window` is
-/// `None`). A held restart (an unknown or refused bump, `Exit::Held`) is outside the rule: nothing in the fleet but
-/// a cleared stall or the script runs it again.
+/// incarnation is none such a read ended in a cell whose `window` healed, at whatever round the read failed: the
+/// fleet queues a rerun for each failed record read of a running host. The clause reads no window the run ended
+/// in. Nor is the last incarnation one such a read ended in a cell with no store window (`window` is
+/// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
+/// the rule: nothing in the fleet but a cleared stall or the script runs it again.
 fn restart_rerun(
     report: &super::Report,
     window: Option<&super::faults::Window>,
@@ -5340,19 +5788,24 @@ fn restart_rerun(
     if !placed {
         return Some(fail(RESTART_RERUN, format!("returns at rounds {boots:?}")));
     }
+    // Whether the host returned after round `earlier` and at or before round `of`.
+    let returned = |earlier: u64, of: u64| boots.iter().any(|&boot| earlier < boot && boot <= of);
     let mut reruns = 0u32;
     for pair in restarts.windows(2) {
         let (earlier, of) = (pair[0], pair[1]);
         if record_read_failed(earlier) {
-            if earlier.round.checked_add(1) != Some(of.round) {
-                let (refused, next) = (earlier.round, of.round);
+            let (refused, next) = (earlier.round, of.round);
+            if refused.checked_add(1) != Some(next) {
                 let at = format!("round {refused}: the next ran at round {next}");
                 return Some(fail(RESTART_RERUN, at));
             }
+            // An incarnation on a return of the host is the return's restart, which the queued rerun gives way to.
+            if returned(refused, next) {
+                let at = format!("round {refused}: a return before the next at round {next}");
+                return Some(fail(RESTART_RERUN, at));
+            }
             reruns += 1;
-        } else if !rerun_at_return
-            || !(boots.iter()).any(|&boot| earlier.round < boot && boot <= of.round)
-        {
+        } else if !rerun_at_return || !returned(earlier.round, of.round) {
             let at = format!("round {}: no failed record read or return", of.round);
             return Some(fail(RESTART_RERUN, at));
         }
@@ -5362,7 +5815,7 @@ fn restart_rerun(
         return Some(fail(RESTART_RERUN, counted));
     }
     let last = restarts.last().filter(|of| record_read_failed(of))?;
-    (window.is_none() || healed.is_some_and(|healed| last.round < healed)).then(|| {
+    (window.is_none() || healed.is_some()).then(|| {
         fail(
             RESTART_RERUN,
             format!("round {}: no next incarnation", last.round),
@@ -5377,8 +5830,8 @@ fn restart_rerun(
 /// nomination, a witness for the shard that host's agent addressed (`HostLog::addressed_witnesses`) in the wait's
 /// round or later and before the takeover's round, naming the target of the record that takeover read
 /// (`Incarnation::replied`), among rows that number the hosts' count of addressed witnesses
-/// (`HostLog::addressed`), runs a takeover of the same host, the shard's second and last
-/// over every host and process of the log,
+/// (`HostLog::addressed`), runs a takeover of the same host, the shard's third and last incarnation
+/// over every host and process of the log, after the refused takeover and the wait,
 /// that reads the predecessor's record and returns the tenure one attempt above it, in the boot tenure's generation,
 /// with a returned target that names that tenure and that host and no standby target; that tenure on that host is the shard's one activation after its boot tenure; the shard's
 /// takeover attempts (`HostLog::takeovers`) are that host's refused `TakeOver` and then that takeover, each with the
@@ -5454,15 +5907,15 @@ fn retake_verdict(
         );
         return Some(fail(TAKEOVER_RETAKEN, at));
     }
-    // The shard's takeovers are the refused one and the retake, over every host and process of the log.
+    // The shard's incarnations are the refused takeover, the wait and the retake, over every host and process of
+    // the log. `of_shard` is drawn from the log and holds those three, so a log of three holds no other.
     let logged = report.degraded.restarts.incarnations.iter();
-    let takeovers: Vec<_> = logged
-        .filter(|of| of.shard == shard && of.takeover)
-        .collect();
-    let both = [refused, *retake];
-    if takeovers.len() != 2 || both.iter().any(|of| !takeovers.contains(of)) {
-        let at: Vec<_> = takeovers.iter().map(|of| (of.round, of.host)).collect();
-        return Some(fail(TAKEOVER_RETAKEN, format!("takeovers {at:?}")));
+    let all: Vec<_> = logged.filter(|of| of.shard == shard).collect();
+    if all.len() != 3 {
+        let at: Vec<_> = (all.iter())
+            .map(|of| (of.round, of.host, of.takeover))
+            .collect();
+        return Some(fail(TAKEOVER_RETAKEN, format!("incarnations {at:?}")));
     }
     let Ending::Tenure { tenure, .. } = retake.ending else {
         let ending = format!("round {}: {:?}", retake.round, retake.ending);
@@ -5500,12 +5953,15 @@ fn retake_verdict(
 }
 
 /// Whether a restart that `host::recover` refused at its step-1 record read was rerun and served, over the cell's own
-/// incarnations ([`own_restarts`]): one ended `Refused` with `RecoveryCheck::Records`, the next one returned a tenure
-/// with no return of the host (`RestartLog::boots`) after the refused one's round and at or before its own, and the
-/// fleet counted a rerun (`HostLog::refused_reruns`).
+/// incarnations ([`own_restarts`]): one ended `Refused` with `RecoveryCheck::Records` and the unavailable class,
+/// holding nothing, after exactly the reads of its role read and of step 1, two of its volume record and two of its
+/// shard record with no write and no request of another key; the next one served a tenure the shard activated by
+/// its arm run whole ([`opened`]), with no return of the host (`RestartLog::boots`) after the refused one's round
+/// and at or before its own; and the fleet counted a rerun (`HostLog::refused_reruns`).
 fn records_rerun(report: &super::Report) -> bool {
     use super::restarting::Ending;
-    use crate::failover::report::RecoveryCheck;
+    use crate::failover::report::{RecoveryCheck, StoreClass};
+    use crate::storage::store::Key;
     let boots = &report.degraded.restarts.boots;
     let restarts = own_restarts(report);
     let rerun = (restarts.iter().enumerate()).any(|(index, refused)| {
@@ -5513,15 +5969,23 @@ fn records_rerun(report: &super::Report) -> bool {
             refused.ending,
             Ending::Refused {
                 check: Some(RecoveryCheck::Records),
-                ..
+                store: Some(StoreClass::Unavailable),
+                held: None,
             }
         );
+        let volume = Key::Volume(refused.volume);
+        let shard = crate::net::ownership::Shard::new(refused.shard).map(Key::Shard);
+        let twice = |key: Key| sent_on(refused, |at| *at == key) == Some((2, 0));
+        let read = shard.is_some_and(|shard| {
+            let own = (refused.sent.iter()).all(|(key, _)| *key == volume || *key == shard);
+            twice(volume) && twice(shard) && own
+        });
         let next = restarts.get(index + 1);
-        let served = next.filter(|next| matches!(next.ending, Ending::Tenure { .. }));
+        let served = next.filter(|next| opened(report, next));
         let returned = |next: &super::restarting::Incarnation| {
             (boots.iter()).any(|&boot| refused.round < boot && boot <= next.round)
         };
-        records && served.is_some_and(|next| !returned(next))
+        records && read && served.is_some_and(|next| !returned(next))
     });
     rerun && report.hosts.refused_reruns > 0
 }

@@ -772,6 +772,16 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
     let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
     let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
     assert_eq!(other, Err(credit));
+    // A copy that fails a second rule behind the flip request keeps the flip request as its credit and does not
+    // meet the entry, and the entry's credit of the copy names the second failure.
+    let mut unserved = report.clone();
+    unserved.verdicts.retained = Verdict::Fail(oracles::UNSERVED, "shard 1".into());
+    assert_eq!(unserved.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert!(hosts::expected(&unserved).passed());
+    assert!(!entry.met(&unserved));
+    let second = entry.credited(&unserved, &Ok(unserved.clone()));
+    let failure = format!("FAIL [{}] at shard 1", oracles::UNSERVED);
+    assert_eq!(second, Err(failure));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();
@@ -1889,7 +1899,11 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         report.recon.refusals = log.refusals.clone();
         report.recon.blockers = log.blockers.clone();
         report.recon.premise_failed = true;
-        report.evidence.settled = shards.to_vec();
+        // One settled row for each of the report's six shards, as the shard-row rule requires of a run whose
+        // reconcilers run: the case's rows of shards 1 and 2, then the run's own rows of the other four.
+        let kept = &double.evidence.settled[shards.len()..];
+        report.evidence.settled = [shards, kept].concat();
+        assert_eq!(report.evidence.settled.len(), report.shards.len());
         let faults = report.end_faults();
         report.verdicts.settles = oracles::settled(
             &report.evidence.settled,
@@ -2005,7 +2019,11 @@ pub(super) fn a_repair_run_replays_its_recording_and_a_short_tape_is_refused_on(
 /// a standby-only loss, a fresh host designated without its prober quorum, whose `Unrun` the settle verdict's
 /// failure gives way to, and the missing witnesses of the double loss and the two-reconciler case.
 /// `Unrun(PROBER_PREMISE)` replaces only the settle verdict's `UNSETTLED` failure: an `UNBACKED` or `STALE_BLOCKER`
-/// failure of that verdict keeps the credit, because a missing quorum accounts only for `UNSETTLED`.
+/// failure of that verdict keeps the credit, because a missing quorum accounts only for `UNSETTLED`. A blocked
+/// takeover causes no failure of the scenario's outcomes either, so each of them fails a report with a failed
+/// premise by its own rule: an unmodeled wait exit, a displaced rerun, a second volume, a receipt's unprovided
+/// volume, a wave check, a create before the hold's release, a stranded volume, a write into a stopped zone and a
+/// boundary's transient count.
 #[test]
 fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
     let double = passing(&Config::double_loss(1));
@@ -2054,6 +2072,61 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
         report.hosts.rerun_displaced = 1;
     });
     assert_eq!(displaced.rule(), Some(hosts::RERUN_DISPLACED));
+    // So does each outcome below the health rule: the edit alone fails its rule, and beside a failed premise the
+    // same rule fails. Each case that reads the premise's `Unrun` in place of its rule is listed.
+    type Edit = fn(&mut Report);
+    let outranking: [(&str, Edit); 6] = [
+        (hosts::SECOND_VOLUME, |report| {
+            report.volumes.made = report.volumes.lost.len() + 1;
+        }),
+        (oracles::WAVE_UNRESTARTED, |report| {
+            report.waves.unrestarted.push((1, 1, 1, 1));
+        }),
+        (hosts::CREATE_BEFORE_RELEASE, |report| {
+            report.volumes.calls_at_release = Some(1);
+        }),
+        (hosts::STRANDED, |report| {
+            let volume = report.shards[0].placement.volume;
+            report.volumes.stranded.push(volume);
+        }),
+        (hosts::DOWN_ZONE_WRITE, |report| {
+            report.zones.down_writes = 1
+        }),
+        (oracles::CYCLE_TRANSIENT, |report| {
+            report.cycles.samples.push(super::cycles::Boundary {
+                round: 0,
+                shard: 1,
+                transients: Some([1, 0, 0, 0, 0, 0]),
+                tables: crate::net::observe::Tables::Conserved,
+            });
+        }),
+    ];
+    let beside_premise = |report: &Report, edit: Edit| {
+        let mut report = report.clone();
+        edit(&mut report);
+        report.recon.premise_failed = true;
+        hosts::expected(&report)
+    };
+    let mut masked = Vec::new();
+    for (outranks, edit) in outranking {
+        assert_eq!(rule(&double, edit).rule(), Some(outranks));
+        let judged = beside_premise(&double, edit);
+        if judged.rule() != Some(outranks) {
+            masked.push((outranks, judged));
+        }
+    }
+    // A receipt's volume the provider did not make, on the correlated loss, whose run holds a created receipt.
+    let correlated = passing(&Config::correlated(1));
+    let unprovided: Edit = |report| report.volumes.provided.clear();
+    assert_eq!(
+        rule(&correlated, unprovided).rule(),
+        Some(hosts::UNPROVIDED)
+    );
+    let judged = beside_premise(&correlated, unprovided);
+    if judged.rule() != Some(hosts::UNPROVIDED) {
+        masked.push((hosts::UNPROVIDED, judged));
+    }
+    assert_eq!(masked, []);
     let mut quorumless = double.clone();
     quorumless.recon.premise_failed = true;
     quorumless.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
@@ -2100,6 +2173,75 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
         stale,
         "a designation that waits on an unknown write is no stale-tenure refusal"
     );
+}
+
+/// Of the dependency-fault judgments, the prober premise's `Unrun` replaces the unrecovered shard and a judgment
+/// that reads `Unrun`, and no other failure: a blocked takeover leaves its shard unserved, and it sends no request
+/// and closes no window. On the store outage's run, a shard that ends unserved with no blocker fails `UNRECOVERED`,
+/// a judged tick whose plan holds a replacement step reads `Unrun(UNTABLED)`, and a window with no closing counts
+/// fails `UNCOUNTED`. Beside a failed premise the first two read `Unrun(PROBER_PREMISE)` and the third still fails
+/// `UNCOUNTED`.
+#[test]
+fn the_prober_premise_replaces_an_unrecovered_shard_and_no_other_dependency_fault_failure() {
+    use super::degraded::Kind;
+    use super::faults::Close;
+    let store = passing(&Config::store_outage(1));
+    assert_eq!(hosts::expected(&store), Verdict::Pass);
+    type Edit = fn(&mut Report);
+    let judged = |edit: Edit, premise_failed: bool| {
+        let mut report = store.clone();
+        edit(&mut report);
+        report.recon.premise_failed = premise_failed;
+        hosts::expected(&report)
+    };
+    let premise = Verdict::Unrun(hosts::PROBER_PREMISE);
+    let unserved: Edit = |report| {
+        let settled = &mut report.evidence.settled[0];
+        (settled.served, settled.blocker) = (false, None);
+    };
+    assert_eq!(judged(unserved, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(unserved, true), premise);
+    let untabled: Edit = |report| {
+        let window = &report.degraded.windows[0];
+        let outage = window.fired..window.healed().expect("the heal");
+        let mut ticks = report.degraded.ticks.iter_mut();
+        let tick = ticks.find(|tick| outage.contains(&tick.round));
+        let tick = tick.expect("a tick inside the outage");
+        tick.steps.push((Kind::Replace, tick.shards[0]));
+    };
+    assert_eq!(judged(untabled, false), Verdict::Unrun(oracles::UNTABLED));
+    assert_eq!(judged(untabled, true), premise);
+    let uncounted: Edit = |report| report.degraded.windows[0].close = Close::Open;
+    assert_eq!(judged(uncounted, false).rule(), Some(oracles::UNCOUNTED));
+    assert_eq!(judged(uncounted, true).rule(), Some(oracles::UNCOUNTED));
+    // The unrecovered shard gives way alone. The judgment reads the shards that end unserved in their order and stops
+    // at the first failure, so an unrecovered shard stands ahead of a later shard whose blocker's fault is no longer
+    // in force. Beside a failed premise that later shard's `UNEXCUSED` fails the run, and two unrecovered shards
+    // read the premise. With no failed premise the report reads the first shard's `UNRECOVERED`.
+    let lapsed: Edit = |report| {
+        let settled = &mut report.evidence.settled;
+        (settled[0].served, settled[0].blocker) = (false, None);
+        (settled[1].served, settled[1].blocker) = (false, Some(Blocker::VolumeImpaired));
+    };
+    let later = store.evidence.settled[1].shard.get();
+    let unexcused = Verdict::Fail(oracles::UNEXCUSED, format!("shard {later} VolumeImpaired"));
+    assert_eq!(judged(lapsed, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(lapsed, true), unexcused);
+    let both: Edit = |report| {
+        for settled in &mut report.evidence.settled[..2] {
+            (settled.served, settled.blocker) = (false, None);
+        }
+    };
+    assert_eq!(judged(both, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(both, true), premise);
+    // A judgment that reads `Unrun` stands ahead of the shards that end unserved, with or without a failed premise:
+    // the lapsed blocker behind it is not read, and the premise replaces that `Unrun`.
+    let mut behind = store.clone();
+    untabled(&mut behind);
+    lapsed(&mut behind);
+    assert_eq!(hosts::expected(&behind), Verdict::Unrun(oracles::UNTABLED));
+    behind.recon.premise_failed = true;
+    assert_eq!(hosts::expected(&behind), premise);
 }
 
 /// Preflight: a shape the scenario cannot run is refused before any draw, by its tenure budget, its zone count, its
@@ -2226,7 +2368,8 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// latency and unknown replies of the serving duties on root 2, with the hit-read controls of latency and unknown
 /// replies and the plants past the last cell on root 1. The restart cells on root 2 (outage, latency, the unknown
 /// bump that committed, the kill arms) and the unknown bump that did not commit on roots 1 and 2; the reconciler's
-/// store outage and the control-plane outage that never heal, and the restart controls, on root 1. The takeover cells
+/// store outage and the control-plane outage that never heal, and the restart controls with the takeover cells'
+/// latency and unhealed controls (restart-controls), on root 1. The takeover cells
 /// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
 /// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
 /// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its
@@ -2541,9 +2684,9 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
-            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
             super::restarting_tests::rerun_and_retake_controls_on(root)
         }),
