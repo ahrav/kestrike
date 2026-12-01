@@ -628,6 +628,23 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 }
 
 #[test]
+fn a_listing_child_that_outlives_the_limit_with_its_pipe_open_is_killed_at_the_limit() {
+    let begun = Instant::now();
+    let ran = ran(
+        "sh",
+        shell("echo partial; exec sleep 4"),
+        true,
+        (&mut clock_us, within(300)),
+    );
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
 fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     let env = system_tool("env").unwrap();
     let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
@@ -770,7 +787,9 @@ impl Watched for Watch {
 fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_killed() {
     for limit in [u64::MAX, 0] {
         let mut child = Watch::default();
-        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit));
+        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit), &mut || {
+            Ok(())
+        });
         assert_eq!(
             failed,
             Err(Ran::Unknown("systemctl: its wait: NotFound".to_owned()))
@@ -781,14 +800,19 @@ fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_kill
         exits_after: Some(2),
         ..Watch::default()
     };
-    let exited = reaped(&mut child, "systemctl", (&mut clock(), u64::MAX));
+    let exited = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Ok(()),
+    );
     assert_eq!(exited, Ok(ExitStatus::from_raw(0)));
     assert_eq!(child.ran, ["try_wait"; 3]);
     let mut child = Watch {
         exits_after: Some(5),
         ..Watch::default()
     };
-    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3));
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
     assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
     assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
 }

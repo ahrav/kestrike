@@ -4,7 +4,6 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use super::exercise::{end_status, last_start, opening, record_name, started};
@@ -206,12 +205,46 @@ pub(crate) fn system_tool(program: &str) -> Result<Command, String> {
     Ok(command)
 }
 
-fn drained(out: impl Read) -> std::io::Result<Option<Vec<u8>>> {
-    let mut text = Vec::new();
-    let mut out = out.take(LISTING_BYTES as u64 + 1);
-    out.read_to_end(&mut text)?;
-    std::io::copy(&mut out.into_inner(), &mut std::io::sink())?;
-    Ok((text.len() <= LISTING_BYTES).then_some(text))
+/// `ran` tracks the pipe's end apart from the child's exit, because a descendant can hold the pipe open after the child exits.
+struct Listing {
+    pipe: std::process::ChildStdout,
+    text: Vec<u8>,
+    over: bool,
+    ended: bool,
+}
+
+impl Listing {
+    fn ready(&self) -> std::io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let mut polled = libc::pollfd {
+            fd: self.pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `self.pipe` holds its descriptor open across it.
+            let ready = unsafe { libc::poll(&mut polled, 1, 0) };
+            match (ready, std::io::Error::last_os_error()) {
+                (-1, error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                (-1, error) => return Err(error),
+                (ready, _) => return Ok(ready > 0),
+            }
+        }
+    }
+
+    fn read(&mut self) -> std::io::Result<()> {
+        let mut block = vec![0u8; 65536];
+        while !self.ended && self.ready()? {
+            match self.pipe.read(&mut block) {
+                Ok(0) => self.ended = true,
+                Ok(read) if self.over || self.text.len() + read > LISTING_BYTES => self.over = true,
+                Ok(read) => self.text.extend_from_slice(&block[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One reading of a child's wait against its limit.
@@ -302,8 +335,14 @@ pub(crate) fn reaped(
     child: &mut dyn Watched,
     name: &str,
     (clock, limit_us): Clock<'_>,
+    between: &mut dyn FnMut() -> std::io::Result<()>,
 ) -> Result<ExitStatus, Ran> {
     loop {
+        if let Err(error) = between() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Ran::Unknown(format!("{name}: {:?}", error.kind())));
+        }
         let observed = child.try_wait();
         match waited(observed, inside(clock(), limit_us)) {
             Waited::Running => std::thread::sleep(CHILD_POLL),
@@ -346,33 +385,35 @@ pub(crate) fn ran(
     let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
-    let read = (child.stdout.take()).map(|out| {
-        let (sent, read) = mpsc::channel();
-        std::thread::spawn(move || sent.send(drained(out)));
-        read
+    let mut listing = (child.stdout.take()).map(|pipe| Listing {
+        pipe,
+        text: Vec::new(),
+        over: false,
+        ended: false,
     });
-    let status = reaped(&mut child, name, (clock, limit_us))?;
-    let Some(read) = read else {
+    let mut between = || listing.as_mut().map_or(Ok(()), Listing::read);
+    let status = reaped(&mut child, name, (clock, limit_us), &mut between)?;
+    let Some(mut listing) = listing else {
         return Ok((status, String::new()));
     };
-    let left = clock().map_or(0, |now| limit_us.saturating_sub(now));
-    let text = match read.recv_timeout(Duration::from_micros(left)) {
-        Ok(Ok(Some(text))) => text,
-        Ok(Ok(None)) => {
-            return Err(unknown(format!(
-                "{name}: past {LISTING_BYTES} bytes of output"
-            )));
+    while !listing.ended {
+        listing.read().map_err(|error| unknown(failed(error)))?;
+        if listing.ended {
+            break;
         }
-        Ok(Err(error)) => return Err(unknown(failed(error))),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
+        if !inside(clock(), limit_us) {
             return Err(unknown(format!(
                 "{name}: its output stayed open at the limit"
             )));
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err(unknown(format!("{name}: the output's reader panicked")));
-        }
-    };
+        std::thread::sleep(CHILD_POLL);
+    }
+    if listing.over {
+        return Err(unknown(format!(
+            "{name}: past {LISTING_BYTES} bytes of output"
+        )));
+    }
+    let text = listing.text;
     let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))
 }
