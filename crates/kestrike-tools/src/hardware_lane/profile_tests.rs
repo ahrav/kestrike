@@ -214,9 +214,13 @@ fn faulted(id: &str) -> String {
 
 #[test]
 fn every_row_agrees_with_the_script() {
-    let (mut returned, mut raised) = (0, 0);
+    let (mut returned, mut raised, mut stated) = (0, 0, 0);
     for row in rows().iter().map(object) {
         let id = text(at(row, "id"));
+        if row.get("stated").is_some() {
+            stated += 1;
+            continue;
+        }
         match (recorded_reasons(row), row.get("raised"), judged(row)) {
             (Some(recorded), None, Ok(reasons)) => {
                 let reasons: Vec<String> = reasons.iter().map(Text::to_string).collect();
@@ -230,7 +234,26 @@ fn every_row_agrees_with_the_script() {
         }
     }
     assert!(returned > 0 && raised > 0);
-    assert_eq!(returned + raised, rows().len());
+    assert_eq!(stated, 1);
+    assert_eq!(returned + raised + stated, rows().len());
+}
+
+/// The Rust parse refuses a summary line that holds a lone surrogate, so the summary holds no passing
+/// line and the role's first evidence defect names it; the script reads the passing line and credits.
+#[test]
+fn a_summary_line_with_a_lone_surrogate_is_an_evidence_defect_and_no_fault() {
+    let id = "1641: a summary line with a lone surrogate";
+    let row = row(id);
+    assert_eq!(*text(at(row, "stated")), "lone surrogate");
+    assert_eq!(recorded_reasons(row), Some(Vec::new()));
+    let reasons = judged(row).expect("the surrogate is no fault");
+    assert_eq!(reasons.len(), 1);
+    let reason = reasons[0].to_string();
+    assert!(
+        reason
+            .starts_with("role a uncredited by its evidence: t::a exited 0 with ['note \\ud800\\n"),
+        "{reason}"
+    );
 }
 
 #[test]
