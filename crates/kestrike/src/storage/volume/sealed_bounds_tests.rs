@@ -1,0 +1,210 @@
+//! During a sealed cold bootstrap, the initial slot probes are exempt. Each other root-area read charges its bytes to the recovery I/O share before submission (SHARE-BEFORE-ISSUE in `recovery::io_share`). Each `poll_storage` call makes zero heap allocations.
+
+use super::super::device::BlockWrite;
+use super::super::device::sim::{Media, media};
+use super::super::recovery::io_share::IGNORE;
+use super::super::recovery::{HostShare, MetadataOutcome, Slot};
+use super::super::volume_fixture::{MEDIA, OneBlock};
+use super::RecoveryReport;
+use super::bootstrap_tests::{arena, attach, over, read_starts};
+use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, planted, wide_root};
+use super::volume_tests::storage as plain;
+
+/// One piece of a sealed root-area read, in bytes.
+const PIECE: u64 = 4096;
+
+/// The share's one report window spans the whole attach and its bucket holds every charge, so the report's peak is
+/// the sum of the attach's charges.
+const AMPLE: HostShare = HostShare {
+    bytes: 1 << 40,
+    interval: 1 << 20,
+    owners: 1,
+};
+
+/// Records one cold attach until its bootstrap leaves `Bootstrapping` or polling reaches `ROUNDS` ticks.
+struct Polled {
+    outcome: MetadataOutcome,
+    /// The poll clock's tick and the device start of each read, in submit order.
+    reads: Vec<(u64, u64)>,
+    report: RecoveryReport,
+    /// The most heap allocations one `poll_storage` call made.
+    allocations: usize,
+}
+
+impl Polled {
+    fn starts(&self) -> Vec<u64> {
+        self.reads.iter().map(|&(_, start)| start).collect()
+    }
+}
+
+/// Attaches cold over `store` under `share` and polls at ticks 1, 2 and so on; the device completes every command it
+/// holds before each poll.
+fn polled(store: &Media, share: HostShare) -> Polled {
+    let mut storage = plain(2);
+    storage.recovery.io = share;
+    let buffers = arena();
+    let (disk, control) = over(store);
+    let mut volume = attach(&storage, &buffers, disk);
+    let mut out = Vec::with_capacity(16);
+    let (mut reads, mut allocations) = (Vec::new(), 0);
+    for now in 1..=ROUNDS as u64 {
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+        control.tick(64);
+        let before = crate::instrument::allocations();
+        let _ = volume.poll_storage(now, &mut out);
+        allocations = allocations.max(crate::instrument::allocations() - before);
+        out.clear();
+        let starts = read_starts(&control);
+        reads.extend(starts[reads.len()..].iter().map(|&start| (now, start)));
+    }
+    Polled {
+        outcome: volume.metadata_outcome(),
+        reads,
+        report: volume.recovery_report(),
+        allocations,
+    }
+}
+
+fn valid_pair() -> Media {
+    let store = media(MEDIA);
+    constructed(&store, Slot::A, |_| {}, false);
+    constructed(&store, Slot::B, |_| {}, false);
+    store
+}
+
+/// The share exempts the probes of slot A's first block and of slot B at byte 4096. Every other read of a sealed cold
+/// bootstrap charges its 4096 bytes: the three slot B candidates ahead of a RESET or of the unformatted end, and,
+/// under a slot A that records 16,384 bytes, its three later pieces and the read of that layout's slot B. An atomic
+/// area reads its two slots and charges zero bytes.
+#[test]
+fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_recovery_io_share() {
+    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let wide = wide_root(16_384, false, Slot::A);
+    let wide_reads = vec![0, PIECE, 2 * PIECE, 3 * PIECE, 16_384];
+    {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        let reset = polled(&valid_pair(), AMPLE);
+        assert_eq!(
+            (reset.outcome, reset.starts()),
+            (MetadataOutcome::Open, scan.clone())
+        );
+        assert_eq!(
+            reset.report.io_peak_bytes,
+            CANDIDATES.len() as u64 * PIECE,
+            "a RESET's three candidate reads"
+        );
+
+        let blank = polled(&media(MEDIA), AMPLE);
+        assert_eq!(
+            (blank.outcome, blank.starts()),
+            (MetadataOutcome::Unformatted, scan)
+        );
+        assert_eq!(
+            blank.report.io_peak_bytes,
+            CANDIDATES.len() as u64 * PIECE,
+            "the unformatted end's three candidate reads"
+        );
+
+        let longer = polled(&planted(0, &wide), AMPLE);
+        assert_eq!(
+            (longer.outcome, longer.starts()),
+            (MetadataOutcome::FormatMismatch, wide_reads)
+        );
+        assert_eq!(
+            longer.report.io_peak_bytes,
+            4 * PIECE,
+            "slot A's three later pieces and the longer layout's slot B"
+        );
+    }
+    let atomic = polled(&valid_pair(), AMPLE);
+    assert_eq!(
+        (atomic.outcome, atomic.starts()),
+        (MetadataOutcome::Open, vec![0, PIECE])
+    );
+    assert_eq!(
+        atomic.report.io_peak_bytes, 0,
+        "the share exempts the two slot probes"
+    );
+}
+
+/// The share holds two pieces per ten ticks, and its bucket holds one piece of bulk room beside the suffix reserve.
+/// The two slot probes reach the device within one drain span of each other. Each candidate read reaches it at least
+/// five ticks, one piece's drain, after the candidate before it, and the RESET then opens the volume. With the share
+/// ignored the spacing fails.
+#[test]
+fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads() {
+    const INTERVAL: u64 = 10;
+    const DRAIN: u64 = INTERVAL / 2;
+    let tight = HostShare {
+        bytes: 2 * PIECE,
+        interval: INTERVAL,
+        owners: 1,
+    };
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let run = || -> Result<(), String> {
+        let paced = polled(&valid_pair(), tight);
+        let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+        if (paced.outcome, paced.starts()) != (MetadataOutcome::Open, scan) {
+            return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
+        }
+        let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
+        if ticks[1] - ticks[0] >= DRAIN {
+            return Err(format!("slot B's probe waited: {ticks:?}"));
+        }
+        for pair in ticks[2..].windows(2) {
+            if pair[1] - pair[0] < DRAIN {
+                return Err(format!(
+                    "a candidate read {} ticks after the read before it: {ticks:?}",
+                    pair[1] - pair[0]
+                ));
+            }
+        }
+        if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
+            return Err(format!("{:?}", paced.report));
+        }
+        Ok(())
+    };
+    assert_eq!(run(), Ok(()));
+    IGNORE.with(|plant| plant.set(true));
+    let ignored = run();
+    IGNORE.with(|plant| plant.set(false));
+    assert!(
+        ignored
+            .as_ref()
+            .is_err_and(|error| error.contains("ticks after the read before it")),
+        "control: an ignored share issues a candidate read before the bucket drained: {ignored:?}"
+    );
+}
+
+/// Each tick of a sealed cold bootstrap makes zero heap allocations through the scan ahead of a RESET, the scan ahead
+/// of the unformatted end and the longer read of slot A, whose state the volume holds. Each tick of an atomic area's
+/// bootstrap makes zero as well.
+#[test]
+fn each_tick_of_a_sealed_cold_bootstrap_makes_zero_heap_allocations() {
+    let wide = wide_root(16_384, false, Slot::A);
+    {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        for (name, store, outcome) in [
+            ("a RESET", valid_pair(), MetadataOutcome::Open),
+            (
+                "the unformatted end",
+                media(MEDIA),
+                MetadataOutcome::Unformatted,
+            ),
+            (
+                "a longer slot A",
+                planted(0, &wide),
+                MetadataOutcome::FormatMismatch,
+            ),
+        ] {
+            let sealed = polled(&store, AMPLE);
+            assert_eq!(sealed.outcome, outcome, "{name}");
+            assert_eq!(sealed.allocations, 0, "{name}: a tick allocated");
+        }
+    }
+    let atomic = polled(&valid_pair(), AMPLE);
+    assert_eq!(atomic.outcome, MetadataOutcome::Open);
+    assert_eq!(atomic.allocations, 0, "an atomic area: a tick allocated");
+}

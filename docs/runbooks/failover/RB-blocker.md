@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -631,6 +631,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   holds (`Exit::Held`): the refusal raises no request, under an authority that stands included. The next attach
   probes both slots again and decides by what it reads: it raises the request once both reads succeed over a root
   pair of another format.
+- The sealed items below state what the bootstrap does on a device the driver admitted. On a device of kind `nvme`
+  or `hdd` the driver's attach ends at the device acceptance record: these kinds have no S4 mechanism, the record's
+  S4 slot reads `SupplyRefusal::NoMechanism`, and the attach returns `SpdkAttachError::Unsupplied` with the record
+  before any root read, RESET or format. Where such a device's atomic unit is below 4096 bytes the record's S2 slot
+  reads `Mechanism::Sealed` and its verdict line still reads `verdict=refused`, so no bootstrap runs on that device.
 - On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
   sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
@@ -662,7 +667,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   beside a valid sealed root, and `foreign-format` for a root of another version with no valid root beside it. A
   position that holds no root of its unit, or a root whose crc fails, changes nothing: the RESET or the
   unformatted end stands. A sealed cold attach so makes five root-area reads ahead of its first write, and more
-  where a header records a longer unit. A read of those that fails or comes short ends
+  where a header records a longer unit. Each of those reads after the two slot probes takes its 4096 bytes from
+  the recovery I/O share as it is submitted (the share's SHARE-BEFORE-ISSUE rule), and waits staged for a later
+  tick while the share's bucket is full. A read of those that fails or comes short ends
   `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and `beside` in `storage/recovery/root.rs`).
 - Beside a torn slot A whose header records a unit `U` above 16,384 bytes that the read at the recorded length
   admits (a whole number of 4096-byte blocks of at most 262,144 bytes), the attach reads one more position after

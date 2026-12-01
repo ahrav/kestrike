@@ -183,10 +183,7 @@ pub(super) enum Phase {
     /// Reading slot B, with slot A's probe.
     ProbeB(Probed),
     /// Before writing a RESET or returning `Unformatted` for `pair`, a sealed cold bootstrap checks area block `block` for a longer layout's slot B root.
-    Scan {
-        pair: Box<(Probed, Probed)>,
-        block: u64,
-    },
+    Scan { pair: (Probed, Probed), block: u64 },
     /// A warm bootstrap's root pair showed no volume of another format; the next metadata step begins the read of the
     /// named slot.
     Rooted,
@@ -450,13 +447,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return 0;
         }
-        // SHARE-BEFORE-ISSUE: a slot or checkpoint-unit command takes its bytes from the recovery I/O share as it is
-        // submitted; one the share cannot hold stays staged with its buffer, and one the device turns away returns its
-        // charge below.
-        let charged = matches!(
-            target,
-            Target::Slot | Target::UnitWrite { .. } | Target::UnitRead { .. }
-        )
+        // At submission, slot and checkpoint-unit commands and probe reads staged from `wider` charge their byte counts
+        // against the recovery I/O share. If the share has insufficient capacity, the command keeps its staged buffer.
+        // Device rejection releases the charge.
+        let charged = match target {
+            Target::Slot | Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
+            Target::Probe(_) => metadata.wider.is_some(),
+            Target::Root | Target::Delta(_) => false,
+        }
         .then(|| u64::from(command.recorded.range.byte_len()));
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)
@@ -739,13 +737,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Decision::Refused(_)
         );
         if self.metadata.area.block_write() == BlockWrite::Sealed && writes {
-            return self.scan(Box::new((a, probed)), Slot::B.block());
+            return self.scan((a, probed), Slot::B.block());
         }
         self.decided(&a, &probed);
     }
 
     /// Stages the read of the scan's next slot B candidate above area block `after`, or decides `pair` once each candidate was read. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A.
-    fn scan(&mut self, pair: Box<(Probed, Probed)>, after: u64) {
+    fn scan(&mut self, pair: (Probed, Probed), after: u64) {
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
         match next {
