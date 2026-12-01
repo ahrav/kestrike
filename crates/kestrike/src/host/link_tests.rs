@@ -80,7 +80,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
         ..Status::idle(
             Shard::new(u32::MAX).unwrap(),
             volume(),
-            run(u32::MAX),
+            (u32::MAX, Incarnation::new(u64::MAX).unwrap()),
             phase,
         )
     }
@@ -320,6 +320,7 @@ fn a_parked_status_keeps_the_last_entry_with_its_flip_flag_and_the_exit_label() 
     assert_eq!((parked.entry, parked.target), (last.entry, last.target));
     assert_eq!(parked.ended, Some(Ended::Retire));
     assert_eq!(parked.tenure, None);
+    assert_eq!(parked.run(), last.run());
     let bytes = encoded(&Message::Status(Box::new(parked)));
     let Ok(Message::Status(decoded)) = decode(&bytes) else {
         panic!("the parked status decodes");
@@ -547,8 +548,8 @@ fn each_message_kind_writes_its_kind_byte_after_version_2() {
     assert_eq!(encoded(&request)[2], 4);
 }
 
-/// A status carries its incarnation big-endian at its offset, and a version-1 encoding of the same bytes refuses
-/// before any field is read.
+/// A status carries its incarnation big-endian at its offset, and a version-1 encoding refuses by its version ahead
+/// of its fields, its length and its kind.
 #[test]
 fn a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes_refuse() {
     let status = Status {
@@ -564,6 +565,26 @@ fn a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes
     let mut older = bytes.clone();
     older[..2].copy_from_slice(&1u16.to_be_bytes());
     assert_eq!(decode(&older), Err(LinkError::Version));
+    // Each input also fails one later check, so `Version` shows the version compared ahead of that check.
+    let mut unlabeled = older.clone();
+    unlabeled[3] = 0;
+    assert_eq!(
+        decode(&unlabeled),
+        Err(LinkError::Version),
+        "phase 0, which a field read refuses"
+    );
+    let mut short = older.clone();
+    short.drain(INCARNATION_AT..INCARNATION_AT + 8);
+    assert_eq!(
+        decode(&short),
+        Err(LinkError::Version),
+        "the length without the incarnation"
+    );
+    assert_eq!(
+        decode(&[0, 1, 0]),
+        Err(LinkError::Version),
+        "a header of kind 0"
+    );
 }
 
 /// `Incarnation::next` assigns the clock reading, or one above the last incarnation where that is greater, and
