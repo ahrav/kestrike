@@ -16,6 +16,9 @@ const ID: &str =
 /// The libtest ID of `a_live_serving_that_took_sigterm_keeps_it_until_its_drop`, under which a child process runs that test's body.
 const CONTROL: &str =
     "net::serving_tests::a_live_serving_that_took_sigterm_keeps_it_until_its_drop";
+const REFUSED: &str = "net::serving_tests::a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install";
+const SECOND: &str =
+    "net::serving_tests::a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -26,13 +29,14 @@ type Action = (libc::sighandler_t, libc::c_int, Vec<bool>);
 
 /// The process's SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64, the signal range of x86-64 and aarch64 Linux.
 fn sigterm_action() -> Action {
+    action_of(libc::SIGTERM)
+}
+
+fn action_of(signal: libc::c_int) -> Action {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, a null new action reads the disposition without changing it, and `sigismember` reads the mask `sigaction` filled.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
-            0
-        );
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
         let mask = (1..=64)
             .map(|signal| libc::sigismember(&action.sa_mask, signal) == 1)
             .collect();
@@ -40,19 +44,13 @@ fn sigterm_action() -> Action {
     }
 }
 
-/// Installs the process's own SIGTERM action again through the C library. The C library can add a restorer flag to an action it installs, as glibc does on x86_64, so after this call a later restore of the action reads back equal to it.
-fn reinstall_inherited() {
+/// Reinstalling the inherited action for `signal` includes any libc-added flags in the baseline for comparison after restoration. On x86_64, glibc adds a restorer flag.
+fn reinstall_inherited(signal: libc::c_int) {
     // SAFETY: reads the process's action and installs the same action; a zeroed `sigaction` is a valid out-parameter.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
-            0
-        );
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()),
-            0
-        );
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
+        assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
     }
 }
 
@@ -131,7 +129,7 @@ fn turn_ends_and_a_later_start_owns(
 #[test]
 fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
     crate::exact_child::run(ID, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (first, held) = live_serving_with_a_request(&inherited);
 
@@ -179,7 +177,7 @@ fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
 #[test]
 fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
     crate::exact_child::run(CONTROL, DEADLINE, || {
-        reinstall_inherited();
+        reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (first, held) = live_serving_with_a_request(&inherited);
         for read in 0..2 {
@@ -204,5 +202,49 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
             inherited,
             "the later Serving's drop restores the inherited action"
         );
+    });
+}
+
+#[test]
+fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() {
+    crate::exact_child::run(REFUSED, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        let refused = Serving::installed_on(libc::SIGKILL).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EINVAL))
+        );
+        assert_eq!(sigterm_action(), inherited);
+        let later = Serving::try_installed().expect("the refused install released SIGTERM");
+        let held = sigterm_action();
+        assert_ne!(held.0, inherited.0, "the later install holds SIGTERM");
+        let beside = Serving::try_installed().map(drop);
+        assert_eq!(
+            beside.map_err(|error| (error.raw_os_error(), error.to_string())),
+            Err((None, OWNERSHIP.to_owned()))
+        );
+        assert_eq!(sigterm_action(), held);
+        drop(later);
+        assert_eq!(sigterm_action(), inherited);
+    });
+}
+
+#[test]
+fn a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop() {
+    crate::exact_child::run(SECOND, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        reinstall_inherited(libc::SIGUSR1);
+        let (term, user) = (sigterm_action(), action_of(libc::SIGUSR1));
+        let guard = Serving::installed_on(libc::SIGUSR1).unwrap();
+        assert_ne!(
+            action_of(libc::SIGUSR1).0,
+            user.0,
+            "the guard holds SIGUSR1"
+        );
+        assert_eq!(sigterm_action(), term);
+        drop(guard);
+        assert_eq!(action_of(libc::SIGUSR1), user);
+        assert_eq!(sigterm_action(), term);
     });
 }
