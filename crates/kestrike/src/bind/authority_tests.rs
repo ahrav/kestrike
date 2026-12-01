@@ -2234,3 +2234,92 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
         assert_eq!(local(&setup), Ok(retried), "{step:?}");
     }
 }
+
+fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
+    let setup = Setup::new();
+    let mut written = mappings_tests::sample(None);
+    let nvme = written.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci) = (kind, pci);
+    written.write(&setup.state.join("mappings")).unwrap();
+    setup
+}
+
+const UNATTACHED: [(super::DeviceKind, (u16, u16)); 2] = [
+    (super::DeviceKind::Nvme, (0x1d0f, 0xcd02)),
+    (super::DeviceKind::Hdd, (0x1d0f, 0x8061)),
+];
+
+const ATTACHED: [(super::DeviceKind, (u16, u16)); 2] = [
+    (super::DeviceKind::Nvme, (0x1d0f, 0xcd01)),
+    (super::DeviceKind::Hdd, (0x1d0f, 0xcd02)),
+];
+
+#[test]
+fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
+ {
+    for (kind, pci) in UNATTACHED {
+        let mut setup = mapped_as(kind, pci);
+        let before = snapshot(&setup);
+        let (result, order, steps) = setup.fresh(0);
+        assert_eq!(
+            result,
+            Err(FreshError::Admission(AdmissionError::Unattached)),
+            "{kind} on {pci:04x?}"
+        );
+        assert_eq!((order, steps), (vec![], vec![]), "{kind} on {pci:04x?}");
+        assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
+    }
+    for (kind, pci) in ATTACHED {
+        let mut setup = mapped_as(kind, pci);
+        let (result, order, _) = setup.fresh(0);
+        assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
+        assert_eq!(order, ["record", "cas"], "{kind} on {pci:04x?}");
+    }
+}
+
+#[test]
+fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
+    for (kind, pci) in UNATTACHED {
+        let setup = mapped_as(kind, pci);
+        let before = snapshot(&setup);
+        let steps = reached(|| {
+            assert_eq!(
+                (setup.lock).persist_standby(&setup.host.host, &Placement, record().pair().key),
+                Err(AdmissionError::Unattached),
+                "{kind} on {pci:04x?}"
+            );
+        });
+        assert_eq!(steps, vec![], "{kind} on {pci:04x?}");
+        assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
+    }
+    for (kind, pci) in ATTACHED {
+        let setup = mapped_as(kind, pci);
+        let persisted =
+            (setup.lock).persist_standby(&setup.host.host, &Placement, record().pair().key);
+        assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+    }
+}
+
+#[test]
+fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    for (kind, pci) in UNATTACHED {
+        let setup = mapped_as(kind, pci);
+        let before = snapshot(&setup);
+        let steps = reached(|| {
+            assert_eq!(
+                fresh_records(&setup).persist(&holder(), 0, record().pair().key),
+                Err(AdmissionError::Unattached),
+                "{kind} on {pci:04x?}"
+            );
+        });
+        assert_eq!(steps, vec![], "{kind} on {pci:04x?}");
+        assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
+    }
+    for (kind, pci) in ATTACHED {
+        let setup = mapped_as(kind, pci);
+        let persisted = fresh_records(&setup).persist(&holder(), 0, record().pair().key);
+        assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+    }
+}

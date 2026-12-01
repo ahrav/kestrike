@@ -40,6 +40,14 @@ pub(super) fn host_id_draw(
 
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
 
+fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
+    if crate::storage::device::attaches_kind(mapped.kind, mapped.pci) {
+        Ok(())
+    } else {
+        Err(AdmissionError::Unattached)
+    }
+}
+
 /// The zero separators preserve field boundaries in the hash input.
 pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> String {
     let mut digest = Sha256::new();
@@ -224,7 +232,8 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let binding = self.binding(host, metadata, assignment)?.0;
+        let (binding, mapped) = self.binding(host, metadata, assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained.into());
@@ -271,7 +280,8 @@ impl OwnerLock {
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
         let (owner, assignment) = self.assignment()?;
-        let binding = self.binding(host, metadata, &assignment)?.0;
+        let (binding, mapped) = self.binding(host, metadata, &assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if key.incarnation() != a.incarnation {
             return Err(AdmissionError::Key);
@@ -435,6 +445,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         if mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume != self.binding.volume {
             return Err(AdmissionError::Volume);
         }
+        attached(mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?)?;
         if self
             .lock
             .retained_refusal(owner, &self.binding, self.key.incarnation())?
