@@ -1625,3 +1625,51 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }
+
+struct Counted(u32);
+
+impl Call for Counted {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.0 += 1;
+        Ok(Reply {
+            session: (3 << 32) + 2,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+#[test]
+fn a_fill_under_a_held_ledger_sends_no_request_and_the_holders_row_stands() {
+    let cycle = Cycle::new();
+    let (dir, header) = (cycle.dir(), header(&cycle.base));
+    let mut holder = Book::create(dir, &header).unwrap();
+    holder.append(Op::Fill, 0, 1, (3 << 32) + 2).unwrap();
+    let mut counted = Counted(0);
+    let refused = fill(&mut counted, dir, &header, &pattern()).unwrap_err();
+    assert_eq!(refused, "the ledger has another writer");
+    assert_eq!(counted.0, 0);
+    drop(holder);
+    let (ledger, _) = cycle.ledger();
+    let rows: Vec<_> = (ledger.lines.iter())
+        .map(|line| (line.op, line.key, line.version))
+        .collect();
+    assert_eq!(rows, [(Op::Fill, 0, 1)]);
+}
+
+#[test]
+fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
+    use super::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let cycle = Cycle::new();
+    let (dir, header) = (cycle.dir(), header(&cycle.base));
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let mut counted = Counted(0);
+    let refused = fill(&mut counted, dir, &header, &pattern());
+    let script = SCRIPT.take().unwrap();
+    assert_eq!(refused, Err("the ledger: InputOutputError".to_owned()));
+    assert_eq!(counted.0, 0);
+    assert!(script.outcomes.is_empty(), "the directory sync was reached");
+}
