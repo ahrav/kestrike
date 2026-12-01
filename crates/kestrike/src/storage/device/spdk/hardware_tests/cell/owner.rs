@@ -38,6 +38,7 @@ pub(crate) const BUFFER_BYTES: u32 = 16_384;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub(crate) code: String,
+    pub(crate) reason: Option<String>,
     pub(crate) stop: Option<String>,
     pub(crate) unproven: bool,
 }
@@ -46,8 +47,16 @@ impl Refused {
     pub(crate) fn new(code: impl Into<String>) -> Self {
         Self {
             code: code.into(),
+            reason: None,
             stop: None,
             unproven: false,
+        }
+    }
+
+    fn shape(reason: impl Into<String>) -> Self {
+        Self {
+            reason: Some(reason.into()),
+            ..Self::new("shape")
         }
     }
 
@@ -72,7 +81,10 @@ pub(crate) struct Cut {
 impl From<Refused> for Cut {
     fn from(refused: Refused) -> Self {
         let cut = Self {
-            what: refused.code,
+            what: match refused.reason {
+                Some(reason) => format!("{} {reason}", refused.code),
+                None => refused.code,
+            },
             unproven: refused.unproven,
         };
         cut.behind(refused.stop.map_or(Ok(()), |stop| Err(Self::new(stop))))
@@ -137,12 +149,16 @@ impl Shape {
         })
     }
 
-    pub(crate) fn prefix(&self) -> Result<u64, String> {
+    pub(crate) fn admitted(&self) -> Result<Layout, String> {
         let (layout, ..) = self.plan(false)?;
         if self.guard()?.is_some() {
             self.plan(true)?;
         }
-        let prefix = layout.units.checked_mul(IO_UNIT as u64);
+        Ok(layout)
+    }
+
+    pub(crate) fn prefix(&self) -> Result<u64, String> {
+        let prefix = self.admitted()?.units.checked_mul(IO_UNIT as u64);
         prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
     }
 
@@ -364,6 +380,7 @@ impl Opened {
 pub(crate) struct OpenRecord {
     pub(crate) open: Opened,
     pub(crate) reason_code: String,
+    pub(crate) reason: Option<String>,
     pub(crate) stop: Option<String>,
     pub(crate) generation: Option<u64>,
     pub(crate) session: Option<u64>,
@@ -402,9 +419,7 @@ impl Storages {
         cell: &'s OnceCell<Storage<TestPlatform>>,
         (shape, warm): (&Shape, bool),
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
-        let storage = shape
-            .storage(warm)
-            .map_err(|error| Refused::new(format!("shape {error}")))?;
+        let storage = shape.storage(warm).map_err(Refused::shape)?;
         cell.set(storage).map_err(|_| Refused::new("shape"))?;
         cell.get().ok_or_else(|| Refused::new("shape"))
     }
@@ -626,7 +641,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     }
 }
 
-fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<(), &'static str> {
+pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<(), &'static str> {
     let named = file.captured.named;
     if shape.guard().ok().flatten().is_none() {
         return Err("Guard");
@@ -697,6 +712,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     let mut record = OpenRecord {
         open: Opened::Refused,
         reason_code: String::new(),
+        reason: None,
         stop: None,
         generation: None,
         session: None,
@@ -708,11 +724,10 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
-        let layout = shape.layout().map_err(|_| Refused::new("shape"))?;
-        (shape.prefix()).map_err(|error| Refused::new(format!("shape {error}")))?;
+        let layout = shape.admitted().map_err(Refused::shape)?;
         let cap = rig.cap();
         if cap != shape.bytes {
-            return Err(Refused::new(format!("shape capacity {cap}")));
+            return Err(Refused::shape(format!("capacity {cap}")));
         }
         let note = |record: &mut OpenRecord, authority: &ServingAuthority| {
             record.session = Some(authority.session().get());
@@ -783,6 +798,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.stop = refused.stop;
             record.fallback = false;
             record.reason_code = refused.code;
+            record.reason = refused.reason;
             record.unproven = refused.unproven || stopped.as_ref().is_some_and(|cut| cut.unproven);
             record.cut = stopped;
             (record, None)
@@ -892,7 +908,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
+    use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
     let end = shape.prefix().map_err(Cut::new)?;
     let cap = rig.cap();
     if cap != shape.bytes {
@@ -906,6 +922,13 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
+    }
+    let profile = match disk.attach_facts() {
+        Some(facts) => PersistenceProfile::derive(facts).map_err(|refusal| format!("{refusal:?}")),
+        None => Err("NoAttachFacts".to_owned()),
+    };
+    if let Err(refusal) = profile {
+        return Err(Cut::new(format!("profile {refusal}")).behind(rig.stop_driver(disk)));
     }
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
@@ -997,7 +1020,7 @@ fn mount_root(root: &File) -> std::io::Result<bool> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: `statx` returned zero, so the kernel wrote every field of the record `found` holds.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     if found.stx_attributes_mask & root == 0 {
@@ -1083,7 +1106,7 @@ fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
     let (from, to) = (name(from)?, name(to)?);
     let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from.as_ptr()` and `to.as_ptr()` must point to readable NUL-terminated strings throughout the `renameat2` call.
+    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
     match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
         0 => Ok(()),
         _ => Err(std::io::Error::last_os_error()),
@@ -1095,7 +1118,7 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     let meta = root.metadata()?;
     let born = meta.created()?.duration_since(std::time::UNIX_EPOCH);
     let born = born.map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    let line = format!("{} {} {}\n", meta.dev(), meta.ino(), born.as_nanos());
+    let line = format!("{} {}\n", meta.ino(), born.as_nanos());
     Ok((meta.dev(), line))
 }
 

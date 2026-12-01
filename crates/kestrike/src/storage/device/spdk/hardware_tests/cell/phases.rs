@@ -107,7 +107,10 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         };
         let (shape, dir) = (&self.plan.shape, self.dir);
         let (record, tenure) = open(self.rig, dir, shape, storages, &mut gate);
-        let refused = format!("open {} {}", record.open.word(), record.reason_code);
+        let refused = match &record.reason {
+            Some(reason) => format!("open refused {} {reason}", record.reason_code),
+            None => format!("open {} {}", record.open.word(), record.reason_code),
+        };
         let cut = record.cut.clone();
         let stopped = match &record.stop {
             Some(stop) if record.unproven => Err(Cut::unproven(stop.as_str())),

@@ -32,6 +32,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
+    pub(crate) facts: Option<fn(u64) -> crate::storage::AttachFacts>,
+    pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
@@ -57,6 +59,8 @@ impl<'a> Sim<'a> {
             quiesce: None,
             contained: 0,
             driver_refused: None,
+            facts: None,
+            fault: None,
             budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
@@ -82,9 +86,13 @@ impl<'a> Sim<'a> {
         let capacity = self.media.borrow().len() as u64;
         let config = SimConfig {
             capacity,
+            max_transfer: BUFFER_BYTES,
             ..config_for(7)
         };
-        let facts = facts_for(capacity, BUFFER_BYTES);
+        let mut facts = facts_for(capacity, BUFFER_BYTES);
+        if let Some(facts_of) = self.facts {
+            facts = facts_of(capacity);
+        }
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
@@ -192,6 +200,12 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn service(&mut self) {
         if let Some(control) = &self.control {
+            if let Some(fault) = self.fault {
+                let stage = crate::storage::device::sim::Stage::Execute;
+                for token in control.ready(stage) {
+                    control.fault(token, fault);
+                }
+            }
             control.tick(64);
         }
     }

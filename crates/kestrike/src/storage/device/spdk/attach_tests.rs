@@ -784,7 +784,7 @@ fn duplicate_production_attach_preserves_the_live_pair_before_authentication() {
 fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     let setup = crate::bind::authority_tests::Setup::new();
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    let bdf = "scripted:writer";
+    let bdf = "0000:ab:1d.7";
     script(bdf, SERIAL, 9);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -1640,6 +1640,69 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
     assert!(!attached().contains(bdf));
     assert!(calls().is_empty(), "no native call");
     drop(held);
+}
+
+#[test]
+fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    std::fs::create_dir_all(&locks).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut attach = |mode: u32| {
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(mode)).unwrap();
+        SCRIPT.take();
+        let error = SpdkDisk::<Scripted>::attach_without_authority(
+            &host,
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            own(),
+            crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
+        )
+        .err();
+        let entries = std::fs::read_dir(&locks).and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        (
+            error,
+            calls(),
+            attached().contains(bdf),
+            entries.map_err(|error| error.kind()),
+        )
+    };
+    let open_to_group = attach(0o710);
+    let private = attach(0o700);
+    assert_eq!(
+        open_to_group,
+        (
+            Some(SpdkAttachError::DeviceLock(
+                std::io::ErrorKind::PermissionDenied
+            )),
+            Vec::new(),
+            false,
+            Ok(Vec::new())
+        )
+    );
+    assert_eq!(
+        private,
+        (
+            Some(SpdkAttachError::Connect),
+            vec![Call::ConnectOptions, Call::Connect],
+            false,
+            Ok(vec![format!("{bdf}.lock").into()])
+        ),
+        "with the group bit cleared the same attach takes the lock and reaches its connect"
+    );
 }
 
 #[test]
@@ -2559,6 +2622,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
             "device-lock error=WouldBlock".to_owned(),
+        ),
+        (
+            SpdkAttachError::OverflowUser(crate::bind::OverflowUserRefusal::expected_owner(65534)),
+            "overflow-user path=/proc/sys/kernel/overflowuid expected-owner=65534".to_owned(),
         ),
         (SpdkAttachError::Connect, "connect".to_owned()),
         (
