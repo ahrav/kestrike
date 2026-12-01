@@ -5967,7 +5967,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     }
 
     /// On roots 1 to 16, reading an unpublished key that shares the resident object's fingerprint returns `Missing`.
-    /// On root 1, the test also reads the unpublished key when the two fingerprints differ.
+    /// On root 1, the test also reads the unpublished key when the two fingerprints differ and counts no false positive.
     #[ignore = "the fingerprint-collision scenario on 16 roots and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {

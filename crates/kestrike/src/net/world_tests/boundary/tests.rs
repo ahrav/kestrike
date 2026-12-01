@@ -206,15 +206,16 @@ fn collided(ran: &Ran) -> bool {
 ///
 /// A run failure yields an error naming the root and the first failure.
 /// Each root must reach `Done`, read `Missing` with no byte, move its
-/// false-positive count from 0 to 1 and hold it there, issue the read after
-/// the publication's collection, and pass its audit; root 1 with the keys
-/// apart must reach `Done` and read `Missing` at a false-positive count of 0.
+/// false-positive count from 0 to 1 at or after the read's issue and hold
+/// it there, issue the read after the publication's collection, and pass
+/// its audit; root 1 with the keys apart must reach `Done`, read `Missing`
+/// and pass its audit at a false-positive count of 0.
 #[allow(dead_code, reason = "the simulation worker's long-run case calls it")]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
     const NAME: &str = "boundary-collision";
     const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
     let published = upload_code(UploadOutcome::Published);
-    let run = |root: u64, plan: Option<super::super::Plan>| {
+    let judged = |root: u64, plan: Option<super::super::Plan>| {
         let (profile, own, goal) = named(NAME, root).ok_or("the catalog lacks the scenario")?;
         let plan = plan.unwrap_or(own);
         let chooser = profile.recorder(&sites_for(&plan));
@@ -234,17 +235,20 @@ pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
                 ran.get
             ));
         }
+        if ran.audit != Verdict::Pass {
+            return Err(format!("root {root}: the audit judged {:?}", ran.audit));
+        }
         Ok::<_, String>(ran)
     };
     let mut lines = Vec::new();
     for root in ROOTS {
-        let ran = run(root, None)?;
+        let ran = judged(root, None)?;
         if !collided(&ran) {
-            let counts: Vec<u64> = ran.seen.iter().map(|seen| seen.false_positives).collect();
+            let count = |seen: Option<&super::super::Seen>| seen.map(|seen| seen.false_positives);
             return Err(format!(
                 "root {root}: no collision formed: false positives {:?} to {:?}",
-                counts.first(),
-                counts.last()
+                count(ran.seen.first()),
+                count(ran.seen.last())
             ));
         }
         let collected = ran.first(ActionKind::PutOutcome, |outcome| outcome == published);
@@ -254,14 +258,20 @@ pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
                 "root {root}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
             ));
         }
-        if ran.audit != Verdict::Pass {
-            return Err(format!("root {root}: the audit judged {:?}", ran.audit));
+        let counted = ran.seen.iter().position(|seen| seen.false_positives == 1);
+        if !matches!((issued, counted), (Some(issued), Some(counted)) if issued <= counted) {
+            return Err(format!(
+                "root {root}: the false positive was counted at turn {counted:?}, the read issued at turn {issued:?}"
+            ));
         }
         lines.push(format!(
             "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
         ));
     }
-    let apart = run(1, Some(collision_plan(false)))?;
+    let apart = judged(1, Some(collision_plan(false)))?;
+    if apart.seen.is_empty() {
+        return Err("root 1 with the keys apart: the run recorded no turn".into());
+    }
     if apart.seen.iter().any(|seen| seen.false_positives != 0) {
         return Err("root 1 with the keys apart: a false positive was counted".into());
     }
