@@ -477,6 +477,20 @@ fn the_usage_text_states_each_byte_limit() {
 }
 
 #[test]
+fn the_usage_text_states_what_its_exit_statuses_cover() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for sentence in [
+        "These statuses hold for the faults the tool detects.",
+        "an allocation the allocator refuses ends the process by a signal.",
+    ] {
+        assert!(flat.contains(sentence), "{sentence}: {text}");
+    }
+}
+
+#[test]
 fn the_sealed_listing_holds_both_roots() {
     let roots: Vec<String> = super::sealed()
         .into_iter()
