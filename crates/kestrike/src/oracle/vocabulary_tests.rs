@@ -480,6 +480,17 @@ fn abstract_persistence_rows_are_the_only_abstract_facts() {
     }
 }
 
+/// A cut record is recovery evidence: a complete row of the kind is
+/// admitted, and the same row as live evidence is malformed by its
+/// evidence.
+#[test]
+fn a_live_cut_record_is_malformed_by_its_evidence() {
+    let mut record = complete(1, ActionKind::CutRecorded, &mut History::new());
+    assert_eq!(record.malformed_field(), None);
+    record.evidence = Evidence::Live;
+    assert_eq!(record.malformed_field(), Some(Field::Evidence));
+}
+
 #[test]
 fn abstract_rows_stay_out_of_the_live_summary() {
     let mut history = History::new();
@@ -755,7 +766,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 35] = [
+    let expected: [(ActionKind, &[Field]); 36] = [
         (
             ActionKind::Fill,
             &[
@@ -926,6 +937,7 @@ fn required_fields_match_the_vocabulary_table() {
             ],
         ),
         (ActionKind::Damaged, &[Response, Episode]),
+        (ActionKind::CutRecorded, &[Field::Cut, Response, Episode]),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -977,6 +989,7 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Restore => 32,
         ActionKind::Captured => 33,
         ActionKind::Damaged => 34,
+        ActionKind::CutRecorded => 35,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,
