@@ -1,3 +1,5 @@
+use crate::bind::fixture::Live;
+
 use super::ledger::{Book, Header, LEDGER, Ledger, Line};
 use super::ops::{Class, Op, Outcome, content};
 use super::owner::Opened;
@@ -705,6 +707,7 @@ fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
 
 #[test]
 fn the_ledger_is_read_strictly_and_drops_a_torn_last_line() {
+    let _live = Live::enter();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let header = Header::new("made-run-1", 4, SEED, 12);
@@ -779,6 +782,7 @@ fn the_ledger_is_read_strictly_and_drops_a_torn_last_line() {
 
 #[test]
 fn the_ledger_has_one_writer_and_refuses_what_its_reader_refuses() {
+    let _live = Live::enter();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let header = Header::new("made-run-1", 4, SEED, 12);
