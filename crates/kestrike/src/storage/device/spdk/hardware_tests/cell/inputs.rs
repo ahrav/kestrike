@@ -59,10 +59,12 @@ there is a killed owner: reboot the host before the next bind. A run whose RECOR
 driver's stop unproven and the device still bound: reboot the host before the next bind.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
-with a row unstarted that was due a second or more before it; that cut's text names the phase, the cutoff and
-the count of such rows, and rows due inside the last second stay unissued with no cut. The plan's cuts, ahead
-of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>` and
-`class <index>: a body of 0 bytes`.
+with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a
+tenth of the phase's span. That cut's text names the phase, the cutoff, the count of such rows and the slack
+in microseconds, and rows due inside the slack before the cutoff stay unissued with no cut. The plan's cuts,
+ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
+`class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
+restart_span_s or refill_cap_s.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
 (the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
