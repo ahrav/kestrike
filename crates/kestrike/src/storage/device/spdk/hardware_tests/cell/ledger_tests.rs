@@ -3,7 +3,9 @@ use std::io;
 
 use crate::bind::fixture::Live;
 
-use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER, lock_refusal, read_capped};
+use super::ledger::{
+    Book, FAILED_SYNCS, Header, LEDGER, Ledger, MAX_LEDGER, lock_refusal, read_capped,
+};
 use super::ops::Op;
 use super::owner_tests::Scratch;
 use super::rules_tests::SEED;
@@ -358,4 +360,24 @@ fn a_second_open_leaves_a_torn_tail_the_first_writer_holds() {
     let refused = Book::open(dir, &header()).err().unwrap();
     assert!(refused.contains("another writer"), "{refused}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+}
+
+#[test]
+fn a_row_whose_data_sync_fails_is_cut_back_and_the_next_open_reads_the_synced_rows() {
+    let _live = Live::enter();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 0, 1, SESSION).unwrap();
+    let synced = std::fs::read(dir.join(LEDGER)).unwrap();
+    FAILED_SYNCS.set(1);
+    let failed = book.append(Op::Fill, 1, 1, SESSION).unwrap_err();
+    assert_eq!(FAILED_SYNCS.get(), 0);
+    assert_eq!(failed, "the ledger: InputOutputError");
+    assert_eq!(std::fs::read(dir.join(LEDGER)).unwrap(), synced);
+    assert!(book.append(Op::Fill, 1, 1, SESSION).is_err());
+    drop(book);
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!((ledger.lines[0].key, ledger.lines[0].version), (0, 1));
 }
