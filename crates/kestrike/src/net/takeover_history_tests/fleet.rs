@@ -1458,7 +1458,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v87-held-store-class";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v88-cycles-credit-reads-census";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -6319,7 +6319,9 @@ fn duty_listing_hold_us() -> u64 {
 /// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing every [`DUTY_LISTING_US`], a store deadline of
 /// one microsecond and a listing deadline of [`DUTY_LISTING_DEADLINE_US`], which `Periods::new` admits under the
 /// fleet's bounds.
-fn duty_periods(bounds: &crate::failover::bounds::Bounds) -> crate::host::duties::Periods {
+pub(super) fn duty_periods(
+    bounds: &crate::failover::bounds::Bounds,
+) -> crate::host::duties::Periods {
     let deadlines = (1, DUTY_LISTING_DEADLINE_US);
     let periods =
         crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, DUTY_LISTING_US, deadlines);

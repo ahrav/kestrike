@@ -1134,7 +1134,12 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
 /// end that was not committed or was committed twice, no committed end, an end of the loop on a tick without the
 /// hold, no end of the loop, a committed end with no end of the loop for its shard and host, and a pair drop or a
-/// detach one short of the leftover entries.
+/// detach one short of the leftover entries. Four more copies alter the leftover set and every list that follows it,
+/// so their ends, ticks, drops and detaches agree with the set they hold and the exact-ends witness alone reads them
+/// unrun: the set short of one of the paused host's three shards, with an entry of another host in place of the
+/// paused host's, with a fourth entry on a shard the paused host never owned, and with one entry listed twice. A last
+/// copy holds the entry of another host and names that host the owner in its shard's row, and reads unrun by the
+/// same witness.
 fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
     type Edit = fn(&mut zones::ZoneLog);
     let judged = |edit: Edit| {
@@ -1155,7 +1160,23 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         let verdict = judged(edit);
         assert_eq!(verdict.rule(), Some(hosts::DOWN_ZONE_WRITE), "edit {at}");
     }
-    let missing: [(Edit, &str); 8] = [
+    // The first entry under another host, with its end and its tick.
+    let foreign: Edit = |zones| {
+        let (shard, host) = zones.leftover[0];
+        let other = |entry: &mut (u32, u64)| {
+            if *entry == (shard, host) {
+                entry.1 = host + 1;
+            }
+        };
+        zones.leftover.iter_mut().for_each(other);
+        zones.down_ends.iter_mut().for_each(other);
+        for tick in &mut zones.end_ticks {
+            if (tick.0, tick.1) == (shard, host) {
+                tick.1 = host + 1;
+            }
+        }
+    };
+    let missing: [(Edit, &str); 12] = [
         (
             |zones| {
                 zones.down_ends.pop();
@@ -1170,6 +1191,47 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
             hosts::LEFTOVER_ENDS,
         ),
         (|zones| zones.down_ends.clear(), hosts::LEFTOVER_ENDS),
+        // One leftover entry fewer, with its end, its tick, its drop, its detach and its gone mark.
+        (
+            |zones| {
+                let last = zones.leftover.pop().expect("a leftover entry");
+                zones.down_ends.retain(|end| *end != last);
+                (zones.end_ticks).retain(|tick| (tick.0, tick.1) != last);
+                zones.drops_at_return.pop();
+                zones.dropped -= 1;
+                zones.detached -= 1;
+                zones.reclaimed -= 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        (foreign, hosts::LEFTOVER_ENDS),
+        // A fourth entry of the paused host on shard 4, which H3 owns at boot with the paused host its standby.
+        (
+            |zones| {
+                let (_, host) = zones.leftover[0];
+                let (_, _, round, _) = zones.end_ticks[0];
+                zones.leftover.push((4, host));
+                zones.down_ends.push((4, host));
+                zones.end_ticks.push((4, host, round, true));
+                zones.drops_at_return.push(None);
+                zones.dropped += 1;
+                zones.detached += 1;
+                zones.reclaimed += 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        // The first entry listed twice, with a drop and a detach for the repeat.
+        (
+            |zones| {
+                let again = zones.leftover[0];
+                zones.leftover.push(again);
+                let dropped = zones.drops_at_return[0].clone();
+                zones.drops_at_return.push(dropped);
+                zones.dropped += 1;
+                zones.detached += 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
         (|zones| zones.end_ticks[0].3 = false, hosts::HELD_ENDS),
         (|zones| zones.end_ticks.clear(), hosts::HELD_ENDS),
         (
@@ -1182,9 +1244,29 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         (|zones| zones.dropped -= 1, hosts::LEFTOVER_DROPS),
         (|zones| zones.detached -= 1, hosts::LEFTOVER_DETACHES),
     ];
-    for (at, (edit, witness)) in missing.into_iter().enumerate() {
-        assert_eq!(judged(edit), Verdict::Unrun(witness), "edit {at}");
-    }
+    // Every copy is judged before any is asserted, so a failure lists each edit that read another verdict.
+    let misjudged: Vec<(usize, Verdict)> = (missing.into_iter().enumerate())
+        .map(|(at, (edit, witness))| (at, judged(edit), Verdict::Unrun(witness)))
+        .filter(|(_, verdict, unrun)| verdict != unrun)
+        .map(|(at, verdict, _)| (at, verdict))
+        .collect();
+    assert_eq!(
+        misjudged,
+        [],
+        "each edit that did not read its witness unrun"
+    );
+    // The same entry under another host in a copy whose row of that shard names that host its owner: the witness
+    // takes the paused host's shards from the run's shape, so the report's rows do not stand in for them.
+    let mut rowed = report.clone();
+    let (shard, _) = rowed.zones.leftover[0];
+    foreign(&mut rowed.zones);
+    let (_, other) = rowed.zones.leftover[0];
+    rowed.shards[shard as usize - 1].owner = Host::new(other).expect("a host");
+    assert_eq!(
+        hosts::expected(&rowed),
+        Verdict::Unrun(hosts::LEFTOVER_ENDS),
+        "the first entry under another host, which the shard's row names its owner"
+    );
 }
 
 /// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name, through the

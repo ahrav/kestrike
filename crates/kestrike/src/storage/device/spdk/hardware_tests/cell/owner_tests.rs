@@ -3107,7 +3107,8 @@ fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
     });
     assert_eq!(zeroed, Err(Cut::new("limit")));
     assert_eq!(turns(&marks), [], "{marks:?}");
-    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    let standing = state::read(dir, state::OWNER).unwrap();
+    assert_eq!(standing.as_deref(), Some("another form\n"));
     assert!(
         rig.media.borrow()[..prefix]
             .iter()
@@ -3192,4 +3193,202 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
         assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
         stop(&mut rig, tenure).unwrap();
     }
+}
+
+/// When the gate refuses its third call, `owner::zero` stops the driver and returns the gate's `Cut` with `what` and `unproven` unchanged.
+#[test]
+fn a_zeroing_returns_the_cut_of_a_gate_that_refuses_a_later_write_with_its_flag() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    for unproven in [true, false] {
+        let mut calls = 0;
+        let mut gate = || {
+            calls += 1;
+            let what = "limit".to_owned();
+            match calls > 2 {
+                true => Err(Cut { what, unproven }),
+                false => Ok(()),
+            }
+        };
+        let stops = rig.stops;
+        let cut = owner::zero(&mut rig, scratch.path(), &shape(), &mut gate).unwrap_err();
+        assert_eq!((cut.what.as_str(), cut.unproven), ("limit", unproven));
+        assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    }
+}
+
+/// When the gate refuses its first call on a read-only warm tenure, `clean_stop` preserves the accepted write count and the owner file. The next open is warm.
+#[test]
+fn a_clean_stop_whose_gate_refuses_its_first_call_keeps_the_owner_file_of_a_tenure_that_only_read()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let line = state::read(dir, state::OWNER).unwrap();
+    assert!(line.is_some());
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+    let before = rig.control().unwrap().accepted(Operation::Write);
+    let (stopped, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        owner::clean_stop(rig, tenure, &mut admitting(0))
+    });
+    assert_eq!(stopped, Err(Cut::new("limit")));
+    let stop_mark = Mark::Stop {
+        store: false,
+        writes: before,
+    };
+    assert!(marks.contains(&stop_mark), "{marks:?}");
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), line);
+    let storages = Storages::default();
+    let (again, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((again.open, again.owner_file), (Opened::Warm, true));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// When `remove_store_with` encounters a filename outside the store-key format, it returns a `Cut` and preserves every file in the store.
+#[test]
+fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    let free = |_: &std::fs::File| Ok(false);
+    let foreign = [
+        "shard-0",
+        "shard-01",
+        "shard-+1",
+        "shard-4294967296",
+        "replacement-0",
+        "standbys-65536",
+        "page-0-1",
+        "page-1-65536",
+        "page-1-01",
+        "volume-not-a-real-id",
+        "volume-vol-",
+        "volume-vol-0123456789ABCDEF0",
+        "shard-0.tmp",
+    ];
+    for name in foreign {
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("watermark"), b"kept").unwrap();
+        std::fs::write(store.join(name), b"kept").unwrap();
+        let cut = remove_store_with(dir, &free).unwrap_err();
+        let refused = format!("soak-store holds {name}, which is no record of the store");
+        assert_eq!(cut.what, refused);
+        for kept in ["watermark", name] {
+            assert_eq!(std::fs::read(store.join(kept)).unwrap(), b"kept", "{name}");
+        }
+        std::fs::remove_dir_all(&store).unwrap();
+    }
+    let removed = dir.join("soak-store.removed");
+    std::fs::create_dir(&removed).unwrap();
+    for name in ["watermark", "shard-007"] {
+        std::fs::write(removed.join(name), b"kept").unwrap();
+    }
+    retiring(dir, &removed);
+    let cut = remove_store_with(dir, &free).unwrap_err();
+    let refused = "soak-store holds shard-007, which is no record of the store";
+    assert_eq!(cut.what, refused);
+    for name in ["watermark", "shard-007"] {
+        assert_eq!(std::fs::read(removed.join(name)).unwrap(), b"kept");
+    }
+    std::fs::remove_file(removed.join("shard-007")).unwrap();
+    remove_store_with(dir, &free).unwrap();
+    assert!(!removed.exists());
+    let records = [
+        "watermark",
+        "shard-1",
+        "shard-4294967295",
+        "replacement-7",
+        "standbys-0",
+        "standbys-65535",
+        "page-1-0",
+        "page-4294967295-65535",
+        "volume-vol-0123456789abcdef0",
+        "page-1-0.tmp",
+    ];
+    std::fs::create_dir(&store).unwrap();
+    for name in records {
+        std::fs::write(store.join(name), b"x").unwrap();
+    }
+    remove_store_with(dir, &free).unwrap();
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_prepared_fill_body_stays_inside_the_staging_bound_and_leaves_with_its_start() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let (first, large, small) = (
+        request(Op::Fill, 1),
+        request(Op::Fill, 3),
+        request(Op::Fill, 0),
+    );
+    ops.staged_limit = 300_000;
+    assert_eq!(ops.start(0, first), None);
+    ops.prepare(large);
+    assert!(ops.prepared.is_none(), "a body past the bound");
+    assert_eq!(ops.start(1, large), Some(Outcome::Refused));
+    ops.staged_limit = 500_000;
+    ops.prepare(first);
+    assert!(ops.prepared.is_some(), "a body inside the bound");
+    assert_eq!(
+        ops.start(2, first),
+        Some(Outcome::Refused),
+        "the key's fill is in flight"
+    );
+    assert!(ops.prepared.is_none(), "behind a refused start");
+    ops.prepare(small);
+    assert_eq!(ops.start(3, request(Op::Get, 5)), Some(Outcome::Miss));
+    assert!(ops.prepared.is_none(), "behind the next start");
+    let mut ended = Vec::new();
+    while ops.in_flight() > 0 {
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Acked)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn an_open_refused_by_its_attach_hook_reads_the_flag_of_the_hooks_cut() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let refused = |rig: &mut Sim<'_>, unproven: bool| {
+        let storages = Storages::default();
+        let mut hook = || {
+            let what = "limit".to_owned();
+            Err(Cut { what, unproven })
+        };
+        let (record, tenure) = open(rig, dir, &shape(), &storages, &mut hook);
+        assert!(tenure.is_none());
+        let reason = (record.open, record.reason_code.as_str());
+        assert_eq!(reason, (Opened::Refused, "attach"));
+        assert_eq!(record.cut.map(|cut| cut.unproven), Some(unproven));
+        (record.owner_file, record.unproven)
+    };
+    assert_eq!(refused(&mut rig, true), (false, true), "a cold attach");
+    assert_eq!(refused(&mut rig, false), (false, false));
+    let storages = Storages::default();
+    let (_, tenure) = opened(&mut rig, dir, &storages);
+    clean_stop(&mut rig, tenure).unwrap();
+    assert_eq!(refused(&mut rig, true), (true, true), "a warm attach");
+    assert_eq!(refused(&mut rig, false), (true, false));
 }

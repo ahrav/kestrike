@@ -2363,7 +2363,7 @@ fn controls(report: &Report) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{hosts, run_shared};
+    use super::super::{Verdicts, hosts, oracles, run_shared};
     use super::*;
 
     /// The planted forms of [`controls`] read their verdicts on a passing report that crashed hosts and on one that
@@ -2422,6 +2422,62 @@ mod tests {
         assert_eq!(quiet.cycles.crashes, 0);
         assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
         assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// The drawn cycles' credit reads the census verdict and the fence verdict. Root 1 of the `large` layout passes
+    /// both and earns credit. Its report with the census left unrun, for no reservation or for a zone whose census
+    /// never covered its named standbys, has that verdict as its credit, and so has its report with the fence check
+    /// left unrun for no admission. The untouched-shards verdict stays out of the credit: its witness admits the one
+    /// unrun reading of a request that no recovery overlapped, and the report that reads so keeps its credit.
+    #[test]
+    fn a_drawn_cycles_report_with_the_census_or_the_fence_check_unrun_earns_no_credit() {
+        let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+        assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+        let credit = |edit: &dyn Fn(&mut Verdicts)| {
+            let mut report = report.clone();
+            edit(&mut report.verdicts);
+            report.credit()
+        };
+        for why in [oracles::NO_RESERVATION, oracles::NO_COVERAGE] {
+            let unrun = Verdict::Unrun(why);
+            let judged = credit(&|verdicts| verdicts.census = Some(Verdict::Unrun(why)));
+            assert_eq!(judged, unrun, "a census left unrun");
+        }
+        let unrun = Verdict::Unrun(oracles::NO_ADMISSION);
+        let judged =
+            credit(&|verdicts| verdicts.fenced = Some(Verdict::Unrun(oracles::NO_ADMISSION)));
+        assert_eq!(judged, unrun, "a fence check left unrun");
+        let judged = credit(&|verdicts| verdicts.untouched = Verdict::Unrun(oracles::NO_OVERLAP));
+        assert_eq!(judged, Verdict::Pass, "a request no recovery overlapped");
+    }
+
+    /// A drawn-cycles run whose loops reserved no census slot earns no credit. Root 1 of the `large` layout under
+    /// host restarts alone loses no host, so no loop names a standby after boot: the run reaches every witness of
+    /// the cycles, every other verdict passes, and the census verdict, unrun for no reservation, is its credit.
+    #[test]
+    fn a_drawn_cycles_run_that_reserved_no_census_slot_earns_no_credit() {
+        let config = Config {
+            drawn: Kinds(0).with(Kind::Restart),
+            ..Config::large(1)
+        };
+        let report = run(&config).expect("a run inside the limits");
+        let restarted = |(kind, _): &Drawn| *kind == Kind::Restart;
+        assert!(report.cycles.kinds.iter().all(restarted), "restarts alone");
+        assert_eq!(report.recon.reservations, 0);
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.summary()
+        );
+        let unreserved = Verdict::Unrun(oracles::NO_RESERVATION);
+        for (name, verdict) in report.verdicts.named() {
+            match name {
+                "census cap" => assert_eq!(*verdict, unreserved),
+                _ => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            }
+        }
+        assert_eq!(report.credit(), unreserved, "{}", report.summary());
     }
 
     /// The device-error witness follows the draw in both directions. Root 1 of the `large` layout draws no window of
