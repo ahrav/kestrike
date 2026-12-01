@@ -1666,3 +1666,53 @@ fn a_hand_built_record_with_a_contradicting_generation_or_seq_is_refused() {
         "a peer seq off its index"
     );
 }
+
+#[test]
+fn a_reply_of_another_length_or_a_flipped_last_byte_fails_rule_1() {
+    let odd = Pattern::new(
+        SEED,
+        KEYS,
+        vec![Class {
+            metadata: 3,
+            body: 10,
+        }],
+        &[1],
+    )
+    .unwrap();
+    let whole = odd.content(5, 1);
+    assert_eq!(whole.len(), 13);
+    assert!(odd.intact(5, 1, &whole));
+    let mut flipped = whole.clone();
+    *flipped.last_mut().unwrap() ^= 1;
+    assert!(
+        !odd.intact(5, 1, &flipped),
+        "the last byte of a partial word"
+    );
+
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let plain = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    let sweep: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    assert_eq!(plain.verdict(&sweep), None);
+    let whole = pattern.content(3, 1);
+    let mut long = whole.clone();
+    long.push(0);
+    for bytes in [&whole[..whole.len() - 1], &long[..]] {
+        let mut answers = sweep.clone();
+        answers[3] = Answer::hit(&pattern, 3, 1, bytes, Some(0));
+        assert_eq!(plain.verdict(&answers), Some("1"), "{}", bytes.len());
+    }
+}
