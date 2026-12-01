@@ -1,11 +1,14 @@
 //! The receipt verifier runs as a child under a time limit, and its report counts only if the
 //! receipt, both pinned files and the verifier contain the same bytes after the child as before it.
 //!
-//! [`LaneAdapter::lane`] trusts the evidence directory, the verifier and the two pinned files its
-//! caller names, and acts on them with the caller's authority.
+//! [`LaneAdapter::lane`] trusts the evidence directory, the interpreter, the verifier and the two
+//! pinned files its caller names, and acts on them with the caller's authority. `judge_sha256` is the
+//! digest of the verifier's bytes alone.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -16,7 +19,7 @@ use crate::json::{self, Value};
 use crate::measurement_frame::child::{Ended, output_within};
 use crate::paths;
 use crate::python::{hexdigest, returncode, str_of};
-use crate::text::{Text, text};
+use crate::text::{Text, strip_str, text};
 
 /// The Quint manifest's path under the checkout's top level.
 pub const QUINT: &str = "verification/quint/expected.json";
@@ -42,8 +45,10 @@ pub fn lane_pins(catalog: &Path, quint: &Path) -> Result<[Text; 2], Refusal> {
     ])
 }
 
-/// Use absolute paths for `verifier`, `catalog` and `quint`: the adapter reads these paths from the
-/// caller's working directory, while the child runs in `top`.
+/// [`LaneAdapter::lane`] refuses a relative `verifier`, `catalog` or `quint`, as it reads each from
+/// the caller's working directory while the child runs in `top`. The pins bind the child's judgment
+/// only where `catalog` and `quint` are the obligation catalog and the [`QUINT`] manifest of the
+/// checkout that holds the verifier's resolved file, which are the files the verifier reads.
 #[derive(Clone)]
 pub struct LaneAdapter {
     /// The program that runs the verifier, given the verifier's path as its first argument, found as
@@ -65,10 +70,29 @@ pub struct LaneAdapter {
     pub environ: Environ,
 }
 
+/// `Debug` writes the count of `environ`'s variables in place of their values, which can hold
+/// credentials.
+impl fmt::Debug for LaneAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaneAdapter")
+            .field("interpreter", &self.interpreter)
+            .field("verifier", &self.verifier)
+            .field("catalog", &self.catalog)
+            .field("quint", &self.quint)
+            .field("top", &self.top)
+            .field("limit", &self.limit)
+            .field("pinned", &self.pinned)
+            .field("environ", &format_args!("{} variables", self.environ.len()))
+            .finish()
+    }
+}
+
 impl LaneAdapter {
     /// `lane` credits the evidence directory `evidence` for `job`, `module` and `revision` through one
     /// run of the verifier, and returns the child's report with `receipt_sha256` and `judge_sha256` set
-    /// to the SHA-256 of the receipt's and the verifier's first reads.
+    /// to the SHA-256 of the receipt's and the verifier's first reads, respectively. `Ok` holds the
+    /// report with those digest fields set, regardless of the child's exit status or the type of
+    /// `obligations`; [`crate::acceptance::lane_verdict`] judges its records.
     ///
     /// The steps run in this order: the check that `verifier`, `catalog` and `quint` are absolute; the
     /// pins of `catalog` and `quint` against `pinned`; [`plain_tree`] on the evidence; the read and
@@ -77,7 +101,15 @@ impl LaneAdapter {
     /// first, then the pins, then the verifier, each against its first read; and the report on the
     /// first line of the child's standard output. The caller keeps every other writer out of the
     /// evidence tree from the call to its return, and bounds the tree's bytes and the time a listing
-    /// takes.
+    /// takes. The caller also keeps the verifier, the catalog and the manifest unchanged from the call
+    /// to its return, as the second reads compare their bytes at two instants alone.
+    ///
+    /// `limit` counts on [`std::time::Instant`] from the return of the spawn over the end of both
+    /// output streams and the child's exit, so a descendant that holds a stream holds the call to the
+    /// limit; the call has no deadline where adding `limit` to the first reading overflows `Instant`.
+    /// At the deadline, `lane` sends SIGKILL only to the child's PID and waits for the child without a
+    /// timeout. The caller therefore keeps SIGCHLD at its default disposition, or at a handler without
+    /// `SA_NOCLDWAIT`, and is the child's one waiter from its spawn until `lane` returns.
     ///
     /// # Errors
     ///
@@ -88,8 +120,9 @@ impl LaneAdapter {
     /// or lacks `obligations`. [`Refusal::fault`] holds, ahead of the pins, for a relative `verifier`,
     /// `catalog` or `quint`; and for an evidence text, a job, a module or a revision that holds a
     /// surrogate outside U+DC80 to U+DCFF, an evidence path that fails to resolve, a child startup
-    /// failure (including the refusal to start under an ignored `SIGCHLD`), a child execution fault,
-    /// and a report nested deeper than [`json::MAX_DEPTH`] levels.
+    /// failure (SIGCHLD ignored, carrying `SA_NOCLDWAIT` or of a disposition that cannot be read, a
+    /// variable name with `=` behind its first byte, a program that does not start), a child execution
+    /// fault, and a report nested deeper than [`json::MAX_DEPTH`] levels.
     pub fn lane(
         &self,
         job: &Text,
@@ -162,17 +195,39 @@ impl LaneAdapter {
         }
         let judge = Text::from("lane judge");
         let judge_data = read_file(&self.verifier, Form::Path, &judge, None)?;
+        let output = self.run_verifier(job, module, revision, root, &receipt)?;
+        if read_file(&receipt, Form::Path, &Text::from("lane receipt"), None)? != data
+            || lane_pins(&self.catalog, &self.quint)? != self.pinned
+            || read_file(&self.verifier, Form::Path, &judge, None)? != judge_data
+        {
+            return Err(Refusal::refused(text!(
+                "the lane receipt of ",
+                named,
+                ", the committed catalog or the lane judge changed while it was judged"
+            )));
+        }
+        report(&output, &data, &judge_data)
+    }
+
+    fn run_verifier(
+        &self,
+        job: &Text,
+        module: Option<&Text>,
+        revision: &Text,
+        root: PathBuf,
+        receipt: &Path,
+    ) -> Result<Output, Refusal> {
         let mut args: Vec<OsString> = vec![
             self.verifier.clone().into_os_string(),
             "credit".into(),
             "--job".into(),
             argument("job", job)?,
             "--evidence".into(),
-            root.clone().into_os_string(),
+            root.into_os_string(),
             "--revision".into(),
             argument("revision", revision)?,
             "--receipt".into(),
-            receipt.clone().into_os_string(),
+            receipt.as_os_str().to_owned(),
             "--read-only".into(),
         ];
         if let Some(module) = module.filter(|module| !module.is_empty()) {
@@ -189,43 +244,27 @@ impl LaneAdapter {
             None,
             self.limit,
         )?;
-        let output = match ended {
-            Ended::Exited(output) => output,
-            Ended::Passed(_) => {
-                return Err(Refusal::refused(text!(
-                    "verify-receipts credit ran past ",
-                    self.limit.as_secs().to_string(),
-                    " s"
-                )));
-            }
-            Ended::Unstarted(error) => {
-                return Err(Refusal::fault(text!(
-                    "`",
-                    self.interpreter,
-                    "` is not started: ",
-                    error.to_string()
-                )));
-            }
-        };
-        if read_file(&receipt, Form::Path, &Text::from("lane receipt"), None)? != data
-            || lane_pins(&self.catalog, &self.quint)? != self.pinned
-            || read_file(&self.verifier, Form::Path, &judge, None)? != judge_data
-        {
-            return Err(Refusal::refused(text!(
-                "the lane receipt of ",
-                named,
-                ", the committed catalog or the lane judge changed while it was judged"
-            )));
+        match ended {
+            Ended::Exited(output) => Ok(output),
+            Ended::Passed(_) => Err(Refusal::refused(text!(
+                "verify-receipts credit ran past ",
+                self.limit.as_secs().to_string(),
+                " s"
+            ))),
+            Ended::Unstarted(error) => Err(Refusal::fault(text!(
+                "`",
+                self.interpreter,
+                "` is not started: ",
+                error.to_string()
+            ))),
         }
-        report(&output, &data, &judge_data)
     }
 }
 
 fn report(output: &Output, data: &[u8], judge_data: &[u8]) -> Result<Value, Refusal> {
     let first = output.stdout.split(|&byte| byte == b'\n').next();
-    let line = String::from_utf8_lossy(first.unwrap_or_default()).into_owned();
-    let report = match json::parse(&line) {
-        Ok(report) => Some(report),
+    let line = String::from_utf8_lossy(first.unwrap_or_default());
+    let crash = match json::parse(&line) {
         Err(error) if error.reason() == json::DEPTH_REASON => {
             return Err(Refusal::fault(text!(
                 "the report of verify-receipts credit nests deeper than ",
@@ -233,34 +272,31 @@ fn report(output: &Output, data: &[u8], judge_data: &[u8]) -> Result<Value, Refu
                 " levels"
             )));
         }
-        Err(_) => None,
-    };
-    let crash = match report {
-        Some(Value::Object(mut report)) if report.get("obligations").is_some() => {
+        Ok(Value::Object(mut report)) if report.get("obligations").is_some() => {
             report.insert("receipt_sha256", Value::String(hexdigest(data).into()));
             report.insert("judge_sha256", Value::String(hexdigest(judge_data).into()));
             return Ok(Value::Object(report));
         }
-        Some(Value::Object(report)) => report
+        Ok(Value::Object(report)) => report
             .get("crash")
             .map_or_else(|| Text::from("None"), str_of),
         _ if line.is_empty() => Text::from("no report"),
-        _ => Text::from(line),
+        _ => Text::from(line.into_owned()),
     };
-    let stderr = Text::from(String::from_utf8_lossy(&output.stderr).into_owned());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let last = strip_str(&stderr).rsplit('\n').next().unwrap_or_default();
     Err(Refusal::refused(text!(
         "verify-receipts credited nothing (exit ",
         returncode(output.status),
         "): ",
         crash,
         "; ",
-        stderr.strip().rpartition(b'\n').1
+        last
     )))
 }
 
 fn outside(name: &Text) -> bool {
-    let bytes = name.as_bytes();
-    bytes.starts_with(b"/") || bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
+    paths::plain(Path::new(OsStr::from_bytes(name.as_bytes()))).is_err()
 }
 
 /// `argument` returns a [`Refusal::fault`] naming `what` where `value` holds a surrogate outside

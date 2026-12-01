@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -166,6 +166,21 @@ fn directory(path: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+fn populate(top: &Path) {
+    directory(&top.join("lane"));
+    for (name, bytes) in [
+        ("lane/receipt.json", "{}"),
+        ("catalog.json", "{\"records\": []}"),
+        ("expected.json", "{\"cases\": []}"),
+        ("verify-receipts.py", verifier()),
+        ("stdout", REPORT),
+        ("stderr", ""),
+        ("act", "exit 0\n"),
+    ] {
+        made(&top.join(name), bytes.as_bytes());
+    }
+}
+
 fn pinned_at(top: &Path) -> [Text; 2] {
     ["catalog.json", "expected.json"].map(|name| {
         fs::read(top.join(name)).map_or_else(
@@ -199,18 +214,7 @@ impl Bench {
         let bench = Self {
             scratch: Scratch::new(label),
         };
-        directory(&bench.path("lane"));
-        for (name, bytes) in [
-            ("lane/receipt.json", "{}"),
-            ("catalog.json", "{\"records\": []}"),
-            ("expected.json", "{\"cases\": []}"),
-            ("verify-receipts.py", verifier()),
-            ("stdout", REPORT),
-            ("stderr", ""),
-            ("act", "exit 0\n"),
-        ] {
-            made(&bench.path(name), bytes.as_bytes());
-        }
+        populate(bench.top());
         bench
     }
 
@@ -301,6 +305,11 @@ fn text_of<'r>(row: &'r Object, key: &str) -> Option<&'r Text> {
 
 fn row_bench(row: &Object) -> Bench {
     let bench = Bench::new("lane-row");
+    assert_eq!(
+        bench.text("lane").repr(),
+        format!("'{}'", bench.path("lane").display()),
+        "a row's sentence quotes the scratch path as it stands"
+    );
     for (key, name) in [
         ("receipt", "lane/receipt.json"),
         ("catalog", "catalog.json"),
@@ -322,9 +331,14 @@ fn row_bench(row: &Object) -> Bench {
             .and_then(|file| file.set_len(READ_LIMIT + 1))
             .expect("the verifier passes the read limit");
     }
+    if let Some(moved) = string_of(row.get("moved")) {
+        assert!(crate::paths::single(moved.as_ref()), "{moved} is one name");
+        fs::rename(bench.path("lane"), bench.path(moved)).expect("the lane moves");
+    }
     if let Some(Value::Object(links)) = row.get("links") {
         for (name, target) in links.iter() {
             let name = name.to_str().expect("a link's name is UTF-8");
+            assert!(crate::paths::single(name.as_ref()), "{name} is one name");
             symlink(OsString::from_vec(raw(target)), bench.path(name)).expect("the link is made");
         }
     }
@@ -393,18 +407,31 @@ fn agrees(found: &Result<Value, Refusal>, expected: &Value, top: &Text) -> bool 
     }
 }
 
-/// `started_as_recorded` checks the logged start count against `started`. When `argv` is an array,
-/// the first start must use the bench directory and match `argv[1..]` after that directory replaces
-/// `<scratch>`.
+/// `started_as_recorded` checks the logged start count against `library_started`, or `started` where
+/// the row holds none. A row whose script started a child holds `argv`, and the first start must
+/// use the bench directory and match `argv[1..]` after that directory replaces `<scratch>`.
 fn started_as_recorded(row: &Object, bench: &Bench) -> Result<(), String> {
     let starts = bench.starts();
-    let count = json::text(row.get("started").expect("a row counts its starts"));
+    let count = json::text(
+        row.get("library_started")
+            .or_else(|| row.get("started"))
+            .expect("a row counts its starts"),
+    );
     if starts.len().to_string() != count {
         return Err(format!("{} starts, recorded {count}", starts.len()));
     }
-    let Some(Value::Array(argv)) = row.get("argv") else {
-        return Ok(());
+    let argv = match row.get("argv") {
+        Some(Value::Array(argv)) => argv,
+        None if starts.is_empty() || row.get("library_started").is_some() => return Ok(()),
+        other => {
+            return Err(format!(
+                "a start is recorded with its arguments, not {other:?}"
+            ));
+        }
     };
+    if starts.is_empty() {
+        return Ok(());
+    }
     let top = Text::from_os(bench.top().as_os_str());
     let expected: Vec<OsString> = argv
         .iter()
@@ -429,7 +456,16 @@ fn each_row_gives_the_recorded_outcome_and_starts_the_recorded_children() {
     for row in rows().iter().map(fields) {
         let name = string_of(row.get("name")).expect("a row is named");
         let bench = row_bench(row);
+        let receipt = fs::metadata(bench.path("lane/receipt.json")).map(|status| status.ino());
         let found = row_outcome(row, &bench);
+        if name == "credit/same-bytes" {
+            let replaced = fs::metadata(bench.path("lane/receipt.json")).map(|status| status.ino());
+            assert_ne!(
+                replaced.expect("the receipt stands"),
+                receipt.expect("the receipt stood"),
+                "{name}: the child replaced the receipt"
+            );
+        }
         let expected = row
             .get("library")
             .or_else(|| row.get("script"))
@@ -563,9 +599,49 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
                     assert_eq!(*library_kind, "fault", "{name}");
                 }
             }
+            "escaped-spelling" => {
+                assert_eq!(*kind, "raised", "{name}");
+                let control = row_named("tree/one-code-point");
+                assert_eq!(row.get("library"), control.get("script"), "{name}");
+            }
+            "escaped-name" => {
+                let label = script_said.find(" PosixPath(").expect("a read refusal");
+                assert!(*kind == "sentence" && *library_kind == "sentence", "{name}");
+                assert!(said.starts_with(&script_said[..label + 11]), "{name}");
+            }
+            "utf8-alone" => {
+                assert!(*kind == "result" && *library_kind == "sentence", "{name}");
+                assert!(
+                    said.ends_with("the bytes are not UTF-8 from byte 0"),
+                    "{name}"
+                );
+            }
+            "receipt-depth" => {
+                assert!(*kind == "sentence" && *library_kind == "result", "{name}");
+                assert!(
+                    script_said.contains("is not JSON: maximum recursion depth"),
+                    "{name}"
+                );
+            }
             other => panic!("{name}: no stated class {other}"),
         }
     }
+}
+
+#[test]
+fn the_document_holds_its_count_of_rows_and_the_four_kept_ones() {
+    assert_eq!(rows().len(), 101);
+    let mut kept: Vec<&str> = rows()
+        .iter()
+        .map(fields)
+        .filter(|row| row.get("kept").is_some())
+        .map(|row| string_of(row.get("name")).expect("a row is named"))
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(
+        kept,
+        ["kept/missing", "kept/null", "kept/signal", "kept/status"]
+    );
 }
 
 fn unescaped(text: &str) -> String {
@@ -595,8 +671,8 @@ fn lane_pins_gives_the_catalogs_digest_then_the_manifests() {
     assert_eq!(
         lane_pins(&bench.path("catalog.json"), &bench.path("expected.json")),
         Ok([
-            Text::from(hexdigest(b"{\"records\": []}")),
-            Text::from(hexdigest(b"{\"cases\": []}")),
+            Text::from("4112b9a18df6832f78b3cd60888edc481078e0c103e6e091738f525ed4a7ce13"),
+            Text::from("4fb3f1e0285f669739cb084d8719889d3d0b0c0820ac80950226c2a0b57e42ec"),
         ])
     );
 }
@@ -622,8 +698,9 @@ fn the_adapter_binds_the_receipt_the_child_judged_and_names_each_failure() {
     directory(&bench.path("nested"));
     fs::rename(bench.path("lane"), bench.path("nested/lane")).expect("the lane moves");
     let lane = bench.path("nested/lane");
-    let evidence = Text::from_os(relative_to_working_directory(&lane).as_os_str());
-    assert!(evidence.starts_with(&Text::from("..")), "{evidence}");
+    let relative = relative_to_working_directory(&lane);
+    assert!(relative.is_relative(), "{}", relative.display());
+    let evidence = Text::from_os(relative.as_os_str());
     let adapter = bench.adapter(LONG);
 
     let Ok(Value::Object(result)) = credit(&adapter, &evidence) else {
@@ -688,6 +765,18 @@ fn the_adapter_binds_the_receipt_the_child_judged_and_names_each_failure() {
     bench.put("stdout", REPORT.as_bytes());
     bench.put("stderr", b"");
     bench.put("act", b"exit 0\n");
+    directory(&lane.join("artifacts"));
+    symlink(&receipt, lane.join("artifacts/input")).expect("the link is made");
+    assert_eq!(
+        refused(&credit(&adapter, &evidence)),
+        format!(
+            "lane evidence {} holds 'artifacts/input', a symbolic link or special file",
+            evidence.repr()
+        )
+    );
+    assert_eq!(bench.starts().len(), 5, "the linked entry starts no child");
+    fs::remove_file(lane.join("artifacts/input")).expect("the link is removed");
+    made(&lane.join("artifacts/input"), b"a regular file");
     credit(&adapter, &evidence).expect("the lane is credited again");
     bench.put(
         "nested/lane/receipt.json",
@@ -726,7 +815,7 @@ fn outlasted(limit: Duration) -> Outlasted {
     let bench = Bench::new("lane-limit");
     bench.put(
         "act",
-        b"printf '%s' \"$$\" > pid.new && /usr/bin/mv pid.new pid\n/usr/bin/rm lane/receipt.json\nexec /usr/bin/sleep 30\n",
+        b"/usr/bin/rm lane/receipt.json\nprintf '%s' \"$$\" > pid.new && /usr/bin/mv pid.new pid\nexec /usr/bin/sleep 30\n",
     );
     let adapter = bench.adapter(limit);
     let evidence = bench.text("lane");
@@ -759,16 +848,21 @@ fn a_child_that_outlasts_its_limit_is_ended_at_the_limit_before_any_second_read(
         "verify-receipts credit ran past 1 s"
     );
     assert!(
-        ended.took >= Duration::from_secs(1) && ended.took < Duration::from_secs(20),
+        ended.took >= Duration::from_secs(1) && ended.took < Duration::from_secs(5),
         "{:?}",
         ended.took
     );
     assert_eq!(ended.starts, 1, "the child starts once");
 
-    let held = outlasted(Duration::from_secs(5));
+    let held = outlasted(Duration::from_millis(5500));
     assert_eq!(
         refused(&held.outcome),
         "verify-receipts credit ran past 5 s"
+    );
+    assert!(
+        held.took >= Duration::from_millis(5500) && held.took < Duration::from_secs(20),
+        "{:?}",
+        held.took
     );
     assert!(
         held.alive,
@@ -817,13 +911,17 @@ fn a_refusal_ahead_of_the_child_starts_none_and_the_credit_starts_one() {
 }
 
 #[test]
-fn the_child_gets_the_callers_variables_less_the_step_summary_in_its_directory_with_no_input() {
+fn the_child_gets_the_callers_variables_less_the_step_summary_in_the_top_directory() {
     let bench = Bench::new("lane-environ");
-    bench.put(
-        "act",
-        b"/usr/bin/cat /proc/$$/environ > environ\n/usr/bin/readlink /proc/$$/fd/0 > input\nexit 0\n",
-    );
+    bench.put("act", b"/usr/bin/cat /proc/$$/environ > environ\nexit 0\n");
     let mut adapter = bench.adapter(LONG);
+    directory(&bench.path("held"));
+    for name in ["verify-receipts.py", "catalog.json", "expected.json"] {
+        fs::rename(bench.path(name), bench.path("held").join(name)).expect("the file moves");
+    }
+    adapter.verifier = bench.path("held/verify-receipts.py");
+    adapter.catalog = bench.path("held/catalog.json");
+    adapter.quint = bench.path("held/expected.json");
     adapter.environ = vec![
         ("KEPT".into(), "1".into()),
         ("GITHUB_STEP_SUMMARY".into(), "/summary".into()),
@@ -843,9 +941,9 @@ fn the_child_gets_the_callers_variables_less_the_step_summary_in_its_directory_w
             b"KEPT=1".as_slice()
         ]
     );
-    let input = fs::read_to_string(bench.path("input")).expect("the child named its input");
-    assert_eq!(input.trim_end(), "/dev/null");
-    assert_eq!(bench.starts()[0][0], bench.top().as_os_str());
+    let start = &bench.starts()[0];
+    assert_eq!(start[0], bench.top().as_os_str());
+    assert_eq!(start[1], bench.path("held/verify-receipts.py").as_os_str());
 }
 
 #[test]
@@ -916,26 +1014,20 @@ fn an_evidence_path_that_does_not_resolve_is_a_fault_beside_one_that_resolves() 
     assert_eq!(
         fault(&unresolved),
         format!(
-            "lane evidence '{}' cannot be resolved: a loop",
-            lane.display()
+            "lane evidence {} cannot be resolved: a loop",
+            bench.text("lane").repr()
         )
     );
     assert!(bench.starts().is_empty());
-    adapter
-        .credited(
-            &args.0,
-            None,
-            &bench.text("lane"),
-            &args.1,
-            &crate::paths::resolve,
-        )
-        .expect("the lane is credited");
+    credit(&adapter, &bench.text("lane")).expect("the lane is credited");
     assert_eq!(bench.starts().len(), 1);
 }
 
 fn in_role(mode: &str) -> Bench {
     let bench = Bench::new("lane-role");
     made(&bench.path("mode"), mode.as_bytes());
+    bench.put("act", b"/usr/bin/readlink /proc/$$/fd/0 > input\nexit 0\n");
+    let input = fs::File::open(bench.path("mode")).expect("the mode opens");
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
     command
         .args([
@@ -944,7 +1036,7 @@ fn in_role(mode: &str) -> Bench {
             "--test-threads=1",
         ])
         .env(ROLE, bench.top())
-        .stdin(Stdio::null());
+        .stdin(Stdio::from(input));
     let start = Start::of(&mut command, STARTED);
     let output = command.output().expect("the role starts");
     assert!(
@@ -963,6 +1055,9 @@ fn role_of_the_lane_cases() {
     }
     let top = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(top.join("mode")).expect("the mode is read");
+    let own = fs::read_link("/proc/self/fd/0").expect("standard input is named");
+    fs::write(top.join("own"), own.as_os_str().as_encoded_bytes())
+        .expect("the role's own input is recorded");
     if mode == "ignored" {
         // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
         let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -993,4 +1088,42 @@ fn an_ignored_sigchld_is_a_fault_before_the_start_beside_the_default_that_credit
         "credited"
     );
     assert_eq!(bench.starts().len(), 1);
+}
+
+#[test]
+fn a_caller_whose_input_is_a_file_gives_the_child_the_null_device() {
+    let bench = in_role("default");
+    assert_eq!(
+        fs::read(bench.path("own")).expect("the role recorded its input"),
+        bench.path("mode").as_os_str().as_encoded_bytes()
+    );
+    let input = fs::read_to_string(bench.path("input")).expect("the child named its input");
+    assert_eq!(input.trim_end(), "/dev/null");
+}
+
+#[test]
+fn the_lane_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_lane_cases",
+        STARTED,
+        &[ROLE],
+        &|top| {
+            populate(top);
+            made(&top.join("mode"), b"default");
+        },
+        "the mode is read",
+    );
+    for (name, claims) in [
+        (
+            "an_ignored_sigchld_is_a_fault_before_the_start_beside_the_default_that_credits",
+            2,
+        ),
+        (
+            "a_caller_whose_input_is_a_file_gives_the_child_the_null_device",
+            1,
+        ),
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
 }
