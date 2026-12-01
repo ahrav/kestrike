@@ -360,6 +360,12 @@ where
         plane,
         refusals,
     } = sources;
+    if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
+        fencer = match deviceless(fencer, "a single-reach sequence") {
+            Ok(fencer) => fencer,
+            Err(ended) => return Recovery::Ended(ended),
+        };
+    }
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
@@ -403,7 +409,7 @@ where
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
-            return match deviceless(fencer) {
+            return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
                     let _ = fencer.release();
                     Recovery::Waits
@@ -465,6 +471,7 @@ where
 /// device with [`Exit::Fault`].
 fn deviceless<'a, P, D, C>(
     fencer: Fencer<'a, P, D, C>,
+    taker: &str,
 ) -> Result<Fencer<'a, P, D, C>, Box<Ended<'a, D>>>
 where
     P: Platform,
@@ -475,7 +482,7 @@ where
         return Ok(fencer);
     }
     Err(Box::new(Ended {
-        exit: Exit::Fault("a waiting role took a fencer that had connected".to_owned()),
+        exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
         device: fencer.release(),
         refusal: None,
     }))
@@ -607,7 +614,7 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    let mut fencer = deviceless(fencer)?;
+    let mut fencer = deviceless(fencer, "a waiting role")?;
     let Signals {
         stop,
         mut period,

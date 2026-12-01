@@ -1473,3 +1473,57 @@ fn a_fencer_whose_admission_returned_an_entry_refuses_a_connector_that_takes_non
         "the connect stands behind the bump"
     );
 }
+
+#[test]
+fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
+    use crate::failover::single_reach::tests::restart_for;
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let own = crate::failover::restart::tests::own();
+    let (disk, control) = disk_over(&device, Some(instance()), own);
+    let gate = HostGate::qualified();
+    let mut fencer = single_fencer(
+        &gate,
+        &mapped_at(instance()),
+        (move || Ok((disk, own)), admitted()),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    let holder = crate::failover::restart::tests::restart().holder;
+    restart_for(holder, instance())
+        .run(
+            &mut client(&store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .expect("the earlier sequence reaches the fencing boundary over the fencer");
+    assert_eq!(shard_now(&store).attempts, 4);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+    let recovery = recover(
+        &gate,
+        (
+            Role::Restart,
+            Reached::of(&shard_now(&store), execution_bytes()),
+        ),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+    );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("recover takes no tenure over an earlier sequence's connection");
+    };
+    assert!(matches!(ended.exit, Exit::Fault(_)), "{:?}", ended.exit);
+    assert!(matches!(ended.device, Release::Driver(_)));
+    assert_eq!(shard_now(&store).attempts, 4, "no second bump");
+    assert_eq!(medium(&control), 0);
+}
