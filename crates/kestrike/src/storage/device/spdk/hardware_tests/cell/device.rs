@@ -46,6 +46,12 @@ fn noted(step: &str, detail: &dyn std::fmt::Debug) {
     let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
 }
 
+pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
+    for report in started.drain(..) {
+        noted("startup", &report);
+    }
+}
+
 pub(crate) fn no_iommu_allowed() -> bool {
     std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
 }
@@ -136,6 +142,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
+    pub(crate) started: Vec<crate::native::DmaReport>,
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
@@ -212,7 +219,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
                     .map_err(|_| "registration")
             })
             .and_then(|report| {
-                noted("startup", &report);
+                self.started.push(report);
                 disk.enable_reservations(&registration)
                     .inspect_err(|error| noted("reservations", error))
                     .map_err(|_| "reservations")

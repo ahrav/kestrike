@@ -10,7 +10,9 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved};
 pub(crate) use super::binding::{cleared, stale_step};
-use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
+use super::device::{
+    Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, reported, unbound,
+};
 use super::inputs::{Inputs, USAGE, Workload};
 use super::owner::{Refused, Shape, keep_store, recover_store, settle_store, store_absent};
 use super::phases::{Plan, Ran, five_phases};
@@ -645,8 +647,10 @@ fn driven<T>(
         bytes: of.shape.bytes,
         unstopped: false,
         io: None,
+        started: Vec::with_capacity(of.sessions),
     };
     let ran = run(&mut rig);
+    reported(&mut rig.started);
     *io = rig.io.take();
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
