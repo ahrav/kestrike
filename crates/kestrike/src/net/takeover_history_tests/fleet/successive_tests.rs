@@ -57,8 +57,8 @@ fn unreached(report: &Report, witness: &'static str) -> bool {
 
 /// Exchanges the stories of shards `a` and `b` in `report`: their record versions with their store versions,
 /// activations, incarnations with
-/// their requests, logged takeovers with the witnesses addressed for them, and recoveries, each kept on its own
-/// shard's key, volume and placement.
+/// their requests and the replies to their reads, logged takeovers with the witnesses addressed for them, and
+/// recoveries, each kept on its own shard's key, volume and placement.
 fn exchanged(report: &mut Report, a: u32, b: u32) {
     use crate::storage::store::Key;
     let row = |report: &Report, shard: u32| {
@@ -101,6 +101,9 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
     for of in &mut report.degraded.restarts.incarnations {
         let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
         (of.shard, of.volume) = (other(shard).get(), moved(of.volume));
+        if let Some(reply) = of.replied.as_mut() {
+            (reply.shard, reply.active) = (other(reply.shard), moved(reply.active));
+        }
         for (key, _) in &mut of.sent {
             *key = match *key {
                 Key::Shard(shard) => Key::Shard(other(shard)),
@@ -131,6 +134,24 @@ fn foreign_read() -> crate::storage::store::sim::Sent {
     crate::storage::store::sim::Sent {
         reads: 1,
         ..Default::default()
+    }
+}
+
+/// Sets the reply of each incarnation of shard `shard` that holds one to the last version of the shard's record at
+/// the count the incarnation read, where the history holds a version at that count: the replies a store that held
+/// the report's versions returns. An alteration of a version or of a count is then judged by the clause that reads
+/// it, and not by a reply's equality with the version it was.
+fn reread(report: &mut Report, shard: u32) {
+    let histories = report.evidence.histories.iter();
+    let versions: Vec<_> = histories
+        .filter(|(of, _)| of.get() == shard)
+        .flat_map(|(_, versions)| versions.iter().copied())
+        .collect();
+    for of in &mut report.degraded.restarts.incarnations {
+        let read = versions.iter().rfind(|version| version.attempts == of.from);
+        if let (true, Some(reply), Some(read)) = (of.shard == shard, of.replied.as_mut(), read) {
+            *reply = *read;
+        }
     }
 }
 
@@ -561,21 +582,32 @@ fn successor_of(report: &Report, shard: u32) -> Tenure {
 /// A report of the deposed-stale-view cell built from the isolated cell's legal run `isolated`: its scenario names the
 /// stale-view cell, and each deposed tenure held its INVALIDATE, sent one read and one write of its shard's coverage
 /// page 0 and no request on its record, met no Reservation Conflict, saw no Report of its owner go out over the
-/// offer and withdrew by the cause of a fence on page 0 that is its successor's session, as the live cell's run logs
-/// them. The live runs are on the scheduled row.
+/// offer and withdrew by the cause of a fence on page 0 that is its successor's session, and the run's duty exits
+/// are one `Exit::Deposed` for each deposed tenure, named in a turn whose shard record named its successor's tenure
+/// under another pair's reservation and closed under that tenure, as the live cell's run logs them. The live runs
+/// are on the scheduled row.
 fn stale_view_of(isolated: &Report) -> Report {
     let mut report = isolated.clone();
     report.config.scenario = Scenario::Successive(Cell::StaleView);
-    let fences: Vec<u64> = (report.degraded.successive.deposed.iter())
-        .map(|of| super::degraded::fence_of(successor_of(&report, of.shard)))
+    let successors: Vec<Tenure> = (report.degraded.successive.deposed.iter())
+        .map(|of| successor_of(&report, of.shard))
         .collect();
-    for (of, fence) in report.degraded.successive.deposed.iter_mut().zip(fences) {
+    report.duties.exits.clear();
+    for (of, next) in (report.degraded.successive.deposed.iter_mut()).zip(successors) {
         (of.published, of.held, of.acknowledged) = (false, true, false);
         let shard = Shard::new(of.shard).expect("a shard number");
         of.conflicted = 0;
         of.requests = vec![(Key::Page(shard, 0), (1, 1))];
+        let fence = super::degraded::fence_of(next);
         of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
         of.reports.1 = of.reports.0;
+        let records = ExitRecords {
+            named: Some((next.g, next.a)),
+            held_by_other: true,
+            closed: (next.g, next.a),
+        };
+        let exit = crate::host::Exit::Deposed;
+        (report.duties.exits).push((of.shard, of.tenure, exit, records));
     }
     report
 }
@@ -1466,6 +1498,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
             .iter_mut()
             .filter(|version| version.attempts == from);
         read.for_each(|version| (version.owner, version.standby) = (other, None));
+        reread(r, SHARD);
     };
     assert_eq!(
         altered(&returning, &unowned),
@@ -1883,8 +1916,9 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
 /// target, a boot owner other than the one s2's placement seeds, one tenure activated twice, a successor's activation
 /// before the boot tenure's, a returned target that no version of s2's record names, a record that ends above the
 /// last returned target, an acquired tenure with no request of the shard record or with no reservation command, a
-/// returned target under another host than its incarnation's, and a restart or a takeover that read a record naming
-/// another owner or another standby; the two-winners rule rejects a placed shard with no history or with a history of
+/// returned target under another host than its incarnation's, a restart or a takeover that read a record naming
+/// another owner or another standby, and a takeover whose own read returned a record naming another standby; the
+/// two-winners rule rejects a placed shard with no history or with a history of
 /// no version, and a version of another shard in s2's history; the cold rule rejects a record seeded on another
 /// volume than s2's placement; the bound rejects a takeover of a host that is no member or of a member's store actor
 /// under a host the layout does not give it; the two-winners rule rejects a found record and its version of s2's
@@ -2593,6 +2627,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         ran.expect("H5's activation").1 = tenure;
         let recovered = r.shards[hosts::TAKEN].recoveries.last_mut();
         recovered.expect("H5's recovery").tenure = tenure;
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&isolated, &reused),
@@ -2638,6 +2673,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         for of in &mut r.degraded.restarts.incarnations {
             if of.shard == SHARD {
                 of.volume = other;
+                if let Some(reply) = of.replied.as_mut() {
+                    reply.active = other;
+                }
                 for (key, _) in &mut of.sent {
                     if let crate::storage::store::Key::Volume(volume) = key {
                         *volume = other;
@@ -2797,6 +2835,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .expect("s2");
         let mut bumped = *versions.last().expect("H5's record");
         bumped.attempts += 1;
+        again.replied = versions.last().copied();
         alter(&mut again, &mut bumped);
         versions.push(bumped);
         r.degraded.restarts.incarnations.push(again);
@@ -2864,6 +2903,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let mut bumped = *versions.last().expect("H5's record");
         bumped.attempts += 1;
         versions.push(bumped);
+        reread(r, SHARD);
         r.evidence.activations.push((shard, tenure, host));
         let recoveries = &mut r.shards[hosts::TAKEN].recoveries;
         let mut recovered = *recoveries.last().expect("H5's recovery");
@@ -2894,6 +2934,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             tenure.a += 2;
         }
         incarnations.push(again);
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&isolated, &minted),
@@ -3009,6 +3050,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let taken = taken.expect("the third host's takeover");
         (taken.host, taken.actor) = (stranger.get(), actor);
         taken.returned.as_mut().expect("the returned target").owner = stranger;
+        reread(r, SHARD);
         retotal(r);
     };
     let foreign = |r: &mut Report| estranged(r, super::restarting::owner_actor(9));
@@ -3124,11 +3166,28 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .iter_mut()
             .filter(|version| version.owner.get() == H5);
         written.for_each(|version| version.standby = version.standby.map(|_| other));
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&third, &undesignated),
         Some(oracles::SUCCESSIVE_MINTED),
         "a takeover that read a record naming another standby"
+    );
+    // The third host's takeover with a reply of s2's record that names H3 standby, the record's versions as the run
+    // wrote them: the record that takeover's own read returned does not name its host.
+    let misreplied = |r: &mut Report| {
+        let other = crate::failover::records::Host::new(H3).expect("H3");
+        let incarnations = r.degraded.restarts.incarnations.iter_mut();
+        let taken = incarnations
+            .into_iter()
+            .rfind(|of| of.shard == SHARD && of.takeover);
+        let reply = taken.expect("the third host's takeover").replied.as_mut();
+        reply.expect("the reply to the takeover's read").standby = Some(other);
+    };
+    assert_eq!(
+        judged_after(&third, &misreplied),
+        Some(oracles::SUCCESSIVE_MINTED),
+        "a takeover whose own read returned a record naming another standby"
     );
     // H5's versions of s2's record under H3: no version names the target H5's takeover returned.
     let unwritten = |r: &mut Report| {
@@ -3141,6 +3200,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             .iter_mut()
             .filter(|version| version.owner.get() == H5);
         written.for_each(|version| version.owner = other);
+        reread(r, SHARD);
     };
     assert_eq!(
         judged_after(&third, &unwritten),
@@ -3510,6 +3570,312 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
     for (name, alter) in alterations {
         assert_eq!(missing(alter), Some(hosts::DEPOSED_FENCED), "{name}");
     }
+}
+
+/// The verdicts of `report` under each of `alterations` that are not `witness` `Unrun`, each with its alteration's
+/// name: a pass, or a failure by a rule judged ahead of the witness.
+fn not_unrun(
+    report: &Report,
+    witness: &'static str,
+    alterations: &[Named<'_>],
+) -> Vec<(&'static str, Verdict)> {
+    let judged = alterations.iter().map(|(name, alter)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        (*name, hosts::expected(&report))
+    });
+    judged
+        .filter(|(_, verdict)| *verdict != Verdict::Unrun(witness))
+        .collect()
+}
+
+/// The shard of `r`'s first deposed tenure, s0.
+fn s0(r: &Report) -> u32 {
+    r.degraded.successive.deposed[0].shard
+}
+
+/// The versions of s0's record.
+fn s0_record(r: &mut Report) -> &mut Vec<crate::failover::records::ShardRecord> {
+    let shard = s0(r);
+    let mut histories = r.evidence.histories.iter_mut();
+    let (_, versions) = histories
+        .find(|(of, _)| of.get() == shard)
+        .expect("s0's record history");
+    versions
+}
+
+/// The takeover that deposed s0's boot tenure.
+fn s0_takeover(r: &mut Report) -> &mut Incarnation {
+    let shard = s0(r);
+    let mut incarnations = r.degraded.restarts.incarnations.iter_mut();
+    let taken = incarnations.find(|of| of.shard == shard && of.takeover);
+    taken.expect("s0's takeover")
+}
+
+/// s0's takeover on its boot host H0, with its store actor, its returned target, the record versions at its attempt
+/// and s0's second activation moved there; with `named`, the record it read names H0 standby.
+fn on_boot_host(r: &mut Report, named: bool) {
+    let h0 = crate::failover::records::Host::new(H0).expect("H0");
+    let taken = s0_takeover(r);
+    (taken.host, taken.actor) = (H0, super::restarting::owner_actor(0));
+    taken.returned.as_mut().expect("the returned target").owner = h0;
+    let (from, to) = (taken.from, taken.to);
+    for version in s0_record(r) {
+        if version.attempts == to {
+            version.owner = h0;
+        }
+        if named && version.attempts == from {
+            version.standby = Some(h0);
+        }
+    }
+    let shard = s0(r);
+    let mut activated = (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+    activated.nth(1).expect("s0's second activation").2 = h0;
+    reread(r, shard);
+    retotal(r);
+}
+
+/// Every version of s0's record at the count its takeover read names the takeover's host owner and no standby.
+fn owner_read(r: &mut Report) {
+    let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
+    let host = crate::failover::records::Host::new(host).expect("the takeover's host");
+    let read = s0_record(r).iter_mut().filter(|of| of.attempts == from);
+    for version in read {
+        (version.owner, version.standby) = (host, None);
+    }
+    reread(r, s0(r));
+}
+
+/// The last version of s0's record at the count its takeover read is of another generation, its spare on the
+/// takeover's host.
+fn other_generation(r: &mut Report) {
+    let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
+    let host = crate::failover::records::Host::new(host).expect("the takeover's host");
+    let read = s0_record(r).iter_mut().rfind(|of| of.attempts == from);
+    let read = read.expect("the record the takeover read");
+    read.generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    let spare = crate::failover::records::VolumeId::new("vol-0f00000000000000f").expect("a volume");
+    read.spare = Some((spare, host));
+    reread(r, s0(r));
+}
+
+/// s0's takeover from the seeded count: it returns the boot tenure's own attempt, with its target, the record's
+/// later versions and its reply one attempt lower and s0's second activation at the boot tenure.
+fn from_the_seeded_count(r: &mut Report) {
+    let (shard, boot) = (s0(r), r.degraded.successive.deposed[0].tenure);
+    for version in s0_record(r).iter_mut().skip(1) {
+        version.attempts -= 1;
+    }
+    let taken = s0_takeover(r);
+    (taken.from, taken.to) = (taken.from - 1, taken.to - 1);
+    let target = taken.returned.as_mut().expect("the returned target");
+    target.attempts -= 1;
+    let Ending::Tenure { tenure, .. } = &mut taken.ending else {
+        panic!("the takeover's tenure");
+    };
+    *tenure = boot;
+    let mut activated = (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+    activated.nth(1).expect("s0's second activation").1 = boot;
+    reread(r, shard);
+}
+
+/// The deposed-fenced witness binds the takeover that deposed a tenure to another host than the boot tenure's, to
+/// the standby the record it read names and to a fence above the deposed tenure's. Each of these reports of the
+/// live cell reads `deposed-fenced` `Unrun`: s0's takeover on its boot host H0, with its store actor, its returned
+/// target, the record versions at its attempt and s0's second activation moved there, while the record it read
+/// names the seeded standby, and while that record names H0 standby; a record at the count the takeover read that
+/// names the takeover's host owner and no standby; a last record at that count of another generation, whose spare
+/// is on the takeover's host; and a takeover from the seeded count, which returns the boot tenure's own attempt,
+/// with the record's later versions one attempt lower and the second activation, the deposed tenure's cause, the
+/// tenure its exit row names and the successor's fence on every page at the boot tenure's session. In each, the
+/// takeover's reply is the altered record ([`reread`]), so the clause that reads the record decides.
+#[test]
+fn a_deposing_takeover_by_the_boot_host_by_an_unnamed_host_or_at_the_deposed_fence_reads_deposed_fenced_unrun()
+ {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    let boot_host = |r: &mut Report| on_boot_host(r, false);
+    let boot_host_named = |r: &mut Report| on_boot_host(r, true);
+    let at_the_deposed_fence = |r: &mut Report| {
+        let (shard, boot) = (s0(r), r.degraded.successive.deposed[0].tenure);
+        let was = super::degraded::fence_of(successor_of(r, shard));
+        from_the_seeded_count(r);
+        let fence = super::degraded::fence_of(boot);
+        r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences
+            .find(|(of, _)| of.get() == shard)
+            .expect("s0's pages");
+        for of in pages.iter_mut().flatten().filter(|of| **of == was) {
+            *of = fence;
+        }
+        // The exit row of the deposed tenure names the successor the report now holds, so the fence comparison
+        // alone decides.
+        let mut rows = r.duties.exits.iter_mut();
+        let row = rows.find(|(at, tenure, ..)| (*at, *tenure) == (shard, boot));
+        let (.., records) = row.expect("s0's exit row");
+        (records.named, records.closed) = (Some((boot.g, boot.a)), (boot.g, boot.a));
+    };
+    let alterations: [Named<'_>; 5] = [
+        ("boot host", &boot_host),
+        ("boot host named standby", &boot_host_named),
+        ("owner read", &owner_read),
+        ("other generation", &other_generation),
+        ("at the deposed fence", &at_the_deposed_fence),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-offered witness of the isolated cell binds the takeover that deposed a tenure as the deposed-fenced
+/// witness does: to another host than the boot tenure's and to the standby the record it read names, under the
+/// generation of the target it returned. Each of these reports of the live isolated cell reads `deposed-offered`
+/// `Unrun`: s0's takeover on its boot host H0, while the record it read names the seeded standby and while that
+/// record names H0 standby; a record at the count the takeover read that names the takeover's host owner and no
+/// standby; a last record at that count of another generation; and a takeover from the seeded count, which
+/// returns the boot tenure's own attempt and so the deposed tenure's fence.
+#[test]
+fn a_deposing_takeover_of_the_isolated_cell_by_the_boot_host_or_by_an_unnamed_host_reads_deposed_offered_unrun()
+ {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let boot_host = |r: &mut Report| on_boot_host(r, false);
+    let boot_host_named = |r: &mut Report| on_boot_host(r, true);
+    let alterations: [Named<'_>; 5] = [
+        ("boot host", &boot_host),
+        ("boot host named standby", &boot_host_named),
+        ("owner read", &owner_read),
+        ("other generation", &other_generation),
+        ("at the deposed fence", &from_the_seeded_count),
+    ];
+    let counted = not_unrun(&isolated, hosts::DEPOSED_OFFERED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-fenced witness requires the one exit each deposed tenure's duties named, `Exit::Deposed`. Each of
+/// these reports of the live cell reads `deposed-fenced` `Unrun`: one with no exit row; one whose row of s1's
+/// deposed tenure is `Rerun(RecordedHolder)`, the exit of a withdrawal through the Report, under another pair's
+/// reservation, which `hosts::unscripted_exit` passes for a superseded tenure; one that holds that row twice; and
+/// one whose row of s1 names its successor's tenure, closed under a later record. The report `stale_view_of` builds
+/// holds the live run's exit rows.
+#[test]
+fn a_deposed_tenure_whose_duties_named_other_than_one_deposed_exit_reads_deposed_fenced_unrun() {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    fn row(r: &mut Report) -> &mut (u32, Tenure, crate::host::Exit, ExitRecords) {
+        let s1 = r.degraded.successive.deposed[1].shard;
+        let mut rows = r.duties.exits.iter_mut();
+        rows.find(|(shard, ..)| *shard == s1)
+            .expect("the exit row of s1's deposed tenure")
+    }
+    let exitless = |r: &mut Report| r.duties.exits.clear();
+    let reran = |r: &mut Report| {
+        let (_, _, exit, records) = row(r);
+        *exit = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
+        records.held_by_other = true;
+    };
+    let twice = |r: &mut Report| {
+        let again = row(r).clone();
+        r.duties.exits.push(again);
+    };
+    let successors = |r: &mut Report| {
+        let next = successor_of(r, r.degraded.successive.deposed[1].shard);
+        let (_, tenure, _, records) = row(r);
+        *tenure = next;
+        let later = (next.g, next.a + 2);
+        (records.named, records.closed) = (Some(later), later);
+    };
+    let alterations: [Named<'_>; 4] = [
+        ("no exit", &exitless),
+        ("rerun", &reran),
+        ("twice", &twice),
+        ("successor's", &successors),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+    // The witness also requires the exit's turn to have named the successor, which fails the last case beside the
+    // tenure of the row's match. The row of s1 under its successor's tenure, its turn naming the successor as the
+    // live row's does: the witness alone reads unreached, by the row's tenure.
+    let mut renamed = stale.clone();
+    let next = successor_of(&renamed, renamed.degraded.successive.deposed[1].shard);
+    row(&mut renamed).1 = next;
+    assert!(unreached(&renamed, hosts::DEPOSED_FENCED));
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    assert_eq!(stale_view_of(&isolated).duties.exits, stale.duties.exits);
+}
+
+/// The deposed-fenced witness judges the deposing takeover by the record its own read returned
+/// (`Incarnation::replied`), which in the live cell is the last version of the shard's record at the count the
+/// takeover read. Each of these reports of the live cell reads `deposed-fenced` `Unrun`, the record's versions as
+/// the run wrote them: s0's takeover with a reply that names its host owner and no standby; with a reply of another
+/// generation; with a reply that differs from that version in its page count alone; and with no reply.
+#[test]
+fn a_deposing_takeover_whose_reply_is_not_the_record_at_the_count_it_read_reads_deposed_fenced_unrun()
+ {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    fn reply(r: &mut Report) -> &mut crate::failover::records::ShardRecord {
+        let reply = s0_takeover(r).replied.as_mut();
+        reply.expect("the reply to the takeover's read")
+    }
+    // The live run's reply is the last version of s0's record at the count the takeover read.
+    let mut live = stale.clone();
+    let replied = s0_takeover(&mut live).replied;
+    assert!(replied.is_some(), "the takeover's reply");
+    reread(&mut live, s0(&stale));
+    assert_eq!(s0_takeover(&mut live).replied, replied);
+    let owner_reply = |r: &mut Report| {
+        let host = crate::failover::records::Host::new(s0_takeover(r).host);
+        let reply = reply(r);
+        (reply.owner, reply.standby) = (host.expect("the takeover's host"), None);
+    };
+    let other_generation = |r: &mut Report| {
+        reply(r).generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    };
+    let other_pages = |r: &mut Report| {
+        let pages = reply(r).pages.checked_add(1);
+        reply(r).pages = pages.expect("a page count");
+    };
+    let unanswered = |r: &mut Report| {
+        let taken = s0_takeover(r);
+        (taken.replied, taken.replied_version) = (None, None);
+    };
+    let alterations: [Named<'_>; 4] = [
+        ("owner reply", &owner_reply),
+        ("reply of another generation", &other_generation),
+        ("reply of another page count", &other_pages),
+        ("no reply", &unanswered),
+    ];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+}
+
+/// The deposed-fenced witness binds each deposed tenure's exit to its successor: the tenure the shard's record
+/// named in the turn whose duties named the exit (`ExitRecords::named`) is the successor's in the live cell. A row
+/// of s1's deposed tenure that names a tenure later than the successor's, which `hosts::unscripted_exit` passes as
+/// later than the deposed tenure's, reads `deposed-fenced` `Unrun`.
+#[test]
+fn a_deposed_exit_whose_turn_named_another_tenure_than_the_successor_reads_deposed_fenced_unrun() {
+    let stale = passing(&Config::successive(1, Cell::StaleView));
+    for of in &stale.degraded.successive.deposed {
+        let next = successor_of(&stale, of.shard);
+        let mut rows = (stale.duties.exits.iter())
+            .filter(|(shard, tenure, ..)| (*shard, *tenure) == (of.shard, of.tenure));
+        let (_, _, exit, records) = rows.next().expect("the deposed tenure's exit row");
+        assert_eq!(
+            (exit, records.named),
+            (&crate::host::Exit::Deposed, Some((next.g, next.a))),
+            "shard {}",
+            of.shard
+        );
+    }
+    let later = |r: &mut Report| {
+        let s1 = r.degraded.successive.deposed[1].shard;
+        let next = successor_of(r, s1);
+        let mut rows = r.duties.exits.iter_mut();
+        let row = rows.find(|(shard, ..)| *shard == s1);
+        let (.., records) = row.expect("the exit row of s1's deposed tenure");
+        records.named = Some((next.g, next.a + 2));
+    };
+    let alterations: [Named<'_>; 1] = [("a later tenure named", &later)];
+    let counted = not_unrun(&stale, hosts::DEPOSED_FENCED, &alterations);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
 }
 
 /// The returning cell's replies are whole versions of the shard's record: the takeover after the restart's bump

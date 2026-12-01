@@ -3558,6 +3558,28 @@ fn placed(report: &super::Report, incarnation: &super::restarting::Incarnation) 
     read_records(report, incarnation).any(|record| (record.active, record.pages.get()) == read)
 }
 
+/// Whether the record `of` read names its host in the role it ran in, under the generation of `target`, the target
+/// its bump returned: the last version of its shard's record at the attempt count it read ([`read_records`]), the
+/// record its bump replaced, is the record the first reply to its own read carried (`Incarnation::replied`), whole,
+/// and names that host owner for a restart and standby for a takeover. `false` in a report with no version at that
+/// count, and for a run with no reply or with a reply that is another record than that version. The reply's store
+/// version (`Incarnation::replied_version`) is not read here.
+fn admitted(
+    report: &super::Report,
+    of: &super::restarting::Incarnation,
+    target: crate::failover::retire::Target,
+) -> bool {
+    read_records(report, of).last().is_some_and(|read| {
+        let named = match of.takeover {
+            true => read.standby,
+            false => Some(read.owner),
+        };
+        let replied = of.replied.as_ref() == Some(read);
+        let named = named.map(|host| host.get()) == Some(of.host);
+        replied && named && read.generation == target.generation
+    })
+}
+
 /// The reads and the writes `of` sent under the keys `on` selects, summed over its rows of them. `None` when a sum
 /// passes `u64`: the scenario's witnesses read these rows ahead of the judgment's count ceiling.
 fn sent_on(
@@ -4841,7 +4863,8 @@ fn bumped_once(
 /// after its boot tenure, each on its incarnation's host, each activated once and none with the boot tenure's
 /// generation and attempt, every incarnation that acquired a tenure logged the target it returned, which a version of
 /// s2's record names and one bump of the record by that incarnation produced (`wrote_record`, one attempt above the
-/// count it read, a version naming its host owner for a restart and standby for a takeover, under its own host, with
+/// count it read, the last version at that count, the one its own read's first reply carried whole ([`admitted`]),
+/// naming its host owner for a restart and standby for a takeover, under its own host, with
 /// the reservation commands of its arm), a served tenure being that target's, s2's record ends at the last target
 /// returned, and s2 activated its seeded boot tenure once and first, the tenure of the seeded record under the owner
 /// its placement seeds ([`seeded_boot_of`]), by [`SUCCESSIVE_MINTED`]; every recovery of s2 after its boot tenure
@@ -5173,21 +5196,10 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
                 .any(|own| of.commands == resumed_commands(*own)),
         };
         let own = target.owner.get() == of.host && target.attempts == of.to;
-        // The record it read, the last version at the count it read, names its host in the role it ran in, the
-        // owner for a restart and the standby for a takeover, under the returned target's generation.
-        let read = versions.and_then(|(_, versions)| {
-            let mut read = versions
-                .iter()
-                .filter(|version| version.attempts == of.from);
-            read.next_back()
-        });
-        let admitted = read.is_some_and(|read| {
-            let named = match of.takeover {
-                true => read.standby,
-                false => Some(read.owner),
-            };
-            named.map(|host| host.get()) == Some(of.host) && read.generation == target.generation
-        });
+        // The record it read, the last version at the count it read and the one its own read's first reply
+        // carried, names its host in the role it ran in, the owner for a restart and the standby for a takeover,
+        // under the returned target's generation.
+        let admitted = admitted(report, of, target);
         wrote_record(of) && of.from.checked_add(1) == Some(of.to) && own && arm && admitted
     };
     let written = |target: crate::failover::retire::Target| {
@@ -5285,22 +5297,27 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 
 /// The witnesses of a successive cell: in the isolated-owner cell, one deposed tenure offered a FILL and an INVALIDATE
 /// for each of H0's three shards, each of them its shard's boot tenure ([`seeded_boot_of`]), deposed by a takeover
-/// that served through its lineage preempt by one bump ([`bumped_once`]) to a target a version of the shard's record
-/// names, and whose tenure the shard activated on its host, and the first of them alone holding its INVALIDATE,
+/// on another host than the boot tenure's that served through its lineage preempt by one bump ([`bumped_once`]) to a
+/// target a version of the shard's record names, from a record that names the takeover's host standby under that
+/// target's generation ([`admitted`]), and whose tenure, of a fence above the deposed tenure's, the shard activated
+/// on its host, and the first of them alone holding its INVALIDATE,
 /// unacknowledged, and every deposed tenure that held none met a command its device completed with Reservation
 /// Conflict (`reservation-conflict`); in the deposed-stale-view cell, exactly one deposed tenure for each of H0's
 /// three shards, its shard's boot tenure ([`seeded_boot_of`]) and first activation on the seeded owner's host, whose
 /// duties, acting on their last record view between two Reports of the owner, its count of submitted Reports the
-/// same before and after the offer, held their INVALIDATE unacknowledged and met no Reservation Conflict,
-/// whose requests by key over the offer are reads and writes of the shard's coverage page 0 alone, at least one of
-/// each, the offers' requests lying inside the reads and the writes the duties sent over the run, whose authority
-/// names the withdrawal cause of a fence on coverage page 0 that is the session of the tenure the shard activated
-/// next and last, the one a takeover of the shard returned by one bump through its lineage preempt to a target a
-/// version of the shard's record names, and whose coverage pages, one row of as many pages as the most any version of
-/// the shard's record names, each hold in their committed versions a version of the deposed tenure's session, from
-/// it on that session's fence and the successor's alone, no fence below the version before it and that successor's
-/// fence last (`deposed-fenced`); in the returning cell, a restart of
-/// H0 for s2 that returned a tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's
+/// same before and after the offer, held their INVALIDATE unacknowledged, met no Reservation Conflict and named one
+/// exit over the run, `Exit::Deposed`, in a turn in which the shard's record named the tenure the shard activated
+/// next (`ExitRecords::named`), whose requests by key over the offer are reads and writes of the shard's
+/// coverage page 0 alone, at least one of each, the offers' requests lying inside the reads and the writes the duties
+/// sent over the run, whose authority names the withdrawal cause of a fence on coverage page 0 that is the session of
+/// the tenure the shard activated next and last, on another host than the seeded owner's, the one a takeover of the
+/// shard on that host returned by one bump through its lineage preempt to a target a version of the shard's record
+/// names, from a record that names the takeover's host standby under that target's generation ([`admitted`]), and
+/// whose coverage pages, one row of as many pages as the most any version of the shard's record names, each hold in
+/// their committed versions a version of the deposed tenure's session, from it on that session's fence and the
+/// successor's alone, no fence below the version before it and that successor's fence, above the deposed tenure's,
+/// last (`deposed-fenced`); in the returning cell, a restart of H0 for s2 that returned a tenure by one bump through
+/// its preempt ([`bumped_once`]), for a shard whose standby's
 /// takeover, on the seeded standby's host, ended before it in the log, refused by the store outage of H5's owner
 /// process inside that window, an outage window, with at least one request, every request stopped and no reservation
 /// command, and followed by a takeover of that standby for the shard whose own read of the shard's record returned
@@ -5374,20 +5391,32 @@ pub(crate) fn successive_witnesses(
             // Each observed shard's takeover served through its lineage preempt, between both Reports (the
             // commands of a takeover stopped at its second Report), by one write of the shard record, a version
             // of the shard's record names the target it returned, and the shard activated that target's tenure on
-            // its host.
+            // its host. That host is another than the boot tenure's, the record the takeover read names it
+            // standby under the generation of the target it returned, and the tenure's fence is above the deposed
+            // tenure's.
             let fenced = log.deposed.iter().all(|of| {
+                let boot = seeded_boot_of(report, of.shard);
                 incarnations.iter().any(|taken| {
                     let served = bumped_once(taken, stopped_commands(true));
                     let mut activations = report.evidence.activations.iter();
+                    let moved = boot.is_some_and(|(_, boot)| taken.host != boot);
                     taken.shard == of.shard
                         && taken.takeover
+                        && moved
                         && served.is_some_and(|(tenure, target)| {
                             let activated = activations.any(|(at, activated, host)| {
                                 at.get() == of.shard
                                     && *activated == tenure
                                     && host.get() == taken.host
                             });
-                            activated && written(of.shard, target)
+                            // The successor's fence is above the deposed tenure's: a takeover that returned
+                            // the deposed tenure's own attempt deposes no write.
+                            let own = super::degraded::fence_of(of.tenure);
+                            let above = own < super::degraded::fence_of(tenure);
+                            activated
+                                && written(of.shard, target)
+                                && admitted(report, taken, target)
+                                && above
                         })
                 })
             });
@@ -5426,15 +5455,21 @@ pub(crate) fn successive_witnesses(
                 let boot =
                     seeded.is_some_and(|seeded| seeded.0 == of.tenure && first == Some(seeded));
                 let next = activated.next().filter(|&(tenure, host)| {
-                    incarnations.iter().any(|taken| {
+                    // The successor serves on another host than the boot tenure's, and the record its takeover
+                    // read names that host standby under the generation of the target it returned.
+                    let moved = seeded.is_some_and(|(_, boot)| host != boot);
+                    let taken = incarnations.iter().any(|taken| {
                         let served = bumped_once(taken, stopped_commands(true));
                         taken.shard == of.shard
                             && taken.takeover
                             && taken.host == host
                             && served.is_some_and(|(returned, target)| {
-                                returned == tenure && written(of.shard, target)
+                                returned == tenure
+                                    && written(of.shard, target)
+                                    && admitted(report, taken, target)
                             })
-                    })
+                    });
+                    moved && taken
                 });
                 // The shard activated no third tenure.
                 let next = next.filter(|_| activated.next().is_none());
@@ -5467,7 +5502,10 @@ pub(crate) fn successive_witnesses(
                 let row = rows.next().filter(|_| rows.next().is_none());
                 let uncommitted = row.is_some_and(|(_, pages)| {
                     let own = super::degraded::fence_of(of.tenure);
-                    Some(pages.len()) == named
+                    // The successor's fence is above the deposed tenure's: a fence equal to it deposes no write.
+                    let above = fence.is_some_and(|fence| own < fence);
+                    above
+                        && Some(pages.len()) == named
                         && pages.iter().all(|versions| {
                             // From the deposed tenure's first version on, the page holds that session's fence and
                             // then the successor's alone.
@@ -5482,12 +5520,23 @@ pub(crate) fn successive_witnesses(
                 // No Report of the owner went out over the offer.
                 let between = of.reports.0 == of.reports.1;
                 let unconflicted = of.conflicted == 0 && between;
+                // The tenure's serving duties named one exit over the run, `Exit::Deposed`, in a turn in which the
+                // shard's record named the successor's tenure: the loop whose coverage write met the newer fence
+                // ended deposed by that successor, and not by a rerun of its host or under a later tenure.
+                let successor = next.map(|(tenure, _)| (tenure.g, tenure.a));
+                let mut ended = (report.duties.exits.iter())
+                    .filter(|(at, tenure, ..)| (*at, *tenure) == (of.shard, of.tenure))
+                    .map(|(_, _, exit, records)| (exit, records.named));
+                let deposed = successor.is_some()
+                    && ended.next() == Some((&crate::host::Exit::Deposed, successor))
+                    && ended.next().is_none();
                 boot && stale
                     && uncommitted
                     && unconflicted
                     && of.held
                     && !of.acknowledged
                     && fenced
+                    && deposed
             });
             // The offers' requests lie inside the reads and the writes the duties sent over the run.
             let mut sent = log.deposed.iter().flat_map(|of| of.requests.iter());
