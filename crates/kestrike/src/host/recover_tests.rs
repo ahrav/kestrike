@@ -1789,7 +1789,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     true => (
                         Role::Fresh,
                         Exit::Rerun(Rerun::Unactivated),
-                        RecoveryNext::Restart,
+                        RecoveryNext::Stop,
                     ),
                     false => (
                         Role::Restart,

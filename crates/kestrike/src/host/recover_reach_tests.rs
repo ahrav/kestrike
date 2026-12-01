@@ -303,31 +303,48 @@ fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_ste
     use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
     use crate::failover::single_reach::tests::single_exit_samples;
     let shard = crate::failover::restart::tests::shard_record(3);
-    let target = crate::failover::retire::Target::of(&shard);
+    let read = crate::failover::retire::Target::of(&shard);
     let mut parked = 0;
     for (check, class) in single_exit_samples() {
-        for role in [Role::Restart, Role::Fresh] {
+        // The `Role::Fresh` rows refuse before the bump (`E = 0`) and after its acknowledgment (`E = 1`).
+        // `Rerun::Unactivated` names a stop at `E = 0` and the same-host restart at `E = 1`.
+        for (role, attempts) in [
+            (Role::Restart, read.attempts),
+            (Role::Fresh, 0),
+            (Role::Fresh, 1),
+        ] {
+            let target = crate::failover::retire::Target { attempts, ..read };
             let refused = crate::failover::single_reach::Refused {
                 check: check.clone(),
                 recovery: Some(target),
             };
             let (exit, refusal) = super::recover::single_exit(&refused, role);
+            let bumped = attempts > 0;
+            let class = match check {
+                SingleReachCheck::Named if !bumped => "reruns",
+                _ => class,
+            };
             let (expected, next) = match (class, role) {
                 ("deposed", _) => (Exit::Deposed, RecoveryNext::Stop),
+                ("records", _) if check == SingleReachCheck::Restart => {
+                    (Exit::Rerun(Rerun::Records), RecoveryNext::Restart)
+                }
                 ("records", _) => (Exit::Rerun(Rerun::Records), RecoveryNext::Stop),
                 ("parks", _) => (
                     Exit::Refused(super::Refusal::SingleReach(check.clone())),
                     RecoveryNext::Stop,
                 ),
                 (_, Role::Restart) => (Exit::Held { recovery: target }, RecoveryNext::Hold),
-                _ => (Exit::Rerun(Rerun::Unactivated), RecoveryNext::Restart),
+                _ if bumped => (Exit::Rerun(Rerun::Unactivated), RecoveryNext::Restart),
+                _ => (Exit::Rerun(Rerun::Unactivated), RecoveryNext::Stop),
             };
-            assert_eq!(exit, expected, "{check:?} {role:?}");
+            let context = format!("{check:?} {role:?} E = {attempts}");
+            assert_eq!(exit, expected, "{context}");
             parked += usize::from(exit.parks());
             let mut status = RecoveryStatus::NO_ATTEMPT;
             status.start(RecoveryKind::Restart, 0);
             status.refuse(refusal.expect("the refusal's class"));
-            assert_eq!(status.recovery(0).next, Some(next), "{check:?} {role:?}");
+            assert_eq!(status.recovery(0).next, Some(next), "{context}");
         }
     }
     assert!(parked > 0);
@@ -548,6 +565,18 @@ fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_bou
     assert_eq!(ended.exit, Exit::Rerun(Rerun::Unactivated));
     assert_eq!(shard_now(&store), record, "no bump");
     assert_eq!(medium(&control), 0);
+    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    status.start(crate::failover::report::RecoveryKind::Fresh, 0);
+    status.refuse(ended.refusal.expect("the refusal's class"));
+    assert_eq!(
+        status.recovery(0).next,
+        Some(crate::failover::report::RecoveryNext::Stop),
+        "the record stays at E = 0, so the next start runs the fresh sequence and no same-host restart"
+    );
+    assert!(
+        !status.holds_slot(),
+        "an owner that awaits its first attach event holds no recovery slot"
+    );
     let mut steps = crate::failover::reconcile::Reconciler::new(
         crate::storage::store::Client::open(
             crate::storage::store::sim::AsReconciler(store.clone()),

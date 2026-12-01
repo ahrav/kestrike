@@ -994,6 +994,7 @@ pub(crate) fn single_exit(
     role: Role,
 ) -> (Exit, Option<RecoveryRefusal>) {
     use single_reach::SingleReachCheck as C;
+    let bumped = refused.recovery.is_some_and(|target| target.attempts > 0);
     let parked = || Exit::Refused(Refusal::SingleReach(refused.check.clone()));
     let rerun = match (role, refused.recovery) {
         (Role::Restart, Some(recovery)) => Exit::Held { recovery },
@@ -1016,7 +1017,7 @@ pub(crate) fn single_exit(
         | C::Origin
         | C::Local(_)
         | C::EnrollRefused(_) => parked(),
-        C::Named if refused.recovery.is_some_and(|target| target.attempts > 0) => parked(),
+        C::Named if bumped => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1030,9 +1031,10 @@ pub(crate) fn single_exit(
         | C::Confirm(_)
         | C::Named => rerun,
     };
-    let next = match exit {
-        Exit::Held { .. } => RecoveryNext::Hold,
-        Exit::Rerun(Rerun::Unactivated) => RecoveryNext::Restart,
+    let next = match (&exit, &refused.check) {
+        (Exit::Held { .. }, _) => RecoveryNext::Hold,
+        (_, C::Restart) => RecoveryNext::Restart,
+        (Exit::Rerun(Rerun::Unactivated), _) if bumped => RecoveryNext::Restart,
         _ => RecoveryNext::Stop,
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
