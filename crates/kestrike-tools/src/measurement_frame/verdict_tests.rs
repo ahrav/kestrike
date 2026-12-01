@@ -565,3 +565,33 @@ fn a_receipt_in_utf_16_is_a_problem_and_its_utf_8_bytes_a_citation() {
         }
     }
 }
+
+/// [`identity_values`] extracts no identity from a cell key containing a lone surrogate, so the
+/// library rejects the key while the script cites the cell.
+#[test]
+fn a_cell_key_with_a_lone_surrogate_is_no_cell_identity_where_the_script_cites_it() {
+    let row = named(
+        "differences",
+        "a key whose host holds an escaped lone surrogate",
+    );
+    let recorded = items(member(row, "result"));
+    assert!(
+        matches!(recorded, [Value::Object(_), Value::Null]),
+        "the script cites the cell"
+    );
+    let scratch = Scratch::new("verdict-surrogate");
+    let place = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let found = found("cited", row, place).expect("the citation is judged");
+    let Value::String(cell) = member(members(member(row, "target")), "cell") else {
+        panic!("the cited cell is a text");
+    };
+    assert!(
+        cell.to_str().is_none(),
+        "the cell key holds a lone surrogate"
+    );
+    let problem = text!("the target cell ", cell, " is no cell identity");
+    assert_eq!(
+        found,
+        Value::Array(vec![Value::Null, Value::String(problem)])
+    );
+}
