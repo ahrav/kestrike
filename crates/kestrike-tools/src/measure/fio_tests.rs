@@ -1180,18 +1180,22 @@ fn a_rated_section_may_pass_its_rate_by_one_request_and_no_more() {
 
 #[test]
 fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
-    for (job, side, count, bound, runtime) in [
-        ("read", "read", "io_bytes", 7_409_300u128, 2002u128),
-        ("read-large", "read", "total_ios", 7, 2002),
-        ("write", "write", "io_bytes", 3_170_935, 2004),
+    for (job, side, count, bound, figure) in [
+        ("read", "read", "io_bytes", 318_767_104u128, 3_187_671u128),
+        ("read-large", "read", "total_ios", 304, 3),
+        ("write", "write", "io_bytes", 106_954_752, 1_069_547),
     ] {
-        let at = rated_job(OUTPUT, job, side, count, bound, runtime);
-        assert!(judge(&made(), at.as_bytes()).is_ok(), "{job} at {bound}");
-        let past = rated_job(OUTPUT, job, side, count, bound + 1, runtime);
-        assert!(
-            matches!(refused(&past), Refusal::OverRate(name, ..) if name == job),
-            "{job} at {bound} and one"
-        );
+        let long = whole(OUTPUT, job, "job_runtime", 99_999);
+        let at = rated_job(&long, job, side, count, bound, 100_000);
+        let judged = judge(&made(), at.as_bytes());
+        assert!(judged.is_ok(), "{job} at {bound}: {judged:?}");
+        let past = rated_job(&long, job, side, count, bound + 1, 100_000);
+        match refused(&past) {
+            Refusal::OverRate(name, per_second, _, _) => {
+                assert_eq!((name, per_second), (job, figure), "{job}");
+            }
+            other => panic!("{job} at {bound} and one: {other:?}"),
+        }
     }
 }
 
