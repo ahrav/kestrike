@@ -110,8 +110,15 @@ pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> 
     asked_line(id, (run, cycle), op, numbers)
 }
 
+fn object<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
+    if !line.starts_with('{') {
+        return Err("it is no JSON object".to_owned());
+    }
+    serde_json::from_str(line).map_err(|error| error.to_string())
+}
+
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
-    let told: Told = serde_json::from_str(line).map_err(|error| format!("the reply: {error}"))?;
+    let told: Told = object(line).map_err(|error| format!("the reply: {error}"))?;
     if told.form != FORM || told.id != id {
         return Err(format!(
             "the reply is of form {} and id {}",
@@ -185,8 +192,7 @@ impl Desk {
         line: &str,
         ops: &mut impl Ops,
     ) -> Result<Option<String>, String> {
-        let asked: Asked =
-            serde_json::from_str(line).map_err(|error| format!("the request: {error}"))?;
+        let asked: Asked = object(line).map_err(|error| format!("the request: {error}"))?;
         if asked.form != FORM || self.flight.is_some() {
             return Err("the request is of another form or arrived during an operation".to_owned());
         }

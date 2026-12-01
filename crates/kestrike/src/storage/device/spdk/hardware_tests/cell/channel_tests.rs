@@ -159,6 +159,29 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
     }
 }
 
+#[test]
+fn a_positional_array_of_valid_values_is_refused_at_both_ends() {
+    let reply = r#"[1,3,9,"acked",null,null,null]"#;
+    let refused = parse_reply(reply, 3);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.contains("object")),
+        "{refused:?}"
+    );
+    let mut desk = Desk::new("run", 4, 9);
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    let request = r#"[1,3,"run",4,"fill",5,6,1]"#;
+    let refused = desk.request(request, &mut held);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.contains("object")),
+        "{refused:?}"
+    );
+    assert!(held.1.is_empty());
+}
+
 fn told(id: u64, session: u64, outcome: &str) -> String {
     format!(r#"{{"form":{FORM},"id":{id},"session":{session},"outcome":"{outcome}"}}"#)
 }
