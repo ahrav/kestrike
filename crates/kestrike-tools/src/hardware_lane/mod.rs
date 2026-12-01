@@ -26,6 +26,7 @@ mod artifact;
 mod constants;
 mod error;
 mod manifest;
+mod order;
 mod record;
 mod shape;
 
@@ -39,6 +40,7 @@ pub use constants::{
 };
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
+pub use order::{judge_order, unmatched_acknowledgements};
 pub use record::{
     MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,

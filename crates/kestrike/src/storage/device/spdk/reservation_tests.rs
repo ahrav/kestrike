@@ -257,7 +257,7 @@ fn connect_options_replace_the_process_default_with_the_persisted_exhid() {
     let mut opts = spdk_sys::spdk_nvme_ctrlr_opts::default();
     // SAFETY: the options structure is writable and the fixture represents a persisted identity.
     unsafe {
-        Spdk::connect_options(&mut opts, persisted.bytes());
+        Spdk::connect_options(&mut opts, Some(persisted.bytes()));
     }
     assert_eq!(opts.extended_host_id, *b"persisted-exhid!");
     assert_eq!(opts.opts_size, std::mem::size_of_val(&opts));
@@ -2361,7 +2361,7 @@ fn durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands()
     let mut opts = spdk_sys::spdk_nvme_ctrlr_opts::default();
     // SAFETY: the writable options carry the pair returned after durable preparation.
     unsafe {
-        Spdk::connect_options(&mut opts, pair.exhid.bytes());
+        Spdk::connect_options(&mut opts, Some(pair.exhid.bytes()));
     }
     assert_eq!(opts.extended_host_id, [9; 16]);
     let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
