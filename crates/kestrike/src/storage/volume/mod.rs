@@ -184,6 +184,14 @@ mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
+mod sealed_older_root_tests;
+#[cfg(test)]
+mod sealed_older_slot_b_tests;
+#[cfg(test)]
+mod sealed_probe_states_tests;
+#[cfg(test)]
+mod sealed_sim_tests;
+#[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_remove_tests;

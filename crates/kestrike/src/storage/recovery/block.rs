@@ -11,9 +11,13 @@
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
-use super::super::record::Crc32c;
+use super::super::record::{Crc32c, RunningCrc};
+#[cfg(test)]
+use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
+/// The largest recorded unit, in bytes, that [`Fold::begin`] admits.
+pub(crate) const WIDER_READ: u32 = 262_144;
 /// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
 pub(crate) const VERSION: u16 = 0x8004;
 pub(crate) const PAYLOAD: usize = 72;
@@ -127,8 +131,7 @@ pub(crate) fn open(
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
-        let sealed = block[ROLE_AT] == role as u8
-            && u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block));
+        let sealed = block[ROLE_AT] == role as u8 && checks(crc, block);
         return Err(match sealed {
             true => Undecodable::Foreign { version },
             false => Undecodable::Unsupported { version },
@@ -139,7 +142,11 @@ pub(crate) fn open(
     {
         return Err(Undecodable::ForeignLayout);
     }
-    if u32::from_le_bytes(field(block, CRC_AT)) != checksum(crc, block, dirty(block)) {
+    #[cfg(test)]
+    let skips = planted(Plant::OpenSkipsCrc);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && !checks(crc, block) {
         return Err(Undecodable::Invalid);
     }
     let format = FormatId(field(block, FORMAT_AT));
@@ -156,6 +163,121 @@ pub(crate) fn open(
         generation,
         u64::from_le_bytes(field(block, SEQUENCE_AT)),
     ))
+}
+
+/// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.
+#[derive(Debug)]
+pub(crate) struct Fold {
+    running: RunningCrc,
+    stored: u32,
+    unit: u32,
+    piece: u32,
+    pieces: u32,
+    whole: Undecodable,
+}
+
+/// What [`Fold::piece`] returns: the fold with pieces still to read, or the root's verdict.
+#[derive(Debug)]
+pub(crate) enum Folded {
+    More(Fold),
+    Whole(Undecodable),
+}
+
+impl Fold {
+    /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`WIDER_READ`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
+    pub(crate) fn begin(
+        crc: Crc32c,
+        layout: Layout,
+        first: &[u8],
+        role: Role,
+        unit: Option<u32>,
+    ) -> Option<Self> {
+        if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
+            return None;
+        }
+        #[cfg(test)]
+        let bound = match planted(Plant::FoldCapped) {
+            true => MAX_ROOT_UNIT as u32,
+            false => WIDER_READ,
+        };
+        #[cfg(not(test))]
+        let bound = WIDER_READ;
+        let recorded = u32::from_le_bytes(field(first, UNIT_AT));
+        let admitted = recorded > layout.unit
+            && recorded.is_multiple_of(layout.unit)
+            && recorded <= bound
+            && unit.is_none_or(|unit| unit == recorded);
+        if !admitted {
+            return None;
+        }
+        let version = u16::from_le_bytes(field(first, VERSION_AT));
+        let whole = match (version == VERSION, first[ROLE_AT] == role as u8) {
+            (true, _) => Undecodable::ForeignLayout,
+            (false, true) => Undecodable::Foreign { version },
+            (false, false) => Undecodable::Unsupported { version },
+        };
+        let mut running = crc.start();
+        running.update(&first[..CRC_AT]);
+        running.update(&[0; 4]);
+        running.update(&first[CRC_AT + 4..]);
+        Some(Self {
+            running,
+            stored: u32::from_le_bytes(field(first, CRC_AT)),
+            unit: recorded,
+            piece: layout.unit,
+            pieces: recorded / layout.unit - 1,
+            whole,
+        })
+    }
+
+    /// The unit the root records, in bytes.
+    pub(crate) fn unit(&self) -> u32 {
+        self.unit
+    }
+
+    /// Folds the root's next piece; the piece that ends the root yields `Whole` with the refusal of a whole root of its layout or version when the folded crc equals the stored one, and with `Invalid` otherwise.
+    ///
+    /// # Panics
+    ///
+    /// When `bytes` is other than one piece of the reader's unit.
+    pub(crate) fn piece(mut self, bytes: &[u8]) -> Folded {
+        assert_eq!(bytes.len(), self.piece as usize, "a piece is one unit");
+        self.running.update(bytes);
+        self.pieces -= 1;
+        if self.pieces > 0 {
+            return Folded::More(self);
+        }
+        Folded::Whole(match self.running.finish() == self.stored {
+            true => self.whole,
+            false => Undecodable::Invalid,
+        })
+    }
+}
+
+/// A planted defect of a metadata block's reader or of the area, for the negative controls of the torn-landing tests.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    OpenSkipsCrc,
+    DeltaSkipsChunk,
+    AtomicAdmitsSealed,
+    /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
+    FoldCapped,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+/// `block` holds a whole block of at least [`HEAD`] bytes; `checks` compares its stored crc32c with the crc32c computed over `block` with the four crc bytes read as zero.
+pub(crate) fn checks(crc: Crc32c, block: &[u8]) -> bool {
+    u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block))
 }
 
 /// The offset from which `block`'s bytes after [`HEAD`] may be nonzero: the start of the first [`CHUNK`]-byte chunk after the head that holds a nonzero byte, or the end of the last whole chunk.

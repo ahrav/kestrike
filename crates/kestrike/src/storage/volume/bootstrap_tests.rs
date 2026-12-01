@@ -49,6 +49,13 @@ pub(super) fn over(store: &Media) -> (SimDisk, SimControl) {
     sim_attached(CONFIG, Rc::clone(store), facts(BUFFER))
 }
 
+/// [`over`] on a simulated disk of `capacity` bytes.
+pub(super) fn over_capacity(store: &Media, capacity: u64) -> (SimDisk, SimControl) {
+    let config = SimConfig { capacity, ..CONFIG };
+    let facts = super::super::volume_fixture::facts_for(capacity, BUFFER);
+    sim_attached(config, Rc::clone(store), facts)
+}
+
 /// An arena whose maintenance pool holds `count` buffers of `len` bytes.
 pub(super) fn arena_maintaining(count: u32, len: u32) -> BufferArena<TestPlatform> {
     let pools = [
@@ -700,7 +707,7 @@ fn every_payload_header_carries_the_tenure_session() {
 }
 
 /// Holds every write `control` captured past the first `seen`, returning the newly held tokens with their device starts.
-fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
+pub(super) fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
     let all = submitted(control, Operation::Write);
     let new = all[*seen..].to_vec();
     for (token, _) in &new {

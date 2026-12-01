@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -594,7 +594,8 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A root whose magic and role match, whose version differs from `VERSION` and whose crc checks over the whole block
   is a whole root another build wrote (`Undecodable::Foreign`). When a slot holds one and neither slot holds a valid
   root of this build's version, the bootstrap ends `MetadataOutcome::ForeignFormat { slot, version }` (FOREIGN-FORMAT
-  in `storage/recovery/root.rs`), cold or warm, with no other read and no write. The owner's entry reads
+  in `storage/recovery/root.rs`), cold or warm, with no other read and no write; the sealed items below state
+  the one root a cold attach refuses and a warm one reads as invalid. The owner's entry reads
   `entries.metadata` `foreign-format` and `entries.readiness` `withheld`, and the bring-up parks with `Exit::Retire`
   at the tenure's `(g, owner, E)` (STORED-FORMAT-RETIRES in `host/serve.rs`): the retirement request a restart
   refused on `Check::Volume` raises. A bring-up whose authority withdrew with no flip request before the refusal
@@ -607,6 +608,58 @@ The code tells a volume of another format from a damaged one by the root pair:
   that finds a whole root of another version beside a valid root of this one; the owner's entry reads `unsupported`
   and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. A warm attach goes on to its load
   over such a root pair, and over an unreadable or invalid root, so a damaged root area holds no warm volume.
+- On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
+  sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
+  such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
+  fails is a torn landing: it reads as an invalid root, the slot holds no root, and the cold attach decides over
+  the other slot, so the entry reads neither `unsupported` nor the mismatch of another recorded layout for it. Two
+  slots that both read so, on a volume whose longer layouts' slot B positions hold no whole root (the item after
+  the next), end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and the soak then
+  format the volume (`turn_up` in `host/serve.rs`). A whole root of another version or of another
+  recorded layout, whose crc checks, refuses with no write: as the `Foreign` and `Unsupported` items above state
+  for another version, and `MetadataOutcome::FormatMismatch` for another recorded layout. Rows
+  `root-invalid`, `root-unsupported` and `root-format` of the corruption table in `storage/recovery/mod.rs` state
+  the rule.
+- On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
+  recorded length. A slot A whose first block has the magic and records a longer unit that is a whole number of
+  4096-byte blocks and at most 262,144 bytes (`WIDER_READ` in `storage/recovery/block.rs`) is read one 4096-byte
+  read at a time and judged by the crc over the whole recorded block: a root that verifies keeps its refusal with
+  no write, also behind a format request, and one that fails is torn. That bound lies above `MAX_ROOT_UNIT`: the
+  writer of the earlier encoding version `0x8003` held no cap on a root's unit, so a whole root of that version
+  can record 32,768 bytes or more and still refuses as the `Foreign` item above states. Each read ends within the
+  device's usable capacity; a read past that end, like a read that fails or comes short, ends
+  `MetadataOutcome::SlotUnreadable { slot }` with no write, and such a root is never torn. A root that records any
+  other unit is judged on the 4096 bytes held. After a slot A that
+  verified, slot B is read at the byte the longer layout puts it. After a slot A that is torn, slot B is read at
+  byte 4096 as one sealed block, whatever unit its header records, and a valid root there is the volume's own.
+- Before a sealed cold attach writes, a RESET over the volume's own root as well as the end as unformatted, it
+  reads the slot B position of each longer layout (bytes 8192, 12288 and 16384) the same way. A whole root there
+  refuses with no write, also beside a valid sealed root and also behind a format request: the entry reads
+  `format-mismatch` for a root of this version under the longer unit, `unsupported` for a root of another version
+  beside a valid sealed root, and `foreign-format` for a root of another version with no valid root beside it. A
+  position that holds no root of its unit, or a root whose crc fails, changes nothing: the RESET or the
+  unformatted end stands. A sealed cold attach so makes five root-area reads ahead of its first write, and more
+  where a header records a longer unit. A read of those that fails or comes short ends
+  `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and `beside` in `storage/recovery/root.rs`).
+- Beside a torn slot A whose header records a unit `U` above 16,384 bytes that the read at the recorded length
+  admits (a whole number of 4096-byte blocks of at most 262,144 bytes), the attach reads one more position after
+  those three, before it writes: the block at byte `U` at length `U`, where a layout of the earlier encoding
+  version `0x8003` puts slot B. A whole root there refuses as a whole root at the three positions does, with no
+  write, also beside a valid sealed root at byte 4096 and behind a format request. A block there without the
+  magic, with another recorded unit or with a failed crc changes nothing: the RESET or the unformatted end
+  stands. A read there that fails, comes short or would end past the device's usable capacity ends
+  `MetadataOutcome::SlotUnreadable { slot }` at slot B with no write, and a valid sealed root at byte 4096 does
+  not change that. The attach reads byte `U` only after slot A's read at its recorded length completed with a
+  failed crc (`candidates` in `storage/recovery/root.rs`). Two limits stay. A slot A header that lost its magic
+  names no byte `U`, so an intact slot B at 32,768 bytes or more does not hold the attach then. The read at byte
+  `U` ends by byte 524,288: on a device whose usable capacity ends inside that span the attach ends
+  `SlotUnreadable` where the first 4096 bytes at byte `U` end past the device's end, or hold the magic and that
+  unit.
+- A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
+  longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
+  attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
+  (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
+  On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
 - A whole root of another version beside a slot whose probe read failed is undecided: the unread slot may hold a
   valid root of this version. The attach, cold or warm, ends `MetadataOutcome::SlotUnreadable { slot }` at the
   failed slot, the owner's entry reads `entries.metadata` `slot-unreadable`, and the bring-up holds with no
@@ -632,7 +685,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   `volume attach: Metadata(RootArea { unit: <bytes> })` (`start_up` in `host/serve.rs`), whose exit label in
   `entries.ended` is `fault`. `Area::new` checks the prefix against the unit first, so where the prefix is not a
   whole number of at least two blocks of that unit the text reads
-  `volume attach: Metadata(Layout { refusal: <reason>, unit: <bytes> })` with the same unit. The unit is the one
+  `volume attach: Metadata(Layout { refusal: <reason>, unit: <bytes> })` with the same unit. A device whose S2
+  verdict reads `Sealed` over a unit of 4096 bytes or more refuses `AreaRefusal::SealedUnit { unit }` ahead of
+  both, with the text `volume attach: Metadata(SealedUnit { unit: <bytes> })`; the SPDK driver gives `Sealed`
+  only for a unit below 4096 bytes on `nvme` and `hdd`, so this text marks attach facts that disagree with the
+  device's Identify data. The unit is the one
   `PersistenceProfile::derive` takes from the device's identify data (`storage/device/profile.rs`), so every
   incarnation and every standby that attaches the same volume refuses again.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held

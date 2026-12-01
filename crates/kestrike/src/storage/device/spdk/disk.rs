@@ -30,7 +30,7 @@ use super::super::geometry::{DeviceGeometry, DeviceRange};
 #[cfg(test)]
 use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
-    AttachFacts, AttachedIdentity, IdentifyRaw, IdentifySnapshot, TransferLimits,
+    AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, TransferLimits,
 };
 #[cfg(test)]
 use super::super::pool::Buffer;
@@ -811,13 +811,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 capacity: expected.capacity,
             },
             identify,
+            block_write: BlockWrite::Atomic,
         };
-        let acceptance = DeviceAcceptance::form(
+        let (attach_facts, acceptance) = DeviceAcceptance::form_over(
             kind,
             expected.address.clone(),
             expected.model.clone(),
             expected.pci,
-            &attach_facts,
+            attach_facts,
             share_fits,
         );
         if acceptance.unsupplied() {
@@ -998,15 +999,14 @@ impl<N: Native> SpdkDisk<'_, N> {
             super::super::Observation::Undecodable(_) => true,
         };
         let held = self.acceptance.identity();
-        self.acceptance = DeviceAcceptance::form(
+        (self.facts, self.acceptance) = DeviceAcceptance::form_over(
             self.acceptance.kind(),
             held.address.clone(),
             held.model.clone(),
             held.pci,
-            &facts,
+            facts,
             share_fits,
         );
-        self.facts = facts;
     }
 
     #[cfg(test)]
@@ -1039,13 +1039,14 @@ impl<N: Native> SpdkDisk<'_, N> {
                     command: limits.transfer,
                 },
             ),
+            block_write: BlockWrite::Atomic,
         };
-        let acceptance = DeviceAcceptance::form(
+        let (facts, acceptance) = DeviceAcceptance::form_over(
             crate::bind::DeviceKind::Ebs,
             address.to_owned(),
             String::new(),
             (0, 0),
-            &facts,
+            facts,
             true,
         );
         Self {

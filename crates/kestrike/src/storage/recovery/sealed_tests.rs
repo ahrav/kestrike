@@ -1,0 +1,520 @@
+//! Constructed images model torn writes of a 4096-byte metadata block on a sealed area.
+
+use super::super::device::identify_fixture::{NVME_CD01, facts};
+use super::super::device::{BlockWrite, PersistenceProfile};
+use super::super::record::Crc32c;
+use super::super::seeded::SplitMix64;
+use super::block::{Layout, PLANT, Plant, Undecodable};
+use super::capture::CaptureEntry;
+use super::checkpoint::{Checkpoint, UNIT_LEN, UnitDamage, encode as encode_slot};
+use super::checkpoint_tests::{Fed, entries, outside};
+use super::delta::{BlockHole, Record, decode as decode_block};
+use super::delta_tests::{SESSION as DELTA_SESSION, block, packed, wide};
+use super::layout::Slot;
+use super::persisted::{Area, AreaRefusal};
+use super::root::{Probe, Root, decode, encode};
+use super::{FormatId, GuardedLoad};
+
+const SECTORS: usize = UNIT_LEN / 512;
+const MIXES: u32 = 3u32.pow(SECTORS as u32);
+const LAYOUT: Layout = Layout {
+    unit: 4096,
+    metadata_units: 16,
+};
+const FORMAT: FormatId = FormatId([7; 16]);
+
+fn one_block() -> PersistenceProfile {
+    PersistenceProfile::derive(&facts(NVME_CD01)).expect("the capture derives a profile")
+}
+
+fn area(block_write: BlockWrite) -> Area {
+    let profile = match block_write {
+        BlockWrite::Sealed => one_block(),
+        BlockWrite::Atomic => profile(7),
+    };
+    Area::new(profile, LAYOUT.metadata_units, block_write).expect("the area admits the prefix")
+}
+
+fn profile(awupf: u16) -> PersistenceProfile {
+    PersistenceProfile::derive(&facts(super::super::device::identify_fixture::Fields {
+        awupf,
+        ..NVME_CD01
+    }))
+    .expect("the fixture derives a profile")
+}
+
+fn probe(
+    crc: Crc32c,
+    area: &Area,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    match super::root::probe(crc, area, block, slot, true) {
+        Probe::Decoded(decoded) => decoded,
+        Probe::Read(wide) => panic!("a wider read was asked for: {wide:?}"),
+    }
+}
+
+fn landing(old: &[u8], new: &[u8], mix: u32) -> Vec<u8> {
+    let mut bytes = old.to_vec();
+    let mut digits = mix;
+    for sector in 0..SECTORS {
+        let range = sector * 512..(sector + 1) * 512;
+        match digits % 3 {
+            0 => {}
+            1 => bytes[range.clone()].copy_from_slice(&new[range]),
+            _ => {
+                let mut words =
+                    SplitMix64::new(u64::from(mix) << 8 ^ sector as u64 ^ 0x5EA1_ED00_0000_0000);
+                for word in bytes[range].as_chunks_mut::<8>().0 {
+                    *word = words.next_u64().to_le_bytes();
+                }
+            }
+        }
+        digits /= 3;
+    }
+    bytes
+}
+
+fn garbage(seed: u64) -> Vec<u8> {
+    let mut words = SplitMix64::new(seed);
+    (0..UNIT_LEN / 8)
+        .flat_map(|_| words.next_u64().to_le_bytes())
+        .collect()
+}
+
+fn root(generation: u64) -> Root {
+    Root::reset(
+        generation,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    )
+}
+
+fn continuation(generation: u64, history: u64) -> Root {
+    Root {
+        history,
+        incarnation: history,
+        ..root(generation)
+    }
+}
+
+fn root_block(layout: Layout, root: &Root, slot: Slot) -> Vec<u8> {
+    let mut bytes = vec![0; layout.unit as usize];
+    encode(Crc32c::detect(), layout, FORMAT, root, slot, &mut bytes);
+    bytes
+}
+
+pub(crate) fn reseal(bytes: &mut [u8]) {
+    let crc = Crc32c::detect();
+    let mut running = crc.start();
+    running.update(&bytes[..64]);
+    running.update(&[0; 4]);
+    running.update(&bytes[68..]);
+    let sum = running.finish();
+    bytes[64..68].copy_from_slice(&sum.to_le_bytes());
+}
+
+fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
+    let crc = Crc32c::detect();
+    let sealed = area(BlockWrite::Sealed);
+    let new = root_block(LAYOUT, &root(9), Slot::A);
+    let before = decode(crc, LAYOUT, old, Slot::A).ok();
+    let mut seen = [0; 3];
+    for mix in 0..MIXES {
+        let bytes = landing(old, &new, mix);
+        match probe(crc, &sealed, &bytes, Slot::A) {
+            Ok((format, decoded)) if (format, &decoded) == (FORMAT, &root(9)) && bytes == new => {
+                seen[1] += 1
+            }
+            Ok(decoded) if Some(&decoded) == before.as_ref() && bytes == old => seen[0] += 1,
+            Err(Undecodable::Invalid) => seen[2] += 1,
+            other => {
+                return Err(format!(
+                    "a torn root landing decoded as a root: landing {mix}: {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(seen)
+}
+
+pub(crate) type Units = Vec<Box<[u8; UNIT_LEN]>>;
+
+pub(crate) fn slot_images() -> [(u32, Units, Vec<CaptureEntry>); 2] {
+    let crc = Crc32c::detect();
+    let new_entries = entries(13);
+    let old_entries: Vec<_> = (new_entries.iter().cloned())
+        .map(|mut entry| {
+            entry.version = 2;
+            entry
+        })
+        .collect();
+    let old = encode_slot(crc, slot_checkpoint(5), &old_entries, u32::MAX).unwrap();
+    let new = encode_slot(crc, slot_checkpoint(6), &new_entries, u32::MAX).unwrap();
+    assert_eq!(
+        (old.len(), new.len()),
+        (2, 2),
+        "a count unit and one data unit"
+    );
+    [(5, old, old_entries), (6, new, new_entries)]
+}
+
+pub(crate) fn unit_read(
+    torn: &[u8],
+    unit: usize,
+    (capture, image, kept): &(u32, Units, Vec<CaptureEntry>),
+) -> Result<bool, String> {
+    let mut fed = Fed::of_capture(image.len(), *capture);
+    for (at, whole) in image.iter().enumerate() {
+        fed.land(at, if at == unit { torn } else { &whole[..] });
+    }
+    let slot = fed.finish();
+    let damage = slot.damage.clone();
+    let load = slot.load();
+    match damage {
+        None if torn == &image[unit][..] && load == GuardedLoad::Warm(kept.clone()) => Ok(true),
+        _ if torn == &image[unit][..] => Err(format!(
+            "read as capture {capture}: a whole unit was refused"
+        )),
+        Some(damage)
+            if matches!(
+                damage.first,
+                UnitDamage::Header { unit: at, .. } | UnitDamage::Chunk { unit: at }
+                    if at as usize == unit
+            ) && (&damage.failed, &damage.unread) == (&vec![unit as u32], &vec![])
+                && load == GuardedLoad::Warm(outside(kept, unit)) =>
+        {
+            Ok(false)
+        }
+        other => Err(format!("read as capture {capture}: {other:?}")),
+    }
+}
+
+fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
+    let images = slot_images();
+    let mut seen = [0; 2];
+    for mix in 0..MIXES {
+        let torn = landing(&images[0].1[unit][..], &images[1].1[unit][..], mix);
+        for image in &images {
+            let whole = unit_read(&torn, unit, image)
+                .map_err(|read| format!("unit {unit} landing {mix} {read}"))?;
+            seen[usize::from(!whole)] += 1;
+        }
+    }
+    Ok(seen)
+}
+
+fn slot_checkpoint(capture: u32) -> Checkpoint {
+    super::checkpoint_tests::checkpoint(capture)
+}
+
+fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
+    let crc = Crc32c::detect();
+    let old = match zeroed {
+        true => vec![0; UNIT_LEN],
+        false => packed(1, &[Record::Insert(wide(3, 40, 200))])[0].to_vec(),
+    };
+    let new = packed(9, &[Record::Insert(wide(0, 0, 200))])[0].to_vec();
+    assert_ne!(
+        old[1024..1536],
+        new[1024..1536],
+        "the images differ past their first sector"
+    );
+    let mut seen = [0; 2];
+    let mut refused = None;
+    for mix in 0..MIXES {
+        let torn = landing(&old, &new, mix);
+        for (lsn, image) in [(1, &old), (9, &new)] {
+            let whole = decode_block(crc, block(lsn), DELTA_SESSION, image, Vec::new()).ok();
+            match decode_block(crc, block(lsn), DELTA_SESSION, &torn, Vec::new()) {
+                Ok(parts) if torn == *image && Some(&parts) == whole.as_ref() => seen[0] += 1,
+                Err(BlockHole::Header(_) | BlockHole::Chunk)
+                    if torn != *image || (zeroed && lsn == 1) =>
+                {
+                    seen[1] += 1
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "a torn delta landing decoded as a block: landing {mix} read at LSN {lsn}"
+                    ));
+                }
+                Err(other) => {
+                    refused.get_or_insert(format!(
+                        "a delta landing met another refusal: landing {mix} read at LSN {lsn}: {other:?}"
+                    ));
+                }
+            }
+        }
+    }
+    match refused {
+        Some(refused) => Err(refused),
+        None => Ok(seen),
+    }
+}
+
+fn first_sector_splits() -> Result<u32, String> {
+    let crc = Crc32c::detect();
+    let (sealed, atomic) = (area(BlockWrite::Sealed), area(BlockWrite::Atomic));
+    let new = root_block(LAYOUT, &root(9), Slot::A);
+    let mut refused_atomic = 0;
+    for old in [
+        root_block(LAYOUT, &root(7), Slot::A),
+        vec![0; UNIT_LEN],
+        garbage(11),
+    ] {
+        for (head, tail) in [(&old, &new), (&new, &old)] {
+            for rest in [&old, &new] {
+                for point in 0..=512 {
+                    let mut bytes = rest.clone();
+                    bytes[..point].copy_from_slice(&head[..point]);
+                    bytes[point..512].copy_from_slice(&tail[point..512]);
+                    let images = [&old, &new];
+                    match probe(crc, &sealed, &bytes, Slot::A) {
+                        Ok(_) if images.contains(&&bytes) => {}
+                        Err(Undecodable::Invalid) => {}
+                        other => return Err(format!("first sector split at {point}: {other:?}")),
+                    }
+                    if matches!(
+                        probe(crc, &atomic, &bytes, Slot::A),
+                        Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout)
+                    ) {
+                        refused_atomic += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(refused_atomic)
+}
+
+fn area_table() -> Result<(), String> {
+    let units = LAYOUT.metadata_units;
+    let cells = [
+        (
+            0,
+            BlockWrite::Atomic,
+            Err(AreaRefusal::Layout {
+                refusal: super::layout::TileRefusal::UnitBelowIoUnit,
+                unit: 512,
+            }),
+        ),
+        (
+            3,
+            BlockWrite::Atomic,
+            Err(AreaRefusal::Layout {
+                refusal: super::layout::TileRefusal::UnitBelowIoUnit,
+                unit: 2048,
+            }),
+        ),
+        (0, BlockWrite::Sealed, Ok(4096)),
+        (3, BlockWrite::Sealed, Ok(4096)),
+        (7, BlockWrite::Atomic, Ok(4096)),
+        (31, BlockWrite::Atomic, Ok(16_384)),
+        (
+            7,
+            BlockWrite::Sealed,
+            Err(AreaRefusal::SealedUnit { unit: 4096 }),
+        ),
+        (
+            31,
+            BlockWrite::Sealed,
+            Err(AreaRefusal::SealedUnit { unit: 16_384 }),
+        ),
+        (
+            63,
+            BlockWrite::Atomic,
+            Err(AreaRefusal::RootArea { unit: 32_768 }),
+        ),
+        (
+            63,
+            BlockWrite::Sealed,
+            Err(AreaRefusal::SealedUnit { unit: 32_768 }),
+        ),
+    ];
+    for (awupf, block_write, expected) in cells {
+        let profile = profile(awupf);
+        let built = Area::new(profile.clone(), units, block_write);
+        let got = built
+            .as_ref()
+            .map(|area| area.layout().unit)
+            .map_err(|refusal| *refusal);
+        if got != expected {
+            return Err(format!(
+                "the area admitted a unit below 4096 bytes under Atomic or missed its cell: AWUPF {awupf} under {block_write:?}: {got:?}"
+            ));
+        }
+        let Ok(area) = built else { continue };
+        let blocks = units * 4096 / u64::from(area.layout().unit);
+        for at in 0..blocks {
+            let range = area.range(at);
+            let whole = super::super::device::DeviceRange::new(
+                at * u64::from(area.layout().unit),
+                area.layout().unit,
+            )
+            .ok();
+            if range != whole {
+                return Err(format!("AWUPF {awupf} block {at}: {range:?}"));
+            }
+            let qualified = range.is_some_and(|range| profile.qualifies(range));
+            if qualified != (block_write == BlockWrite::Atomic) {
+                return Err(format!("AWUPF {awupf} block {at} qualifies: {qualified}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct Planted;
+
+impl Planted {
+    fn arm(plant: Plant) -> Self {
+        PLANT.set(Some(plant));
+        Self
+    }
+}
+
+/// Arms [`Plant::FoldCapped`] on the calling thread until the returned guard drops.
+pub(crate) fn fold_capped() -> Planted {
+    Planted::arm(Plant::FoldCapped)
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        PLANT.set(None);
+    }
+}
+
+#[test]
+fn every_torn_landing_of_a_sealed_root_reads_old_new_or_root_invalid() {
+    for old in [
+        root_block(LAYOUT, &root(7), Slot::A),
+        root_block(LAYOUT, &continuation(7, 5), Slot::A),
+        vec![0; UNIT_LEN],
+        garbage(5),
+    ] {
+        let seen = root_matrix(&old).unwrap();
+        let whole_old = decode(Crc32c::detect(), LAYOUT, &old, Slot::A).is_ok();
+        assert_eq!(seen.iter().sum::<u32>(), MIXES);
+        assert_eq!(
+            (seen[0] > 0, seen[1] > 0, seen[2] > 0),
+            (whole_old, true, true),
+            "{seen:?}"
+        );
+    }
+}
+
+#[test]
+fn every_torn_landing_of_a_checkpoint_unit_reads_old_new_or_unit_header_or_unit_chunk() {
+    for unit in 0..2 {
+        let seen = unit_matrix(unit).unwrap();
+        assert_eq!(seen.iter().sum::<u32>(), 2 * MIXES);
+        assert!(seen.iter().all(|&count| count > 0), "unit {unit}: {seen:?}");
+    }
+}
+
+#[test]
+fn every_torn_landing_of_a_delta_block_reads_old_new_or_block_header_or_block_chunk() {
+    for zeroed in [false, true] {
+        let seen = delta_matrix(zeroed).unwrap();
+        assert_eq!(seen.iter().sum::<u32>(), 2 * MIXES);
+        assert!(
+            seen.iter().all(|&count| count > 0),
+            "zeroed {zeroed}: {seen:?}"
+        );
+    }
+}
+
+#[test]
+fn a_first_sector_split_at_each_byte_reads_old_new_or_root_invalid_on_a_sealed_area() {
+    let refused_atomic = first_sector_splits().unwrap();
+    assert!(
+        refused_atomic > 0,
+        "on an atomic area the same splits keep the baseline's refusals"
+    );
+}
+
+#[test]
+fn constructed_first_sectors_are_torn_on_a_sealed_area_and_whole_foreign_roots_keep_their_refusals()
+{
+    let crc = Crc32c::detect();
+    let (sealed, atomic) = (area(BlockWrite::Sealed), area(BlockWrite::Atomic));
+    let new = root_block(LAYOUT, &root(9), Slot::A);
+    let mut version = new.clone();
+    version[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    let mut layout = new.clone();
+    layout[16..24].copy_from_slice(&8u64.to_le_bytes());
+    for (torn, baseline) in [
+        (&version, Undecodable::Unsupported { version: 0x8003 }),
+        (&layout, Undecodable::ForeignLayout),
+    ] {
+        assert_eq!(
+            probe(crc, &sealed, torn, Slot::A),
+            Err(Undecodable::Invalid)
+        );
+        assert_eq!(probe(crc, &atomic, torn, Slot::A), Err(baseline));
+        assert_eq!(decode(crc, LAYOUT, torn, Slot::A), Err(baseline));
+    }
+    let (mut whole_version, mut whole_layout) = (version.clone(), layout.clone());
+    reseal(&mut whole_version);
+    reseal(&mut whole_layout);
+    let mut role = version.clone();
+    role[10] = 2;
+    reseal(&mut role);
+    for (whole, refusal) in [
+        (&whole_version, Undecodable::Foreign { version: 0x8003 }),
+        (&whole_layout, Undecodable::ForeignLayout),
+        (&role, Undecodable::Unsupported { version: 0x8003 }),
+    ] {
+        for area in [&sealed, &atomic] {
+            assert_eq!(probe(crc, area, whole, Slot::A), Err(refusal));
+        }
+    }
+}
+
+#[test]
+fn the_area_admits_a_unit_below_4096_bytes_only_as_sealed_blocks() {
+    area_table().unwrap();
+}
+
+#[test]
+fn a_block_opener_that_skips_its_crc_fails_the_root_matrix() {
+    let _planted = Planted::arm(Plant::OpenSkipsCrc);
+    let failed = root_matrix(&root_block(LAYOUT, &root(7), Slot::A)).unwrap_err();
+    assert!(
+        failed.starts_with("a torn root landing decoded as a root"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn a_delta_decode_that_skips_its_chunk_crc_fails_the_delta_matrix() {
+    let _planted = Planted::arm(Plant::DeltaSkipsChunk);
+    let failed = delta_matrix(false).unwrap_err();
+    assert!(
+        failed.starts_with("a torn delta landing decoded as a block"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn an_area_that_admits_sealed_blocks_under_atomic_fails_the_area_table() {
+    let _planted = Planted::arm(Plant::AtomicAdmitsSealed);
+    let failed = area_table().unwrap_err();
+    assert!(
+        failed.starts_with("the area admitted a unit below 4096 bytes under Atomic")
+            && failed.contains("AWUPF 0 under Atomic"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_or_more() {
+    for (awupf, unit) in [(7, 4096), (15, 8192), (31, 16_384), (63, 32_768)] {
+        assert_eq!(
+            Area::new(profile(awupf), LAYOUT.metadata_units, BlockWrite::Sealed),
+            Err(AreaRefusal::SealedUnit { unit }),
+        );
+    }
+    assert!(Area::new(profile(3), LAYOUT.metadata_units, BlockWrite::Sealed).is_ok());
+}

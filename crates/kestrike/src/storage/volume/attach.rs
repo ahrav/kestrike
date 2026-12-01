@@ -774,7 +774,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
         let profile = PersistenceProfile::derive(facts).map_err(AttachError::Profile)?;
         let metadata_units = storage.pool().descriptor().geometry.metadata_units();
-        let area = Area::new(profile, metadata_units).map_err(AttachError::Metadata)?;
+        let area =
+            Area::new(profile, metadata_units, facts.block_write).map_err(AttachError::Metadata)?;
         let (commands, retries) = (storage.metadata_commands, storage.metadata_retries);
         if commands == 0 || retries == 0 {
             return Err(AttachError::ZeroMetadataField);

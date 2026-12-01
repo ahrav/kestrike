@@ -1,24 +1,27 @@
 //! The metadata area an attached volume writes, and `Persisted`, the evidence that one of its blocks reached the device.
 //!
-//! EVIDENCE-ORDER: a [`Persisted`] exists only for a successful write terminal of a mapped metadata command whose recorded range lies in the metadata prefix and qualifies under the attach-time persistence profile; every later metadata write that depends on a block is submitted only after that block's `Persisted`.
+//! EVIDENCE-ORDER: a [`Persisted`] exists only for a successful write terminal of a mapped metadata command whose recorded range lies in the metadata prefix and is admitted by the area: under the `Atomic` verdict the range qualifies under the attach-time persistence profile, and under the `Sealed` verdict it is one whole 4096-byte block or unit of the prefix; every later metadata write that depends on a block is submitted only after that block's `Persisted`.
 //! ONE-QUALIFIED-WRITE-PER-BLOCK: each metadata block is one `U`-byte write at a `U`-aligned device offset inside `[0, M * IO_UNIT)`, and attach admits only a layout whose every block qualifies whose two root blocks lie inside the root area of the first [`ROOT_UNITS`] units, and whose prefix holds the activation unit. The activation record, the checkpoint units and the delta blocks lie past the root area (`failover::records::Layout`), so no write of theirs reaches a root block.
+//! Under the `Sealed` verdict `U` is [`UNIT_BYTES`], and each aligned `U`-byte range inside the prefix qualifies by its range alone. Such a write can tear in 512-byte sectors. Before decoding fields beyond the header's version and layout, each reader checks the block's crc and follows its corruption row on a mismatch (`recovery` module).
 
-use super::super::device::{DeviceRange, PersistenceProfile, Terminal};
+use super::super::device::{BlockWrite, DeviceRange, PersistenceProfile, Terminal};
 use super::block::Layout;
 use super::layout::{ROOT_BLOCKS, TileRefusal, UNIT_BYTES, tile};
 use crate::failover::records::{ACTIVATION_UNIT, ROOT_UNITS};
 
-/// The metadata prefix of an attached volume, tiled in blocks of the profile's unit, every block qualifying.
+/// The metadata prefix of an attached volume, tiled in blocks of the profile's unit under the `Atomic` verdict, or of
+/// [`UNIT_BYTES`] bytes under the `Sealed` verdict, every block qualifying.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Area {
     layout: Layout,
     profile: PersistenceProfile,
+    block_write: BlockWrite,
 }
 
 /// The reason [`Area::new`] refuses a metadata prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AreaRefusal {
-    /// The prefix fails [`tile`]'s check; `unit` is the profile's unit in bytes.
+    /// The metadata prefix fails [`tile`]'s check at block length `unit` bytes.
     Layout { refusal: TileRefusal, unit: u64 },
     /// Block `block` fails the profile's `qualifies`.
     Unqualified { block: u64 },
@@ -27,19 +30,37 @@ pub enum AreaRefusal {
     /// The prefix of `units` units ends at or before [`ACTIVATION_UNIT`], so it holds less than the root area and the
     /// activation record.
     Prefix { units: u64 },
+    /// The verdict is `Sealed` and the profile's unit of `unit` bytes is at least [`UNIT_BYTES`].
+    SealedUnit { unit: u64 },
 }
 
 impl Area {
-    /// The area of `metadata_units` units under `profile`, every block of which qualifies.
+    /// The area of `metadata_units` units under `profile` and the S2 verdict `block_write`, every block of which qualifies. Under `Atomic` the blocks are the profile's unit; under `Sealed`, for a unit below [`UNIT_BYTES`] bytes, they are [`UNIT_BYTES`] bytes.
     ///
     /// # Errors
     ///
-    /// `Layout` with [`tile`]'s refusal, then `RootArea` for a unit whose two root blocks pass the root area, then `Prefix` for a prefix that ends at or before the activation unit, then `Unqualified` naming the first block whose range fails `qualifies`.
+    /// `SealedUnit` for `Sealed` over a unit of at least [`UNIT_BYTES`] bytes, then `Layout` with [`tile`]'s refusal, then `RootArea` for a unit whose two root blocks pass the root area, then `Prefix` for a prefix that ends at or before the activation unit, then `Unqualified` naming the first block whose range fails `qualifies`.
     pub(crate) fn new(
         profile: PersistenceProfile,
         metadata_units: u64,
+        block_write: BlockWrite,
     ) -> Result<Self, AreaRefusal> {
         let unit = profile.unit() * u64::from(profile.sector_size());
+        #[cfg(test)]
+        let block_write = match block_write {
+            BlockWrite::Atomic
+                if unit < UNIT_BYTES
+                    && super::block::planted(super::block::Plant::AtomicAdmitsSealed) =>
+            {
+                BlockWrite::Sealed
+            }
+            other => other,
+        };
+        let unit = match block_write {
+            BlockWrite::Atomic => unit,
+            BlockWrite::Sealed if unit < UNIT_BYTES => UNIT_BYTES,
+            BlockWrite::Sealed => return Err(AreaRefusal::SealedUnit { unit }),
+        };
         let blocks =
             tile(metadata_units, unit).map_err(|refusal| AreaRefusal::Layout { refusal, unit })?;
         if unit.saturating_mul(ROOT_BLOCKS) > ROOT_UNITS * UNIT_BYTES {
@@ -59,6 +80,7 @@ impl Area {
                 metadata_units,
             },
             profile,
+            block_write,
         };
         if let Some(block) = (0..blocks).find(|&block| area.range(block).is_none()) {
             return Err(AreaRefusal::Unqualified { block });
@@ -70,23 +92,37 @@ impl Area {
         self.layout
     }
 
+    pub(crate) fn block_write(&self) -> BlockWrite {
+        self.block_write
+    }
+
     /// The device range of prefix unit `unit`, one [`UNIT_BYTES`] unit at `unit * UNIT_BYTES`, when it lies inside the
-    /// metadata area and the profile qualifies it.
+    /// metadata area and, under `Atomic`, the profile qualifies it.
     pub(crate) fn unit_range(&self, unit: u64) -> Option<DeviceRange> {
         self.ranged(unit, UNIT_BYTES as u32)
     }
 
-    /// Block `block`'s device range: `U` bytes at `block * U`, when the range lies in `[0, M * IO_UNIT)` and qualifies under the profile.
+    /// Block `block`'s device range: `U` bytes at `block * U`, when the range lies in `[0, M * IO_UNIT)` and, under `Atomic`, qualifies under the profile.
     pub(crate) fn range(&self, block: u64) -> Option<DeviceRange> {
         self.ranged(block, self.layout.unit)
     }
 
-    /// The `len` bytes at `index * len`, when they lie in `[0, M * IO_UNIT)` and qualify under the profile.
+    /// The `len` bytes at `index * len`, when they lie in `[0, M * IO_UNIT)` and, under `Atomic`, qualify under the profile.
     fn ranged(&self, index: u64, len: u32) -> Option<DeviceRange> {
         let start = index.checked_mul(u64::from(len))?;
         let range = DeviceRange::new(start, len).ok()?;
-        (range.end() <= self.layout.metadata_units * UNIT_BYTES && self.profile.qualifies(range))
-            .then_some(range)
+        let admitted = match self.block_write {
+            BlockWrite::Atomic => self.profile.qualifies(range),
+            BlockWrite::Sealed => true,
+        };
+        (range.end() <= self.layout.metadata_units * UNIT_BYTES && admitted).then_some(range)
+    }
+
+    /// `usable` bounds the piece's end, so the piece may extend past the metadata prefix.
+    pub(crate) fn piece(&self, block: u64, usable: u64) -> Option<DeviceRange> {
+        let start = block.checked_mul(u64::from(self.layout.unit))?;
+        let range = DeviceRange::new(start, self.layout.unit).ok()?;
+        (range.end() <= usable).then_some(range)
     }
 }
 
