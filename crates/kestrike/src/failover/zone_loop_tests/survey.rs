@@ -1073,10 +1073,13 @@ fn host_side_labels_give_their_shard_its_blocker() {
         entry.withdrawal = Some(Withdrawal::Unheld);
     });
     assert_eq!(unheld, at(None));
+    // The report decoder takes the `unverified` label only beside a withdrawn or closed serving machine.
     let unverified = |entry: &mut VolumeEntry| {
         entry.phase = Some(OwnerPhase::Held);
+        entry.serving = Some(crate::failover::serving::State::Withdrawn);
         entry.withdrawal = Some(Withdrawal::Unverified);
     };
+    assert!(owner_entry(1, unverified).1.encode().is_ok());
     assert_eq!(protected(unverified), at(None));
     UNVERIFIED_AS_DEVICE.set(true);
     let planted = protected(unverified);
@@ -5316,7 +5319,11 @@ fn an_unverified_held_entry_lets_the_standby_be_designated() {
             .entries
             .last_mut()
             .unwrap();
+        // The report decoder takes the `unverified` label only beside a withdrawn or closed serving machine; the
+        // entry with no label keeps no serving state.
+        former.serving = label.map(|_| crate::failover::serving::State::Withdrawn);
         former.withdrawal = label;
+        assert!(former.encode().is_ok(), "{label:?}");
         scene.census = census_of(&[(scene.shards[0].record, 12)]);
         (scene.plan(), Target::of(&scene.shards[0].record))
     };

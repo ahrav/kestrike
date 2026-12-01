@@ -37,9 +37,9 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file, its last name no symbolic link
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path: a build with both
-                             `measure-tape tape` and `measure-judge samples`; the judge first runs behind
-                             the phases and the release
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
+                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
+                             first runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -51,17 +51,27 @@ or where rates.concurrency times the largest record of a class with a weight is 
 the owner's bound on the bytes of the fills in flight.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
+The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every
+write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. A file at
+KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
+RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
+starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
+with a row unstarted that was due a second or more before it; that cut's text names the phase, the cutoff and
+the count of such rows, and rows due inside the last second stay unissued with no cut. The plan's cuts, ahead
+of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>` and
+`class <index>: a body of 0 bytes`.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
-(the cut identity-unsynced), the bind or the tape was refused, a phase was cut,
+(the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
 Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
-the device's size, the identity record) leaves that directory, created where absent, with its bind.lock;
-every other refusal has no effect.";
+the device's size, the identity record) leaves that directory, created where absent; a refusal of the device,
+of its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
@@ -558,11 +568,11 @@ impl Workload {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
         let rows = self.open_rows();
-        let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
-        if counts != [population, rows, population] || tape.rate != self.requests_per_second {
+        let counts = [tape.load(), tape.open(), tape.saturation()].map(|rows| rows.len() as u64);
+        if counts != [population, rows, population] || tape.rate() != self.requests_per_second {
             return Err(format!(
                 "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
-                tape.rate,
+                tape.rate(),
                 [population, rows, population],
                 self.requests_per_second
             ));
@@ -572,7 +582,7 @@ impl Workload {
         };
         let fills =
             |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
-        if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
+        if let Some(at) = tape.load().iter().enumerate().position(|row| !fills(row)) {
             return Err(format!(
                 "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
@@ -580,14 +590,16 @@ impl Workload {
         let filled = |request: &Request| {
             let row = usize::try_from(request.key)
                 .ok()
-                .and_then(|at| tape.load.get(at));
+                .and_then(|at| tape.load().get(at));
             row.is_some_and(|row| row.request.class == request.class)
         };
         let mut keys = population;
-        for (at, row) in tape.open.iter().enumerate() {
+        let mut fresh = vec![0u64; classes];
+        for (at, row) in tape.open().iter().enumerate() {
             let new = row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
+                fresh[row.request.class] += 1;
             } else if !filled(&row.request) {
                 return Err(format!(
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
@@ -595,7 +607,11 @@ impl Workload {
                 ));
             }
         }
-        if let Some(at) = tape.saturation.iter().position(|row| !filled(&row.request)) {
+        if let Some(at) = tape
+            .saturation()
+            .iter()
+            .position(|row| !filled(&row.request))
+        {
             return Err(format!(
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
@@ -606,10 +622,15 @@ impl Workload {
         };
         let (offered, charges) = room(&shape)?;
         let charged = |row: &Row| u128::from(charges[row.request.class]);
-        let need: u128 = tape.load.iter().map(charged).sum();
+        let load: u128 = tape.load().iter().map(charged).sum();
+        let missed = fresh.iter().zip(&charges);
+        let missed: u128 = missed
+            .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
+            .sum();
+        let need = load + missed;
         if need > u128::from(offered) {
             return Err(format!(
-                "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"
+                "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));
         }
         Ok(Plan {

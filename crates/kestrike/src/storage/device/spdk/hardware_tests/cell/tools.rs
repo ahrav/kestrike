@@ -1,10 +1,10 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -23,42 +23,135 @@ pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
 
-/// `Tools` holds the tools binary open with the digest taken through that descriptor. A child starts from the descriptor's `/proc/self/fd` path, which stays valid while the `Tools` lives.
+/// The most bytes of a tools binary that the image holds.
+pub(crate) const IMAGE_BYTES: u64 = 1 << 30;
+const SEALS: libc::c_int =
+    libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+
+/// Why no tools binary is pinned. `File` means the path holds no regular file with an execute bit and the ELF magic; `Image` names the step of the sealed copy that was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unpinned {
+    File,
+    Image(String),
+}
+
+/// `Tools` holds a copy of the tools binary in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor, with the digest read back through the sealed descriptor. A child starts from that descriptor's `/proc/self/fd` path, so every child runs the bytes the digest names while the `Tools` lives. `source` stays open on the operator's file for `unchanged`.
 pub(crate) struct Tools {
-    file: File,
+    image: File,
+    source: File,
     sha256: String,
 }
 
+/// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
+pub(crate) fn memory_file(
+    mut create: impl FnMut(libc::c_uint) -> io::Result<File>,
+) -> io::Result<File> {
+    let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    match create(flags | libc::MFD_EXEC) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(flags),
+        created => created,
+    }
+}
+
+/// `anonymous` is the kernel's `memfd_create` under the image's name.
+pub(crate) fn anonymous(flags: libc::c_uint) -> io::Result<File> {
+    // SAFETY: The name is a NUL-terminated literal, and the call reads no other memory of this process.
+    let descriptor = unsafe { libc::memfd_create(c"cell-tools".as_ptr(), flags) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` is open, and this function is the only owner of it.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(descriptor) }))
+}
+
+/// `sealed` adds the image's seals to `image` and reads them back: `Ok` means the kernel reports every one of them set.
+fn sealed(image: &File) -> io::Result<()> {
+    // SAFETY: `image` holds its descriptor open across both calls, and `fcntl` with these commands reads and writes no memory of this process.
+    let seals = unsafe {
+        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, SEALS) {
+            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS),
+            refused => refused,
+        }
+    };
+    match seals {
+        seals if seals < 0 => Err(io::Error::last_os_error()),
+        seals if seals & SEALS == SEALS => Ok(()),
+        _ => Err(io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
+/// `imaged` copies `source` into a memory file from `create`, seals the copy and returns it with the digest read through the sealed descriptor. The copy holds at most `IMAGE_BYTES` bytes and carries an execute bit; a copy that does not start with the ELF magic is `Unpinned::File`.
+pub(crate) fn imaged(
+    mut source: &File,
+    create: impl FnMut(libc::c_uint) -> io::Result<File>,
+) -> Result<(File, String), Unpinned> {
+    let refused = |what: String| Unpinned::Image(format!("the tools image: {what}"));
+    let step =
+        |name: &'static str| move |error: io::Error| refused(format!("{name}: {:?}", error.kind()));
+    let above = || refused(format!("the binary is above {IMAGE_BYTES} bytes"));
+    if source.metadata().map_err(step("copy"))?.len() > IMAGE_BYTES {
+        return Err(above());
+    }
+    let mut image = memory_file(create).map_err(step("memfd_create"))?;
+    source.seek(SeekFrom::Start(0)).map_err(step("copy"))?;
+    let copied = io::copy(&mut source.take(IMAGE_BYTES + 1), &mut image).map_err(step("copy"))?;
+    if copied > IMAGE_BYTES {
+        return Err(above());
+    }
+    sealed(&image).map_err(step("seal"))?;
+    let meta = image.metadata().map_err(step("read"))?;
+    if meta.len() != copied || meta.mode() & 0o111 == 0 {
+        return Err(refused("its size or its execute right".to_owned()));
+    }
+    let mut magic = [0u8; 4];
+    if image.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
+        return Err(Unpinned::File);
+    }
+    let sha256 = (image.seek(SeekFrom::Start(0)))
+        .and_then(|_| sha256_through(&image))
+        .map_err(step("read"))?;
+    Ok((image, sha256))
+}
+
 impl Tools {
-    pub(crate) fn pinned(path: &Path) -> Option<Self> {
-        let file = OpenOptions::new()
+    /// Opens the file at `path` once, checks through that descriptor that it is a regular file with an execute bit, and pins its sealed image.
+    pub(crate) fn pinned(path: &Path) -> Result<Self, Unpinned> {
+        let source = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-            .ok()?;
-        let meta = file.metadata().ok()?;
+            .map_err(|_| Unpinned::File)?;
+        let meta = source.metadata().map_err(|_| Unpinned::File)?;
         if !meta.is_file() || meta.mode() & 0o111 == 0 {
-            return None;
+            return Err(Unpinned::File);
         }
-        let sha256 = sha256_through(&file).ok()?;
-        let mut magic = [0u8; 4];
-        let executable = file.read_exact_at(&mut magic, 0).is_ok() && &magic == b"\x7fELF";
-        executable.then_some(Self { file, sha256 })
+        let (image, sha256) = imaged(&source, anonymous)?;
+        Ok(Self {
+            image,
+            source,
+            sha256,
+        })
     }
 
     pub(crate) fn sha256(&self) -> &str {
         &self.sha256
     }
 
-    fn path(&self) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+    /// The sealed image: the one descriptor of this process that names it.
+    pub(crate) fn image(&self) -> &File {
+        &self.image
     }
 
+    fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.image.as_raw_fd()))
+    }
+
+    /// Reads the operator's file again through the descriptor the image was copied from. `Err` means its bytes are not the image's: the file changed and stayed changed since the copy.
     pub(crate) fn unchanged(&self) -> Result<(), String> {
-        let mut file = &self.file;
-        let read = file
+        let mut source = &self.source;
+        let read = source
             .seek(SeekFrom::Start(0))
-            .and_then(|_| sha256_through(file));
+            .and_then(|_| sha256_through(source));
         match read {
             Ok(now) if now == self.sha256 => Ok(()),
             _ => Err("the tools binary changed behind its digest".to_owned()),
@@ -263,7 +356,7 @@ pub(crate) fn taped(
         return Err(format!("measure-tape exited {code}"));
     }
     let tape = Tape::read(BufReader::new((&stage).take(budget)), rows)?;
-    let header = &tape.header;
+    let header = &tape.header();
     if header.workload_sha256 != workload_sha256
         || header.kind != kind
         || header.seed != inputs.seed

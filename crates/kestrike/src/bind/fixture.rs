@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -123,6 +123,17 @@ pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
         .spawn();
     drop(quiet);
     child?.wait_with_output()
+}
+
+/// Runs `command` to its end with the standard streams it names, this
+/// process's own where it names none, and returns its exit status. The child
+/// starts through [`spawn_quiet`], as [`output_quiet`]'s does. The guard
+/// ends once the child has executed, so a long run holds off no fixture.
+pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
+    let quiet = spawn_quiet();
+    let child = command.spawn();
+    drop(quiet);
+    child?.wait()
 }
 
 /// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that

@@ -1,9 +1,11 @@
 //! Every driver from [`Sim`] attaches to the same medium.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
+use super::phases::{Bench, Runner, Stretch};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
@@ -28,10 +30,14 @@ pub(crate) struct Sim<'a> {
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
+    /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
+    pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
+    pub(crate) facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>,
+    pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
@@ -53,16 +59,23 @@ impl<'a> Sim<'a> {
             attempts: 1,
             serial: SERIAL.to_owned(),
             store_refuses: false,
+            drawn: None,
             halted: false,
             quiesce: None,
             contained: 0,
             driver_refused: None,
+            facts: None,
+            fault: None,
             budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
         }
+    }
+
+    pub(crate) fn sessions(&self) -> u32 {
+        self.attempts
     }
 
     pub(crate) fn control(&self) -> Option<&SimControl> {
@@ -78,10 +91,17 @@ impl<'a> Sim<'a> {
         let capacity = self.media.borrow().len() as u64;
         let config = SimConfig {
             capacity,
+            max_transfer: BUFFER_BYTES,
             ..config_for(7)
         };
-        let facts = facts_for(capacity, BUFFER_BYTES);
-        let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        let facts = match self.facts {
+            Some(facts_of) => facts_of(capacity),
+            None => Some(facts_for(capacity, BUFFER_BYTES)),
+        };
+        let (disk, control) = match facts {
+            Some(facts) => sim_attached(config, Rc::clone(&self.media), facts),
+            None => crate::storage::device::sim::sim_over(config, Rc::clone(&self.media)),
+        };
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
@@ -150,6 +170,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if self.store_refuses {
             return Err(Refused::new("store"));
         }
+        if let Some(drawn) = &mut self.drawn {
+            let next = drawn.pop_front();
+            return next.unwrap_or_else(|| Err(Refused::new("store")));
+        }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
             3,
@@ -188,6 +212,12 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn service(&mut self) {
         if let Some(control) = &self.control {
+            if let Some(fault) = self.fault {
+                let stage = crate::storage::device::sim::Stage::Execute;
+                for token in control.ready(stage) {
+                    control.fault(token, fault);
+                }
+            }
             control.tick(64);
         }
     }
@@ -205,6 +235,21 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));
         }
+        Ok(())
+    }
+}
+
+/// The simulated rig is its own bench: every stretch runs over it, and `authority` makes each session at the open that takes it, so a draw has nothing to bring.
+impl<'a> Bench<'a> for Sim<'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
         Ok(())
     }
 }
