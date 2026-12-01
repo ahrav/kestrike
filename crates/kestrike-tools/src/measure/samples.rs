@@ -24,8 +24,13 @@
 //! For one `key` and `intended_us` with `n` get misses in `steady`, `saturation` or `restart`, at
 //! most `n` fills of that `key` and `intended_us` are valid in that phase. `load` and `refill` hold
 //! fills alone, and [`Samples::read`] refuses a row whose `bytes` is 0.
+//!
+//! In `steady`, `saturation` and `restart`, at most one fill can consume a given get miss. In row
+//! order, a fill consumes the get miss of its phase, `key` and `intended_us` that has the latest
+//! `miss.end_us <= fill.start_us` among the misses that no fill in an earlier row has consumed, and
+//! [`Samples::read`] refuses a fill for which no such miss remains.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use super::reader::{self, Fault, Value};
@@ -175,7 +180,7 @@ impl fmt::Display for Refusal {
             Problem::UnansweredFill => {
                 write!(
                     f,
-                    "is a fill with no get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us, or a fill past the count of those misses"
+                    "is a fill with no unanswered get miss of its key and intended_us in its phase whose end_us is at most the fill's start_us"
                 )
             }
             Problem::BeforePrevious => {
@@ -374,32 +379,64 @@ enum PhaseLine {
     End(PhaseName, u64),
 }
 
-/// A fill of `steady`, `saturation` or `restart` requires a get miss with matching `key` and
-/// `intended_us`, and it must start at or after the earliest `end_us` of those misses. For one
-/// `key` and `intended_us` with `n` get misses, at most `n` fills can pass, counted in row order.
-/// `unanswered_fill` returns the row index of the first violation.
+#[derive(Default)]
+struct Misses {
+    one: HashMap<(u64, u64), u64>,
+    more: HashMap<(u64, u64), BTreeMap<u64, usize>>,
+}
+
+impl Misses {
+    fn add(&mut self, pair: (u64, u64), end_us: u64) {
+        if !self.more.contains_key(&pair) {
+            let Some(first) = self.one.insert(pair, end_us) else {
+                return;
+            };
+            self.more.insert(pair, BTreeMap::from([(first, 1)]));
+        }
+        *self
+            .more
+            .entry(pair)
+            .or_default()
+            .entry(end_us)
+            .or_insert(0) += 1;
+    }
+
+    /// `Misses::take` removes one miss of `pair` with the greatest `end_us <= start_us` and returns
+    /// `true` on success; it returns `false` when `pair` has no such miss.
+    fn take(&mut self, pair: (u64, u64), start_us: u64) -> bool {
+        let Some(ends) = self.more.get_mut(&pair) else {
+            let ended = self.one.get(&pair).is_some_and(|end| *end <= start_us);
+            if ended {
+                self.one.remove(&pair);
+            }
+            return ended;
+        };
+        let Some((&end, left)) = ends.range_mut(..=start_us).next_back() else {
+            return false;
+        };
+        *left -= 1;
+        if *left == 0 {
+            ends.remove(&end);
+        }
+        true
+    }
+}
+
+/// In row order, each fill of `steady`, `saturation` or `restart` consumes one get miss with
+/// matching `key` and `intended_us` and `miss.end_us <= fill.start_us`: the miss with the latest
+/// `end_us` among those that no fill in an earlier row has consumed. `unanswered_fill` returns the
+/// row index of the first fill for which no such miss remains.
 fn unanswered_fill(phase: &Phase) -> Option<usize> {
     if !phase.name.answers_misses() || phase.rows.iter().all(|row| row.op != Op::Fill) {
         return None;
     }
     let answered = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
-    let mut misses: HashMap<(u64, u64), (u64, usize)> = HashMap::new();
+    let mut misses = Misses::default();
     for row in phase.rows.iter().filter(answered) {
-        let (ended, left) = misses
-            .entry((row.key, row.intended_us))
-            .or_insert((row.end_us, 0));
-        *ended = (*ended).min(row.end_us);
-        *left += 1;
+        misses.add((row.key, row.intended_us), row.end_us);
     }
     phase.rows.iter().position(|row| {
-        row.op == Op::Fill
-            && match misses.get_mut(&(row.key, row.intended_us)) {
-                Some((ended, left)) if *ended <= row.start_us && *left > 0 => {
-                    *left -= 1;
-                    false
-                }
-                _ => true,
-            }
+        row.op == Op::Fill && !misses.take((row.key, row.intended_us), row.start_us)
     })
 }
 
