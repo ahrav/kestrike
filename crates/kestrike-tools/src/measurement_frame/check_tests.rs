@@ -1159,27 +1159,41 @@ fn anchored_at(path: &str) -> Value {
 #[test]
 fn a_tree_refuses_a_path_outside_it_before_it_writes() {
     let outside = Scratch::new("outside");
-    let absolute = outside.0.join("crates/report.rs");
-    let absolute = absolute.to_str().expect("a scratch path is UTF-8");
+    let below_root = outside
+        .0
+        .strip_prefix("/")
+        .expect("a scratch path is absolute")
+        .to_str()
+        .expect("a scratch path is UTF-8");
+    let climbed = "../".repeat(64);
+    let absolute = format!("/{below_root}/report.rs");
+    let upward = format!("crates/{climbed}{below_root}/report.rs");
+    let file = format!("{climbed}{below_root}/outside.json");
     let made = Tree::new(&anchored_at("crates/report.rs"), &[], &[]);
     assert!(made.root().join("crates/report.rs").is_file());
     assert!(made.root().join("crates/Cargo.toml").is_file());
-    let frames = [anchored_at(absolute), anchored_at("crates/../../report.rs")];
-    for (frame, files) in [
-        (&frames[0], &[][..]),
-        (&frames[1], &[][..]),
+    let frames = [anchored_at(&absolute), anchored_at(&upward)];
+    for (frame, files, named) in [
+        (&frames[0], &[][..], &absolute),
+        (&frames[1], &[][..], &upward),
         (
             committed().0.get(RecordKind::Frame).document(),
-            &[("../outside.json", &b"{}\n"[..])][..],
+            &[(file.as_str(), &b"{}\n"[..])][..],
+            &file,
         ),
     ] {
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Tree::new(frame, &[], files);
         }));
-        assert!(found.is_err());
+        let message = found
+            .expect_err("the tree refuses the path")
+            .downcast::<String>()
+            .map(|message| *message)
+            .expect("the refusal's message is a text");
+        assert_eq!(message, format!("{named:?} names a file below the tree"));
         let entries = std::fs::read_dir(&outside.0)
             .expect("the scratch directory reads")
             .count();
-        assert_eq!(entries, 0);
+        assert_eq!(entries, 0, "{named}");
     }
 }
