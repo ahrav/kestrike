@@ -1,8 +1,8 @@
 use std::sync::LazyLock;
 
 use super::*;
-use crate::acceptance::Table;
 use crate::acceptance::context_support::{edited, names_context};
+use crate::acceptance::{SUBJECT, Table};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
@@ -41,9 +41,9 @@ const PROGRESS: [&str; 9] = [
     "activation_cpu",
 ];
 
-/// [`ROWS`](crate::acceptance::ROWS) with the field `side_list_peak`, which has no cells, read
-/// under `progress`.
-const SIDE_LIST_PEAK: Table = &[
+/// [`ROWS`](crate::acceptance::ROWS) with the fields `side_list_peak` and `retained_hit_recovery`,
+/// which have no cells, read under `progress`.
+const WITHOUT_CELLS: Table = &[
     ("retention", &TERMS),
     (
         "progress",
@@ -58,6 +58,28 @@ const SIDE_LIST_PEAK: Table = &[
             "candidate_validation",
             "activation_cpu",
             "side_list_peak",
+            "retained_hit_recovery",
+        ],
+    ),
+    ("conservation", &["peak_ram", "engine_charge"]),
+];
+
+/// [`ROWS`](crate::acceptance::ROWS) with the cell `capture_duration` read under `progress`.
+const CAPTURE_DURATION: Table = &[
+    ("retention", &TERMS),
+    (
+        "progress",
+        &[
+            "first_safe_hit",
+            "full_load_readiness",
+            "cold_refill",
+            "origin_excess",
+            "hit_latency",
+            "fill_latency",
+            "l_data_ratio",
+            "candidate_validation",
+            "activation_cpu",
+            "capture_duration",
         ],
     ),
     ("conservation", &["peak_ram", "engine_charge"]),
@@ -92,17 +114,8 @@ fn row(name_of: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("the values file holds the row {name_of}"))
 }
 
-fn words(names: &[&str]) -> Value {
-    Value::Array(
-        names
-            .iter()
-            .map(|&name| Value::String(Text::from(name)))
-            .collect(),
-    )
-}
-
-/// `sorted` writes `names` in code point order, the form the values file gives a set.
-fn sorted(names: &[&str]) -> Value {
+/// `set_form` writes `names` in code point order, the form the values file gives a set.
+fn set_form(names: &[&str]) -> Value {
     let mut names = names.to_vec();
     names.sort_unstable();
     words(&names)
@@ -113,7 +126,7 @@ fn sorted(names: &[&str]) -> Value {
 fn rows_form(table: Table) -> Value {
     let mut form = Object::new();
     for &(column, fields) in table {
-        form.insert(column, sorted(fields));
+        form.insert(column, set_form(fields));
     }
     Value::Object(form)
 }
@@ -156,7 +169,7 @@ fn context_for(row: &Object) -> (Value, Context) {
                 ctx.kinds = &WITHOUT_RESIDUALS;
             }
             Some("rows") => {
-                ctx.rows = [SIDE_LIST_PEAK, CERTIFIED_CUT]
+                ctx.rows = [WITHOUT_CELLS, CERTIFIED_CUT, CAPTURE_DURATION]
                     .into_iter()
                     .find(|&table| rows_form(table) == sorted_rows(recorded))
                     .unwrap_or_else(|| panic!("{}: no constant holds the rows", name(row)));
@@ -242,11 +255,19 @@ fn refusal(row: &Object) -> &Text {
 /// interpreter writes its escape.
 const UNASSIGNED: &str = "339 an uncited source named with an unassigned code point";
 
+/// A frame class's `cold` of `0` beside a class `cold` of `false`: the interpreter refuses it at
+/// the class check, and the library's class check faults on a frame `cold` that is no boolean.
+const COLD_ZERO: &str = "253 a frame class cold of 0 through check";
+
+fn stated(row: &Object) -> bool {
+    [UNASSIGNED, COLD_ZERO].contains(&name(row))
+}
+
 #[test]
 fn each_row_gives_the_recorded_sentence_lists_or_fault() {
     let mut differing = Vec::new();
     for row in rows().iter().map(object) {
-        if name(row) == UNASSIGNED {
+        if stated(row) {
             continue;
         }
         let outcome = run(row);
@@ -255,7 +276,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 215, "the count of recorded rows");
+    assert_eq!(rows().len(), 247, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -284,6 +305,22 @@ fn the_recorded_lists_are_those_of_the_recorded_record_and_context() {
 /// The interpreter writes the unassigned code point U+0378 of a source name as `\u0378` and the
 /// library writes the code point. The row of an assigned code point, U+0377, gives the recorded
 /// sentence exactly.
+/// For `COLD_ZERO`, the script reports a class-check refusal and the library returns
+/// `Kind::Fault`; the control row of no edits, whose frame `cold` is `false`, passes in both.
+#[test]
+fn a_frame_class_cold_of_0_passes_through_check_as_a_fault() {
+    let recorded = refusal(row(COLD_ZERO));
+    assert_eq!(
+        *recorded,
+        "malformed acceptance record: class host-loss is cold exactly when its frame class is the \
+         volume-loss control"
+    );
+    let fault = result_of(row(COLD_ZERO)).expect_err("the row is refused");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert!(result_of(row(BASE)).is_ok());
+    assert_eq!(apart(row(COLD_ZERO), row(BASE)), 1);
+}
+
 #[test]
 fn an_unassigned_code_point_in_a_source_name_is_written_as_itself() {
     let recorded = refusal(row(UNASSIGNED))
@@ -318,12 +355,12 @@ fn the_nine_tables_are_the_recorded_ones() {
         frames.insert(class, Value::String(Text::from(frame_class)));
     }
     let mut tables = Object::new();
-    tables.insert("PROPERTIES", sorted(&PROPERTIES));
-    tables.insert("KEYS", sorted(&KEYS));
+    tables.insert("PROPERTIES", set_form(&PROPERTIES));
+    tables.insert("KEYS", set_form(&KEYS));
     tables.insert("FRAMES", Value::Object(frames));
     tables.insert("EXCLUSIONS", words(&EXCLUSIONS));
     tables.insert("NEVER", words(&NEVER));
-    tables.insert("REOPEN", sorted(&REOPEN));
+    tables.insert("REOPEN", set_form(&REOPEN));
     tables.insert("INSUFFICIENT", words(&INSUFFICIENT));
     tables.insert("UNRUN", words(&UNRUN));
     tables.insert("ASSUMED", words(&ASSUMED));
@@ -370,7 +407,14 @@ fn carried(case: &str, calls: usize) -> Vec<Value> {
     for row in held {
         let outcome = run(row);
         assert_eq!(outcome, expected(row), "{case}: {}", name(row));
-        if let Some(contains) = row.get("contains") {
+        let contains = row.get("contains");
+        assert_eq!(
+            contains.is_some(),
+            object(&outcome).get("refused").is_some(),
+            "{case}: {} holds the self-test's text exactly where it is refused",
+            name(row)
+        );
+        if let Some(contains) = contains {
             let sentence = object(&outcome)
                 .get("refused")
                 .map(text)
@@ -396,6 +440,29 @@ fn the_owner_items_the_unrun_list_takes_must_still_be_named() {
 
 #[test]
 fn the_record_quotes_each_ticket_under_its_own_receipt_identity() {
+    let record = crate::acceptance::context_support::record();
+    let issues: Vec<(&str, &str)> = object(record.get("sources").expect("the record's sources"))
+        .iter()
+        .map(|(source, held)| {
+            let issue = text(object(held).get("issue").expect("a source's issue"));
+            (
+                source.to_str().expect("a source name is UTF-8"),
+                issue.to_str().expect("an issue is UTF-8"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        issues,
+        [
+            ("cycles", "blotter issue 1193"),
+            ("components", "#122"),
+            ("histories", "#136"),
+            ("proxies", "#140"),
+            ("packages", "#140"),
+            ("volume-loss", "#134"),
+            ("comparisons", "#139"),
+        ]
+    );
     carried(
         "the_record_quotes_each_ticket_under_its_own_receipt_identity",
         7,
@@ -504,7 +571,10 @@ fn starts(lines: &[Text], prefix: &str) -> bool {
 /// changes one input and makes such a line appear.
 #[test]
 fn the_committed_record_checks_and_lists_its_gates_and_unrun_domains() {
-    let committed = carried(K200, 1);
+    let committed = carried(
+        "the_committed_record_checks_and_lists_its_gates_and_unrun_domains",
+        1,
+    );
     let (gates, unrun) = gates_and_unrun(row("the committed record"));
     assert_eq!(
         object(&committed[0]).get("result"),
@@ -584,8 +654,6 @@ fn the_committed_record_checks_and_lists_its_gates_and_unrun_domains() {
         "class same-host-restart cites no hardware evidence under retention"
     )));
 }
-
-const K200: &str = "the_committed_record_checks_and_lists_its_gates_and_unrun_domains";
 
 /// `BASE` names the row of the unedited record and context.
 const BASE: &str = "the committed record";
@@ -718,7 +786,7 @@ fn each_fault_fires_beside_a_control() {
         rows()
             .iter()
             .map(object)
-            .filter(|row| name(row) != UNASSIGNED && kind_of(&expected(row)) == kind)
+            .filter(|row| !stated(row) && kind_of(&expected(row)) == kind)
             .collect()
     };
     let (passing, refusing) = (with("result"), with("refused"));
@@ -728,6 +796,17 @@ fn each_fault_fires_beside_a_control() {
             result_of(fault).map_err(|refusal| refusal.kind()),
             Err(Kind::Fault),
             "{} faults",
+            name(fault)
+        );
+        let sentence = result_of(fault).expect_err("a fault row is refused");
+        let pinned = ["the frame", "the statistics", "the policy"]
+            .map(|kind| Text::from(format!("{kind} record holds no version").as_str()));
+        assert!(
+            sentence
+                .sentence()
+                .starts_with(&Text::from("the acceptance check "))
+                || pinned.contains(sentence.sentence()),
+            "{} names the acceptance check or the record pin",
             name(fault)
         );
         let controls = if name(fault).starts_with("order ") {
@@ -741,12 +820,12 @@ fn each_fault_fires_beside_a_control() {
             name(fault)
         );
     }
-    assert_eq!(faults.len(), 34, "the count of fault rows");
+    assert_eq!(faults.len(), 40, "the count of fault rows");
 }
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
 /// gives the outcome of the earlier rule's row.
-const ORDER: [(&str, &str); 35] = [
+const ORDER: [(&str, &str); 41] = [
     ("an extra top-level key", "another record version"),
     ("another record version", "another specification digest"),
     ("another specification digest", "another ticket"),
@@ -818,6 +897,15 @@ const ORDER: [(&str, &str); 35] = [
         "365 the blocked cases a list",
         "378 rows reading a field without cells",
     ),
+    ("proxies relabelled hardware", "packages quote #122"),
+    (
+        "an unknown frame class",
+        "another package verdict under a column",
+    ),
+    ("284 a parent that is no object", "284 frame parent absent"),
+    ("an extra top-level key", "290 policy without version"),
+    ("345 manifest exclusions absent", "345 excluded an array"),
+    ("353 frame properties absent", "353 properties an array"),
 ];
 
 fn tables_of(row: &Object) -> Object {
@@ -872,6 +960,7 @@ fn each_state_gives_its_gates_and_unrun_domains() {
         .cloned()
         .collect();
     assert_eq!(empty.0, unopened);
+    assert!(starts(&unrun, "hit-gate phase ") && starts(&unrun, "package PK-1 leg "));
     assert!(!starts(&empty.1, "hit-gate phase ") && !starts(&empty.1, "package PK-1 leg "));
     let blocked = |name_of: &str| {
         gates_and_unrun(row(name_of))
@@ -886,6 +975,17 @@ fn each_state_gives_its_gates_and_unrun_domains() {
         blocked("365 blocked reasons true and 1 stand as one"),
         [Text::from("2 model cases are blocked on True")]
     );
+    assert_eq!(
+        blocked("365 blocked reasons stand in sorted order"),
+        [
+            Text::from("1 model cases are blocked on A"),
+            Text::from("2 model cases are blocked on Z")
+        ]
+    );
+    let read = "comparison row capture_duration is read under no column";
+    assert_eq!(count(&unrun, read), 1);
+    let cell = gates_and_unrun(row("382 rows reading a cell drop its unrun line")).1;
+    assert_eq!(count(&cell, read), 0);
     let unscored = |gates: &[Text]| starts(gates, "class ");
     assert!(unscored(&gates));
     let framed = "every class has a frame class beside a manifest without packages";

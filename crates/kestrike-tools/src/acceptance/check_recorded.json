@@ -7302,7 +7302,8 @@
       "hit_latency",
       "l_data_ratio",
       "origin_excess",
-      "side_list_peak"
+      "side_list_peak",
+      "retained_hit_recovery"
      ],
      "conservation": [
       "engine_charge",
@@ -7311,7 +7312,7 @@
     }
    },
    "expected": {
-    "refused": "malformed judge: ROWS reads ['side_list_peak'], which are no comparison rows"
+    "refused": "malformed judge: ROWS reads ['retained_hit_recovery', 'side_list_peak'], which are no comparison rows"
    }
   },
   {
@@ -9815,7 +9816,8 @@
       "hit_latency",
       "l_data_ratio",
       "origin_excess",
-      "side_list_peak"
+      "side_list_peak",
+      "retained_hit_recovery"
      ],
      "conservation": [
       "engine_charge",
@@ -9940,7 +9942,8 @@
       "hit_latency",
       "l_data_ratio",
       "origin_excess",
-      "side_list_peak"
+      "side_list_peak",
+      "retained_hit_recovery"
      ],
      "conservation": [
       "engine_charge",
@@ -9950,6 +9953,1116 @@
    },
    "expected": {
     "raised": "AttributeError"
+   }
+  },
+  {
+   "row": "339 two uncited sources stand in code point order",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "zz"
+     ],
+     {
+      "issue": "#139",
+      "kind": "hardware",
+      "judge": "comparison",
+      "evidence": "x",
+      "classes": [
+       "host-loss"
+      ],
+      "columns": [
+       "safety"
+      ]
+     }
+    ],
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "aa"
+     ],
+     {
+      "issue": "#139",
+      "kind": "hardware",
+      "judge": "comparison",
+      "evidence": "x",
+      "classes": [
+       "host-loss"
+      ],
+      "columns": [
+       "safety"
+      ]
+     }
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: sources ['aa', 'zz'] are cited by no class or reopen requirement"
+   }
+  },
+  {
+   "row": "341 two unused records stand in code point order",
+   "edits": [
+    [
+     "append",
+     [
+      "record",
+      "sources",
+      "histories",
+      "records"
+     ],
+     "takeover-reservation-provider-premises"
+    ],
+    [
+     "append",
+     [
+      "record",
+      "sources",
+      "histories",
+      "records"
+     ],
+     "no-more-work-means-clean-coverage"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: records ['no-more-work-means-clean-coverage', 'takeover-reservation-provider-premises'] are cited by no class or reopen requirement"
+   }
+  },
+  {
+   "row": "343 two unquoted pairs stand in issue order",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "evidence",
+      "simulation",
+      "safety"
+     ],
+     [
+      "cycles:warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "evidence",
+      "simulation",
+      "containment"
+     ],
+     [
+      "cycles:warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "evidence",
+      "simulation",
+      "retention"
+     ],
+     [
+      "cycles:warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
+      "cycles:warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "same-host-restart",
+      "evidence",
+      "simulation",
+      "retention"
+     ],
+     [
+      "cycles:warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
+      "cycles:warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery"
+     ]
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "histories"
+     ]
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "volume-loss"
+     ]
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "actual-volume-loss",
+      "evidence",
+      "simulation"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "actual-volume-loss",
+      "unrun",
+      "simulation"
+     ],
+     "no simulation runs"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: sources quote no receipt of [('#134', 'simulation'), ('#136', 'simulation')]"
+   }
+  },
+  {
+   "row": "343 two unquoted pairs of one issue stand in kind order",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "proxies",
+      "issue"
+     ],
+     "#141"
+    ],
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "packages",
+      "issue"
+     ],
+     "#141"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: sources quote no receipt of [('#140', 'hardware'), ('#140', 'simulation')]"
+   }
+  },
+  {
+   "row": "365 blocked reasons stand in sorted order",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "quint",
+      "blocked"
+     ],
+     {
+      "a": "Z",
+      "b": "A",
+      "c": "Z"
+     }
+    ]
+   ],
+   "expected": {
+    "result": {
+     "gates": [
+      "class controller-reset has no frame stratum or policy budget row, so its quantitative members read unscored",
+      "class process-kill has no frame stratum or policy budget row, so its quantitative members read unscored",
+      "platform row x86_64-nitro-ebs is unsupported",
+      "workload request-weighted is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared",
+      "workload large-object is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared",
+      "the workload manifest declares no offered_rate",
+      "the qualification declares no build_environment, so no build profile is pinned",
+      "the protocol declares no null_blocks",
+      "the protocol declares no blocks",
+      "the protocol declares no repeats",
+      "the protocol declares no requests",
+      "the protocol declares no max_lag_us",
+      "the protocol declares no position_hits",
+      "the protocol declares no max_non_hits",
+      "the protocol declares no band_coverage",
+      "the protocol declares no p90 tolerance",
+      "the protocol declares no p99 tolerance",
+      "the recovery manifest declares no n_max",
+      "preservation takeover-history-suffix-damage-qualification-failure is unqualified: warm takeover stays closed to production: the warm load refuses a whole slot for one damaged certified suffix block, which fails fault-local retention of S; it reopens when the load installs the entries a damaged suffix history leaves, or when the parent specification accepts whole-load refusal as the suffix damage bound, a decision of the preservation qualification frontier beside the END provider contract",
+      "the envelope declares no n_max",
+      "the envelope declares no volume_size_bytes",
+      "the envelope declares no iops",
+      "the envelope declares no host_sharing",
+      "the envelope declares no platform_row",
+      "the envelope declares no cpu_family",
+      "the envelope declares no workload_sha256",
+      "the frame names no frozen population manifest",
+      "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation",
+      "power 0.9 is provisional, so every result is discovery, not powered confirmation",
+      "the statistics version declares no horizon block count",
+      "the statistics version declares no sample size from the power target",
+      "the statistics version declares no plateau bands",
+      "the statistics version declares no calibration drift band",
+      "the statistics version declares no comparison strata",
+      "the statistics version declares no budget bound",
+      "F declares no accepted percentile",
+      "F declares no accepted budget_ms",
+      "the policy declares no fill_band",
+      "the policy declares no fill_window_s",
+      "the policy declares no full_load_window_s",
+      "the policy declares no request_deadline_ms",
+      "H declares no edge threshold for p50",
+      "the request tail declares no edge threshold for p50",
+      "the request tail declares no edge threshold for p90",
+      "the request tail declares no edge threshold for p99",
+      "the request tail declares no edge threshold for p999",
+      "the policy names no readiness-review class list",
+      "the policy declares no foreground reservation for the calibration's worker slots",
+      "the policy names no campaign authority, budget or host-hour limit",
+      "first_safe_hit declares no normalization",
+      "first_safe_hit declares no boundary",
+      "first_safe_hit declares no smallest_effect",
+      "retained_hit_recovery declares no normalization",
+      "retained_hit_recovery declares no boundary",
+      "retained_hit_recovery declares no smallest_effect",
+      "sustained_fill_readiness declares no normalization",
+      "sustained_fill_readiness declares no boundary",
+      "sustained_fill_readiness declares no smallest_effect",
+      "rto declares no normalization",
+      "rto declares no boundary",
+      "rto declares no smallest_effect",
+      "request_tail declares no normalization",
+      "request_tail declares no boundary",
+      "request_tail declares no smallest_effect",
+      "origin_demand declares no normalization",
+      "origin_demand declares no boundary",
+      "origin_demand declares no smallest_effect",
+      "goodput declares no normalization",
+      "goodput declares no boundary",
+      "goodput declares no smallest_effect",
+      "held_capacity declares no normalization",
+      "held_capacity declares no boundary",
+      "held_capacity declares no smallest_effect",
+      "peak_ram declares no normalization",
+      "peak_ram declares no boundary",
+      "peak_ram declares no smallest_effect",
+      "fill_latency declares no normalization",
+      "fill_latency declares no smallest_effect",
+      "25 budget rows hold no accepted budget and read unscored",
+      "platform row aarch64-r8gb-4xlarge-ebs is unsupported",
+      "platform row aarch64-r8gb-8xlarge-ebs is unsupported",
+      "package CR-1's profile cr1-controller-reset is pending on platform row x86_64-nitro-ebs",
+      "package CR-1's profile cr1-controller-reset is pending on platform row aarch64-r8gb-4xlarge-ebs",
+      "package CR-1's profile cr1-controller-reset is pending on platform row aarch64-r8gb-8xlarge-ebs",
+      "the package interface declares no repeat count",
+      "the package interface declares no qualified authority and coverage legs, so a repeat recovered under a fixture authority and harness-built coverage earns no credit",
+      "no native class and credit interface: #30 supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
+      "package CR-1 declares no injection authority",
+      "package CR-1 binds no record of each repeat's restoration outcome",
+      "no repeat binds the host's reservation and a clear custody check at its start, so a direct lane run establishes no host exclusion",
+      "package PK-1's profile pk1-process-kill is pending on platform row x86_64-nitro-ebs",
+      "package PK-1's profile pk1-process-kill is pending on platform row aarch64-r8gb-4xlarge-ebs",
+      "package PK-1's profile pk1-process-kill is pending on platform row aarch64-r8gb-8xlarge-ebs",
+      "package PK-1 declares no injection authority",
+      "package PK-1 binds no record of each repeat's restoration outcome or of the deployment owner's containment of the killed child's DMA",
+      "1 model cases are blocked on A",
+      "2 model cases are blocked on Z",
+      "Conditional: #123 records no ST1 to ST8 qualification"
+     ],
+     "unrun": [
+      "power-loss: backend durability and power loss are unmeasured: the reset and kill leave the host and volume powered, and no case cuts volume power",
+      "provider-phenomena: unresolved provider phenomena stay unmeasured: the END provider contract and holder-only runtime preemption are open, and the model cases resting on them are blocked",
+      "store-restore: no case restores the store, so the reopen claim has no run behind it",
+      "trace-replay: registered model-to-Rust trace replay of the history cases is open: hand-written tests witness their outcomes, and no trace binds a test to its model case",
+      "package-retention: the CR-1 and PK-1 retention verdict judges the served set, the unaffected bytes and the warm-load install; no package row measures fault-local damage or the recent unprotected suffix",
+      "package-conservation: the CR-1 and PK-1 residuals verdict and their proxy sample residuals once the second tenure's reservations drop, and no checkpoint or frontier publication follows, so neither cites conservation and the publish-aligned boundary is unmeasured for those classes",
+      "class host-loss store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class same-host-restart model: no model projection runs a same-host restart; the joins project host loss and the successor's recovery",
+      "class same-host-restart store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class controller-reset model: no model projection runs a controller reset; the joins check the protocol, not the device",
+      "class controller-reset store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class process-kill model: no model projection runs a process kill; the joins check the protocol, not the process",
+      "class process-kill store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class actual-volume-loss model: no model projection runs actual volume loss",
+      "class actual-volume-loss store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class host-loss cites no model evidence under containment",
+      "class host-loss cites no model evidence under progress",
+      "class host-loss cites no simulation evidence under conservation",
+      "class host-loss cites no hardware evidence under safety",
+      "class host-loss cites no hardware evidence under containment",
+      "class same-host-restart cites no simulation evidence under conservation",
+      "class same-host-restart cites no hardware evidence under safety",
+      "class same-host-restart cites no hardware evidence under containment",
+      "class controller-reset cites no simulation evidence under conservation",
+      "class controller-reset cites no hardware evidence under conservation",
+      "class process-kill cites no simulation evidence under conservation",
+      "class process-kill cites no hardware evidence under conservation",
+      "class actual-volume-loss cites no simulation evidence under safety",
+      "class actual-volume-loss cites no simulation evidence under conservation",
+      "class actual-volume-loss cites no hardware evidence under safety",
+      "class actual-volume-loss cites no hardware evidence under containment",
+      "class actual-volume-loss cites no hardware evidence under conservation",
+      "package PK-1 leg reboot: a case ends with its host's reboot and the lane resumes no episode after one, so the package's reboot leg runs in no case; its process-kill control credits process kill only",
+      "hit-gate phase publish: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+      "hit-gate phase takeover: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+      "hit-gate phase scan: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+      "recovery qualification: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path",
+      "retained_hit_recovery is no comparison row, so no hardware citation measures it",
+      "sustained_fill_readiness is no comparison row, so no hardware citation measures it",
+      "rto is no comparison row, so no hardware citation measures it",
+      "request_tail is no comparison row, so no hardware citation measures it",
+      "goodput is no comparison row, so no hardware citation measures it",
+      "held_capacity is no comparison row, so no hardware citation measures it",
+      "side_list_peak is no comparison row, so no hardware citation measures it",
+      "certified_cut is no comparison row, so no hardware citation measures it",
+      "certified_frontier is no comparison row, so no hardware citation measures it",
+      "eligible_exclusions is no comparison row, so no hardware citation measures it",
+      "protected_history_pressure is no comparison row, so no hardware citation measures it",
+      "interruption_ancestry is no comparison row, so no hardware citation measures it",
+      "request_attempts is no comparison row, so no hardware citation measures it",
+      "detection is no comparison row, so no hardware citation measures it",
+      "fresh_host_attachment is no comparison row, so no hardware citation measures it",
+      "authority is no comparison row, so no hardware citation measures it",
+      "coverage is no comparison row, so no hardware citation measures it",
+      "read_decode_install is no comparison row, so no hardware citation measures it",
+      "first_correct_recovered_hit is no comparison row, so no hardware citation measures it",
+      "comparison row capture_duration is read under no column",
+      "comparison row capture_abandonment is read under no column",
+      "comparison row checkpoint_units is read under no column",
+      "comparison row activation_fences is read under no column",
+      "comparison row store_requests is read under no column",
+      "comparison row serving_cpu is read under no column",
+      "comparison row foreground_use is read under no column",
+      "comparison row put_refusals is read under no column",
+      "comparison row origin_demand is read under no column",
+      "comparison row device_read is read under no column",
+      "the reopen claim is closed: no namespace record of #123",
+      "the reopen claim is closed: no coverage record of #123"
+     ]
+    }
+   }
+  },
+  {
+   "row": "324 the last family member left out",
+   "edits": [
+    [
+     "remove",
+     [
+      "record",
+      "quantitative",
+      "progress"
+     ],
+     "sustained_fill_readiness"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the quantitative map does not cover the policy family once"
+   }
+  },
+  {
+   "row": "a frame without stages faults in the citation check",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "stages"
+     ]
+    ]
+   ],
+   "expected": {
+    "raised": "KeyError"
+   }
+  },
+  {
+   "row": "253 a frame class cold of 0 through check",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "classes",
+      "warm-takeover",
+      "cold"
+     ],
+     0
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: class host-loss is cold exactly when its frame class is the volume-loss control"
+   }
+  },
+  {
+   "row": "365 a blocked reason that is an object",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "quint",
+      "blocked",
+      "detect-progress"
+     ],
+     {}
+    ]
+   ],
+   "expected": {
+    "raised": "TypeError"
+   }
+  },
+  {
+   "row": "360 the phases absent",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "document",
+      "qualification",
+      "phases"
+     ]
+    ]
+   ],
+   "expected": {
+    "raised": "KeyError"
+   }
+  },
+  {
+   "row": "357 the qualification a list",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "document",
+      "qualification"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "raised": "TypeError"
+   }
+  },
+  {
+   "row": "287 a parent with an extra key",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "parent",
+      "note"
+     ],
+     "x"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the ticket pin"
+   }
+  },
+  {
+   "row": "296 a column entry with an extra key",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "columns",
+      "safety",
+      "note"
+     ],
+     "x"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: columns are not ['safety', 'containment', 'retention', 'progress', 'conservation'], together mapped to #120 P1 to P10"
+   }
+  },
+  {
+   "row": "296 a column meaning that is empty",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "columns",
+      "safety",
+      "meaning"
+     ],
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: columns are not ['safety', 'containment', 'retention', 'progress', 'conservation'], together mapped to #120 P1 to P10"
+   }
+  },
+  {
+   "row": "301 classes an array",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: sources"
+   }
+  },
+  {
+   "row": "316 retention with an extra key",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "retention",
+      "note"
+     ],
+     "x"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: retention terms"
+   }
+  },
+  {
+   "row": "316 an empty retention set",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "retention",
+      "set"
+     ],
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: retention terms"
+   }
+  },
+  {
+   "row": "321 a quantitative map with an extra list",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "quantitative",
+      "speed"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the quantitative map is no member list per column"
+   }
+  },
+  {
+   "row": "321 a quantitative map without a column",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "quantitative",
+      "safety"
+     ]
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: the quantitative map is no member list per column"
+   }
+  },
+  {
+   "row": "327 an empty contract",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "reopen",
+      "contract"
+     ],
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: reopen claim"
+   }
+  },
+  {
+   "row": "345 excluded an array",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "excluded"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: excluded classes keep every manifest exclusion and its owner and the staging owners, apart from the classes"
+   }
+  },
+  {
+   "row": "348 unrun domains an array",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "unrun"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: unrun domains do not keep ['power-loss', 'provider-phenomena', 'store-restore']"
+   }
+  },
+  {
+   "row": "351 assumptions an array",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "assumptions"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: assumptions are not one per ['model', 'simulation', 'proxy', 'hardware', 'store', 'sizing']"
+   }
+  },
+  {
+   "row": "353 properties with an extra key",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "properties",
+      "P-N-343"
+     ],
+     1
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: properties are not the frame's P-N-341"
+   }
+  },
+  {
+   "row": "353 properties an array",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "properties"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: properties are not the frame's P-N-341"
+   }
+  },
+  {
+   "row": "382 rows reading a cell drop its unrun line",
+   "edits": [],
+   "tables": {
+    "rows": {
+     "retention": [
+      "s_membership",
+      "certified_cut",
+      "certified_frontier",
+      "eligible_exclusions",
+      "fault_local_damage",
+      "preserved_unaffected_bytes",
+      "recent_unprotected_suffix"
+     ],
+     "progress": [
+      "activation_cpu",
+      "candidate_validation",
+      "cold_refill",
+      "fill_latency",
+      "first_safe_hit",
+      "full_load_readiness",
+      "hit_latency",
+      "l_data_ratio",
+      "origin_excess",
+      "capture_duration"
+     ],
+     "conservation": [
+      "engine_charge",
+      "peak_ram"
+     ]
+    }
+   },
+   "expected": {
+    "result": {
+     "gates": [
+      "class controller-reset has no frame stratum or policy budget row, so its quantitative members read unscored",
+      "class process-kill has no frame stratum or policy budget row, so its quantitative members read unscored",
+      "platform row x86_64-nitro-ebs is unsupported",
+      "workload request-weighted is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared",
+      "workload large-object is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared",
+      "the workload manifest declares no offered_rate",
+      "the qualification declares no build_environment, so no build profile is pinned",
+      "the protocol declares no null_blocks",
+      "the protocol declares no blocks",
+      "the protocol declares no repeats",
+      "the protocol declares no requests",
+      "the protocol declares no max_lag_us",
+      "the protocol declares no position_hits",
+      "the protocol declares no max_non_hits",
+      "the protocol declares no band_coverage",
+      "the protocol declares no p90 tolerance",
+      "the protocol declares no p99 tolerance",
+      "the recovery manifest declares no n_max",
+      "preservation takeover-history-suffix-damage-qualification-failure is unqualified: warm takeover stays closed to production: the warm load refuses a whole slot for one damaged certified suffix block, which fails fault-local retention of S; it reopens when the load installs the entries a damaged suffix history leaves, or when the parent specification accepts whole-load refusal as the suffix damage bound, a decision of the preservation qualification frontier beside the END provider contract",
+      "the envelope declares no n_max",
+      "the envelope declares no volume_size_bytes",
+      "the envelope declares no iops",
+      "the envelope declares no host_sharing",
+      "the envelope declares no platform_row",
+      "the envelope declares no cpu_family",
+      "the envelope declares no workload_sha256",
+      "the frame names no frozen population manifest",
+      "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation",
+      "power 0.9 is provisional, so every result is discovery, not powered confirmation",
+      "the statistics version declares no horizon block count",
+      "the statistics version declares no sample size from the power target",
+      "the statistics version declares no plateau bands",
+      "the statistics version declares no calibration drift band",
+      "the statistics version declares no comparison strata",
+      "the statistics version declares no budget bound",
+      "F declares no accepted percentile",
+      "F declares no accepted budget_ms",
+      "the policy declares no fill_band",
+      "the policy declares no fill_window_s",
+      "the policy declares no full_load_window_s",
+      "the policy declares no request_deadline_ms",
+      "H declares no edge threshold for p50",
+      "the request tail declares no edge threshold for p50",
+      "the request tail declares no edge threshold for p90",
+      "the request tail declares no edge threshold for p99",
+      "the request tail declares no edge threshold for p999",
+      "the policy names no readiness-review class list",
+      "the policy declares no foreground reservation for the calibration's worker slots",
+      "the policy names no campaign authority, budget or host-hour limit",
+      "first_safe_hit declares no normalization",
+      "first_safe_hit declares no boundary",
+      "first_safe_hit declares no smallest_effect",
+      "retained_hit_recovery declares no normalization",
+      "retained_hit_recovery declares no boundary",
+      "retained_hit_recovery declares no smallest_effect",
+      "sustained_fill_readiness declares no normalization",
+      "sustained_fill_readiness declares no boundary",
+      "sustained_fill_readiness declares no smallest_effect",
+      "rto declares no normalization",
+      "rto declares no boundary",
+      "rto declares no smallest_effect",
+      "request_tail declares no normalization",
+      "request_tail declares no boundary",
+      "request_tail declares no smallest_effect",
+      "origin_demand declares no normalization",
+      "origin_demand declares no boundary",
+      "origin_demand declares no smallest_effect",
+      "goodput declares no normalization",
+      "goodput declares no boundary",
+      "goodput declares no smallest_effect",
+      "held_capacity declares no normalization",
+      "held_capacity declares no boundary",
+      "held_capacity declares no smallest_effect",
+      "peak_ram declares no normalization",
+      "peak_ram declares no boundary",
+      "peak_ram declares no smallest_effect",
+      "fill_latency declares no normalization",
+      "fill_latency declares no smallest_effect",
+      "25 budget rows hold no accepted budget and read unscored",
+      "platform row aarch64-r8gb-4xlarge-ebs is unsupported",
+      "platform row aarch64-r8gb-8xlarge-ebs is unsupported",
+      "package CR-1's profile cr1-controller-reset is pending on platform row x86_64-nitro-ebs",
+      "package CR-1's profile cr1-controller-reset is pending on platform row aarch64-r8gb-4xlarge-ebs",
+      "package CR-1's profile cr1-controller-reset is pending on platform row aarch64-r8gb-8xlarge-ebs",
+      "the package interface declares no repeat count",
+      "the package interface declares no qualified authority and coverage legs, so a repeat recovered under a fixture authority and harness-built coverage earns no credit",
+      "no native class and credit interface: #30 supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
+      "package CR-1 declares no injection authority",
+      "package CR-1 binds no record of each repeat's restoration outcome",
+      "no repeat binds the host's reservation and a clear custody check at its start, so a direct lane run establishes no host exclusion",
+      "package PK-1's profile pk1-process-kill is pending on platform row x86_64-nitro-ebs",
+      "package PK-1's profile pk1-process-kill is pending on platform row aarch64-r8gb-4xlarge-ebs",
+      "package PK-1's profile pk1-process-kill is pending on platform row aarch64-r8gb-8xlarge-ebs",
+      "package PK-1 declares no injection authority",
+      "package PK-1 binds no record of each repeat's restoration outcome or of the deployment owner's containment of the killed child's DMA",
+      "4 model cases are blocked on AQ-15",
+      "9 model cases are blocked on END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
+      "Conditional: #123 records no ST1 to ST8 qualification"
+     ],
+     "unrun": [
+      "power-loss: backend durability and power loss are unmeasured: the reset and kill leave the host and volume powered, and no case cuts volume power",
+      "provider-phenomena: unresolved provider phenomena stay unmeasured: the END provider contract and holder-only runtime preemption are open, and the model cases resting on them are blocked",
+      "store-restore: no case restores the store, so the reopen claim has no run behind it",
+      "trace-replay: registered model-to-Rust trace replay of the history cases is open: hand-written tests witness their outcomes, and no trace binds a test to its model case",
+      "package-retention: the CR-1 and PK-1 retention verdict judges the served set, the unaffected bytes and the warm-load install; no package row measures fault-local damage or the recent unprotected suffix",
+      "package-conservation: the CR-1 and PK-1 residuals verdict and their proxy sample residuals once the second tenure's reservations drop, and no checkpoint or frontier publication follows, so neither cites conservation and the publish-aligned boundary is unmeasured for those classes",
+      "class host-loss store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class same-host-restart model: no model projection runs a same-host restart; the joins project host loss and the successor's recovery",
+      "class same-host-restart store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class controller-reset model: no model projection runs a controller reset; the joins check the protocol, not the device",
+      "class controller-reset store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class process-kill model: no model projection runs a process kill; the joins check the protocol, not the process",
+      "class process-kill store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class actual-volume-loss model: no model projection runs actual volume loss",
+      "class actual-volume-loss store: the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt",
+      "class host-loss cites no model evidence under containment",
+      "class host-loss cites no model evidence under progress",
+      "class host-loss cites no simulation evidence under conservation",
+      "class host-loss cites no hardware evidence under safety",
+      "class host-loss cites no hardware evidence under containment",
+      "class same-host-restart cites no simulation evidence under conservation",
+      "class same-host-restart cites no hardware evidence under safety",
+      "class same-host-restart cites no hardware evidence under containment",
+      "class controller-reset cites no simulation evidence under conservation",
+      "class controller-reset cites no hardware evidence under conservation",
+      "class process-kill cites no simulation evidence under conservation",
+      "class process-kill cites no hardware evidence under conservation",
+      "class actual-volume-loss cites no simulation evidence under safety",
+      "class actual-volume-loss cites no simulation evidence under conservation",
+      "class actual-volume-loss cites no hardware evidence under safety",
+      "class actual-volume-loss cites no hardware evidence under containment",
+      "class actual-volume-loss cites no hardware evidence under conservation",
+      "package PK-1 leg reboot: a case ends with its host's reboot and the lane resumes no episode after one, so the package's reboot leg runs in no case; its process-kill control credits process kill only",
+      "hit-gate phase publish: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+      "hit-gate phase takeover: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+      "hit-gate phase scan: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+      "recovery qualification: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path",
+      "retained_hit_recovery is no comparison row, so no hardware citation measures it",
+      "sustained_fill_readiness is no comparison row, so no hardware citation measures it",
+      "rto is no comparison row, so no hardware citation measures it",
+      "request_tail is no comparison row, so no hardware citation measures it",
+      "goodput is no comparison row, so no hardware citation measures it",
+      "held_capacity is no comparison row, so no hardware citation measures it",
+      "side_list_peak is no comparison row, so no hardware citation measures it",
+      "certified_cut is no comparison row, so no hardware citation measures it",
+      "certified_frontier is no comparison row, so no hardware citation measures it",
+      "eligible_exclusions is no comparison row, so no hardware citation measures it",
+      "protected_history_pressure is no comparison row, so no hardware citation measures it",
+      "interruption_ancestry is no comparison row, so no hardware citation measures it",
+      "request_attempts is no comparison row, so no hardware citation measures it",
+      "detection is no comparison row, so no hardware citation measures it",
+      "fresh_host_attachment is no comparison row, so no hardware citation measures it",
+      "authority is no comparison row, so no hardware citation measures it",
+      "coverage is no comparison row, so no hardware citation measures it",
+      "read_decode_install is no comparison row, so no hardware citation measures it",
+      "first_correct_recovered_hit is no comparison row, so no hardware citation measures it",
+      "comparison row capture_abandonment is read under no column",
+      "comparison row checkpoint_units is read under no column",
+      "comparison row activation_fences is read under no column",
+      "comparison row store_requests is read under no column",
+      "comparison row serving_cpu is read under no column",
+      "comparison row foreground_use is read under no column",
+      "comparison row put_refusals is read under no column",
+      "comparison row origin_demand is read under no column",
+      "comparison row device_read is read under no column",
+      "the reopen claim is closed: no namespace record of #123",
+      "the reopen claim is closed: no coverage record of #123"
+     ]
+    }
+   }
+  },
+  {
+   "row": "order a source before a later source",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "proxies",
+      "kind"
+     ],
+     "hardware"
+    ],
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "packages",
+      "issue"
+     ],
+     "#122"
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: source proxies: judge 'obligation' produces no hardware evidence"
+   }
+  },
+  {
+   "row": "order a class before a later class",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "frame"
+     ],
+     "reboot"
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "controller-reset",
+      "evidence",
+      "hardware",
+      "retention"
+     ],
+     [
+      "packages:safety"
+     ]
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: class host-loss frame class 'reboot'"
+   }
+  },
+  {
+   "row": "order 284 before the frame parent's read",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "parent"
+     ],
+     "x"
+    ],
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "parent"
+     ]
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: parent digests are not the frame's"
+   }
+  },
+  {
+   "row": "order 281 before the pins' read",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "note"
+     ],
+     "x"
+    ],
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "policy",
+      0,
+      "version"
+     ]
+    ]
+   ],
+   "expected": {
+    "refused": "malformed acceptance record: keys are not ['assumptions', 'classes', 'columns', 'excluded', 'parent', 'properties', 'quantitative', 'record', 'records', 'reopen', 'retention', 'sources', 'unrun', 'version']"
+   }
+  },
+  {
+   "row": "order the manifest exclusions' read before 345",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "document",
+      "packages",
+      "excluded"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "excluded"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "raised": "KeyError"
+   }
+  },
+  {
+   "row": "order the frame properties' read before 353",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "properties"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "properties"
+     ],
+     []
+    ]
+   ],
+   "expected": {
+    "raised": "KeyError"
    }
   }
  ]

@@ -3,6 +3,10 @@
 //! open gates and the unrun domains. A [`Kind::Fault`](crate::hit_gate::Kind::Fault) stands where a
 //! read meets a member that is absent or of a kind the read cannot take. The check reads decoded
 //! values alone.
+//!
+//! The check writes a reason that is an array or an object through [`str_of`], which recurses once
+//! for each level of the value's nesting, so it needs each value it reads within
+//! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
 use crate::hit_gate::{Refusal, integer};
 use crate::json::{Integer, Object, Value};
@@ -10,9 +14,8 @@ use crate::measurement_frame::{self as mf, RecordKind};
 use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
-use super::{
-    COLUMNS, Context, ISSUES, STORE, SUBJECT, TERMS, VERDICT, check_class, check_source, need,
-};
+use super::record::{at, hashable, is, keys_are, mapping, refuse, word};
+use super::{COLUMNS, Context, ISSUES, STORE, TERMS, VERDICT, check_class, check_source, need};
 
 /// The properties the record's columns together map, a set.
 pub const PROPERTIES: [&str; 10] = [
@@ -82,72 +85,28 @@ pub const ASSUMED: [&str; 6] = [
 
 const DIGESTS: [&str; 3] = ["digest", "specification", "contract"];
 
-fn refuse(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
-    need(condition, message, SUBJECT)
-}
+type Reopened<'r> = (&'r Object, &'r Object, Vec<(Text, Text)>);
 
 /// `required` returns the value `found` holds, and the refusal of `message` where it holds none.
 fn required<T>(found: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Refusal> {
-    match found {
-        Some(found) => Ok(found),
-        None => Err(refuse(false, message).expect_err("need refuses a false condition")),
-    }
+    refuse(found.is_some(), message)?;
+    found.ok_or_else(|| fault_saying(Text::from("reads a value that a passing rule holds")))
 }
 
-fn fault(sentence: Text) -> Refusal {
+fn fault_saying(sentence: Text) -> Refusal {
     Refusal::fault(text!("the acceptance check ", sentence))
 }
 
-/// `at` returns `value[key]`, or a fault if `value` is no object or lacks `key`.
-fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
-    match value {
-        Value::Object(object) => object.get(key),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        fault(text!(
-            "reads member ",
-            Text::from(key).repr(),
-            " of ",
-            what,
-            ", which is no object or holds no such member"
-        ))
-    })
-}
-
-fn mapping<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
-    match value {
-        Value::Object(object) => Ok(object),
-        _ => Err(fault(text!(
-            "reads the members of ",
-            what,
-            ", which is no object"
-        ))),
-    }
-}
-
-fn members(value: &Value, what: &str) -> Result<Vec<Value>, Refusal> {
+fn members_owned(value: &Value, what: &str) -> Result<Vec<Value>, Refusal> {
     iterated(value)
         .map(|items| items.into_owned())
         .ok_or_else(|| {
-            fault(text!(
+            fault_saying(text!(
                 "iterates ",
                 what,
                 ", which is no text, array or object"
             ))
         })
-}
-
-/// `hashable` faults on an array or an object, which no set member or object key can be.
-fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
-    match value {
-        Value::Array(_) | Value::Object(_) => Err(fault(text!(
-            "puts ",
-            what,
-            ", an array or an object, into a set"
-        ))),
-        _ => Ok(()),
-    }
 }
 
 /// `distinct` returns the first occurrence of each member of `items` in input order, equal by
@@ -173,7 +132,11 @@ fn sorted(mut items: Vec<Value>, what: &str) -> Result<Vec<Value>, Refusal> {
                 Some(true) => items.swap(at, at - 1),
                 Some(false) => break,
                 None => {
-                    return Err(fault(text!("sorts ", what, ", whose members do not order")));
+                    return Err(fault_saying(text!(
+                        "sorts ",
+                        what,
+                        ", whose members do not order"
+                    )));
                 }
             }
             at -= 1;
@@ -182,16 +145,16 @@ fn sorted(mut items: Vec<Value>, what: &str) -> Result<Vec<Value>, Refusal> {
     Ok(items)
 }
 
-/// `search` looks for `needle` among an object's keys, an array's text members and a text's
-/// substrings, and faults on a `haystack` of another kind.
-fn search(needle: &Text, haystack: &Value, what: &str) -> Result<bool, Refusal> {
+/// `search_text` looks for the text `needle` among an object's keys, an array's text members and
+/// a text's substrings, and faults on a `haystack` of another kind.
+fn search_text(needle: &Text, haystack: &Value, what: &str) -> Result<bool, Refusal> {
     match haystack {
         Value::Object(object) => Ok(object.get_text(needle).is_some()),
         Value::Array(items) => Ok(items
             .iter()
             .any(|item| matches!(item, Value::String(text) if text == needle))),
         Value::String(text) => Ok(text.contains(needle)),
-        _ => Err(fault(text!(
+        _ => Err(fault_saying(text!(
             "searches ",
             what,
             ", which is no text, array or object"
@@ -199,19 +162,11 @@ fn search(needle: &Text, haystack: &Value, what: &str) -> Result<bool, Refusal> 
     }
 }
 
-fn is(value: &Value, word: &str) -> bool {
-    matches!(value, Value::String(text) if *text == word)
-}
-
-fn word(word: &str) -> Value {
-    Value::String(Text::from(word))
-}
-
 fn words(words: &[&str]) -> Value {
     Value::Array(words.iter().map(|&at| word(at)).collect())
 }
 
-fn listed(names: &[&str]) -> String {
+fn listed_names(names: &[&str]) -> String {
     repr(&words(names))
 }
 
@@ -219,7 +174,7 @@ fn listed(names: &[&str]) -> String {
 fn sorted_names(names: &[&str]) -> String {
     let mut names = names.to_vec();
     names.sort_unstable();
-    listed(&names)
+    listed_names(&names)
 }
 
 fn sorted_texts(mut names: Vec<Text>) -> String {
@@ -227,10 +182,6 @@ fn sorted_texts(mut names: Vec<Text>) -> String {
     repr(&Value::Array(
         names.into_iter().map(Value::String).collect(),
     ))
-}
-
-fn keys_are(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len() && keys.iter().all(|&key| object.get(key).is_some())
 }
 
 fn object_of(value: &Value) -> Option<&Object> {
@@ -307,7 +258,7 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
     refuse(object_of(held("columns")).is_some_and(mapped), || {
         text!(
             "columns are not ",
-            listed(&COLUMNS),
+            listed_names(&COLUMNS),
             ", together mapped to #120 P1 to P10"
         )
     })?;
@@ -322,11 +273,14 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
     for (name, class) in classes.iter() {
         check_class(name, class, record, ctx)?;
     }
-    classed(sources, classes, ctx)?;
+    one_cold(classes)?;
+    frames_held(classes)?;
+    packages_covered(classes, ctx)?;
+    obligations_apart(sources, classes)?;
     retained(held("retention"))?;
     covered(held("quantitative"), policy)?;
-    let (reopen, requires, needed) = reopened(held("reopen"), sources, &owner)?;
-    let cited = cited(sources, classes, &owner, &needed)?;
+    let (reopen, requires, owned) = reopened(held("reopen"), sources, &owner)?;
+    let cited = cited(sources, classes, &owner, &owned)?;
     quoted(sources, &cited)?;
     kept(held("excluded"), classes, ctx)?;
     held_domains(
@@ -340,7 +294,7 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
 
 fn keyed<'v>(object: &'v Object, key: &Text, what: &str) -> Result<&'v Value, Refusal> {
     object.get_text(key).ok_or_else(|| {
-        fault(text!(
+        fault_saying(text!(
             "reads member ",
             key.repr(),
             " of ",
@@ -413,12 +367,15 @@ fn mapped(columns: &Object) -> bool {
         })
 }
 
-fn classed(sources: &Object, classes: &Object, ctx: &Context) -> Result<(), Refusal> {
+fn one_cold(classes: &Object) -> Result<(), Refusal> {
     let mut colds = 0_usize;
     for (_, class) in classes.iter() {
         colds += usize::from(matches!(at(class, "cold", "a class")?, Value::Bool(true)));
     }
-    refuse(colds == 1, || Text::from("one class is the cold control"))?;
+    refuse(colds == 1, || Text::from("one class is the cold control"))
+}
+
+fn frames_held(classes: &Object) -> Result<(), Refusal> {
     let mut framed = Object::new();
     for (name, class) in classes.iter() {
         let frame_class = at(class, "frame", "a class")?;
@@ -437,7 +394,10 @@ fn classed(sources: &Object, classes: &Object, ctx: &Context) -> Result<(), Refu
             repr(&frames),
             ", so one would read another's rows"
         )
-    })?;
+    })
+}
+
+fn packages_covered(classes: &Object, ctx: &Context) -> Result<(), Refusal> {
     let mut named = Vec::new();
     for (_, class) in classes.iter() {
         named.push(at(class, "package", "a class")?);
@@ -445,7 +405,7 @@ fn classed(sources: &Object, classes: &Object, ctx: &Context) -> Result<(), Refu
     let packages = at(&ctx.document, "packages", "the manifest")?;
     let packages = at(packages, "packages", "the manifest's packages")?;
     let packages = distinct(
-        &members(packages, "the manifest's packages")?,
+        &members_owned(packages, "the manifest's packages")?,
         "a manifest package",
     )?;
     refuse(
@@ -453,15 +413,18 @@ fn classed(sources: &Object, classes: &Object, ctx: &Context) -> Result<(), Refu
             .iter()
             .all(|package| named.iter().any(|&at| same(at, package))),
         || Text::from("the classes do not cover every manifest package"),
-    )?;
+    )
+}
+
+fn obligations_apart(sources: &Object, classes: &Object) -> Result<(), Refusal> {
     for (name, source) in sources.iter() {
         if !is(at(source, "judge", "a source")?, "obligation") {
             continue;
         }
-        let mut colds: Vec<&Value> = Vec::new();
-        for class in members(at(source, "classes", "a source")?, "a source's classes")? {
+        let mut credited_colds: Vec<&Value> = Vec::new();
+        for class in members_owned(at(source, "classes", "a source")?, "a source's classes")? {
             let Value::String(class) = class else {
-                return Err(fault(Text::from(
+                return Err(fault_saying(Text::from(
                     "reads a source's class that is no text among the record's classes",
                 )));
             };
@@ -470,11 +433,11 @@ fn classed(sources: &Object, classes: &Object, ctx: &Context) -> Result<(), Refu
                 "cold",
                 "a class",
             )?;
-            if !colds.iter().any(|&at| same(at, cold)) {
-                colds.push(cold);
+            if !credited_colds.iter().any(|&at| same(at, cold)) {
+                credited_colds.push(cold);
             }
         }
-        refuse(colds.len() == 1, || {
+        refuse(credited_colds.len() == 1, || {
             text!(
                 "source ",
                 name,
@@ -496,12 +459,15 @@ fn retained(retention: &Value) -> Result<(), Refusal> {
     let retention = required(shaped, || Text::from("retention terms"))?;
     let member = |key: &str| retention.get(key).unwrap_or(&Value::Null);
     refuse(equal(member("exclusions"), &words(&EXCLUSIONS)), || {
-        text!("eligible exclusions are not R2's ", listed(&EXCLUSIONS))
+        text!(
+            "eligible exclusions are not R2's ",
+            listed_names(&EXCLUSIONS)
+        )
     })?;
     refuse(equal(member("never"), &words(&NEVER)), || {
         text!(
             "the outcomes that never satisfy preservation are not ",
-            listed(&NEVER)
+            listed_names(&NEVER)
         )
     })
 }
@@ -520,7 +486,7 @@ fn covered(quantitative: &Value, policy: &Value) -> Result<(), Refusal> {
         }
     }
     let listed_members = sorted(listed_members, "the quantitative map's members")?;
-    let family = members(at(policy, "family", "the policy")?, "the policy's family")?;
+    let family = members_owned(at(policy, "family", "the policy")?, "the policy's family")?;
     let family = sorted(family, "the policy's family")?;
     refuse(
         listed_members.len() == family.len()
@@ -533,12 +499,12 @@ fn covered(quantitative: &Value, policy: &Value) -> Result<(), Refusal> {
 }
 
 /// `reopened` returns the reopen claim, its requirements and the record ids they name in document
-/// order.
+/// order, each with the store source that owns it.
 fn reopened<'r>(
     reopen: &'r Value,
     sources: &Object,
     owner: &Object,
-) -> Result<(&'r Object, &'r Object, Vec<Value>), Refusal> {
+) -> Result<Reopened<'r>, Refusal> {
     let claim = object_of(reopen).filter(|reopen| {
         keys_are(reopen, &REOPEN)
             && ["claim", "contract"]
@@ -563,27 +529,22 @@ fn reopened<'r>(
     let mut needed = Vec::new();
     for (_, ids) in requires.iter() {
         if truthy(ids) {
-            needed.extend(members(ids, "a reopen requirement")?);
+            needed.extend(members_owned(ids, "a reopen requirement")?);
         }
     }
     let owned_by = reopen.get("owner").unwrap_or(&Value::Null);
     let mut named = requires
         .iter()
         .all(|(_, ids)| *ids == Value::Null || mf::texts(ids));
+    let mut owned = Vec::new();
     for id in &needed {
         if !named {
             break;
         }
-        let Some(Value::String(name)) = (match id {
-            Value::String(id) => owner.get_text(id),
-            _ => None,
-        }) else {
-            named = false;
-            break;
-        };
-        let source = keyed(sources, name, "the record's sources")?;
-        named = is(at(source, "kind", "a source")?, "store")
-            && equal(at(source, "issue", "a source")?, owned_by);
+        match store_owned(id, owner, sources, owned_by)? {
+            Some(pair) => owned.push(pair),
+            None => named = false,
+        }
     }
     refuse(named, || {
         text!(
@@ -592,23 +553,45 @@ fn reopened<'r>(
             " store source or null"
         )
     })?;
-    Ok((reopen, requires, needed))
+    Ok((reopen, requires, owned))
+}
+
+/// `store_owned` returns `id` with its owning source where that source is store evidence of
+/// `owned_by`, and `None` for an id that is no text, has no owner or has another owner.
+fn store_owned(
+    id: &Value,
+    owner: &Object,
+    sources: &Object,
+    owned_by: &Value,
+) -> Result<Option<(Text, Text)>, Refusal> {
+    let Value::String(id) = id else {
+        return Ok(None);
+    };
+    let Some(Value::String(name)) = owner.get_text(id) else {
+        return Ok(None);
+    };
+    let source = keyed(sources, name, "the record's sources")?;
+    let stored = is(at(source, "kind", "a source")?, "store")
+        && equal(at(source, "issue", "a source")?, owned_by);
+    Ok(stored.then(|| (id.clone(), name.clone())))
 }
 
 fn cited(
     sources: &Object,
     classes: &Object,
     owner: &Object,
-    needed: &[Value],
+    owned: &[(Text, Text)],
 ) -> Result<Vec<Text>, Refusal> {
     let mut cites: Vec<(Text, Text)> = Vec::new();
     for (_, class) in classes.iter() {
         let evidence = mapping(at(class, "evidence", "a class")?, "a class's evidence")?;
         for (_, columns) in evidence.iter() {
             for (_, listed) in mapping(columns, "a class's columns")?.iter() {
-                for cite in members(listed, "a column's citations")? {
+                for cite in members_owned(listed, "a column's citations")? {
                     let Value::String(cite) = cite else {
-                        return Err(fault(Text::from("partitions a citation that is no text")));
+                        return Err(fault_saying(Text::from(
+                            "partitions a citation that is no text",
+                        )));
                     };
                     cites.push(cite.partition(b':'));
                 }
@@ -617,19 +600,7 @@ fn cited(
     }
     let mut cited: Vec<Text> = Vec::new();
     let mut names: Vec<&Text> = cites.iter().map(|(source, _)| source).collect();
-    for id in needed {
-        match id {
-            Value::String(id) => match owner.get_text(id) {
-                Some(Value::String(name)) => names.push(name),
-                _ => return Err(fault(text!("reads the owner of record ", id.repr()))),
-            },
-            _ => {
-                return Err(fault(Text::from(
-                    "reads the owner of a record id that is no text",
-                )));
-            }
-        }
-    }
+    names.extend(owned.iter().map(|(_, name)| name));
     for name in names {
         if !cited.contains(name) {
             cited.push(name.clone());
@@ -656,9 +627,7 @@ fn cited(
         .map(|(id, _)| id)
         .filter(|&id| {
             !cites.iter().any(|(_, item)| item == id)
-                && !needed
-                    .iter()
-                    .any(|at| matches!(at, Value::String(at) if at == id))
+                && !owned.iter().any(|(owned_id, _)| owned_id == id)
         })
         .cloned()
         .collect();
@@ -727,7 +696,7 @@ fn kept(excluded: &Value, classes: &Object, ctx: &Context) -> Result<(), Refusal
         return refuse(false, message);
     };
     let mut built = Object::new();
-    for key in members(manifest, "the manifest's exclusions")? {
+    for key in members_owned(manifest, "the manifest's exclusions")? {
         hashable(&key, "a manifest exclusion")?;
         if let Value::String(key) = key {
             let owner = excluded.get_text(&key).cloned().unwrap_or(Value::Null);
@@ -751,10 +720,10 @@ fn held_domains(
         })
     };
     refuse(keeps(unrun, &UNRUN), || {
-        text!("unrun domains do not keep ", listed(&UNRUN))
+        text!("unrun domains do not keep ", listed_names(&UNRUN))
     })?;
     refuse(keeps(assumptions, &ASSUMED), || {
-        text!("assumptions are not one per ", listed(&ASSUMED))
+        text!("assumptions are not one per ", listed_names(&ASSUMED))
     })?;
     let entry = at(frame, "properties", "the frame")?;
     let entry = at(entry, "P-N-341", "the frame's properties")?;
@@ -770,7 +739,7 @@ fn held_domains(
 }
 
 fn blocking(entry: &Value, what: &str) -> Result<Option<Text>, Refusal> {
-    if !search(&Text::from("blocked"), entry, what)? {
+    if !search_text(&Text::from("blocked"), entry, what)? {
         return Ok(None);
     }
     Ok(Some(str_of(at(entry, "blocked", what)?)))
@@ -847,7 +816,7 @@ fn listings(
         .iter()
         .find(|&&(column, _)| column == "store")
         .map(|&(_, label)| Text::from(label))
-        .ok_or_else(|| fault(Text::from("reads the store label of a frame lacking one")))?;
+        .ok_or_else(|| fault_saying(Text::from("reads the store label of a frame lacking one")))?;
     gates.push(store);
     let mut unrun = Vec::new();
     let domains = record.get("unrun").unwrap_or(&Value::Null);
@@ -948,7 +917,7 @@ fn unread(frame: &Value, ctx: &Context, unrun: &mut Vec<Text>) -> Result<(), Ref
             }
         }
     }
-    let rows = members(cells, "the comparison's cells")?;
+    let rows = members_owned(cells, "the comparison's cells")?;
     let held = distinct(&rows, "a comparison row")?;
     let missing: Vec<Text> = read
         .iter()
@@ -975,7 +944,7 @@ fn unread(frame: &Value, ctx: &Context, unrun: &mut Vec<Text>) -> Result<(), Ref
         }
     }
     for name in names {
-        if !search(name, cells, "the comparison's cells")? {
+        if !search_text(name, cells, "the comparison's cells")? {
             unrun.push(text!(
                 name,
                 " is no comparison row, so no hardware citation measures it"
