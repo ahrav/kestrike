@@ -22,6 +22,7 @@ pub(crate) struct Sim<'a> {
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
+    pub(crate) cap: Option<u64>,
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
@@ -44,6 +45,7 @@ impl<'a> Sim<'a> {
             arena,
             control: None,
             bytes,
+            cap: None,
             attempts: 1,
             serial: SERIAL.to_owned(),
             store_refuses: false,
@@ -128,7 +130,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn cap(&self) -> u64 {
-        self.bytes
+        self.cap.unwrap_or(self.bytes)
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -159,10 +161,8 @@ impl<'a> CellRig<'a> for Sim<'a> {
             &mut EngineBudget::new(self.budget),
         );
         attached.map_err(|(error, disk)| {
-            drop(disk);
-            self.control = None;
-            self.stops += 1;
-            Refused::new(variant(&error))
+            let stopped = self.stop_driver(disk);
+            Refused::new(variant(&error)).behind(stopped)
         })
     }
 

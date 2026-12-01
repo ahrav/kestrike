@@ -53,15 +53,14 @@ fn text(value: &Value, key: &str) -> Option<String> {
 }
 
 fn row(line: &str, section: Section, due_us: Option<u64>) -> Option<Row> {
-    let closed = due_us.is_none();
     let value: Value = serde_json::from_str(line).ok()?;
     let [offset, op, key, class, version] = value.as_array()?.as_slice() else {
         return None;
     };
-    let offset_us = match (closed, offset) {
-        (true, Value::Null) => None,
-        (false, offset) => Some(offset.as_u64()?).filter(|&offset| Some(offset) == due_us),
-        (true, _) => return None,
+    let offset_us = match (due_us, offset) {
+        (None, Value::Null) => None,
+        (Some(due_us), offset) if offset.as_u64() == Some(due_us) => Some(due_us),
+        _ => return None,
     };
     let op = match op.as_str()? {
         "fill" => Op::Fill,
@@ -154,17 +153,14 @@ fn section<'l>(
 
 impl Tape {
     pub(crate) fn parse(text_: &str) -> Result<Self, String> {
-        if text_.is_empty() {
-            return Err("the tape is empty".to_owned());
+        if !text_.is_empty() && !text_.ends_with('\n') {
+            return Err("the tape ends with no line feed".to_owned());
         }
-        let body = text_
-            .strip_suffix('\n')
-            .ok_or("the tape ends with no line feed")?;
-        let mut lines = body
-            .split('\n')
+        let mut lines = text_
+            .split_terminator('\n')
             .enumerate()
             .map(|(at, line)| (at + 1, line));
-        let (_, first) = lines.next().ok_or("line 1: the tape's header")?;
+        let (_, first) = lines.next().ok_or("the tape is empty")?;
         let header = serde_json::from_str::<Value>(first)
             .ok()
             .and_then(|value| {

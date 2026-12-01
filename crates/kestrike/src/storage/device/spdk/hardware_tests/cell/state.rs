@@ -26,7 +26,11 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    Mappings::write_bytes(&target, bytes)
+    Mappings::write_bytes(&target, bytes).inspect_err(|_| {
+        let mut staged = target.clone().into_os_string();
+        staged.push(".tmp");
+        let _ = fs::remove_file(staged);
+    })
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {

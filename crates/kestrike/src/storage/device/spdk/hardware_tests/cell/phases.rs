@@ -27,6 +27,7 @@ pub(crate) struct Plan {
     pub(crate) samples_limit: u64,
 }
 
+/// A `cut` of `None` means no step ended the run early; a row in `samples` can still read `refused` or `error`.
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,
@@ -46,16 +47,22 @@ struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
     tape: &'r Tape,
     slots: NonZeroUsize,
     clock: C,
+    samples: Samples,
+    opens: Vec<OpenRecord>,
     marker: std::marker::PhantomData<&'a ()>,
+}
+
+fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64, Cut> {
+    match clock() {
+        None => Err(Cut::new("clock")),
+        Some(at) if at >= limit_us => Err(Cut::new("limit")),
+        Some(at) => Ok(at),
+    }
 }
 
 impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn now(&mut self) -> Result<u64, Cut> {
-        let at = (self.clock)().ok_or_else(|| Cut::new("clock"))?;
-        if at >= self.plan.limit_us {
-            return Err(Cut::new("limit"));
-        }
-        Ok(at)
+        reading(&mut self.clock, self.plan.limit_us)
     }
 
     fn halt(&mut self, tenure: Tenure<'_, 'a, R::Disk>, cut: Cut) -> Cut {
@@ -76,21 +83,17 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn open<'s>(
         &mut self,
         storages: &'s Storages,
-        opens: &mut Vec<OpenRecord>,
-        commanded: Option<(&'static str, u64, &mut Samples)>,
+        commanded: Option<(&'static str, u64)>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let (limit_us, clock) = (self.plan.limit_us, &mut self.clock);
-        let (mut command, mut commanded) = (None, commanded);
+        let samples = &mut self.samples;
+        let mut command = None;
         let mut gate = || {
-            let at = match clock() {
-                None => Err(Cut::new("clock")),
-                Some(at) if at >= limit_us => Err(Cut::new("limit")),
-                Some(at) => Ok(at),
-            }?;
+            let at = reading(clock, limit_us)?;
             if command.is_none()
-                && let Some((phase, begin_us, samples)) = commanded.as_mut()
+                && let Some((phase, begin_us)) = commanded
             {
-                samples.begin(phase, *begin_us, Some(at))?;
+                samples.begin(phase, begin_us, Some(at))?;
             }
             command = command.or(Some(at));
             Ok(())
@@ -99,7 +102,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (record, tenure) = open(self.rig, dir, shape, storages, &mut gate);
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
         let cut = record.cut.clone();
-        opens.push(record);
+        self.opens.push(record);
         match (tenure, cut, command) {
             (Some(tenure), None, Some(command_us)) => Ok((tenure, command_us)),
             (Some(tenure), cut, _) => {
@@ -114,10 +117,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         &mut self,
         tenure: Tenure<'s, 'a, R::Disk>,
         phase: &'static str,
-        samples: &mut Samples,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let begun = self.now().and_then(|begin_us| {
-            samples.begin(phase, begin_us, None)?;
+            self.samples.begin(phase, begin_us, None)?;
             Ok(begin_us)
         });
         self.live(tenure, begun)
@@ -129,7 +131,6 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         rows: &[Row],
         mode: Mode,
         span: Span,
-        samples: &mut Samples,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
         let seed = self.tape.header.seed;
@@ -147,6 +148,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             cut,
             filling: span.filling,
         };
+        let samples = &mut self.samples;
         let ran = run(
             &mut ops,
             &mut self.clock,
@@ -197,7 +199,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             && tape.saturation.iter().all(loaded)
     }
 
-    fn all(&mut self, samples: &mut Samples, opens: &mut Vec<OpenRecord>) -> Result<(), Cut> {
+    fn all(&mut self) -> Result<(), Cut> {
         let after = |from: u64, seconds: u64| {
             (seconds.checked_mul(SECOND_US))
                 .and_then(|span| from.checked_add(span))
@@ -217,36 +219,36 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         zero(self.rig, self.dir, &plan.shape)?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, _) = self.open(&storages, opens, None)?;
-        let (tenure, _) = self.begin(tenure, "load", samples)?;
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, fill, samples)?;
+        let (tenure, _) = self.open(&storages, None)?;
+        let (tenure, _) = self.begin(tenure, "load")?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, fill)?;
 
-        let (tenure, begin_us) = self.begin(tenure, "steady", samples)?;
+        let (tenure, begin_us) = self.begin(tenure, "steady")?;
         let rows = &tape.open[..steady];
         let open = Mode::Open {
             begin_us,
             until_us: None,
         };
-        let tenure = self.timed(tenure, rows, open, Span::default(), samples)?;
+        let tenure = self.timed(tenure, rows, open, Span::default())?;
 
-        let (tenure, begin_us) = self.begin(tenure, "saturation", samples)?;
+        let (tenure, begin_us) = self.begin(tenure, "saturation")?;
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
-        let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default(), samples)?;
+        let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default())?;
         clean_stop(self.rig, tenure)?;
         drop(storages);
 
         let begin_us = self.now()?;
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
-        let restart = Some(("restart", begin_us, &mut *samples));
-        let (tenure, command_us) = self.open(&storages, opens, restart)?;
+        let restart = Some(("restart", begin_us));
+        let (tenure, command_us) = self.open(&storages, restart)?;
         let (tenure, until) = self.live(tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
             until_us: Some(until),
         };
-        let tenure = self.timed(tenure, &tape.open, replay, Span::default(), samples)?;
+        let tenure = self.timed(tenure, &tape.open, replay, Span::default())?;
         stop(self.rig, tenure)?;
         drop(storages);
 
@@ -255,14 +257,14 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let begin_us = self.now()?;
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
-        let refill = Some(("refill", begin_us, &mut *samples));
-        let (tenure, command_us) = self.open(&storages, opens, refill)?;
+        let refill = Some(("refill", begin_us));
+        let (tenure, command_us) = self.open(&storages, refill)?;
         let (tenure, cap) = self.live(tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
             ..fill
         };
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, span, samples)?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, span)?;
         stop(self.rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -276,8 +278,8 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
 ) -> Ran {
-    let mut samples = Samples::bounded(plan.samples_limit);
-    let mut opens = Vec::new();
+    let samples = Samples::bounded(plan.samples_limit);
+    let opens = Vec::new();
     let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {
         return Ran {
             samples,
@@ -292,15 +294,17 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
         tape,
         slots,
         clock,
+        samples,
+        opens,
         marker: std::marker::PhantomData,
     };
-    let cut = (samples.header(&tape.header, &plan.run))
-        .and_then(|()| runner.all(&mut samples, &mut opens))
+    let cut = (runner.samples.header(&tape.header, &plan.run))
+        .and_then(|()| runner.all())
         .err()
         .map(|cut| cut.what);
     Ran {
-        samples,
-        opens,
+        samples: runner.samples,
+        opens: runner.opens,
         cut,
     }
 }

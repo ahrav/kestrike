@@ -173,7 +173,6 @@ impl Samples {
         Ok(())
     }
 
-    /// `whole` returns true after the header and after each phase closes, until the next phase opens.
     pub(crate) fn whole(&self) -> bool {
         self.open.is_none()
     }
