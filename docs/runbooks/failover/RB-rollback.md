@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's comparison fails and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -49,7 +49,7 @@ of either family only after another build has written one.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
-generations only rise across it.
+generations only rise across it. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix at an `E` above the `E` of the adopted checkpoint's capturing session. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it.
 
 ### Step 1: Compare the format sets
 

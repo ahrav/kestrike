@@ -183,6 +183,8 @@ fn the_identity_stands_on_a_shared_record_and_under_a_committed_label_the_roots_
     assert!(!identity(&unlabeled, Some(id)));
 }
 
+type Volume = fn() -> (Shared, Media);
+
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
 fn incarnation<R>(
@@ -406,8 +408,20 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
         ),
         ("unanswered, committed", Some(Arm::Timeout { commit: true })),
     ];
-    for (row, arm) in arms {
-        let (store, media, _) = warm_volume_with(true);
+    let volumes: [(&str, Volume); 3] = [
+        ("a damaged suffix block", || {
+            let (store, media, _) = warm_volume_with(true);
+            (store, media)
+        }),
+        ("an insert past the limits", || limit_volume(false)),
+        ("an entry of several extents", || limit_volume(true)),
+    ];
+    let rows = volumes
+        .iter()
+        .flat_map(|volume| arms.iter().map(move |arm| (volume, arm)));
+    for ((class, volume), (arm_name, arm)) in rows {
+        let (row, arm) = (format!("{class}, {arm_name}"), *arm);
+        let (store, media) = volume();
         let registry = own_holds();
         let named = shard_now(&store).checkpoint;
         let gate = HostGate::qualified();
@@ -533,10 +547,12 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     }
 }
 
-fn a_prior_invalidation_blocks_a_later_fill(empty_coverage: bool) -> Result<(), String> {
+fn a_prior_invalidation_blocks_a_later_fill(
+    (store, media): (Shared, Media),
+    empty_coverage: bool,
+) -> Result<(), String> {
     use crate::storage::page_coverage::Coverage;
     use crate::storage::warm_sim::{acknowledged_invalidation, object_key};
-    let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
     let gate = HostGate::qualified();
     acknowledged_invalidation(&store, object_key(1));
@@ -590,13 +606,222 @@ fn a_prior_invalidation_blocks_a_later_fill(empty_coverage: bool) -> Result<(), 
 #[test]
 fn an_invalidation_acknowledged_before_the_fallback_blocks_a_later_fill_and_the_drop_writes_no_page()
  {
-    assert_eq!(a_prior_invalidation_blocks_a_later_fill(false), Ok(()));
+    let (store, media, _) = warm_volume_with(true);
+    let volumes = [
+        (store, media),
+        limit_volume(false),
+        limit_volume(true),
+        other_encoding_volume(),
+    ];
+    for (at, volume) in volumes.into_iter().enumerate() {
+        assert_eq!(
+            a_prior_invalidation_blocks_a_later_fill(volume, false),
+            Ok(()),
+            "volume {at}"
+        );
+    }
 }
 
 #[test]
 fn negative_control_a_cold_incarnation_over_an_empty_coverage_admits_a_covered_fill() {
+    let (store, media, _) = warm_volume_with(true);
     assert_eq!(
-        a_prior_invalidation_blocks_a_later_fill(true),
+        a_prior_invalidation_blocks_a_later_fill((store, media), true),
         Err("the cold incarnation admits a fill the invalidation covers".to_owned())
+    );
+}
+
+fn limit_volume(several_extents: bool) -> (Shared, Media) {
+    use crate::failover::records::Suffix;
+    use crate::host::serve::tests::content;
+    use crate::storage::warm_sim::{
+        block_unit, past_limits, region, shard_store_with, suffix_block, tenure_replacing,
+    };
+    let capturing = crate::storage::session_at(3, 0);
+    let before = capturing.get();
+    let (a, replace) =
+        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let replace = replace.expect("the replacement's record");
+    let replace = past_limits(replace, &a.entries, several_extents);
+    let lap = region();
+    let recorded = [Suffix {
+        session: before,
+        start: lap,
+        certified: lap + 1,
+        end: lap + 1,
+    }];
+    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
+    let block = suffix_block(before, lap, &[replace]);
+    let at = block_unit(lap) as usize * IO_UNIT;
+    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    (records, a.media)
+}
+
+#[test]
+fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold() {
+    let gate = HostGate::qualified();
+    let rows = [
+        (false, "LoadRefusal::StaleWrite cause=Limit"),
+        (true, "LoadRefusal::Unrestorable cause=Limit"),
+    ];
+    for (several_extents, reason) in rows {
+        let (store, media) = limit_volume(several_extents);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+            let Err(unbrought) = brought else {
+                panic!("{reason}: the load reached Live");
+            };
+            let (exit, owner) = held(unbrought);
+            assert_eq!(owner.open_reason().to_string(), reason);
+            fall_back(&gate, (exit, owner), &mut client(&store), read)
+        });
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "{reason}: {fallen:?}"
+        );
+        incarnation((&store, &registry, &media), |brought, read, _| {
+            let read = read.expect("a restart returns its committed read");
+            assert_eq!(
+                *read.value(),
+                ShardRecord {
+                    attempts: before.attempts + 2,
+                    checkpoint: None,
+                    cut: 0,
+                    ancestry: Ancestry::default(),
+                    ..before
+                },
+                "{reason}"
+            );
+            let Ok(owner) = brought else {
+                panic!("{reason}: the cold incarnation ended short of Live");
+            };
+            assert_eq!(owner.readiness(), Readiness::Live, "{reason}");
+            assert_eq!(owner.recovery_report().warm.installed, 0, "{reason}");
+        });
+    }
+}
+
+fn other_encoding_volume() -> (Shared, Media) {
+    other_encoding_block().0
+}
+
+fn other_encoding_block() -> ((Shared, Media), u32) {
+    use crate::host::serve::tests::content;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::warm_sim::{
+        append_suffix_as, block_unit, object_key, removal_of, shard_store, tenure_a_with,
+    };
+    let a = tenure_a_with(4, |n| content(n, n));
+    let records = shard_store(a.named, false);
+    let entry = (a.entries.iter()).find(|entry| entry.key == object_key(2));
+    let removal = removal_of(entry.expect("the checkpoint holds object 2"));
+    let appended = append_suffix_as(&records, (0, BlockWrite::Sealed), &[removal], false);
+    assert!(appended.unreserved.is_none(), "the suffix reserves");
+    let [(lsn, bytes)] = &appended.blocks[..] else {
+        panic!("one block");
+    };
+    let at = block_unit(*lsn) as usize * IO_UNIT;
+    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
+    ((records, a.media), block_unit(*lsn))
+}
+
+#[test]
+fn a_suffix_block_of_the_other_encoding_drops_through_the_clear_and_the_next_incarnation_opens_cold()
+ {
+    let gate = HostGate::qualified();
+    let (store, media) = other_encoding_volume();
+    let registry = own_holds();
+    let before = shard_now(&store);
+    assert!(before.checkpoint.is_some(), "the record names a checkpoint");
+    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        let (exit, owner) = held(unbrought);
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::OtherEncoding cause=Limit"
+        );
+        fall_back(&gate, (exit, owner), &mut client(&store), read)
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    incarnation((&store, &registry, &media), |brought, read, _| {
+        let read = read.expect("a restart returns its committed read");
+        assert_eq!(
+            *read.value(),
+            ShardRecord {
+                attempts: before.attempts + 2,
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..before
+            }
+        );
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        assert_eq!(owner.readiness(), Readiness::Live);
+        assert_eq!(owner.recovery_report().warm.installed, 0);
+    });
+}
+
+#[test]
+fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authority_clears_nothing()
+{
+    let gate = HostGate::qualified();
+    let ((store, media), block) = other_encoding_block();
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let fallen = incarnation_failing(
+        (&store, &registry, &media),
+        Some(block),
+        |brought, read, _| {
+            let Err(unbrought) = brought else {
+                panic!("the load reached Live");
+            };
+            let (exit, owner) = held(unbrought);
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
+            );
+            fall_back(&gate, (exit, owner), &mut client(&store), read)
+        },
+    );
+    assert!(
+        matches!(fallen, Fallback::Held(Held::Cause | Held::Unread)),
+        "{fallen:?}"
+    );
+    let unread = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    assert_eq!(shard_now(&store), unread, "an unread device holds");
+
+    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        let target = crate::failover::retire::Target::of(read.value());
+        let successor = read.value().standby.expect("the named standby");
+        let mut standby = client(&store);
+        let current = standby
+            .read::<ShardRecord>(Key::Shard(read.value().shard))
+            .expect("the record");
+        standby
+            .take_over(&current, target, successor)
+            .expect("the standby's takeover commits");
+        fall_back(&gate, held(unbrought), &mut client(&store), Some(read))
+    });
+    assert_eq!(
+        fallen,
+        Fallback::Refused(StoreError::Refused(Refusal::Condition))
+    );
+    let after = shard_now(&store);
+    assert_eq!(
+        (after.checkpoint, after.attempts),
+        (before.checkpoint, before.attempts + 3),
+        "a superseded tenure clears nothing"
     );
 }

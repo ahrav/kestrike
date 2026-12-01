@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -111,7 +111,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `slot-unreadable`
   or `unloadable`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
   `unloadable` is part of that bring-up: only the sequence's step 9 builds its source (`Restarted::complete` in
-  `failover/restart.rs`).
+  `failover/restart.rs`). A refusal the cold fallback covers reopens cold at the next incarnation
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); every other `unloadable` entry is held.
 - **Timeout:** none.
 - **Deviation:** no report entry exists for the owner: the host is silent. Read the telemetry route's rows
   (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`.
@@ -137,8 +138,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | none, with `entries.metadata` `other-device` or `blank-device` | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one) |
   | none, with `entries.metadata` `slot-unreadable` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the read of a root slot failed, the bring-up holds with no retirement request, and the next attach probes both slots again. |
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
-  | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. |
-  | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. |
+  | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). |
+  | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)), so read the owner's next entry before the escalation. |
   | none, with `entries.phase` held and the blocker `DeviceFailureHold` | | [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold): a bring-up that held after its acquisition, with no device step named. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
@@ -580,6 +581,45 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
 - **Rollback or roll-forward:** none.
 - **Evidence:** the health bit, the record before and after.
 
+## The cold fallback behind an unloadable warm load
+
+A warm load that ends `entries.metadata` `unloadable` holds in its bring-up on every kind: the bring-up writes
+nothing and the shard record still names the checkpoint. Behind that hold the owner's composition can drop the
+checkpoint, and the next incarnation then opens cold with no operator. The open's reason prints the load's
+recorded cause behind the refusal's code, as in `LoadRefusal::StaleWrite cause=Saved`.
+
+The drop is issued exactly when all of these hold (`decide` and `fall_back`, module `host::fallback`):
+
+- the recorded cause is `Saved` (the build and configuration that wrote the state can produce the refusal on a
+  healthy device) or `Limit` (only another build or a changed limit of this storage can); the cause `Clock` and an
+  end with no cause, the code `Limits` included, hold;
+- no slot unit and no suffix block went unread: a failed or short read is no verification refusal and holds;
+- the tenure's authority neither withdrew nor closed;
+- the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
+  that the valid roots carry;
+- the tenure holds its complete coverage fencing;
+- the cold root decision over the root pair this bootstrap probed would reset or format.
+
+The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
+from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every
+other field, and writes no coverage page. A record any writer moved since that read, a designation or a takeover
+included, refuses the write and nothing changes. The dropping incarnation ends held; the next one bumps `E`,
+fences every coverage page again and opens cold, so the record then reads the same `g`, `E` two higher than before
+the refused restart, and no checkpoint. After a crash or an unanswered write the next start reads either record:
+it drops again where the checkpoint is still named, or opens cold. A store client that adopted the dropped
+checkpoint reads the cleared record with no `Checkpoint` regression and keeps the adopted checkpoint as its floor.
+
+What an operator reads: the refusing incarnation's entry reads `unloadable` with its `entries.load_refusal`, and
+the next incarnation's entry reads no `unloadable` and serves an empty index, which refills from the origin. An
+entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or the
+owner's composition does not call it. At this head the gated composition of the crate's test build alone calls
+the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
+
+A build that introduces an incompatibility of cause `Limit`, one that is no numeric limit among them, reopens
+cold each device whose saved state it cannot take, so such a build is rolled out in steps, each sized by the
+origin's load and the refill. The step size is a working value, unmeasured until an `ebs` target for refill time
+and origin load is sealed and measured.
+
 ## A volume whose stored format this build refuses
 
 `shard-blocked` (ticket, this slug) through step 3, for an owner entry that reads `entries.metadata`
@@ -663,14 +703,18 @@ The code tells a volume of another format from a damaged one by the root pair:
   corruption table). The warm load then does what rows `unit-header` and `block-header` state: it refuses
   `Unloadable(StaleWrite)` when the failed data units leave no whole entry of the slot, or when a failed block
   lies below the certified end or before a block of its suffix that passed its checks, and the bring-up holds
-  with the checkpoint still named. A block at or above the certified end that passes every identity and checksum
+  with the checkpoint still named; the cold fallback covers that refusal under the cause `Saved`
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). A block at or above the certified end that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`): the entry reads
   `entries.load_refusal` `other-encoding`, which names a block whose bytes verify under the encoding of the other
   verdict, apart from a failed checkpoint's `stale-write`. A device verdict that changed between attaches is one
-  cause of such a block; the check observes the block's encoding and reads no earlier verdict. This refusal holds at this head as every unloadable warm state does: the
-  readiness is withheld, the bring-up ends held with the checkpoint still named and the shard record unchanged,
-  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone loads warm whatever its unit 0 reads, since unit 0 holds counts alone. A
+  cause of such a block; the check observes the block's encoding and reads no earlier verdict. The bring-up holds on this refusal as on every unloadable warm state: the
+  readiness is withheld and the bring-up ends held with the checkpoint still named and the shard record unchanged.
+  The cold fallback covers this refusal under the cause `Limit`
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)): where the owner's composition
+  calls it, the refusing tenure clears the named checkpoint and the next incarnation opens cold; where it does
+  not, each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone loads warm whatever its unit 0 reads, since unit 0 holds counts alone. A
   suffix whose failed blocks lie at or above the certified end, verify under neither encoding and come after every
   block of their suffix that passed its checks loads warm without those blocks' records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
   no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
@@ -718,14 +762,19 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
   checks, and a checkpoint with a data unit ends `Unloadable(StaleWrite)` with no write, the labels a stale write
-  on a slot of a volume this build formatted reads as well; the bring-up holds. Where the shard record names a
+  on a slot of a volume this build formatted reads as well; the bring-up holds, and a refusal the cold fallback
+  covers reopens cold at the next incarnation
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Where the shard record names a
   suffix longer than this build's delta region of `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`),
   the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
   slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
   load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal. Where
   the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
   with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
-  the entry to the recovery guide's `load-refused` row. This build records no suffix past its own region
+  the entry to the recovery guide's `load-refused` row. The load records the cause `Saved` for the suffix past its
+  region, so where every unit and block inside the region was read the cold fallback covers it and the next
+  incarnation opens cold ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); a failed
+  read of a unit or block is no verification refusal and stays held. This build records no suffix past its own region
   (`reserve_suffix` in `storage/checkpoint.rs`), so such a record is another build's: the layout before the root
   area started its slots at unit 1, and its region held `ROOT_UNITS` (8) more blocks. A named checkpoint of one
   unit, which an empty capture writes, loses no entry to its failed unit: with no missing block below a certified

@@ -414,6 +414,30 @@ pub(crate) fn live_only_insert(record: &SuffixRecord) -> SuffixRecord {
     }
 }
 
+pub(crate) fn past_limits(
+    record: SuffixRecord,
+    replaced: &[CaptureEntry],
+    several_extents: bool,
+) -> SuffixRecord {
+    use super::super::super::recovery::delta::Record;
+    let Record::Replace {
+        old,
+        cause,
+        mut new,
+    } = record
+    else {
+        panic!("{record:?}");
+    };
+    if several_extents {
+        let replaced = replaced.iter().find(|entry| entry.key == new.key);
+        new.extents
+            .extend(&replaced.expect("the replaced entry").extents);
+    } else {
+        new.allocation |= 1 << 60;
+    }
+    Record::Replace { old, cause, new }
+}
+
 /// The device unit of the payload a replacement record's new entry names.
 pub(crate) fn replacement_unit(record: &SuffixRecord) -> u32 {
     match record {
