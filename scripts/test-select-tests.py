@@ -2875,6 +2875,34 @@ class SelectTests(unittest.TestCase):
         code, report, blocked = self.blocked("campaigns", lines=ROW_LINES["worker-campaigns"] + ROW_LINES["history-cohorts"][1:] + ROW_LINES["fleet-replay"])
         self.assertEqual((code, blocked), (4, {"history-cohorts": [f"skipped members ['{first}']"]}), report)
 
+    def test_a_collision_line_left_out_repeated_or_outside_its_form_blocks_only_collision_roots(self):
+        """`collision-roots` credits one line a root from 1 to 16, each ending `false positives 0 to 1`, and one closing
+        line that counts 16 roots: a root's line left out, printed twice, of a seventeenth root or with another count,
+        and a closing line left out, printed twice or counting 15 roots, each block that row alone."""
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "collision-roots" for line in ROW_LINES[row["id"]]]
+        roots = ROW_LINES["collision-roots"]
+        self.assertEqual(len(roots), 17)
+        witness, = next(row for row in rows if row["id"] == "collision-roots")["witnesses"]
+        code, report, blocked = self.blocked("long-run", lines=others + roots)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a skipped root", roots[:15] + roots[16:], "skipped members ['root 16']"),
+            ("a repeated root", roots + roots[3:4], "repeated members ['root 4']"),
+            ("a seventeenth root", roots + [roots[0].replace("root 1:", "root 17:")], "unexpected members ['root 17']"),
+            ("a count that rose to two", [roots[0].replace("false positives 0 to 1", "false positives 0 to 2"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("a count with no rise", [roots[0].replace("false positives 0 to 1", "false positives 1"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("no closing line", roots[:16], f"missing witness {witness!r}"),
+            ("a closing line of 15 roots", [*roots[:16], roots[16].replace("16 roots", "15 roots")], f"missing witness {witness!r}"),
+            ("a second closing line", roots + roots[16:], f"repeated witness {witness!r}"),
+        ):
+            with self.subTest(edit=name):
+                self.assertNotEqual(lines, roots)
+                code, report, blocked = self.blocked_in_row("long-run", "collision-roots", others, lines)
+                self.assertEqual((code, blocked), (4, {"collision-roots": [reason]}), report)
+
     def test_a_row_line_printed_by_another_rows_case_blocks_only_that_row(self):
         rows = INVENTORY["qualified"]["campaigns"]["rows"]
         for moved in rows:
