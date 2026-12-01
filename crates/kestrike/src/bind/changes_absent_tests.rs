@@ -24,7 +24,7 @@ impl Scratch {
         let root = crate::scratch::own_dir(
             &std::env::temp_dir(),
             &format!("absent-lstat-{name}"),
-            0o777,
+            0o700,
         );
         fs::create_dir(root.join("config")).expect("premise: the scratch directory is created");
         Self(root)
