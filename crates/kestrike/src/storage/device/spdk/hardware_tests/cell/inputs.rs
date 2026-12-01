@@ -80,56 +80,121 @@ pub(crate) struct Inputs {
     pub(crate) targets: Option<PathBuf>,
 }
 
+pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Base {
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) device: PathBuf,
+    pub(crate) bytes: u64,
+    pub(crate) state: PathBuf,
+    pub(crate) limit_s: u64,
+    pub(crate) wc_manifest: PathBuf,
+}
+
+impl Reader<'_> {
+    pub(crate) fn base(&self) -> Result<Base, String> {
+        Ok(Base {
+            run: self.run()?,
+            cycle: self.number("CYCLE")?,
+            device: self.device()?,
+            bytes: self.bytes()?,
+            state: self.path("STATE")?,
+            limit_s: self.limit_s()?,
+            wc_manifest: self.path("WC_MANIFEST")?,
+        })
+    }
+
+    pub(crate) fn name(short: &str) -> String {
+        format!("KESTRIKE_CELL_{short}")
+    }
+
+    pub(crate) fn set(&self, short: &str) -> Option<String> {
+        (self.0)(&Self::name(short))
+    }
+
+    pub(crate) fn text(&self, short: &str) -> Result<String, String> {
+        self.set(short).ok_or_else(|| Self::name(short))
+    }
+
+    pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
+        let text = self.text(short)?;
+        let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        (plain.then(|| text.parse::<u64>().ok()).flatten()).ok_or_else(|| Self::name(short))
+    }
+
+    pub(crate) fn path(&self, short: &str) -> Result<PathBuf, String> {
+        let path = PathBuf::from(self.text(short)?);
+        (path.is_absolute())
+            .then_some(path)
+            .ok_or_else(|| Self::name(short))
+    }
+
+    pub(crate) fn held(short: &str, holds: bool) -> Result<(), String> {
+        holds.then_some(()).ok_or_else(|| Self::name(short))
+    }
+
+    pub(crate) fn run(&self) -> Result<String, String> {
+        let run = self.text("RUN")?;
+        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        Self::held(
+            "RUN",
+            (1..=64).contains(&run.len()) && run.bytes().all(word),
+        )?;
+        Ok(run)
+    }
+
+    pub(crate) fn device(&self) -> Result<PathBuf, String> {
+        let node = self.text("DEVICE")?;
+        let plain =
+            |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
+        Self::held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
+        Ok(PathBuf::from(node))
+    }
+
+    pub(crate) fn bytes(&self) -> Result<u64, String> {
+        let bytes = self.number("BYTES")?;
+        Self::held("BYTES", bytes > 0 && bytes.is_multiple_of(4096))?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn limit_s(&self) -> Result<u64, String> {
+        let limit_s = self.number("LIMIT_S")?;
+        Self::held("LIMIT_S", (1..=MAX_LIMIT_S).contains(&limit_s))?;
+        Ok(limit_s)
+    }
+}
+
 impl Inputs {
     /// # Errors
     ///
     /// The name of the first variable that is missing or malformed, in the usage text's order.
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let name = |short: &str| format!("KESTRIKE_CELL_{short}");
-        let text = |short: &str| var(&name(short)).ok_or_else(|| name(short));
-        let number = |short: &str| {
-            let text = text(short)?;
-            let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-            (plain.then(|| text.parse::<u64>().ok()).flatten()).ok_or_else(|| name(short))
-        };
-        let path = |short: &str| {
-            let path = PathBuf::from(text(short)?);
-            (path.is_absolute())
-                .then_some(path)
-                .ok_or_else(|| name(short))
-        };
-        let held = |short: &str, holds: bool| holds.then_some(()).ok_or_else(|| name(short));
-        let run = text("RUN")?;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        held(
-            "RUN",
-            (1..=64).contains(&run.len()) && run.bytes().all(word),
-        )?;
-        let cycle = number("CYCLE")?;
-        let node = text("DEVICE")?;
-        let plain =
-            |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
-        held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
-        let device = PathBuf::from(node);
-        let bytes = number("BYTES")?;
-        held("BYTES", bytes > 0 && bytes.is_multiple_of(4096))?;
-        let state = path("STATE")?;
-        let limit_s = number("LIMIT_S")?;
-        held("LIMIT_S", (1..=MAX_LIMIT_S).contains(&limit_s))?;
-        let (wc_manifest, workload, seed) =
-            (path("WC_MANIFEST")?, path("WORKLOAD")?, number("SEED")?);
-        let commit = text("COMMIT")?;
+        let reader = Reader(var);
+        let Base {
+            run,
+            cycle,
+            device,
+            bytes,
+            state,
+            limit_s,
+            wc_manifest,
+        } = reader.base()?;
+        let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
+        let commit = reader.text("COMMIT")?;
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
-        let (tools, top, class) = (path("TOOLS")?, path("TOP")?, text("CLASS")?);
-        held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", var(&name("TARGETS"))) {
+        Reader::held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
+        let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
+        let class = reader.text("CLASS")?;
+        Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
+        let targets = match (class == "candidate", reader.set("TARGETS")) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
-            _ => return Err(name("TARGETS")),
+            _ => return Err(Reader::name("TARGETS")),
         };
         let absolute = |targets: &PathBuf| targets.is_absolute();
-        held("TARGETS", targets.as_ref().is_none_or(absolute))?;
+        Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
         Ok(Self {
             run,
             cycle,
