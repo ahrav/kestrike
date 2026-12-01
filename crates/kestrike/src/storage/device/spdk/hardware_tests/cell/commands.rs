@@ -196,22 +196,25 @@ pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
     }
 }
 
+pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
+    let held = OwnerLock::acquire(dir)
+        .map_err(|error| format!("the owner lock: {:?}", error.kind()))
+        .and_then(|lock| {
+            let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
+            let held = super::binding::held(&lock, (&instance, &boot))?;
+            Ok(held.map(|(_, current)| current))
+        });
+    settle_step(held)
+}
+
 fn settled(
     base: &Base,
     serial: &str,
     binder: &Binder,
     limit_us: u64,
 ) -> (String, Result<(), String>) {
-    let held = OwnerLock::acquire(&base.state)
-        .map_err(|error| format!("the owner lock: {:?}", error.kind()))
-        .and_then(|lock| {
-            let (instance, boot) = (binder.host().instance_and_boot())
-                .ok_or_else(|| "the host's identity".to_owned())?;
-            let held = super::binding::held(&lock, (&instance, &boot))?;
-            Ok(held.map(|(_, current)| current))
-        });
     settled_by(
-        settle_step(held),
+        settle_of(&base.state, binder.host().instance_and_boot()),
         || release(serial, None, binder, limit_us),
         || unrecorded_read(binder.host(), serial),
         (&mut clock_us, limit_us),
@@ -219,7 +222,7 @@ fn settled(
 }
 
 /// The label and status are independent: a block-node label can accompany an error. A refused release still waits
-/// up to `limit_us` for `read` to return a label.
+/// up to `limit_us` for `read` to return a label, and a read with no release settles only where its label is `ok`.
 pub(crate) fn settled_by(
     step: Settle,
     release: impl FnOnce() -> Released,
@@ -239,7 +242,13 @@ pub(crate) fn settled_by(
         super::measure::awaited(read, clock, limit_us, pause),
         refused,
     ) {
-        (Some(label), refused) => (label, refused),
+        (Some(label), refused) => {
+            let verified = match label.as_str() {
+                "ok" => Ok(()),
+                other => Err(format!("the volume's block node read {other}")),
+            };
+            (label, refused.and(verified))
+        }
         (None, refused) => {
             let late = "the volume's block node did not return inside the limit";
             let why = refused
@@ -251,12 +260,19 @@ pub(crate) fn settled_by(
 }
 
 fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
-    let (read, released) = settled(base, serial, &binder(base), limit_us);
+    let settled = settled(base, serial, &binder(base), limit_us);
+    released_by(settled, &mut std::io::stdout().lock())
+}
+
+pub(crate) fn released_by(
+    (read, released): (String, Result<(), String>),
+    out: &mut impl std::io::Write,
+) -> bool {
     if let Err(error) = &released {
         eprintln!("cell: {error}");
     }
     let line = serde_json::json!({"kernel_read": read}).to_string();
-    let written = tagged(&mut std::io::stdout().lock(), "RELEASE", &line);
+    let written = tagged(out, "RELEASE", &line);
     if let Err(error) = &written {
         eprintln!("cell: standard output: {:?}", error.kind());
     }

@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::binding::OwnerLock;
+use super::binding::{OwnerLock, Record};
 use super::channel::SOCKET;
 use super::commands::{
     LIFECYCLE, Settle, admitted_start, answering, blank, ceased, custody_exit, custody_held,
-    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, ruled_by, settle_step,
-    settled_by, stated, stopped, unit_env,
+    entered, lifecycle, mark_cleared, peer, prelaunch, prepared_by, released_by, ruled_by,
+    settle_of, settle_step, settled_by, stated, stopped, unit_env,
 };
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
@@ -537,4 +537,52 @@ fn a_node_that_never_returns_reads_unopened_with_no_mappings_file() {
         (&mut clock, u64::MAX),
     );
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
+}
+
+fn stopped_behind_a_stale_mapping(read: &'static str) -> (Result<i32, String>, String) {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mappings = Record::sample();
+    mappings.write(dir);
+    let pair = Some((mappings.pair().0.to_owned(), BOOT.to_owned()));
+    let step = settle_of(dir, pair);
+    assert_eq!(
+        step,
+        Settle::Read,
+        "the mappings file is of an earlier boot"
+    );
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let (mut clock, mut node_clock) = (counting(), counting());
+    let unasked = || -> Released { panic!("a stale mappings file asks no release") };
+    let mut out = Vec::new();
+    let release = |limit| {
+        let node = || Some(read.to_owned());
+        released_by(
+            settled_by(step, unasked, node, (&mut node_clock, limit)),
+            &mut out,
+        )
+    };
+    let exit = stopped(&base, &mut units, &mut clock, release);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn stop_behind_a_stale_mapping_exits_0_only_for_a_read_of_the_held_serial() {
+    let (exit, out) = stopped_behind_a_stale_mapping("ok");
+    assert_eq!(exit, Ok(0));
+    assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
+}
+
+#[test]
+fn stop_behind_a_stale_mapping_and_a_foreign_node_exits_1_and_prints_the_read() {
+    for read in ["SerialMismatch", "SerialUnread", "Short 512"] {
+        let (exit, out) = stopped_behind_a_stale_mapping(read);
+        assert_eq!(exit, Ok(1), "{read}");
+        assert!(out.contains(&format!(r#""kernel_read":"{read}""#)), "{out}");
+    }
 }
