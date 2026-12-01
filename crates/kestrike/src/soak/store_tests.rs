@@ -63,6 +63,16 @@ fn successive_soak_runs_take_increasing_sessions() {
     );
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore { dir, owner };
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let item = store.read(&key).unwrap().unwrap();
+    assert_eq!(item.value.len(), crate::failover::records::SHARD_LEN);
+    let record = ShardRecord::decode(&item.value).unwrap();
+    assert_eq!(
+        (record.reach, record.label, record.binding),
+        (Reach::Shared, None, None)
+    );
     assert!(
         volume_session(&mut lock, "vol-0b")
             .unwrap_err()
@@ -147,6 +157,27 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
     });
     assert!(error.contains("owner"), "{error}");
     assert!(error.contains(RESTORE), "{error}");
+}
+
+/// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,
+/// reports the reach and the format step, and the record keeps its bytes.
+#[test]
+fn a_single_reach_shard_record_refuses_without_a_bump() {
+    for (name, reach) in [("instance", Reach::Instance), ("attached", Reach::Attached)] {
+        let error = refusal_after_rewrite(name, |value| {
+            let record = ShardRecord {
+                reach,
+                ..ShardRecord::decode(value).unwrap()
+            };
+            let encoded = record
+                .encoded(&Key::Shard(Shard::new(SHARD).unwrap()))
+                .unwrap();
+            assert_eq!(ShardRecord::decode(&encoded).unwrap().reach, reach);
+            encoded
+        });
+        assert!(error.contains(&format!("{reach:?} reach")), "{error}");
+        assert!(error.contains(FORMAT), "{error}");
+    }
 }
 
 /// A shard record in the version-1 layout, the same fields with `beat` in place of the cut, namespace and

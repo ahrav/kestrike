@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::bind::{Mappings, NvmeBinding, OwnerLock};
-use crate::failover::records::{Ancestry, Host, Namespace, ShardRecord, VolumeId};
+use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::device::attaches_kind;
@@ -347,6 +347,9 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
                 namespace: NAMESPACE,
                 ancestry: Ancestry::default(),
                 standby: None,
+                reach: Reach::Shared,
+                label: None,
+                binding: None,
             })
             .map_err(failed)?
     } else {
@@ -369,6 +372,12 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
         return Err(format!(
             "soak store: shard {SHARD} names host {} as owner, not host {HOST}; {RESTORE}",
             read.value().owner.get()
+        ));
+    }
+    if read.value().reach != Reach::Shared {
+        return Err(format!(
+            "soak store: shard {SHARD} states {:?} reach, which this composition does not open; {FORMAT}",
+            read.value().reach
         ));
     }
     let bumped = client.bump(&read).map_err(failed)?;

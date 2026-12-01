@@ -1598,11 +1598,12 @@ fn released(
     use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
     use crate::failover::records::EventKind;
     let volume_id = restart_tests::volume_id();
+    let tenure = record_now(world);
     let bound = volume_now(world)
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(volume_id, replaced) {
+    let witness = match reconciler.detachable(&tenure, volume_id, replaced) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1634,7 +1635,7 @@ fn released(
     let attached_gone = "an entry was recorded gone while its instance is attached";
     if !early {
         let shown = run.attached.clone();
-        let refused = reconciler.release_attach(&gate, &witness, &settled(&shown), window);
+        let refused = reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window);
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
             let at = format!("{at}: host {}: on listings that show it", replaced.get());
             fail(&mut run.containment, attached_gone, at);
@@ -1655,7 +1656,7 @@ fn released(
                 [SETTLE_US, 2 * SETTLE_US - 1],
             ] {
                 let early = listings(at, &clean);
-                let released = reconciler.release_attach(&gate, &witness, &early, window);
+                let released = reconciler.release_attach(&gate, &tenure, &witness, &early, window);
                 refused &= released == Err(ReconcileError::Conflict);
             }
         }
@@ -1669,7 +1670,7 @@ fn released(
         .filter(|attached| **attached != instance)
         .cloned()
         .collect();
-    let released = reconciler.release_attach(&gate, &witness, &settled(&listed), window);
+    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window);
     run.planted |= early && released.is_ok();
     let after = volume_now(world);
     let gone =
