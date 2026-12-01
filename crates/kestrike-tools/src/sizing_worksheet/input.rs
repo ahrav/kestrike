@@ -6,16 +6,20 @@
 //! to right and stops at its first false part. A value equals another by [`equal`], and a value is
 //! among a list's members by [`same`].
 
+use std::sync::LazyLock;
+
 use super::constants::{Constants, anchored, constant};
 use super::malformed;
 use crate::hit_gate::{Refusal, integer, positive};
 use crate::json::{Integer, Object, Value};
-use crate::measurement_frame::{CLASSES, HEADER, Sources, finite, repository_path, text};
+use crate::measurement_frame::{
+    CLASSES, HEADER, Sources, UNITS as FRAME_UNITS, finite, repository_path, text,
+};
 use crate::python::{equal, repr, same, str_of, type_name};
 use crate::text::{Text, text};
 
-/// The count units: an owner's value in one of them is a whole number from 0 to 2^64 − 1. A caller
-/// passes this set as the `counts` of [`check_input`].
+/// The count units a caller passes as the `counts` of [`check_input`] by default. Where `counts`
+/// holds an owner input's unit, its value is `null` or a JSON integer from 0 to 2^64 − 1.
 pub const COUNTS: [&str; 14] = [
     "attachments",
     "attempts",
@@ -34,35 +38,19 @@ pub const COUNTS: [&str; 14] = [
 ];
 
 /// The measurement frame's units, the units of [`COUNTS`] and `extents/object`, `mutations/s` and
-/// `requests/s`, in code point order, whatever `counts` a caller passes.
-const UNITS: [&str; 26] = [
-    "attachments",
-    "attempts",
-    "bytes",
-    "bytes/s",
-    "cpu-s",
-    "entries",
-    "extents",
-    "extents/object",
-    "gauge",
-    "lsn",
-    "mutations/s",
-    "objects",
-    "ops",
-    "ops/s",
-    "passes",
-    "ratio",
-    "recoveries",
-    "requests",
-    "requests/s",
-    "s",
-    "shards",
-    "slots",
-    "suffixes",
-    "units",
-    "us",
-    "volumes",
-];
+/// `requests/s`, sorted in code point order with each unit once. `UNITS` admits the same units for
+/// every `counts` argument.
+static UNITS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut units: Vec<&str> = FRAME_UNITS
+        .iter()
+        .chain(&COUNTS)
+        .chain(&["extents/object", "mutations/s", "requests/s"])
+        .copied()
+        .collect();
+    units.sort_unstable();
+    units.dedup();
+    units
+});
 
 /// Each kind of input, in code point order, with the keys an input of the kind holds beside `kind`
 /// and `unit`.
@@ -86,22 +74,34 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 ];
 
 /// `check_input` returns `Ok(())` when `entry` keeps every rule of its kind, and otherwise the
-/// refusal of the first rule it breaks. `frame` is the frame record's document. The caller supplies
-/// the count units in `counts` and can pass [`COUNTS`].
+/// refusal of the first rule it breaks. `name` is the input's key in the worksheet: each rule's
+/// sentence writes it, and an envelope input passes where `name` is a key of the frame's envelope,
+/// a key whose value is `null` among them. `frame` is the frame record's document. Where `counts`
+/// holds an owner input's unit, its value is `null` or a JSON integer from 0 to 2^64 − 1, and in
+/// any other unit `null` or a finite number of zero or more; a caller passes [`COUNTS`] by default.
 ///
-/// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`, so the
-/// caller supplies both for the same root. That check can start Git, Cargo to build the lister, the
-/// lister, and the Python command for a path that ends in `.py`: the call is each child's only
-/// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
-/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+/// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`. The
+/// root of `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to
+/// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
+/// command for a path that ends in `.py`. Cargo and the lister run under the limit of `sources`, and
+/// Git lists the tracked files independently of that limit. While the call runs, the caller keeps the
+/// conditions of
+/// [`anchored`] and [`constant`]: the call is each child's only waiter until the call reaps the
+/// child, SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
+/// SIGPIPE stays ignored.
+///
+/// A fault's sentence writes an offending array or object by [`repr`], which recurses once for each
+/// level of its nesting.
 ///
 /// # Errors
 ///
 /// A broken rule returns the refusal [`refused`] makes. `check_input` returns a fault for an array
-/// or an object as the input's `kind`, `unit`, `class`, `field`, `term` or a member of `evidence`;
-/// for a frame member a rule reads that is absent or of another type; for a `path` that
-/// [`repository_path`] refuses behind a passed anchor; and for a `symbol` with no word. The refusals
-/// and faults of [`anchored`] and [`constant`] pass through.
+/// or an object as the input's `kind`, `unit`, `class`, `field`, `term`, or a member of its own or
+/// of the frame term's `evidence`; for an absent frame member a rule reads, and for one that is no
+/// object or no list where the rule reads an object or a list; for a `path` that
+/// [`repository_path`] refuses behind a passed anchor; and for a `symbol` with no word. A frame term
+/// of `null` reads as absent, and an input whose `unit` differs from its term's `unit` gets the
+/// rule's refusal. The refusals and faults of [`anchored`] and [`constant`] pass through.
 pub fn check_input(
     name: &Text,
     entry: &Value,
@@ -173,7 +173,14 @@ pub fn check_input(
         "measured" => measured(&input, frame),
         "calibrated" => calibrated(&input, frame),
         "handoff" => handoff(&input),
-        _ => owner(&input, counts),
+        "owner" => owner(&input, counts),
+        _ => Err(Refusal::fault(text!(
+            "input ",
+            name,
+            " is of the kind ",
+            kind,
+            ", which has no rule"
+        ))),
     }
 }
 
@@ -256,19 +263,17 @@ impl Input<'_> {
     }
 }
 
-/// `object` returns the object that `container` holds under `key`.
-///
-/// # Errors
-///
-/// `object` returns a fault naming `what` where `container` is no object or holds no object under
-/// `key`.
-fn object<'v>(container: &'v Value, key: &str, what: &str) -> Result<&'v Object, Refusal> {
-    match container {
+/// `object` returns a fault where `frame` is no object or holds no object under `key`.
+fn object<'v>(frame: &'v Value, key: &str) -> Result<&'v Object, Refusal> {
+    match frame {
         Value::Object(members) => match members.get(key) {
             Some(Value::Object(found)) => Ok(found),
-            _ => Err(Refusal::fault(text!(what, " holds no object under ", key))),
+            _ => Err(Refusal::fault(text!(
+                "the frame holds no object under ",
+                key
+            ))),
         },
-        _ => Err(Refusal::fault(text!(what, " is no object"))),
+        _ => Err(Refusal::fault(Text::from("the frame is no object"))),
     }
 }
 
@@ -308,13 +313,15 @@ fn structural(
 ) -> Result<(), Refusal> {
     let name = input.name;
     let value = input.key("value")?;
-    let anchor = match (input.key("path")?, input.key("symbol")?) {
-        (Value::String(path), Value::String(symbol))
-            if positive(value) && !path.is_empty() && !symbol.is_empty() =>
-        {
-            Some((path, symbol))
-        }
-        _ => None,
+    let anchor = if positive(value)
+        && let Value::String(path) = input.key("path")?
+        && !path.is_empty()
+        && let Value::String(symbol) = input.key("symbol")?
+        && !symbol.is_empty()
+    {
+        Some((path, symbol))
+    } else {
+        None
     };
     let Some((path, symbol)) = anchor else {
         return refused(text!(
@@ -365,10 +372,7 @@ fn structural(
 }
 
 fn envelope(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
-    if object(frame, "envelope", "the frame")?
-        .get_text(input.name)
-        .is_some()
-    {
+    if object(frame, "envelope")?.get_text(input.name).is_some() {
         return Ok(());
     }
     refused(text!(
@@ -380,85 +384,126 @@ fn envelope(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
 
 fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
     let name = input.name;
-    let (fields, stages) = (
-        object(frame, "fields", "the frame")?,
-        object(frame, "stages", "the frame")?,
-    );
+    let (fields, stages) = (object(frame, "fields")?, object(frame, "stages")?);
     let field = input.key("field")?;
     hashable(name, "field", field)?;
-    let no_field = || {
-        refused(text!(
+    let Some(found) = held_term(input, frame, [stages, fields], field)? else {
+        return refused(text!(
             "measured input ",
             name,
             " is no frame field of its unit, class and stratum"
-        ))
+        ));
     };
-    let Value::String(key) = field else {
-        return no_field();
-    };
-    let unit = input.key("unit")?;
-    let found = term(&[stages, fields], key);
-    let mut held = false;
-    if let Some(found) = found
-        && equal(member(found, field, "unit")?, unit)
-        && input.text("stratum")?
-    {
-        let comparison = object(frame, "comparison", "the frame")?;
-        let Some(Value::Object(classes)) = comparison.get("row_classes") else {
-            return Err(Refusal::fault(Text::from(
-                "the frame's comparison holds no object under row_classes",
-            )));
-        };
-        let class = input.key("class")?;
-        held = match classes.get_text(key) {
-            Some(Value::Array(listed)) => listed.iter().any(|listed| same(listed, class)),
-            Some(_) => {
-                return Err(Refusal::fault(text!(
-                    "the frame's row classes of ",
-                    key,
-                    " are no list"
-                )));
-            }
-            None => among(name, "class", class, &CLASSES.map(|(class, _)| class))?.is_some(),
-        };
-    }
-    let Some(found) = found.filter(|_| held) else {
-        return no_field();
-    };
-    let Value::Array(field_kinds) = member(found, field, "evidence")? else {
-        return Err(Refusal::fault(text!(
-            "the frame's term ",
-            repr(field),
-            " lists no evidence"
-        )));
-    };
-    let kinds = match input.members.get("evidence") {
-        Some(Value::Array(kinds)) => Some(kinds),
-        Some(_) => None,
-        None => Some(field_kinds),
-    };
-    let admitted = match kinds {
-        Some(kinds) if !kinds.is_empty() => {
-            for kind in kinds.iter().chain(field_kinds) {
-                hashable(name, "evidence kind", kind)?;
-            }
-            kinds
-                .iter()
-                .all(|kind| field_kinds.iter().any(|listed| same(listed, kind)))
-        }
-        _ => false,
-    };
-    let Some(kinds) = kinds.filter(|_| admitted) else {
+    let Some(kinds) = admitted_kinds(input, found, field)? else {
         return refused(text!(
             "measured input ",
             name,
             " admits evidence kinds outside its field's"
         ));
     };
+    if headed_at(input, kinds)? {
+        return Ok(());
+    }
+    refused(text!(
+        "measured input ",
+        name,
+        " holds `at` keys outside the frame header of its evidence kinds"
+    ))
+}
+
+fn held_term<'v>(
+    input: &Input<'_>,
+    frame: &'v Value,
+    tables: [&'v Object; 2],
+    field: &Value,
+) -> Result<Option<&'v Value>, Refusal> {
+    let Value::String(key) = field else {
+        return Ok(None);
+    };
+    let Some(found) = term(&tables, key) else {
+        return Ok(None);
+    };
+    if !(equal(member(found, field, "unit")?, input.key("unit")?) && input.text("stratum")?) {
+        return Ok(None);
+    }
+    let Some(Value::Object(classes)) = object(frame, "comparison")?.get("row_classes") else {
+        return Err(Refusal::fault(Text::from(
+            "the frame's comparison holds no object under row_classes",
+        )));
+    };
+    let class = input.key("class")?;
+    let held = match classes.get_text(key) {
+        Some(Value::Array(listed)) => listed.iter().any(|listed| same(listed, class)),
+        Some(_) => {
+            return Err(Refusal::fault(text!(
+                "the frame's row classes of ",
+                key,
+                " are no list"
+            )));
+        }
+        // The fourth rule has held the class among the frame's classes.
+        None => true,
+    };
+    Ok(held.then_some(found))
+}
+
+/// `admitted_kinds` returns the evidence kinds of the input, its own `evidence` or else the term's,
+/// where they form a non-empty list whose members are all among the term's. The input's own
+/// members pass [`hashable`] before `admitted_kinds` checks the term's list for an array or an
+/// object.
+fn admitted_kinds<'v>(
+    input: &Input<'v>,
+    found: &'v Value,
+    field: &Value,
+) -> Result<Option<&'v [Value]>, Refusal> {
+    let own = input.members.get("evidence");
+    let listed = member(found, field, "evidence")?;
+    let Some(Value::Array(kinds)) = own.or(Some(listed)) else {
+        return Ok(None);
+    };
+    if kinds.is_empty() {
+        return Ok(None);
+    }
+    if own.is_some() {
+        for kind in kinds {
+            hashable(input.name, "evidence kind", kind)?;
+        }
+    }
+    let Value::Array(field_kinds) = listed else {
+        return Err(Refusal::fault(text!(
+            "the frame's term ",
+            repr(field),
+            " lists no evidence"
+        )));
+    };
+    if let Some(kind) = field_kinds
+        .iter()
+        .find(|kind| matches!(kind, Value::Array(_) | Value::Object(_)))
+    {
+        return Err(Refusal::fault(text!(
+            "the frame's term ",
+            repr(field),
+            " lists the ",
+            type_name(kind),
+            " ",
+            repr(kind),
+            " as an evidence kind"
+        )));
+    }
+    let held = own.is_none()
+        || kinds
+            .iter()
+            .all(|kind| field_kinds.iter().any(|listed| same(listed, kind)));
+    Ok(held.then_some(kinds.as_slice()))
+}
+
+/// `headed_at` holds where the input's `at` is absent, or is an object whose values are texts and
+/// whose every key is a key of [`HEADER`] that lists each of `kinds`.
+fn headed_at(input: &Input<'_>, kinds: &[Value]) -> Result<bool, Refusal> {
     let at = match input.members.get("at") {
-        None => Some(&Object::new()),
-        Some(Value::Object(at)) => Some(at),
-        Some(_) => None,
+        None => return Ok(true),
+        Some(Value::Object(at)) => at,
+        Some(_) => return Ok(false),
     };
     let Value::Object(header) = &*HEADER else {
         return Err(Refusal::fault(Text::from(
@@ -471,23 +516,14 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
             .all(|kind| listed.iter().any(|listed| same(listed, kind))),
         _ => false,
     };
-    let kept = at.is_some_and(|at| {
-        at.iter()
-            .all(|(_, value)| matches!(value, Value::String(_)))
-            && at.iter().all(|(key, _)| headed(key))
-    });
-    if kept {
-        return Ok(());
-    }
-    refused(text!(
-        "measured input ",
-        name,
-        " holds `at` keys outside the frame header of its evidence kinds"
-    ))
+    Ok(at
+        .iter()
+        .all(|(_, value)| matches!(value, Value::String(_)))
+        && at.iter().all(|(key, _)| headed(key)))
 }
 
 fn calibrated(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
-    let calibration = object(frame, "calibration", "the frame")?;
+    let calibration = object(frame, "calibration")?;
     let key = input.key("term")?;
     hashable(input.name, "term", key)?;
     let found = match key {

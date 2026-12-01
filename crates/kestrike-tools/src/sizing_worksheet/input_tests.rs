@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -8,7 +9,7 @@ use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::replay::replay;
 use crate::measurement_frame::test_support::{items, members};
-use crate::measurement_frame::tracked_tree::{repository, sources, starts};
+use crate::measurement_frame::tracked_tree::{git, repository, sources, starts};
 use crate::measurement_frame::{Sources, UNITS as FRAME_UNITS};
 use crate::paths::tests::Scratch;
 use crate::sizing_worksheet::Constants;
@@ -61,6 +62,16 @@ fn rows() -> impl Iterator<Item = &'static Object> {
     items(DOCUMENT.get("rows").expect("the document holds its rows"))
         .iter()
         .map(members)
+}
+
+fn links() -> Vec<(&'static str, &'static str)> {
+    items(DOCUMENT.get("links").expect("the document holds its links"))
+        .iter()
+        .map(|pair| match items(pair) {
+            [link, target] => (word(link), word(target)),
+            other => panic!("a link is a path and a target, not {other:?}"),
+        })
+        .collect()
 }
 
 fn row(name: &str) -> &'static Object {
@@ -142,6 +153,10 @@ fn planted() -> Planted {
             .collect();
     let tree = repository("input", &files);
     let root = tree.0.clone();
+    for (link, target) in links() {
+        symlink(target, root.join(link)).expect("the link is made");
+    }
+    git(&root, &["add", "--all"]);
     let stand_ins = Scratch::new("input-lister");
     let cargo = replay(&stand_ins.0);
     let replies = stand_ins.0.join("rust");
@@ -181,20 +196,31 @@ impl Planted {
 
     /// `answer` returns the library's answer to `call` in the form the recorder writes the
     /// script's: `null` for a passed input, and an object naming a refusal's sentence or a fault's.
-    fn answer(&self, sources: &mut Sources, call: &Call) -> Value {
+    fn answer(&self, sources: &mut Sources, constants: &mut Constants, call: &Call) -> Value {
         let counts: Vec<&str> = call.counts.iter().map(String::as_str).collect();
-        let mut constants = Constants::new();
         match check_input(
             &call.name,
             &call.entry,
             &call.frame,
             sources,
-            &mut constants,
+            constants,
             &counts,
         ) {
             Ok(()) => Value::Null,
             Err(refusal) => self.refusal(&refusal),
         }
+    }
+
+    fn relink(&self, target: &str) {
+        for (link, _) in links() {
+            self.relink_to(link, target);
+        }
+    }
+
+    fn relink_to(&self, link: &str, target: &str) {
+        let path = self.root.join(link);
+        fs::remove_file(&path).expect("the link is removed");
+        symlink(target, &path).expect("the link is made");
     }
 
     fn refusal(&self, refusal: &Refusal) -> Value {
@@ -263,14 +289,26 @@ fn answers(case: &str) -> usize {
     let planted = planted();
     let mut sources = planted.sources();
     let mut count = 0;
+    let mut constants = Constants::new();
     for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
+        if row.get("keep") != Some(&Value::Bool(true)) {
+            constants = Constants::new();
+        }
+        if let Some(target) = row.get("link") {
+            planted.relink(word(target));
+        }
         let upto = row.get("upto").map(word);
         assert!(
             upto.is_none()
                 || matches!(row.get("differs"), Some(Value::String(named)) if !named.is_empty()),
             "a row cut through upto names its difference: {row:?}"
         );
-        let found = planted.answer(&mut sources, &call(row));
+        let found = planted.answer(&mut sources, &mut constants, &call(row));
+        if row.get("link").is_some() {
+            for (link, target) in links() {
+                planted.relink_to(link, target);
+            }
+        }
         assert_eq!(cut(&found, upto), cut(expected(row), upto), "{row:?}");
         count += 1;
     }
@@ -284,19 +322,15 @@ fn answers(case: &str) -> usize {
 fn differences(left: &Call, right: &Call) -> usize {
     let apart = |left: &Value, right: &Value| match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
-            let keys: Vec<&Text> = left
+            let changed = left
                 .iter()
-                .chain(right.iter())
-                .map(|(key, _)| key)
-                .collect();
-            let mut seen: Vec<&Text> = Vec::new();
-            keys.into_iter()
-                .filter(|key| {
-                    let fresh = !seen.contains(key);
-                    seen.push(key);
-                    fresh && left.get_text(key) != right.get_text(key)
-                })
-                .count()
+                .filter(|(key, value)| right.get_text(key) != Some(value))
+                .count();
+            changed
+                + right
+                    .iter()
+                    .filter(|(key, _)| left.get_text(key).is_none())
+                    .count()
         }
         (left, right) => usize::from(left != right),
     };
@@ -324,22 +358,42 @@ fn beside(row: &Object) -> &'static Object {
     control
 }
 
-const CASES: [&str; 14] = [
-    "a_frame_without_a_member_a_rule_reads_is_a_fault",
-    "a_looked_up_array_or_object_is_a_fault",
-    "calibrated_rule_refuses_a_term_of_another_unit",
-    "each_kind_passes",
-    "envelope_rule_refuses_a_name_outside_the_envelope",
-    "handoff_rule_refuses_an_empty_owner_or_draft",
-    "measured_rules_refuse_alone_and_in_order",
-    "owner_rule_takes_a_whole_count_or_a_finite_number",
-    "rule_four_refuses_a_class_outside_the_frame",
-    "rule_one_refuses_each_kind_alone",
-    "rule_three_refuses_a_mark_other_than_true",
-    "rule_two_refuses_a_unit_outside_the_set",
-    "structural_rules_refuse_alone_and_in_order",
-    "the_four_common_rules_refuse_in_order",
-];
+macro_rules! cases {
+    ($($(#[$doc:meta])* $case:ident = $rows:expr,)+) => {
+        const CASES: &[&str] = &[$(stringify!($case)),+];
+        $(
+            $(#[$doc])*
+            #[test]
+            fn $case() {
+                assert_eq!(answers(stringify!($case)), $rows);
+            }
+        )+
+    };
+}
+
+cases! {
+    a_frame_without_a_member_a_rule_reads_is_a_fault = 12,
+    a_looked_up_array_or_object_is_a_fault = 15,
+    a_moved_link_keeps_its_first_anchor = 3,
+    calibrated_rule_refuses_a_term_of_another_unit = 4,
+    each_kind_passes = 10,
+    envelope_rule_refuses_a_name_outside_the_envelope = 2,
+    handoff_rule_refuses_an_empty_owner_or_draft = 4,
+    measured_rules_refuse_alone_and_in_order = 40,
+    owner_rule_takes_a_whole_count_or_a_finite_number = 24,
+    rule_four_refuses_a_class_outside_the_frame = 6,
+    /// A required key absent, an optional key of another kind, an entry that is no object, and a
+    /// `kind` of `true`, `1`, `null` or an unknown text each give the first rule's sentence, which
+    /// lists the six kinds in code point order.
+    rule_one_refuses_each_kind_alone = 32,
+    rule_three_refuses_a_mark_other_than_true = 10,
+    /// A unit outside the twenty-six gives the second rule's sentence, which writes the unit as
+    /// `repr` writes it: `5`, `2.5`, `True`, `None`, a text in double quotes where it holds a
+    /// single quote alone, and a control character escaped.
+    rule_two_refuses_a_unit_outside_the_set = 15,
+    structural_rules_refuse_alone_and_in_order = 33,
+    the_four_common_rules_refuse_in_order = 6,
+}
 
 #[test]
 fn every_recorded_row_belongs_to_a_case_of_this_file() {
@@ -351,80 +405,53 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-#[test]
-fn each_kind_passes() {
-    answers("each_kind_passes");
-}
-
-/// A required key absent, an optional key of another kind, an entry that is no object, and a `kind`
-/// of `true`, `1`, `null` or an unknown text each give the first rule's sentence, which lists the
-/// six kinds in code point order.
-#[test]
-fn rule_one_refuses_each_kind_alone() {
-    answers("rule_one_refuses_each_kind_alone");
-}
-
-/// A unit outside the twenty-six gives the second rule's sentence, which writes the unit as
-/// `repr` writes it: `5`, `2.5`, `True`, `None`, a text in double quotes where it holds a single
-/// quote alone, and a control character escaped.
-#[test]
-fn rule_two_refuses_a_unit_outside_the_set() {
-    answers("rule_two_refuses_a_unit_outside_the_set");
-}
-
-#[test]
-fn rule_three_refuses_a_mark_other_than_true() {
-    answers("rule_three_refuses_a_mark_other_than_true");
-}
-
-#[test]
-fn rule_four_refuses_a_class_outside_the_frame() {
-    answers("rule_four_refuses_a_class_outside_the_frame");
-}
-
-#[test]
-fn the_four_common_rules_refuse_in_order() {
-    answers("the_four_common_rules_refuse_in_order");
-}
+const STATED: [&str; 29] = [
+    "a constant past 128 bits",
+    "a term's evidence member a list",
+    "a term's evidence member a list, the input naming none",
+    "a term's evidence member an object",
+    "a term's evidence that is a text",
+    "an envelope that is a text",
+    "an evidence member a list",
+    "an evidence member an object",
+    "an unassigned code point in a unit",
+    "calibrated without the frame's calibration",
+    "calibrated without the frame's calibration.volume_bandwidth.unit",
+    "class a list",
+    "class an object",
+    "envelope without the frame's envelope",
+    "field a list",
+    "field an object",
+    "kind a list",
+    "kind an object",
+    "measured without the frame's comparison",
+    "measured without the frame's comparison.row_classes",
+    "measured without the frame's fields",
+    "measured without the frame's stages",
+    "measured without the frame's stages.detection.evidence",
+    "measured without the frame's stages.detection.unit",
+    "row classes that are a text",
+    "term a list",
+    "term an object",
+    "unit a list",
+    "unit an object",
+];
 
 #[test]
-fn structural_rules_refuse_alone_and_in_order() {
-    answers("structural_rules_refuse_alone_and_in_order");
-}
-
-#[test]
-fn envelope_rule_refuses_a_name_outside_the_envelope() {
-    answers("envelope_rule_refuses_a_name_outside_the_envelope");
-}
-
-#[test]
-fn measured_rules_refuse_alone_and_in_order() {
-    answers("measured_rules_refuse_alone_and_in_order");
-}
-
-#[test]
-fn calibrated_rule_refuses_a_term_of_another_unit() {
-    answers("calibrated_rule_refuses_a_term_of_another_unit");
-}
-
-#[test]
-fn handoff_rule_refuses_an_empty_owner_or_draft() {
-    answers("handoff_rule_refuses_an_empty_owner_or_draft");
-}
-
-#[test]
-fn owner_rule_takes_a_whole_count_or_a_finite_number() {
-    answers("owner_rule_takes_a_whole_count_or_a_finite_number");
-}
-
-#[test]
-fn a_looked_up_array_or_object_is_a_fault() {
-    answers("a_looked_up_array_or_object_is_a_fault");
-}
-
-#[test]
-fn a_frame_without_a_member_a_rule_reads_is_a_fault() {
-    answers("a_frame_without_a_member_a_rule_reads_is_a_fault");
+fn only_the_stated_rows_answer_otherwise_than_the_script() {
+    let mut stated: Vec<&str> = rows()
+        .filter(|row| row.get("library").is_some())
+        .map(|row| word(row.get("name").expect("a row is named")))
+        .collect();
+    stated.sort_unstable();
+    assert_eq!(stated, STATED);
+    let cut: Vec<(&str, &str)> = rows()
+        .filter_map(|row| {
+            let upto = row.get("upto")?;
+            Some((word(row.get("name").expect("a row is named")), word(upto)))
+        })
+        .collect();
+    assert_eq!(cut, [("path absent", "does not resolve: ")]);
 }
 
 #[test]
@@ -498,7 +525,7 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
     for (sentence, name) in ALONE {
         let row = row(name);
         let control = beside(row);
-        let found = planted.answer(&mut sources, &call(row));
+        let found = planted.answer(&mut sources, &mut Constants::new(), &call(row));
         let Value::Object(refused) = &found else {
             panic!("{name} is refused, not {found:?}");
         };
@@ -508,7 +535,7 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
             assert!(!said.contains(other), "{name} breaks one rule: {said:?}");
         }
         assert_eq!(
-            planted.answer(&mut sources, &call(control)),
+            planted.answer(&mut sources, &mut Constants::new(), &call(control)),
             Value::Null,
             "{name}"
         );
@@ -521,13 +548,19 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
     let mut sources = planted.sources();
     let row = row("value 0");
     let control = beside(row);
-    assert_ne!(planted.answer(&mut sources, &call(row)), Value::Null);
+    assert_ne!(
+        planted.answer(&mut sources, &mut Constants::new(), &call(row)),
+        Value::Null
+    );
     assert_eq!(
         starts(&planted.log).len(),
         0,
         "the refused value lists no source"
     );
-    assert_eq!(planted.answer(&mut sources, &call(control)), Value::Null);
+    assert_eq!(
+        planted.answer(&mut sources, &mut Constants::new(), &call(control)),
+        Value::Null
+    );
     assert_eq!(
         starts(&planted.log).len(),
         1,
@@ -536,13 +569,34 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
 }
 
 #[test]
-fn the_sets_stand_in_code_point_order_and_the_units_join_the_frame_and_the_counts() {
-    let ordered = |names: &[&str]| names.windows(2).all(|pair| pair[0] < pair[1]);
-    assert!(ordered(&COUNTS) && ordered(&UNITS) && ordered(&OPTIONAL));
-    assert!(ordered(&INPUT_KEYS.map(|(kind, _)| kind)));
-    assert!(INPUT_KEYS.iter().all(|(_, keys)| ordered(keys)));
-    assert!(ordered(&OPTIONAL_BY_KIND.map(|(kind, _)| kind)));
-    assert!(OPTIONAL_BY_KIND.iter().all(|(_, keys)| ordered(keys)));
+fn the_sets_are_the_scripts_and_the_units_join_the_frame_and_the_counts() {
+    let sets = members(
+        DOCUMENT
+            .get("sets")
+            .expect("the document holds the script's sets"),
+    );
+    let set = |name: &str| -> Vec<&str> {
+        items(sets.get(name).expect("the document holds the set"))
+            .iter()
+            .map(word)
+            .collect()
+    };
+    let table = |name: &str| -> Vec<(String, Vec<&str>)> {
+        members(sets.get(name).expect("the document holds the table"))
+            .iter()
+            .map(|(kind, keys)| (kind.to_string(), items(keys).iter().map(word).collect()))
+            .collect()
+    };
+    let rust = |rows: &[(&str, &[&'static str])]| -> Vec<(String, Vec<&'static str>)> {
+        rows.iter()
+            .map(|(kind, keys)| ((*kind).to_owned(), keys.to_vec()))
+            .collect()
+    };
+    assert_eq!(set("COUNTS"), COUNTS);
+    assert_eq!(set("UNITS"), *UNITS);
+    assert_eq!(set("OPTIONAL"), OPTIONAL);
+    assert_eq!(table("INPUT_KEYS"), rust(&INPUT_KEYS));
+    assert_eq!(table("OPTIONAL_BY_KIND"), rust(&OPTIONAL_BY_KIND));
     let mut joined: Vec<&str> = FRAME_UNITS
         .iter()
         .chain(&COUNTS)
@@ -551,7 +605,7 @@ fn the_sets_stand_in_code_point_order_and_the_units_join_the_frame_and_the_count
         .collect();
     joined.sort_unstable();
     joined.dedup();
-    assert_eq!(joined, UNITS);
+    assert_eq!(joined, *UNITS);
 }
 
 #[test]

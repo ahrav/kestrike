@@ -1,15 +1,102 @@
 {
  "recorded": {
-  "commit": "0d96fae44341ff92448865e1f81098a669efa62a",
+  "commit": "74192c490c774be8bc5b39d4c55ad9c339c6b793",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "recorder_sha256": "862fdaba4a3bbd0c2af13f0fc936b00e2528da001ee3fd9ad01c0a3f1529a453",
+  "recorder_sha256": "d0ba1ed3b72ac4494c6f78aab74615de5f3c3c0566d16e525a1f8d861f19d7b2",
   "commands": [
    "python3 -I build.py cases.json",
    "python3 -I record.py <checkout> cases.json input_recorded.json"
   ]
+ },
+ "sets": {
+  "COUNTS": [
+   "attachments",
+   "attempts",
+   "entries",
+   "extents",
+   "objects",
+   "ops",
+   "passes",
+   "recoveries",
+   "requests",
+   "shards",
+   "slots",
+   "suffixes",
+   "units",
+   "volumes"
+  ],
+  "UNITS": [
+   "attachments",
+   "attempts",
+   "bytes",
+   "bytes/s",
+   "cpu-s",
+   "entries",
+   "extents",
+   "extents/object",
+   "gauge",
+   "lsn",
+   "mutations/s",
+   "objects",
+   "ops",
+   "ops/s",
+   "passes",
+   "ratio",
+   "recoveries",
+   "requests",
+   "requests/s",
+   "s",
+   "shards",
+   "slots",
+   "suffixes",
+   "units",
+   "us",
+   "volumes"
+  ],
+  "INPUT_KEYS": {
+   "calibrated": [
+    "term"
+   ],
+   "envelope": [],
+   "handoff": [
+    "draft",
+    "owner"
+   ],
+   "measured": [
+    "class",
+    "field",
+    "stratum"
+   ],
+   "owner": [
+    "owner",
+    "value"
+   ],
+   "structural": [
+    "path",
+    "symbol",
+    "value"
+   ]
+  },
+  "OPTIONAL": [
+   "persisted",
+   "store"
+  ],
+  "OPTIONAL_BY_KIND": {
+   "handoff": [
+    "class"
+   ],
+   "measured": [
+    "at",
+    "evidence"
+   ],
+   "owner": [
+    "class",
+    "floor"
+   ]
+  }
  },
  "frame": {
   "record": "frame",
@@ -1266,7 +1353,25 @@
   ],
   [
    "crate/src/lib.rs",
-   "pub const PAGE: usize = 4_096;\npub(crate) const INNER: usize = 7;\npub const TEXT: &str = \"x\";\npub const HUGE: u128 = 1 << 128;\n#[cfg(test)]\npub const GATED: usize = 3;\n"
+   "pub const PAGE: usize = 4_096;\npub(crate) const INNER: usize = 7;\npub const TEXT: &str = \"x\";\npub const HUGE: u128 = 1 << 128;\n#[cfg(test)]\npub const GATED: usize = 3;\npub const WIDE: u64 = 9007199254740993;\npub const WORDS: usize = 5;\npub struct WORDS {}\npub enum Shape {\n    WORDS,\n}\npub const REFUSED: usize = crate::broken::X;\npub mod a;\npub mod b;\npub mod broken;\n"
+  ],
+  [
+   "crate/src/a.rs",
+   "pub const SHIFT: usize = 1;\n"
+  ],
+  [
+   "crate/src/b.rs",
+   "const SHIFT: usize = 2;\n"
+  ],
+  [
+   "crate/src/broken.rs",
+   "pub const X: usize = 1;\nfn (\n"
+  ]
+ ],
+ "links": [
+  [
+   "crate/src/now.rs",
+   "a.rs"
   ]
  ],
  "inputs": {
@@ -2164,6 +2269,28 @@
   },
   {
    "case": "rule_two_refuses_a_unit_outside_the_set",
+   "name": "an unassigned code point in a unit",
+   "input": "handoff",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "͸"
+    ]
+   ],
+   "beside": "handoff passes",
+   "library": {
+    "refused": "malformed sizing worksheet: input recovery_ops unit '͸' is not one of ['attachments', 'attempts', 'bytes', 'bytes/s', 'cpu-s', 'entries', 'extents', 'extents/object', 'gauge', 'lsn', 'mutations/s', 'objects', 'ops', 'ops/s', 'passes', 'ratio', 'recoveries', 'requests', 'requests/s', 's', 'shards', 'slots', 'suffixes', 'units', 'us', 'volumes']"
+   },
+   "differs": "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (339)",
+   "script": {
+    "refused": "malformed sizing worksheet: input recovery_ops unit '\\u0378' is not one of ['attachments', 'attempts', 'bytes', 'bytes/s', 'cpu-s', 'entries', 'extents', 'extents/object', 'gauge', 'lsn', 'mutations/s', 'objects', 'ops', 'ops/s', 'passes', 'ratio', 'recoveries', 'requests', 'requests/s', 's', 'shards', 'slots', 'suffixes', 'units', 'us', 'volumes']"
+   }
+  },
+  {
+   "case": "rule_two_refuses_a_unit_outside_the_set",
    "name": "the unit extents/object passes",
    "input": "handoff",
    "entry": [
@@ -2613,6 +2740,58 @@
    }
   },
   {
+   "case": "the_four_common_rules_refuse_in_order",
+   "name": "the unit breaks before a class of a list",
+   "input": "handoff",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "fortnights"
+    ],
+    [
+     "set",
+     [
+      "class"
+     ],
+     [
+      "x"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: input recovery_ops unit 'fortnights' is not one of ['attachments', 'attempts', 'bytes', 'bytes/s', 'cpu-s', 'entries', 'extents', 'extents/object', 'gauge', 'lsn', 'mutations/s', 'objects', 'ops', 'ops/s', 'passes', 'ratio', 'recoveries', 'requests', 'requests/s', 's', 'shards', 'slots', 'suffixes', 'units', 'us', 'volumes']"
+   }
+  },
+  {
+   "case": "the_four_common_rules_refuse_in_order",
+   "name": "the kind breaks before a unit of a list",
+   "input": "handoff",
+   "entry": [
+    [
+     "set",
+     [
+      "extra"
+     ],
+     1
+    ],
+    [
+     "set",
+     [
+      "unit"
+     ],
+     [
+      "ops"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: input recovery_ops is no ['calibrated', 'envelope', 'handoff', 'measured', 'owner', 'structural'] input"
+   }
+  },
+  {
    "case": "structural_rules_refuse_alone_and_in_order",
    "name": "value 0",
    "input": "structural",
@@ -3043,6 +3222,180 @@
    },
    "differs": "the constant's 128 bits (351)",
    "script": null
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "a wide constant equals its integer",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const WIDE"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     9007199254740993
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "a wide constant against the nearest float",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const WIDE"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     9007199254740992.0
+    ]
+   ],
+   "beside": "a wide constant equals its integer",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page records 9007199254740992.0, but crate/src/lib.rs declares WIDE as 9007199254740993"
+   }
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "an anchor of a constant of a shared name",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const WORDS"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     5
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "an anchor of a struct takes the constant of its name",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub struct WORDS"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     5
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "an anchor of a variant takes the constant of its name",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "WORDS"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     5
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "an anchor of a struct against another value",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub struct WORDS"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     6
+    ]
+   ],
+   "beside": "an anchor of a struct takes the constant of its name",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page records 6, but crate/src/lib.rs declares WORDS as 5"
+   }
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "a constant that names a file the lister refuses",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const REFUSED"
+    ]
+   ],
+   "beside": "structural passes",
+   "script": {
+    "refused": "Rust source <root>/crate/src/broken.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
+  },
+  {
+   "case": "structural_rules_refuse_alone_and_in_order",
+   "name": "an anchor in a file the lister refuses",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "crate/src/broken.rs"
+    ]
+   ],
+   "beside": "structural passes",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page: source crate/src/broken.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
   },
   {
    "case": "structural_rules_refuse_alone_and_in_order",
@@ -3755,6 +4108,301 @@
    ],
    "script": {
     "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the unit breaks before the comparison is read",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "us"
+    ]
+   ],
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the stratum breaks before the comparison is read",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "stratum"
+     ],
+     ""
+    ]
+   ],
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison"
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "the term breaks before a list in the term's evidence",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "unit"
+     ],
+     "us"
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection is no frame field of its unit, class and stratum"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "evidence of one kind inside the term's and one outside",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "two kinds under an at key that lists both pass",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "rate": "n_max"
+     }
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "two kinds under an at key that lists one",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ],
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "device_model": "n_max"
+     }
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      "simulation"
+     ]
+    ]
+   ],
+   "beside": "two kinds under an at key that lists both pass",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "a second at key outside the header",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "device_model": "n_max",
+      "nope": "x"
+     }
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "a second at value no text",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "at"
+     ],
+     {
+      "device_model": "n_max",
+      "cpu_family": 1
+     }
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "evidence of null",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     null
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "at of null",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "at"
+     ],
+     null
+    ]
+   ],
+   "beside": "measured passes",
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection holds `at` keys outside the frame header of its evidence kinds"
+   }
+  },
+  {
+   "case": "measured_rules_refuse_alone_and_in_order",
+   "name": "empty evidence over a term's evidence of null",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     []
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     null
+    ]
+   ],
+   "script": {
+    "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
    }
   },
   {
@@ -4678,6 +5326,123 @@
    }
   },
   {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a term's evidence member a list",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame's term 'detection' lists the list ['model'] as an evidence kind"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a term's evidence member an object",
+   "input": "measured",
+   "entry": [
+    [
+     "set",
+     [
+      "evidence"
+     ],
+     [
+      "hardware"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      {
+       "k": 1
+      }
+     ]
+    ]
+   ],
+   "beside": "measured passes",
+   "library": {
+    "fault": "the frame's term 'detection' lists the dict {'k': 1} as an evidence kind"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
+   "case": "a_looked_up_array_or_object_is_a_fault",
+   "name": "a term's evidence member a list, the input naming none",
+   "input": "measured",
+   "entry": [
+    [
+     "drop",
+     [
+      "evidence"
+     ]
+    ]
+   ],
+   "frame": [
+    [
+     "set",
+     [
+      "stages",
+      "detection",
+      "evidence"
+     ],
+     [
+      "hardware",
+      [
+       "model"
+      ]
+     ]
+    ]
+   ],
+   "beside": "evidence absent passes",
+   "library": {
+    "fault": "the frame's term 'detection' lists the list ['model'] as an evidence kind"
+   },
+   "differs": "a fault's sentence (362)",
+   "script": {
+    "raises": "TypeError"
+   }
+  },
+  {
    "case": "a_frame_without_a_member_a_rule_reads_is_a_fault",
    "name": "envelope without the frame's envelope",
    "input": "envelope",
@@ -4950,10 +5715,106 @@
    "script": {
     "refused": "malformed sizing worksheet: measured input detection admits evidence kinds outside its field's"
    }
+  },
+  {
+   "case": "a_moved_link_keeps_its_first_anchor",
+   "name": "a link to the first file passes",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "crate/src/now.rs"
+    ],
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const SHIFT"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     1
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "a_moved_link_keeps_its_first_anchor",
+   "name": "the moved link keeps the first anchor",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "crate/src/now.rs"
+    ],
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const SHIFT"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     2
+    ]
+   ],
+   "link": "b.rs",
+   "keep": true,
+   "script": null
+  },
+  {
+   "case": "a_moved_link_keeps_its_first_anchor",
+   "name": "the moved link under a fresh cache",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "crate/src/now.rs"
+    ],
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const SHIFT"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     2
+    ]
+   ],
+   "link": "b.rs",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/now.rs declares no 'pub const SHIFT' outside docstrings and test items"
+   }
   }
  ],
  "replies": {
-  "e0cd84475e1298c401e31a2b76ee8f2ee7ae0ae3a63919b9df8935fc78862445": "production\titem\tpub const PAGE\nproduction\tvalue\tpub const PAGE = 4096\nproduction\titem\tpub(crate) const INNER\nproduction\tvalue\tpub(crate) const INNER = 7\nproduction\titem\tpub const TEXT\nproduction\titem\tpub const HUGE\nproduction\tvalue\tpub const HUGE = (1 << 128)\ngated\titem\tpub const GATED\ngated\tvalue\tpub const GATED = 3\n"
+  "290f2d33c550dfa0bc8ad5bd625857a855a6bed3ec4581df614750533655124c": "production\titem\tpub const PAGE\nproduction\tvalue\tpub const PAGE = 4096\nproduction\titem\tpub(crate) const INNER\nproduction\tvalue\tpub(crate) const INNER = 7\nproduction\titem\tpub const TEXT\nproduction\titem\tpub const HUGE\nproduction\tvalue\tpub const HUGE = (1 << 128)\ngated\titem\tpub const GATED\ngated\tvalue\tpub const GATED = 3\nproduction\titem\tpub const WIDE\nproduction\tvalue\tpub const WIDE = 9007199254740993\nproduction\titem\tpub const WORDS\nproduction\tvalue\tpub const WORDS = 5\nproduction\titem\tpub struct WORDS\nproduction\titem\tpub enum Shape\nproduction\tvariant\tWORDS\nproduction\titem\tpub const REFUSED\nproduction\tvalue\tpub const REFUSED = crate::broken::X\nproduction\tmodule\tpub mod a\nproduction\tmodule\tpub mod b\nproduction\tmodule\tpub mod broken\n",
+  "2c34289ecc10300d54d006c4b74c36bf7a9154bffe60c03750af1599402f05d8": "production\titem\tpub const SHIFT\nproduction\tvalue\tpub const SHIFT = 1\n",
+  "63cbf0ff7a7033eaa817ff20dea085f60bfba1ae0b03824c97c52e727890bf59": "production\titem\tconst SHIFT\nproduction\tvalue\tconst SHIFT = 2\n"
  },
- "refused": {}
+ "refused": {
+  "e8e1325b7b98bfc8231665f4185b3ebaa0c43134288e9d995cff7e694df88b82": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
+ }
 }
