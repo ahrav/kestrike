@@ -53,7 +53,7 @@ pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
 }
 
 pub(crate) fn no_iommu_allowed() -> bool {
-    std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
+    allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU").ok().as_deref())
 }
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
@@ -62,11 +62,7 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
 }
 
 pub(crate) fn bound(state: &Path, binding: &Recorded) -> Result<(OwnerLock, Environment), Refused> {
-    let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
-    let (instance, boot) = Host::system()
-        .instance_and_boot()
-        .ok_or_else(|| Refused::new("host"))?;
-    let nvme = admitted_volume(&lock, (&instance, &boot), binding.serial(), Some(binding))?;
+    let (lock, nvme) = attachable(&Host::system(), state, binding)?;
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
     let allowed = [address(nvme.bdf())];
@@ -84,6 +80,24 @@ pub(crate) fn arena(
     platform: TestPlatform,
 ) -> Result<BufferArena<TestPlatform>, Refused> {
     (shape.try_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
+}
+
+pub(crate) fn allows_no_iommu(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// `attachable` holds the owner lock through host identification and volume admission, then transfers the lock to the caller on success.
+pub(crate) fn attachable(
+    host: &Host,
+    state: &Path,
+    binding: &Recorded,
+) -> Result<(OwnerLock, Recorded), Refused> {
+    let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
+    let (instance, boot) = host
+        .instance_and_boot()
+        .ok_or_else(|| Refused::new("host"))?;
+    let nvme = admitted_volume(&lock, (&instance, &boot), binding.serial(), Some(binding))?;
+    Ok((lock, nvme))
 }
 
 pub(crate) fn unbound(env: Environment) -> Result<(), String> {

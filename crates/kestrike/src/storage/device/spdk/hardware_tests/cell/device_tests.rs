@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use super::binding::{Check, OwnerLock, Record, admitted_volume, controller_of, moved};
-use super::device::{arena, authorities, drawn};
+use super::binding::{
+    BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
+};
+use super::device::{allows_no_iommu, arena, attachable, authorities, drawn};
 use super::measure::{Device, Standing, advanced, as_admitted};
-use super::measure_steps_tests::freed;
+use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
     Refused, Shape, keep_store, recover_store, remove_store, settle_store, store_absent,
 };
@@ -46,6 +48,12 @@ fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
     if let Some(local) = mappings.of_another_kind() {
         assert!(local.standing(Check::Current).is_err());
     }
+    let unnamed = mappings.swapped("volume", "0000:00:1e.0");
+    let unnamed = unnamed.standing(Check::Current);
+    assert!(
+        unnamed.is_err() || unnamed.is_ok_and(|(nvme, _)| nvme.serial() == "volume"),
+        "a record whose volume ID gives no serial stands under a serial it does not record"
+    );
 }
 
 #[test]
@@ -78,6 +86,63 @@ fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     std::fs::remove_file(&path).unwrap();
     let absent = admitted_volume(&lock, host, "vol0123456789abcdef0", None);
     assert_eq!(absent, Err(Refused::new("mappings")));
+}
+
+fn attached(host: &Host, state: &Path, binding: &Recorded) -> Result<Recorded, String> {
+    freed(|| match attachable(host, state, binding) {
+        Ok((_lock, nvme)) => Ok(nvme),
+        Err(refused) if refused.code == "lock" => Err("the owner lock".to_owned()),
+        Err(refused) => Err(refused.code),
+    })
+}
+
+#[test]
+fn the_check_ahead_of_the_tenures_holds_the_mappings_file_to_the_admitted_binding_under_the_lock() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    assert_eq!(attached(&host, &state, &held).as_ref(), Ok(&held));
+    let elsewhere = moved(&held, "0000:00:1e.0");
+    let rehomed = attached(&host, &state, &elsewhere);
+    assert_eq!(rehomed, Err("mappings-volume".to_owned()));
+    let rebooted = made_host(&scratch.path().join("later"), instance, BOOT);
+    assert_ne!(boot, BOOT);
+    let stale = attached(&rebooted, &state, &held);
+    assert_eq!(stale, Err("mappings".to_owned()));
+    let unnamed = made_host(&scratch.path().join("unnamed"), "no instance", boot);
+    assert_eq!(attached(&unnamed, &state, &held), Err("host".to_owned()));
+
+    let taken = freed(|| match attachable(&host, &state, &held) {
+        Ok(taken) => Ok(taken),
+        Err(_) => Err("the owner lock".to_owned()),
+    });
+    let (lock, nvme) = taken.unwrap();
+    assert_eq!(nvme, held);
+    assert!(OwnerLock::acquire(&state).is_err());
+    let second = attachable(&host, &state, &held).map(|(_, nvme)| nvme);
+    assert_eq!(second, Err(Refused::new("lock")));
+    drop(lock);
+}
+
+#[test]
+fn the_value_1_alone_allows_a_host_with_no_iommu() {
+    assert!(allows_no_iommu(Some("1")));
+    for other in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("true"),
+        Some("1 "),
+        Some("11"),
+    ] {
+        assert!(!allows_no_iommu(other), "{other:?}");
+    }
 }
 
 #[test]

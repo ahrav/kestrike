@@ -303,6 +303,8 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
     assert!(Workload::parse(wide(1023).as_bytes()).is_ok());
     let over = "rates.concurrency: 1024 fills in flight of 1048832 bytes stage 1074003968 bytes, above the owner's bound of 1073741824";
     assert_eq!(Workload::parse(wide(1024).as_bytes()).unwrap_err(), over);
+    let both = wide(1024).replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    assert_eq!(Workload::parse(both.as_bytes()).unwrap_err(), over);
     let unweighted = wide(1024).replacen("[4096,1048576]", "[1048576,4096]", 1);
     let unweighted = unweighted.replacen(
         "\"large_object_bytes\":1048576",
@@ -808,6 +810,28 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
     for (from, to, refusal) in cases {
         let read = refused(from, &to);
         assert!(read.starts_with(refusal), "{to}: {read}");
+    }
+    let control = "a control character inside a string";
+    for (path, fault) in [
+        ("a\u{1}b", control),
+        ("a\tb", control),
+        ("a\u{1f}", control),
+        ("\\ud83d", "invalid escape"),
+        ("\\ud83d\\u0041", "invalid escape"),
+        ("\\ud83d\\ud83d", "invalid escape"),
+        ("\\ude00", "invalid escape"),
+        ("\\u12", "invalid escape"),
+        ("\\x41", "invalid escape"),
+    ] {
+        let read = refused("\"inputs\":[]", &rows(&[row(path, ZEROS)]));
+        assert!(
+            read.starts_with("byte ") && read.ends_with(fault),
+            "{path:?}: {read}"
+        );
+    }
+    for path in ["\\ud83d\\ude00", "a\\tb", "a\u{7f}b", "a b"] {
+        let read = changed("\"inputs\":[]", &rows(&[row(path, ZEROS)]));
+        assert!(Workload::parse(read.as_bytes()).is_ok(), "{path:?}");
     }
     for share in [
         "1",
