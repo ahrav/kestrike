@@ -35,7 +35,6 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// Builds a pattern whose versions start at 1. `new` rejects an empty `classes` list, unequal `classes` and `weights` counts, or any class whose metadata and body lengths sum to more than `usize::MAX`.
     pub(crate) fn new(
         seed: u64,
         keys: u64,
