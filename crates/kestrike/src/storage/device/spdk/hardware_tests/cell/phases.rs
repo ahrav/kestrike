@@ -5,11 +5,14 @@ use std::path::Path;
 
 use super::ops::Local;
 use super::owner::{
-    CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
+    CellRig, Cut, OpenRecord, Refused, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Mode, Row, run};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -37,6 +40,80 @@ pub(crate) struct Ran {
 struct Span {
     cap_us: Option<u64>,
     filling: bool,
+}
+
+struct Gated<'r, R, G> {
+    rig: &'r mut R,
+    gate: G,
+}
+
+impl<'a, R: CellRig<'a>, G: FnMut() -> Result<(), Refused>> Rig<'a> for Gated<'_, R, G> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.rig.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.rig.step(volume, out);
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.rig.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.close(volume);
+    }
+}
+
+impl<'a, R: CellRig<'a>, G: FnMut() -> Result<(), Refused>> CellRig<'a> for Gated<'_, R, G> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.rig.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.rig.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.rig.cap()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.rig.authority()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        (self.gate)()?;
+        self.rig.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.rig.driver()
+    }
+
+    fn service(&mut self) {
+        self.rig.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.rig.stop_driver(disk)
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.rig.contain(held);
+    }
 }
 
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
@@ -79,30 +156,44 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         opens: &mut Vec<OpenRecord>,
         commanded: Option<(&'static str, u64, &mut Samples)>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
-        let (mut read, clock) = (None, &mut self.clock);
-        let mut attach = || read = Some(clock());
+        let (limit_us, clock) = (self.plan.limit_us, &mut self.clock);
+        let (mut command, mut cut, mut commanded) = (None, None, commanded);
+        let gate = || {
+            let read = match clock() {
+                None => Err(Cut::new("clock")),
+                Some(at) if at >= limit_us => Err(Cut::new("limit")),
+                Some(at) => Ok(at),
+            };
+            let admitted = read.and_then(|at| {
+                if command.is_none()
+                    && let Some((phase, begin_us, samples)) = commanded.as_mut()
+                {
+                    samples.begin(phase, *begin_us, Some(at))?;
+                }
+                command = command.or(Some(at));
+                Ok(())
+            });
+            admitted.map_err(|refused| {
+                let code = refused.what.clone();
+                cut = Some(refused);
+                Refused::new(code)
+            })
+        };
+        let mut gated = Gated {
+            rig: &mut *self.rig,
+            gate,
+        };
         let (shape, dir) = (&self.plan.shape, self.dir);
-        let (record, tenure) = open(self.rig, dir, shape, storages, &mut attach);
+        let (record, tenure) = open(&mut gated, dir, shape, storages, &mut || {});
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
         opens.push(record);
-        let limit_us = self.plan.limit_us;
-        let begun = match (read, commanded) {
-            (None, _) => Err(None),
-            (Some(None), _) => Err(Some(Cut::new("clock"))),
-            (Some(Some(at)), _) if at >= limit_us => Err(Some(Cut::new("limit"))),
-            (Some(Some(command_us)), None) => Ok(command_us),
-            (Some(Some(command_us)), Some((phase, begin_us, samples))) => samples
-                .begin(phase, begin_us, Some(command_us))
-                .map(|()| command_us)
-                .map_err(Some),
-        };
-        match (tenure, begun) {
-            (Some(tenure), Ok(command_us)) => Ok((tenure, command_us)),
-            (Some(tenure), Err(cut)) => {
+        match (tenure, cut, command) {
+            (Some(tenure), None, Some(command_us)) => Ok((tenure, command_us)),
+            (Some(tenure), cut, _) => {
                 Err(self.halt(tenure, cut.unwrap_or_else(|| Cut::new("clock"))))
             }
-            (None, Err(Some(cut))) => Err(cut),
-            (None, _) => Err(Cut::new(refused)),
+            (None, Some(cut), _) => Err(cut),
+            (None, None, _) => Err(Cut::new(refused)),
         }
     }
 
