@@ -396,7 +396,31 @@ pub(crate) fn admit(
 pub(crate) enum Standing {
     None,
     Stale,
+    Published,
+    Unread,
     Unrestored,
+}
+
+pub(crate) fn stood(binder: &Binder) -> Standing {
+    let lock = OwnerLock::acquire(binder.state_dir()).ok();
+    let held = (binder.host().instance_and_boot().zip(lock))
+        .map(|((instance, boot), lock)| binding::held(&lock, (&instance, &boot)));
+    match held {
+        Some(Ok(None)) => Standing::None,
+        Some(Ok(Some((_, true)))) => Standing::Published,
+        Some(Ok(Some((_, false)))) => Standing::Stale,
+        Some(Err(_)) | None => Standing::Unread,
+    }
+}
+
+pub(crate) fn handed_back(standing: Standing, release: impl FnOnce() -> Released) -> Released {
+    match standing {
+        Standing::None => Err("no bind stood".to_owned()),
+        Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
+        Standing::Published => Err("a mappings file of this boot stands".to_owned()),
+        Standing::Unread => Err("the mappings file is unread behind the refused bind".to_owned()),
+        Standing::Unrestored => release(),
+    }
 }
 
 pub(crate) fn bind(
@@ -439,7 +463,7 @@ pub(crate) fn bind(
     let bound = bound.map_err(|unbound| {
         let standing = match unbound.unrestored {
             true => Standing::Unrestored,
-            false => Standing::None,
+            false => stood(binder),
         };
         let step = match unbound.manifest {
             true => "wc-manifest",
@@ -1115,13 +1139,9 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: match standing {
-            Standing::None => Err("no bind stood".to_owned()),
-            Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
-            Standing::Unrestored => {
-                release(&device.serial, device.bound.as_ref(), &binder, limit_us)
-            }
-        },
+        released: handed_back(standing, || {
+            release(&device.serial, device.bound.as_ref(), &binder, limit_us)
+        }),
         teardown: None,
         unstopped: false,
     };

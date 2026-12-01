@@ -1541,3 +1541,48 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     std::fs::remove_file(entry.join("nsid")).unwrap();
     assert!(!same_node(&sys, rdev, &serial, &expected));
 }
+
+#[test]
+fn a_refused_bind_reports_the_mappings_file_that_stands_and_releases_none_of_them() {
+    use super::binding::{BOOT, Binder, mappings_path};
+    use super::measure::{Standing, handed_back, stood};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    let pair = mappings.pair();
+    let (now, rebooted) = (scratch.path().join("now"), scratch.path().join("later"));
+    let current = Binder::new(made_host(&now, pair.0, pair.1), state.clone());
+    let later = Binder::new(made_host(&rebooted, pair.0, BOOT), state.clone());
+    let read = |binder: &Binder| {
+        let mut standing = stood(binder);
+        let mut tries = 0;
+        while standing == Standing::Unread && tries < 400 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            standing = stood(binder);
+            tries += 1;
+        }
+        standing
+    };
+    assert_eq!(read(&current), Standing::None);
+    mappings.write(&state);
+    assert_eq!(read(&current), Standing::Published);
+    assert_eq!(read(&later), Standing::Stale);
+    let other = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(stood(&current), Standing::Unread);
+    drop(other);
+    std::fs::remove_file(mappings_path(&state)).unwrap();
+    std::fs::create_dir(mappings_path(&state)).unwrap();
+    assert_eq!(stood(&current), Standing::Unread);
+
+    let unreleased = || -> super::record::Released { panic!("a release ran") };
+    let text = |standing| handed_back(standing, unreleased).unwrap_err();
+    assert_eq!(text(Standing::None), "no bind stood");
+    let stale = "a mappings file of another boot stands";
+    assert_eq!(text(Standing::Stale), stale);
+    let published = "a mappings file of this boot stands";
+    assert_eq!(text(Standing::Published), published);
+    assert!(text(Standing::Unread).contains("unread"));
+    assert_eq!(handed_back(Standing::Unrestored, released), released());
+}
