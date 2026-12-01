@@ -98,7 +98,7 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
-pub type Admit<'a> = Box<dyn FnMut() -> Result<(), SpdkAttachError> + 'a>;
+pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<(), SpdkAttachError> + 'a>;
 
 /// A reserving fencer times reservation commands on `clock` under `limits`. A single-reach fencer connects and
 /// waits for ready.
@@ -633,7 +633,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         match &mut self.admit {
-            Some(admit) => admit().map_err(Start::Attach),
+            Some(admit) => admit(reach).map_err(Start::Attach),
             None => Ok(()),
         }
     }

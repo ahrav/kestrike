@@ -43,7 +43,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 
 /// An admission that passes.
 pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
-    Box::new(|| Ok(()))
+    Box::new(|_| Ok(()))
 }
 
 fn disk_over(
@@ -965,7 +965,7 @@ fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admissi
                     called.set(true);
                     Ok((disk, own))
                 },
-                Box::new(move || {
+                Box::new(move |_| {
                     asked.set(true);
                     admission.clone()
                 }),
@@ -995,6 +995,63 @@ fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admissi
         "an attached mapping evaluates the attach's admission, its deletion rule, before any bump"
     );
     assert_eq!(shard_now(&store).attempts, 0, "no bump");
+}
+
+#[test]
+fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refuses_before_the_bump()
+ {
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for};
+    use crate::storage::SpdkAttachError;
+    use crate::storage::device::connect::admit_fresh;
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let fresh = |locked: Reach| {
+        let store = fresh_store(single(fresh_tests::shard_record(0), Reach::Attached));
+        let setup = owner_setup();
+        let mut written = crate::bind::mappings_tests::sample(None);
+        written.nvme = Some(mapped_at(locked));
+        written.write(&setup.state.join("mappings")).unwrap();
+        let (disk, control) = disk_over(&device, Some(locked), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let called = Rc::clone(&connected);
+        let mut fencer = Fencer::single_reach(
+            &gate,
+            &mapped_at(Reach::Attached),
+            (
+                move || {
+                    called.set(true);
+                    Ok((disk, own))
+                },
+                Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, reach)),
+            ),
+            &arena,
+        )
+        .expect("a single-reach mapping");
+        let refused = fresh_for(Reach::Attached)
+            .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+            .map(drop)
+            .err()
+            .map(|refused| refused.check);
+        assert_eq!(medium(&control), 0, "{locked:?}");
+        (refused, shard_now(&store).attempts, connected.get())
+    };
+    let (_, attempts, connected) = fresh(Reach::Attached);
+    assert_eq!(
+        (attempts, connected),
+        (1, true),
+        "premise: the admission passes over a locked mapping of the record's reach, and the bump and connect follow"
+    );
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    assert_eq!(
+        fresh(Reach::Instance),
+        (Some(SingleReachCheck::Attach(binding)), 0, false),
+        "the locked mappings name an instance device under an attached record: no bump and no connect"
+    );
 }
 
 #[test]

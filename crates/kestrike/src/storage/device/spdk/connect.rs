@@ -130,14 +130,24 @@ pub fn connect_single_restart<'l, N: Native>(
 /// # Errors
 ///
 /// `SpdkAttachError::Authority` with the admission's refusal.
+/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
+/// from the `reach` argument.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
     metadata: &dyn Metadata,
-) -> Result<(), super::disk::SpdkAttachError> {
-    lock.prepare_authority(host, metadata)
-        .map(drop)
-        .map_err(super::disk::SpdkAttachError::Authority)
+    reach: crate::failover::records::Reach,
+) -> Result<(), SpdkAttachError> {
+    let authority = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    let mapped = &authority.mapped;
+    if crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach {
+        return Err(SpdkAttachError::Authority(
+            crate::failover::admission::AdmissionError::Binding,
+        ));
+    }
+    Ok(())
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local

@@ -657,7 +657,7 @@ fn restart_over_native_at<'l>(
             pci,
             ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
         },
-        (connect, Box::new(|| Ok(()))),
+        (connect, Box::new(|_| Ok(()))),
         arena,
     )
     .expect("the kind and identity are recorded as single-reach");
