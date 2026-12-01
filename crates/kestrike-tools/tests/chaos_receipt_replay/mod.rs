@@ -257,7 +257,8 @@ pub fn collected(pinned: &Pinned) -> bool {
 /// process. A judge made with [`Judge::published`] polls for reaping if the `SIGKILL` call returns
 /// `Ok`. The check succeeds when this process collects the judge or the pinned process disappears.
 /// A case declares its `Judge` ahead of the tool it starts, so the tool's guard drops first and reaps
-/// the tool; the judge, then an orphan, can be collected by its new parent.
+/// the tool. A judge whose parent was that tool is then an orphan its new parent can collect; a
+/// different parent reaps its own judge, as in the hook's replay row.
 pub struct Judge {
     pub pid: libc::pid_t,
     held: Pinned,

@@ -971,9 +971,10 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
 
 const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
 
-/// How long a window of the readers' case may run. The raised arm's call has a cut of 60 s and each
-/// of the window's waits ends within 10 s, so a window that passes this limit holds a call that does
-/// not return or stood suspended for part of that time.
+/// The readers' and closed-streams cases share this per-window timeout. The raised arm's call has a
+/// cut of 60 s, the other calls one of 5 s, and each of a window's waits ends within 10 s, so a
+/// window that passes this limit holds a call that does not return or stood suspended for part of
+/// that time.
 const READERS_LIMIT: Duration = Duration::from_secs(120);
 
 /// The command of the readers' case starts a holder on both of its output streams and exits. The
@@ -1039,7 +1040,8 @@ impl Drop for Holder {
 /// the pidfd, each count against its value before the call. Waiting for those counts ensures the
 /// test interrupts active readers. The holder waits for a gate that the window releases behind the
 /// call's return, so the case starts each window as the leader of a process group and kills that
-/// group where the window runs past [`READERS_LIMIT`].
+/// group where the window runs past [`READERS_LIMIT`]. The cut arm's 5 s is a wall-clock margin: the
+/// command must start its holder inside it.
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {
@@ -1146,20 +1148,29 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     );
 }
 
+/// The command of the closed-streams case publishes its stat record at `$1`, reads its standard
+/// input to a line's end or the input's end, closes both output streams and runs on as `sleep`.
+const CLOSER: &str = r#"read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+read -r line
+exec >&- 2>&-
+exec /bin/sleep 30
+"#;
+
 const CLOSED_CASE: &str = "host_stop::launch::a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action";
 
 /// The child closes both output streams once the watcher lets it and runs on. The watcher sees the
-/// two reader threads start and then end, and the case holds that end ahead of the cut. The window
+/// two reader threads start and then end, and then finds the child running through its pidfd: the
+/// cut kills the child ahead of its cancel, so both readers ended ahead of the cut. The window
 /// gives SIGPIPE its default action and unblocks it first: a cancel that wrote to a pipe with no
 /// reader would end the window with that signal.
 #[test]
 fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action() {
-    let Some((_, _)) = window() else {
+    use crate::process_support::{Pinned, records};
+    let Some((_, place)) = window() else {
         let scratch = Scratch::new("launch-closed");
-        let output = start_window(CLOSED_CASE, "closed", &scratch.0, "")
-            .output()
-            .expect("the window starts");
-        passed("closed", &output);
+        let command = start_window(CLOSED_CASE, "closed", &scratch.0, "");
+        passed("closed", &crate::restart::bounded(command, READERS_LIMIT));
         return;
     };
     // SAFETY: `signal` takes a signal number and a disposition constant and touches no memory of the
@@ -1175,34 +1186,43 @@ fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action(
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
     };
     assert_eq!(unblocked, 0, "SIGPIPE is unblocked");
+    let marker = place.join("child");
     let (held, gate) = io::pipe().expect("the gate opens");
     let mut command = Command::new("/bin/sh");
     command
-        .args(["-c", "read -r line; exec >&- 2>&-; exec /bin/sleep 30"])
+        .args(["-c", CLOSER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
         .stdin(held);
     let store = Delivered::new();
     let mut record = Record::new(&store);
     let cut = Duration::from_secs(5);
     let threads = entries("/proc/self/task");
-    let begun = Instant::now();
-    let (ended, closed) = thread::scope(|scope| {
+    let (ended, _child) = thread::scope(|scope| {
         use crate::pre_push_checks::push::waited;
         let watcher = scope.spawn(move || {
             let readers = |count| waited(|| entries("/proc/self/task") == threads + 1 + count);
             assert!(readers(2), "both readers start beside the watcher");
+            assert!(waited(|| marker.exists()), "the child publishes its record");
+            let named = records(&marker).expect("the child's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let child = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
+            let child = child.expect("the child is pinned");
             drop(gate);
             assert!(
                 readers(0),
                 "both readers end once the child closes its streams"
             );
-            begun.elapsed()
+            assert!(
+                !child.ended(),
+                "the cut ended the child ahead of the readers"
+            );
+            child
         });
         let ended = output(&mut record, command, &["closed"], cut);
         (ended, watcher.join().expect("the watcher ends"))
     });
-    assert!(
-        closed < cut,
-        "both readers ended {closed:?} into a cut of {cut:?}"
-    );
     assert_eq!(failed(ended), "closed gave no answer: timed out after 5s");
 }
