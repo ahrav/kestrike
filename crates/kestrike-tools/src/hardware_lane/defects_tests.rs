@@ -195,7 +195,7 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (165, 63));
+    assert_eq!((returned, raised), (214, 74));
 }
 
 #[test]
@@ -334,6 +334,7 @@ fn a_retry_or_an_attempt_count_other_than_the_integer_one_is_the_defect() {
         r#"[[["section", "retries"], false]]"#,
         r#"[[["section", "attempts_allowed"], true]]"#,
         r#"[[["section", "attempts_allowed"], 1.0]]"#,
+        r#"[[["section", "attempts_allowed"], 2]]"#,
         r#"[[["section", "attempts_allowed"]]]"#,
     ] {
         assert_eq!(
@@ -402,6 +403,10 @@ fn a_command_other_than_the_exact_run_is_the_defect() {
         (
             r#"[[["section", "cases", 0, "command", 6], "--quiet"]]"#,
             format!("['{exe}', {arguments}, '--quiet']"),
+        ),
+        (
+            r#"[[["section", "cases", 0, "command", 3], "--test-threads=2"]]"#,
+            format!("['{exe}', '--exact', '{A}', '--test-threads=2', '--ignored', '--nocapture']"),
         ),
         (
             r#"[[["section", "cases", 0, "command"], "run"]]"#,
@@ -929,8 +934,16 @@ fn a_sum_of_counts_past_the_digit_bound_is_the_fault() {
         "test result: ok. {nines} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
     );
     let fault = summary_of(vec![run(&format!("{line}{line}"))], "1").expect_err("the sum faults");
+    assert_eq!(fault, parse_fault(&format!("{line}{line}")));
     assert!(fault.to_string().contains("passed"), "{fault}");
     assert_eq!(summary_of(vec![run(&line)], "1"), Ok(false));
+}
+
+fn parse_fault(text: &str) -> Text {
+    match crate::selector::parse_summaries(&Text::from(text)) {
+        Err(crate::selector::Error::Fault(fault)) => fault,
+        _ => panic!("the parse faults on {text}"),
+    }
 }
 
 #[test]
@@ -943,7 +956,16 @@ fn a_summary_item_that_is_no_text_or_a_count_past_the_bound_is_a_fault() {
         );
     }
     let long = passing("").replace("1 passed", &format!("{} passed", "1".repeat(4301)));
-    assert!(summary_of(vec![run(&long)], "1").is_err());
+    assert_eq!(summary_of(vec![run(&long)], "1"), Err(parse_fault(&long)));
+    let path = value(r#"["section", "cases", 0, "summary"]"#);
+    let edits = Value::Array(vec![Value::Array(vec![
+        path,
+        Value::Array(vec![run(&long)]),
+    ])]);
+    assert_eq!(
+        fault("pair", &json::text(&edits)),
+        parse_fault(&long).to_string()
+    );
     let mut entry = Object::new();
     entry.insert("summary", run(&passing("")));
     assert_eq!(passing_summary(&entry, &Object::new()), Ok(false));
@@ -998,7 +1020,7 @@ fn platforms_that_cannot_be_read_for_the_row_are_a_fault() {
             ),
             (
                 r#"[[["platforms"], "abc"], [["section", "platform"]]]"#,
-                "the receipt's `platform.row`: null",
+                "the row name of the receipt's `platform`: null",
             ),
             (
                 r#"[[["platforms"], [null]], [["section", "platform"]]]"#,

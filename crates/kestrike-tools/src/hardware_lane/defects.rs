@@ -17,7 +17,7 @@ use super::record::{
 use super::shape::{self, Fault, Item};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
-use crate::selector::{self, Error};
+use crate::selector;
 use crate::text::{Text, text};
 
 /// The seconds a case's duration limit adds to its deadline for the supervisor's poll, ahead of
@@ -28,7 +28,8 @@ const POLL: f64 = 0.05;
 static NO_CASES: Value = Value::Array(Vec::new());
 
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
-/// order:
+/// order. The caller has found `profile`, `role` and `section` to be objects. The function checks
+/// `platforms` and each member on access.
 ///
 /// - If `platform.row` identifies no row in `platforms`, the function returns only the missing-row
 ///   defect.
@@ -41,7 +42,19 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   input's `json.dumps` text, and the sorted-key text of each object `mappings` under the name
 ///   `mappings`, in one map.
 /// - Each declared case's defects, each sentence opening with the case's `id` by `str()`, read against
-///   the recorded case at its index, an empty object where the receipt holds fewer.
+///   the recorded case at its index, an empty object where the receipt holds fewer, in this order: a
+///   `command` other than the recorded executable's `path` followed by [`case_arguments`]; `inputs`
+///   other than an object of strings; declared inputs the recorded `inputs` lack; the
+///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
+///   role's `env` declares, sorted; where the case declares a name of [`PATH_INPUTS`], no
+///   [`mappings_identity`] and then the [`function_gap`] of the row; where it declares `CHANNEL[0]`, no
+///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
+///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
+///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
+///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
+///   order; a present `descendants`; a present `containment` or `custody`; `witness_counts` that is no
+///   object, or a declared witness without a positive integer count in it; `missing_witnesses` other
+///   than an empty array.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles; a recorded `seconds` that is a
@@ -55,8 +68,9 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// or object read at a declared case's index; a recorded case that is no object read at that index, or
 /// whose truthy `inputs` is no object; the role's `cases` absent, not iterable or holding a value that
 /// is no object; a declared case without `id`, or with `inputs` absent, not iterable or holding an
-/// array or an object; a `deadline` or `grace` absent, of no numeric kind, or an integer past a
-/// double's range; in a role that holds no `kill`, an absent `expected` behind an `exit` equal to 0;
+/// array or an object; a `deadline`, or in a role that holds `kill` a `grace`, that is absent, neither
+/// a number nor a boolean, or an integer past a double's range; in a role that holds no `kill`, an
+/// absent `expected` behind an `exit` equal to 0;
 /// an absent or unreadable `witnesses` beside an object of counts;
 /// and each fault of a rule the pass calls, [`passing_summary`] among them.
 pub fn recorded_defects(
@@ -168,12 +182,12 @@ fn platform_row<'a>(
             (Value::String(row), Some(name)) => row == name,
             _ => false,
         }),
-        (Value::String(rows), Some(name)) => {
-            let (rows, name) = (rows.as_bytes(), name.as_bytes());
-            name.is_empty() || rows.windows(name.len()).any(|window| window == name)
-        }
+        (Value::String(rows), Some(name)) => rows.contains(name),
         (Value::String(_), None) => {
-            return Err(shaped("the receipt's `platform.row`", &Fault::Text("null")));
+            return Err(shaped(
+                "the row name of the receipt's `platform`",
+                &Fault::Text("null"),
+            ));
         }
         (other, _) => return Err(shaped(at, &Fault::Iterated(shape::kind(other)))),
     };
@@ -345,7 +359,6 @@ impl Context<'_> {
                 .map(|(key, _)| Value::String(key.clone()))
                 .collect()
         };
-        shape::members(names).map_err(|fault| shaped(at, &fault))?;
         let mut taken = declared.into_owned();
         if let Some(Value::Object(env)) = self.role.get("env") {
             taken.extend(keys(env));
@@ -363,13 +376,15 @@ impl Context<'_> {
             ));
         }
         let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
-        let path = holds(PATH_INPUTS[0])? || holds(PATH_INPUTS[1])?;
-        if path && !mappings_identity(entry)? {
+        let names_path = PATH_INPUTS
+            .iter()
+            .try_fold(false, |found, input| Ok::<_, Text>(found || holds(input)?))?;
+        if names_path && !mappings_identity(entry)? {
             say(text!(
                 "records no mappings identity for the mappings file its inputs name"
             ));
         }
-        if path && let Some(gap) = function_gap(self.name, self.row, entry)? {
+        if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
             say(gap);
         }
         if holds(CHANNEL[0])? && !acknowledged_exchange(entry)? {
@@ -480,13 +495,14 @@ impl Context<'_> {
 
 /// `passing_summary` returns `Ok(true)` when `entry` holds a `summary` array containing exactly one
 /// string that [`selector::parse_summaries`] reads as one target of one summary line, 0 failed and
-/// `passed` equal to the declared case's `expected`. Any `Error::Refused` yields `Ok(false)`.
+/// `passed` equal to the declared case's `expected`. A parse that returns
+/// [`selector::Error::Refused`] yields `Ok(false)`.
 ///
 /// # Errors
 ///
-/// The function returns `Err` for a singleton `summary` array containing a non-string, for
-/// `Error::Fault`, or for a `case` without `expected` where the parse gives one target of one line and
-/// 0 failed.
+/// The function returns `Err` for a singleton `summary` array containing a non-string, for the text of
+/// a parse that returns [`selector::Error::Fault`], or for a `case` without `expected` where the parse
+/// gives one target of one line and 0 failed.
 pub fn passing_summary(entry: &Object, case: &Object) -> Result<bool, Text> {
     let Some(Value::Array(summary)) = entry.get("summary") else {
         return Ok(false);
@@ -497,8 +513,8 @@ pub fn passing_summary(entry: &Object, case: &Object) -> Result<bool, Text> {
     let run = string(item, "the recorded `summary` item")?;
     let parsed = match selector::parse_summaries(run) {
         Ok(parsed) => parsed,
-        Err(Error::Refused(_)) => return Ok(false),
-        Err(Error::Fault(fault)) => return Err(fault),
+        Err(selector::Error::Refused(_)) => return Ok(false),
+        Err(selector::Error::Fault(fault)) => return Err(fault),
     };
     let [(_, target)] = parsed.as_slice() else {
         return Ok(false);
