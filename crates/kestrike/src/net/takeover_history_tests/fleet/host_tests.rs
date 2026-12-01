@@ -10959,6 +10959,92 @@ fn a_fresh_activation_the_host_loop_has_yet_to_run_keeps_the_cycle_boundary_unsa
     assert!(!fleet.rested(), "a first activation that is due");
 }
 
+/// A lost volume keeps the fleet from rest from its operator's release to its flip, since the flip writes that
+/// shard's record when it runs. The correlated loss loses s3's volume beside an impaired one, and its release is
+/// held back here until the host loop has run the loss to a quiet fleet under the latched hold. There the fleet
+/// reads rested: the hold stands until the operator's release, and a drawn-cycles boundary waits for that episode
+/// itself (`Fleet::boundary`). Once the release fired the fleet reads not rested in every round up to the one in
+/// which the zone loop flips s3. Behind the flip the rest is the replacement's activation to hold: with the
+/// replacement's owner paused, so that no activation is due, the fleet reads rested, and it reads rested again once
+/// the owner's activation serves the replacement and the run has settled.
+#[test]
+fn a_lost_volume_keeps_the_fleet_from_rest_from_its_release_to_its_flip() {
+    use super::volumes::Device;
+    let config = Config::correlated(1);
+    let (fleet, draws) = hosted_unstarted(&config);
+    let _guards = super::guards(&config);
+    let at = hosts::FAULTED;
+    let mut reads = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let mut script = fleet.faults.episodes.iter();
+        let release = script.position(|episode| episode.action == Action::Release(at));
+        let release = release.expect("the script's release of s3's hold");
+        let lost = fleet.cells[at].placement.volume;
+        // The cell's device, whether its release fired and whether its record still names the lost volume active.
+        let state = |fleet: &Fleet<'_>| {
+            let fired = fleet.faults.fired[release].is_some();
+            let unflipped = fleet.record_now(at).active == lost;
+            (fleet.cells[at].device, fired, unflipped)
+        };
+        assert!(fleet.rested(), "a booted fleet");
+        // Marked fired, the release stays unfired while the host loop runs the loss to its settle.
+        fleet.faults.fired[release] = Some((0, true));
+        fleet.run_hosts(live, slots)?;
+        fleet.faults.fired[release] = None;
+        assert!(fleet.volumes.held_since.is_some(), "the hold latched");
+        assert_eq!(state(fleet), (Device::Lost, false, true));
+        reads.push(fleet.rested());
+        assert_eq!(
+            reads,
+            [true],
+            "a lost volume whose release is still to fire"
+        );
+        fleet.episodes(live, slots)?;
+        assert_eq!(
+            fleet.volumes.cleared,
+            [fleet.cells[at].placement.shard.get()]
+        );
+        assert_eq!(state(fleet), (Device::Lost, true, true));
+        reads.push(fleet.rested());
+        assert_eq!(reads, [true, false], "a lost volume behind its release");
+        // The zone loop replaces the volume on its own turns and flips s3.
+        for _ in 0..hosts::HORIZON_ROUNDS {
+            fleet.turn(live);
+            if fleet.record_now(at).active != lost {
+                break;
+            }
+            assert!(!fleet.rested(), "a lost volume ahead of its flip");
+        }
+        assert_eq!(state(fleet), (Device::Lost, true, false));
+        assert_eq!(fleet.fresh_due(), Some(at), "the flip makes s3 due");
+        let owner = fleet.member_of(fleet.record_now(at).owner);
+        let owner = owner.expect("the replacement's owner");
+        // A paused host's processes run nothing, so its activation is not due and no other condition holds the fleet.
+        fleet.hosts[owner].up = hosts::Up::Paused;
+        assert_eq!(fleet.fresh_due(), None, "a paused owner's activation");
+        reads.push(fleet.rested());
+        assert_eq!(reads, [true, false, true], "a flipped record");
+        fleet.hosts[owner].up = hosts::Up::Running;
+        fleet.run_hosts(live, slots)?;
+        assert!(live[at].is_some(), "the replacement's tenure serves");
+        assert_eq!(fleet.cells[at].device, Device::Up);
+        assert_eq!(
+            fleet.record_now(at).active,
+            fleet.cells[at].placement.volume
+        );
+        reads.push(fleet.rested());
+        assert_eq!(reads, [true, false, true, true], "a served replacement");
+        // The run ends here: its report would judge a release the test held back.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(reads.len(), 4, "{:?}", ran.err());
+}
+
 /// A drawn-cycles boundary samples no tenure that named its exit and waits for its teardown (`Fleet::ending`). On the
 /// `large` fleet at its first boundary round, cell 0's tenure names `Rerun(Withdrawn)` with one GET to its shard in
 /// flight, so the turn that would tear it down waits for the GET: the host loop's queues are empty, and the boundary
