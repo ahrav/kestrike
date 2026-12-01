@@ -558,12 +558,7 @@ impl<P: Platform> Storage<P> {
     }
 
     pub(crate) fn block_write(&self) -> Option<super::device::BlockWrite> {
-        let words = self.pool().journal_words();
-        match words.block_write.load(Ordering::Acquire) {
-            0 => None,
-            1 => Some(super::device::BlockWrite::Atomic),
-            _ => Some(super::device::BlockWrite::Sealed),
-        }
+        self.live_pool()?.journal_words().block_write()
     }
 
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture

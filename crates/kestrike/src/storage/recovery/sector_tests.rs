@@ -512,3 +512,35 @@ fn a_sealed_root_of_another_recorded_layout_whose_crc_checks_keeps_its_refusal()
     block[3000] ^= 1;
     assert_eq!(read_root(SEALED, &block), Err(Undecodable::Invalid));
 }
+
+#[test]
+fn the_sealed_opener_reads_a_block_of_another_framing_as_the_atomic_opener_does() {
+    use super::block::{Role, open, open_sectored};
+    let crc = Crc32c::detect();
+    let atomic = root_block(BlockWrite::Atomic, &reset(9));
+    let sealed = root_block(SEALED, &reset(9));
+    let mut older = atomic.clone();
+    older[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    super::sealed_tests::reseal(&mut older);
+    let mut unmarked = sealed.clone();
+    unmarked[0] ^= 1;
+    let blocks = [&atomic[..], &older[..], &unmarked[..], &sealed[..100]];
+    for block in blocks {
+        assert_eq!(
+            open_sectored(crc, LAYOUT, block, Role::Root, 0),
+            open(crc, LAYOUT, block, Role::Root, 0)
+        );
+    }
+    assert_eq!(
+        open_sectored(crc, LAYOUT, &atomic, Role::Root, 0),
+        Ok((FORMAT, 9, 0))
+    );
+    assert_eq!(
+        open_sectored(crc, LAYOUT, &sealed[..100], Role::Root, 0),
+        Err(Undecodable::Invalid)
+    );
+    assert_eq!(
+        open_sectored(crc, LAYOUT, &sealed, Role::Root, 0),
+        Ok((FORMAT, 9, 0))
+    );
+}

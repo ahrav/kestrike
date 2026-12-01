@@ -406,6 +406,7 @@ pub struct StagedCheckpoint {
     checkpoint: Checkpoint,
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
+    write: BlockWrite,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -491,6 +492,7 @@ impl StagedCheckpoint {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
+                write: seal.1,
                 verified,
                 units,
                 exposed: false,
@@ -559,6 +561,7 @@ impl StagedCheckpoint {
         Ok(Self {
             checkpoint,
             slot,
+            write: seal.1,
             verified,
             units,
             exposed: false,
@@ -576,9 +579,16 @@ impl StagedCheckpoint {
         units: Vec<Box<[u8; UNIT_LEN]>>,
     ) -> Self {
         possible.reserved = Some((slot, checkpoint));
+        let sectored = units
+            .first()
+            .is_some_and(|unit| unit[16..24] == *b"IMGCKCS1");
         Self {
             checkpoint,
             slot,
+            write: match sectored {
+                true => BlockWrite::Sealed,
+                false => BlockWrite::Atomic,
+            },
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -588,6 +598,10 @@ impl StagedCheckpoint {
 
     pub fn slot(&self) -> u32 {
         self.slot
+    }
+
+    pub(crate) fn block_write(&self) -> BlockWrite {
+        self.write
     }
 
     /// The units, unit 0 first.

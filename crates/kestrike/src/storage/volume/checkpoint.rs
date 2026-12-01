@@ -135,6 +135,7 @@ pub(crate) enum UnitRefused {
     Range,
     /// No maintenance buffer is free.
     Buffer,
+    Encoding,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -153,6 +154,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ) -> Result<(), UnitRefused> {
         if !possible.admits(staged) {
             return Err(UnitRefused::Unreserved);
+        }
+        if staged.block_write() != self.metadata.area.block_write() {
+            return Err(UnitRefused::Encoding);
         }
         let bytes = staged
             .units()
@@ -435,7 +439,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             None => self.metadata.delta_retry.0,
         };
         // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mut fatal = failures > self.metadata.retries;
+        let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
+        let mut fatal = failures > self.metadata.retries || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
         if let Some(now) = staging {

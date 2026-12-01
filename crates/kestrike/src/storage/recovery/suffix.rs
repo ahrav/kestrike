@@ -207,6 +207,10 @@ impl SuffixLog {
         valid
     }
 
+    pub(crate) fn block_write(&self) -> BlockWrite {
+        self.packer.write()
+    }
+
     pub fn seals(&mut self, write: BlockWrite) {
         let unused = self.session == 0
             && self.sealed.is_empty()

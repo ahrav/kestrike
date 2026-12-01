@@ -85,7 +85,6 @@ impl Slot {
 /// # Panics
 ///
 /// When `block.len()` differs from `layout.unit` or is shorter than the head and the trailer together.
-#[cfg(test)]
 pub(crate) fn encode(
     crc: Crc32c,
     layout: Layout,
@@ -106,10 +105,12 @@ pub(crate) fn encode_in(
     slot: Slot,
     block: &mut [u8],
 ) {
-    let header = fill(format, root, slot, block);
     match area.block_write() {
-        BlockWrite::Atomic => block::seal(crc, area.layout(), header, block),
-        BlockWrite::Sealed => block::seal_sectored(crc, area.layout(), header, block),
+        BlockWrite::Atomic => encode(crc, area.layout(), format, root, slot, block),
+        BlockWrite::Sealed => {
+            let header = fill(format, root, slot, block);
+            block::seal_sectored(crc, area.layout(), header, block);
+        }
     }
 }
 
@@ -158,10 +159,7 @@ pub(crate) fn decode_written(
     block: &[u8],
     slot: Slot,
 ) -> Result<(FormatId, Root), Undecodable> {
-    match block::sectored(layout, block) {
-        true => decode_sectored(crc, layout, block, slot),
-        false => decode(crc, layout, block, slot),
-    }
+    decode_sectored(crc, layout, block, slot)
 }
 
 fn decode_sectored(
@@ -286,7 +284,7 @@ pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bo
             expect: None,
         });
     }
-    let decoded = match sealed && block::sectored(area.layout(), block) {
+    let decoded = match sealed {
         true => decode_sectored(crc, area.layout(), block, slot),
         false => decode(crc, area.layout(), block, slot),
     };

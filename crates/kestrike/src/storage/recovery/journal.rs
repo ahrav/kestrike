@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::super::coverage::release;
+use super::super::device::BlockWrite;
 use super::durable::{LSN_LIMIT, NO_RECORD};
 
 /// The position word a parking thread stores for a retirement registered under epoch 0 or 1 before its park's exchange, which service reads from a slot word carrying `ANCHORED` and `ABANDONED` without `RETIRED`.
@@ -32,7 +33,28 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
-    pub(crate) block_write: std::sync::atomic::AtomicU8,
+    block_write: std::sync::atomic::AtomicU8,
+}
+
+const ATOMIC: u8 = 1;
+const SEALED: u8 = 2;
+
+impl JournalWords {
+    pub(crate) fn set_block_write(&self, write: BlockWrite) {
+        let word = match write {
+            BlockWrite::Atomic => ATOMIC,
+            BlockWrite::Sealed => SEALED,
+        };
+        self.block_write.store(word, Ordering::Release);
+    }
+
+    pub(crate) fn block_write(&self) -> Option<BlockWrite> {
+        match self.block_write.load(Ordering::Acquire) {
+            ATOMIC => Some(BlockWrite::Atomic),
+            SEALED => Some(BlockWrite::Sealed),
+            _ => None,
+        }
+    }
 }
 
 /// A pool-gate holder's view of every slot's position word and the shared words.

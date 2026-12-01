@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -624,10 +624,14 @@ The code tells a volume of another format from a damaged one by the root pair:
   keys of their own. A device whose verdict changes between attaches so reads as follows: an area admitted as
   atomic refuses a sealed root as a root of another version (`foreign-format`, or `unsupported` beside a valid
   root), a sealed area reads a root of the atomic encoding by its crc and resets over it, and each area reads a
-  checkpoint unit or a delta block of the other encoding as a failed header, so a warm load over them refuses
-  `Unloadable(StaleWrite)` and the next attach is cold. The limit of the check: a sector that holds bytes of no
-  write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the crc
-  matches as well.
+  checkpoint unit or a delta block of the other encoding as a failed header (row `header-identity` of the
+  corruption table). The warm load then does what rows `unit-header` and `block-header` state: it refuses
+  `Unloadable(StaleWrite)` when the failed data units leave no whole entry of the slot, or when a failed block
+  lies below the certified end or before a block of its suffix that passed its checks, and the bring-up holds
+  with the checkpoint still named. A checkpoint of unit 0 alone, and a suffix whose failed blocks all lie at or
+  above the certified end, load warm without those records. The limit of the check: a sector that holds bytes of
+  no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
+  crc matches as well.
 - On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
   recorded length. A slot A whose first block has the magic and records a longer unit that is a whole number of
   4096-byte blocks and at most 262,144 bytes (`WIDER_READ` in `storage/recovery/block.rs`) is read one 4096-byte

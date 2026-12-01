@@ -114,7 +114,7 @@ fn identity(block: &[u8]) -> WriteId {
     }
 }
 
-pub(crate) fn sectored(layout: Layout, block: &[u8]) -> bool {
+fn sectored(layout: Layout, block: &[u8]) -> bool {
     block.len() == layout.unit as usize
         && block[..VERSION_AT] == MAGIC
         && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
@@ -127,7 +127,9 @@ pub(crate) fn open_sectored(
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
-    debug_assert!(sectored(layout, block));
+    if !sectored(layout, block) {
+        return open(crc, layout, block, role, index);
+    }
     if u32::from_le_bytes(field(block, UNIT_AT)) != layout.unit
         || u64::from_le_bytes(field(block, UNITS_AT)) != layout.metadata_units
     {

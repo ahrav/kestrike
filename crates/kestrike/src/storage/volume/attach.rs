@@ -414,11 +414,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The bootstrap replaces the membership, so a capture pass or proof from before the gate rose cannot publish.
         storage.pool().replaced();
         let words = storage.pool().journal_words();
-        let verdict = match area.block_write() {
-            super::super::device::BlockWrite::Atomic => 1,
-            super::super::device::BlockWrite::Sealed => 2,
-        };
-        words.block_write.store(verdict, Ordering::Release);
+        words.set_block_write(area.block_write());
         // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge.
         let report_commands = disk
             .reservation_limits()

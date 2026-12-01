@@ -1289,4 +1289,104 @@ fn the_block_write_verdict_is_stored_by_the_attach_that_wins_and_by_no_query_or_
         Some(BlockWrite::Atomic),
         "a query and a refused attach of the other verdict leave the word"
     );
+    let (arena, storage) = (root_arena(), plain(2));
+    let (disk, _control) = over(&media(MEDIA));
+    let _volume = attach(&storage, &arena, disk);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
+}
+
+#[test]
+fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
+    use super::super::ledger::EngineBudget;
+    use super::super::recovery::checkpoint_tests::{checkpoint as named, entries};
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let other = match area {
+            BlockWrite::Sealed => BlockWrite::Atomic,
+            BlockWrite::Atomic => BlockWrite::Sealed,
+        };
+        let store = media(MEDIA);
+        let tenure = session_at(3, 1);
+        let held = tenure.get();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let buffers = arena(16);
+        let authority = ServingAuthority::fixture_under(tenure);
+        let (mut volume, control) =
+            attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+        bootstrap(&mut volume, &control);
+        let checkpoint = named(6);
+        assert_eq!(checkpoint.session, held);
+        let staged = |write: BlockWrite| {
+            let mut possible = PossiblyNamed::new((checkpoint.shard, held), SLOTS, None);
+            let crc = (Crc32c::detect(), write);
+            let budget = EngineBudget::unlimited();
+            let stage =
+                StagedCheckpoint::new(crc, &mut possible, (checkpoint, &entries(13)), &budget);
+            (possible, stage.expect("the entries stage"))
+        };
+        let before = submitted(&control, Operation::Write).len();
+        let (possible, mut stage) = staged(other);
+        assert_eq!(
+            volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(super::checkpoint::UnitRefused::Encoding),
+            "{area:?}"
+        );
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(
+            submitted(&control, Operation::Write).len(),
+            before,
+            "{area:?}"
+        );
+        let (possible, mut stage) = staged(area);
+        assert_eq!(volume.stage_unit_write(&possible, &mut stage, 0), Ok(()));
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(
+            submitted(&control, Operation::Write).len(),
+            before + 1,
+            "{area:?}: the matching stage writes its unit"
+        );
+    }
+}
+
+#[test]
+fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
+    use super::super::volume_fixture::Device;
+    use super::suffix_rewrite_tests::LIMITS;
+    use super::warm::sim_tests::layout;
+    use crate::failover::records::Suffix;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let storage = suffix_storage(1);
+    let buffers = arena_with(4, 9);
+    let own = Suffix {
+        session: session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
+    let store = media(MEDIA);
+    let authority = ServingAuthority::fixture_under(session());
+    let (mut volume, control) =
+        attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
+    bootstrap(&mut volume, &control);
+    assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
+    let mut dev = Device { volume, control };
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+    for _ in 0..16 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert!(
+        delta_writes(&dev.control).is_empty(),
+        "no block of the atomic encoding reaches the sealed area"
+    );
 }

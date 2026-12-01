@@ -47,7 +47,7 @@ use super::warm::sim_tests::{PREFIX, layout, storage};
 use crate::failover::records::Suffix;
 
 /// A block seals at the next delta stage, and under the fixture's one-sample clock no record stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
+pub(super) const LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: 0,
     queue_blocks: 8,
     oldest_ns: 1 << 40,
