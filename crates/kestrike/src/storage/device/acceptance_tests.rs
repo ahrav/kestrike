@@ -94,7 +94,7 @@ fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
 }
 
 #[test]
-fn the_report_writes_its_instance_and_boot_escaped_and_printable_ascii_unchanged() {
+fn the_report_writes_its_instance_and_boot_through_escape_default() {
     let record = form(DeviceKind::Ebs, EBS);
     let first = |instance: &str, boot: &str| {
         let text = record.report(Provenance { instance, boot }).to_string();
