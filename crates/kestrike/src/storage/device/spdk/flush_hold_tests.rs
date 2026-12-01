@@ -9,15 +9,13 @@ use super::super::disk::{
 };
 use super::super::geometry::DeviceRange;
 use super::super::status::{ControllerEvent, DeviceStatus};
-use super::super::{
-    CommandTable, PoolKind, QuiesceProgress, Quiesced, Refusal, TableError, Terminal,
-};
+use super::super::{CommandTable, PoolKind, QuiesceProgress, Quiesced, TableError, Terminal};
 use super::attach_tests::{CONFIG, own};
 use super::disk::{SpdkAttachError, SpdkDisk, hold_behind_flush};
 use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls};
 use super::limits::LimitsError;
 use super::outstanding_tests::arena;
-use super::staging::{Hold, QUEUE_GONE};
+use super::staging::Hold;
 use super::{Live, recorded_attach};
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::Setup;
@@ -319,12 +317,8 @@ fn a_flush_refused_on_a_failed_queue_pair_or_with_another_result_turns_the_drive
             write(disk, page, 1);
             assert_eq!(pick(disk), []);
             SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(rc));
-            assert_eq!(
-                pick(disk),
-                [(1, QUEUE_GONE)],
-                "{rc}: the refused Flush fails the write it covers"
-            );
             assert_eq!(pick(disk), [], "{rc}");
+            assert_eq!(pick(disk), [], "{rc}: a gone driver delivers no held write");
             let refused = try_read(disk, page, 2);
             assert_eq!(
                 refused.map_err(|refusal| (refusal.reason, refusal.code)),
@@ -587,69 +581,6 @@ fn a_stop_delivers_no_held_write_and_the_table_ends_it_and_those_behind_it_quies
             assert_eq!(ended, expected);
         });
     }
-}
-
-#[test]
-fn a_fatally_refused_flush_ends_each_staged_command_of_a_full_table_and_submits_no_further_flush() {
-    table_case("0000:c2:03.3", |table, arena| {
-        let mut held = Vec::new();
-        let full = loop {
-            let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) else {
-                let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-                let block = held.len() as u64;
-                break table
-                    .submit_read(buffer, device(block))
-                    .unwrap_err()
-                    .refusal;
-            };
-            match table.submit_write(buffer, device(held.len() as u64)) {
-                Ok(token) => held.push(token),
-                Err(rejected) => break rejected.refusal,
-            }
-        };
-        assert!(matches!(full, Refusal::TableFull { .. }), "{full:?}");
-        let mut out = Vec::with_capacity(8);
-        table.poll(&mut out);
-        assert!(
-            out.is_empty(),
-            "each write is held behind its Flush: {out:?}"
-        );
-        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-        table.poll(&mut out);
-        let mut ended: Vec<_> = (out.drain(..))
-            .map(|terminal| match terminal {
-                Terminal::Failed {
-                    token,
-                    status: DeviceStatus::Nvme(QUEUE_GONE),
-                    ..
-                } => token,
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        ended.sort_unstable_by_key(|token| token.raw());
-        held.sort_unstable_by_key(|token| token.raw());
-        assert_eq!(
-            ended, held,
-            "the poll of the refusal ends every staged write"
-        );
-        let mut next = || {
-            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-            table.submit_write(buffer, device(0)).unwrap_err().refusal
-        };
-        assert_eq!(
-            next(),
-            Refusal::Device(SubmitRefusal {
-                reason: RefusalReason::DeviceGone,
-                code: Some(libc::ENXIO),
-            })
-        );
-        assert_eq!(next(), Refusal::DeviceLost, "the table learned the loss");
-        for _ in 0..3 {
-            table.poll(&mut out);
-        }
-        assert!(out.is_empty(), "{out:?}");
-        assert_eq!(flushes(), 1, "no Flush follows the refused one");
-    });
 }
 
 #[test]

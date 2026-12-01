@@ -1564,12 +1564,10 @@ impl<N: Native> SpdkDisk<'_, N> {
         if rc == 0 {
             return;
         }
-        if rc == -libc::ENOMEM {
-            self.staging().refuse_flush();
-            return;
+        self.staging().refuse_flush();
+        if rc != -libc::ENOMEM {
+            self.failed(ControllerEvent::Reset, Some(-rc));
         }
-        self.staging().end_refused_flush();
-        self.failed(ControllerEvent::Reset, Some(-rc));
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -1855,9 +1853,6 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         }
         if sink.remaining() > 0 && self.state == State::Running && self.staging().wants_flush() {
             self.submit_flush();
-            if self.staging().certified() > 0 {
-                self.deliver(sink);
-            }
         }
         let staging = self.staging();
         let waiting = staging.accepted() > staging.staged() || staging.flush_outstanding();

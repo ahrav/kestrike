@@ -258,24 +258,6 @@ fn accept_flush_refuses_unless_a_held_write_heads_the_staging() {
 }
 
 #[test]
-fn a_fatally_refused_flush_fails_the_writes_it_covers_and_keeps_later_terminals_held() {
-    let mut slots = Slots::new(3, Hold::BehindFlush);
-    let covered = state(&mut slots).accept_write(1).unwrap();
-    let later = state(&mut slots).accept_write(2).unwrap();
-    callback(&slots, covered, Some(0));
-    state(&mut slots).certify();
-    assert_eq!(state(&mut slots).accept_flush(), Some(3));
-    callback(&slots, later, Some(0));
-    state(&mut slots).end_refused_flush();
-    assert_eq!(drain(&mut slots, 4), [(1, staging::QUEUE_GONE)]);
-    let s = state(&mut slots);
-    assert_eq!((s.staged(), s.certified()), (1, 0));
-    assert!(!s.flush_outstanding());
-    s.discard();
-    free(slots);
-}
-
-#[test]
 fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
     let mut slots = Slots::new(3, Hold::Off);
     let index = state(&mut slots).accept(1).unwrap();

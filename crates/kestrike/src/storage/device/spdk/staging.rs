@@ -183,20 +183,6 @@ impl Staging {
         self.flush = Record::Free;
     }
 
-    /// When the native layer fatally refuses an accepted Flush, each covered write receives [`QUEUE_GONE`] and every
-    /// covered terminal becomes deliverable.
-    pub(crate) fn end_refused_flush(&mut self) {
-        if certify::takes(self.flush) {
-            return;
-        }
-        self.flush = Record::Staged {
-            token: 0,
-            status: QUEUE_GONE,
-        };
-        let released = self.settle_flush();
-        self.certified = self.certified.max(released);
-    }
-
     pub(crate) fn wants_flush(&self) -> bool {
         self.hold == Hold::BehindFlush
             && certify::takes(self.flush)
@@ -367,9 +353,6 @@ impl Staging {
 fn succeeded(status: u16) -> bool {
     DeviceStatus::Nvme(status).classify(0) == Classification::Success
 }
-
-/// The NVMe status Command Aborted due to SQ Deletion (generic 0x08).
-pub(crate) const QUEUE_GONE: u16 = 0x0008 << 1;
 
 /// The callback context indices: one per record, then the Flush's at `depth` on a holding driver.
 pub(crate) fn context_indices(depth: u32, hold: Hold) -> impl Iterator<Item = u32> {
