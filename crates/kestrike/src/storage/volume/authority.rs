@@ -630,6 +630,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority_report_on(self.authority.reading())
     }
 
+    /// On [`Basis::Record`](super::fence::Basis::Record), the report and read admission use the same
+    /// [`Self::serving_now`] sample.
     pub(crate) fn authority_claim(&mut self, token: Token) -> (AuthorityReport, bool) {
         if self.authority.machine.basis() != Some(super::fence::Basis::Record) {
             let report = self.authority_report();
