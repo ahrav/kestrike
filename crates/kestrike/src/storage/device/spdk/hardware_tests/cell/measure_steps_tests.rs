@@ -64,12 +64,12 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     mappings.write(&crate::bind::mappings_path(&state)).unwrap();
     let host = made_host(scratch.path(), &mappings.instance, &mappings.boot);
     let lock = OwnerLock::acquire(&state).unwrap();
-    let nvme = mappings.nvme.clone().unwrap();
+    let (nvme, _) = super::binding::standing(&mappings, Ok(())).unwrap();
     let reused = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(reused.step, Binding::Reuse);
     assert_eq!(
         (reused.serial.as_str(), reused.size),
-        (nvme.serial.as_str(), nvme.capacity)
+        (nvme.serial(), nvme.capacity())
     );
     assert_eq!(reused.bound, Some(nvme));
     assert_eq!(reused.boot, mappings.boot);
@@ -135,7 +135,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let piped = probed(&inputs, &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
     let pair = (mappings.instance.as_str(), mappings.boot.as_str());
-    let refused = super::device::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
+    let refused = super::binding::admitted_volume(&lock, pair, "vol0123456789abcdef0", None);
     assert_eq!(refused, Err(Refused::new("mappings")));
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir_all(&node).unwrap();

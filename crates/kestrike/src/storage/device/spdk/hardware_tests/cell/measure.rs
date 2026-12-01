@@ -8,10 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::device::{
-    Spdk, admitted_volume, arena, authorities, bound, drawn, finish, no_iommu_allowed,
-    same_namespace, standing, unbound,
-};
+use super::binding::{self, Recorded, Resolved, admitted_volume, resolved};
+use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
 use super::inputs::{Inputs, USAGE, Workload};
 use super::owner::{Refused, remove_store};
 use super::phases::{Plan, Ran, five_phases};
@@ -20,8 +18,8 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
 use crate::bind::{
-    BindError, BindRequest, Binder, Controller, DeviceRequest, Host, Mappings, MappingsError,
-    NvmeBinding, OwnerLock, SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
+    BindError, Binder, Host, Mappings, OwnerLock, SysfsKernel, WcManifest, mappings_path,
+    prepare_state_dir,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -118,8 +116,8 @@ pub(crate) struct Device {
     pub(crate) namespace: String,
     pub(crate) size: u64,
     pub(crate) step: Binding,
-    pub(crate) bound: Option<NvmeBinding>,
-    pub(crate) resolved: Option<Controller>,
+    pub(crate) bound: Option<Recorded>,
+    pub(crate) resolved: Option<Resolved>,
     pub(crate) boot: String,
 }
 
@@ -154,24 +152,9 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
         .to_owned();
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
     marked(&inputs.state, &boot)?;
-    let recorded = match lock.mappings() {
-        Ok(mappings) => Some(mappings),
-        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("the mappings file: {error:?}")),
-    };
-    let held = match &recorded {
-        None => None,
-        Some(mappings) => {
-            let check = mappings.check_current(&instance, &boot);
-            Some(standing(
-                mappings.nvme.as_ref(),
-                mappings.eni.is_some(),
-                check,
-            )?)
-        }
-    };
+    let held = binding::held(lock, (&instance, &boot))?;
     let named = host.sys.join("block").join(&namespace);
-    if let Some((nvme, true)) = held {
+    if let Some((nvme, true)) = &held {
         match fs::symlink_metadata(&named) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
@@ -182,9 +165,9 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             Err(error) => return Err(format!("{namespace}: {:?}", error.kind())),
         }
         return Ok(Device {
-            serial: nvme.serial.clone(),
+            serial: nvme.serial().to_owned(),
             namespace,
-            size: nvme.capacity,
+            size: nvme.capacity(),
             step: Binding::Reuse,
             bound: Some(nvme.clone()),
             resolved: None,
@@ -192,29 +175,27 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
         });
     }
     let on_kernel = |bdf: &str| host.driver(bdf).as_deref() == Some(KERNEL_DRIVER);
-    let recorded_on_kernel = held.is_none_or(|(nvme, _)| on_kernel(&nvme.bdf));
+    let recorded_on_kernel = (held.as_ref()).is_none_or(|(nvme, _)| on_kernel(nvme.bdf()));
     let sysfs = host
         .sys
         .join("block")
         .join(&namespace)
         .join("device/serial");
     let serial = attribute(&sysfs).ok_or("the serial is unreadable")?;
-    let controller = host
-        .resolve(&DeviceRequest::ebs(&serial))
-        .map_err(|error| format!("the controller: {error:?}"))?;
-    if controller.namespace != namespace {
-        return Err(format!("the serial resolves to {}", controller.namespace));
+    let controller = resolved(host, &serial).map_err(|error| format!("the controller: {error}"))?;
+    if controller.namespace() != namespace {
+        return Err(format!("the serial resolves to {}", controller.namespace()));
     }
     let step = match held {
         None => Binding::Bind,
-        Some(_) => stale_step(on_kernel(&controller.bdf), recorded_on_kernel),
+        Some(_) => stale_step(on_kernel(controller.bdf()), recorded_on_kernel),
     };
     Ok(Device {
         serial,
         namespace,
-        size: controller.capacity,
+        size: controller.capacity(),
         step,
-        bound: held.map(|(nvme, _)| nvme.clone()),
+        bound: held.map(|(nvme, _)| nvme),
         resolved: Some(controller),
         boot,
     })
@@ -339,7 +320,7 @@ fn bind(
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Inputs,
-) -> Result<NvmeBinding, (String, Standing)> {
+) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
     let again = self::device(inputs, &binder.host, &lock).map_err(|why| (why, standing))?;
     if again != *device {
@@ -366,16 +347,8 @@ fn bind(
             Standing::None,
         ));
     }
-    let request = BindRequest {
-        device: Some(DeviceRequest::ebs(&device.serial)),
-        eni: None,
-        posture: VfioPosture {
-            allow_no_iommu: no_iommu_allowed(),
-        },
-        wc: manifest,
-        others: &[],
-    };
-    let bound = binder.bind(&request).map_err(|error| {
+    let bound = binding::bind(binder, &device.serial, manifest, no_iommu_allowed());
+    let bound = bound.map_err(|error| {
         let standing = match &error {
             BindError::Unrestored(_) => Standing::Unrestored,
             _ => Standing::None,
@@ -383,7 +356,7 @@ fn bind(
         (format!("bind: {error}"), standing)
     })?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
-    bound.nvme.ok_or_else(unrecorded)
+    bound.ok_or_else(unrecorded)
 }
 
 fn timely(
@@ -474,7 +447,7 @@ pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: 
 
 fn tenures(
     inputs: &Inputs,
-    binding: &NvmeBinding,
+    binding: &Recorded,
     plan: &Plan,
     tape: &Tape,
     io: &mut Option<serde_json::Value>,
@@ -498,7 +471,7 @@ fn tenures(
 
 fn driven(
     inputs: &Inputs,
-    binding: &NvmeBinding,
+    binding: &Recorded,
     (plan, tape): (&Plan, &Tape),
     io: &mut Option<serde_json::Value>,
     (mut lock, env): (OwnerLock, Environment),
@@ -534,7 +507,7 @@ fn driven(
         arena: &arena,
         registration: None,
         authorities,
-        serial: binding.serial.clone(),
+        serial: binding.serial().to_owned(),
         bytes: plan.shape.bytes,
         unstopped: false,
         io: None,
@@ -652,19 +625,19 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
-fn kernel_read(host: &Host, serial: &str, whole: Option<&NvmeBinding>) -> Option<String> {
-    let controller = host.resolve(&DeviceRequest::ebs(serial)).ok()?;
-    if whole.is_some_and(|expected| !same_namespace(&controller, expected)) {
+fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<String> {
+    let controller = resolved(host, serial).ok()?;
+    if whole.is_some_and(|expected| !controller.same_namespace(expected)) {
         return None;
     }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev.join(&controller.namespace))
+        .open(host.dev.join(controller.namespace()))
         .ok()?;
     let meta = file.metadata().ok()?;
     let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
-    let named = (host.sys.join("block")).join(&controller.namespace);
+    let named = (host.sys.join("block")).join(controller.namespace());
     if !meta.file_type().is_block_device()
         || attribute(&named.join("dev")) != Some(number)
         || attribute(&node_serial(&host.sys, meta.rdev())).as_deref() != Some(serial)
@@ -672,7 +645,7 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&NvmeBinding>) -> Option
         return None;
     }
     let number = attribute(&node_entry(&host.sys, meta.rdev()).join("nsid"));
-    if whole.is_some_and(|expected| number != Some(expected.nsid.to_string())) {
+    if whole.is_some_and(|expected| number != Some(expected.nsid().to_string())) {
         return None;
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
@@ -683,7 +656,7 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&NvmeBinding>) -> Option
 
 fn release(
     serial: &str,
-    whole: Option<&NvmeBinding>,
+    whole: Option<&Recorded>,
     binder: &Binder<SysfsKernel>,
     limit_us: u64,
 ) -> Released {

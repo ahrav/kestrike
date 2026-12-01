@@ -1,24 +1,29 @@
-use super::device::{admitted_volume, arena, authorities, same_namespace, standing};
+use super::binding::{admitted_volume, controller_of, moved, of_another_kind, standing};
+use super::device::{arena, authorities};
 use super::owner::{Refused, Shape};
 use super::owner_tests::{Scratch, shape};
 use crate::bind::mappings_tests::sample;
-use crate::bind::{DeviceKind, MappingsError, OwnerLock, mappings_path};
+use crate::bind::{MappingsError, OwnerLock, mappings_path};
 use crate::storage::owner_fixture::TestPlatform;
 
 #[test]
 fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
     let mappings = sample(None);
-    let nvme = mappings.nvme.as_ref();
-    assert_eq!(standing(nvme, false, Ok(())), Ok((nvme.unwrap(), true)));
-    let stale = standing(nvme, false, Err(MappingsError::Boot));
-    assert_eq!(stale, Ok((nvme.unwrap(), false)));
-    assert!(standing(nvme, false, Err(MappingsError::Instance)).is_err());
-    assert!(standing(nvme, false, Err(MappingsError::Version)).is_err());
-    assert!(standing(nvme, true, Ok(())).is_err());
-    assert!(standing(None, false, Ok(())).is_err());
-    let mut local = mappings.nvme.clone().unwrap();
-    local.kind = DeviceKind::Nvme;
-    assert!(standing(Some(&local), false, Ok(())).is_err());
+    let (nvme, current) = standing(&mappings, Ok(())).unwrap();
+    assert!(current);
+    let stale = standing(&mappings, Err(MappingsError::Boot));
+    assert_eq!(stale, Ok((nvme, false)));
+    assert!(standing(&mappings, Err(MappingsError::Instance)).is_err());
+    assert!(standing(&mappings, Err(MappingsError::Version)).is_err());
+    let mut with_eni = mappings.clone();
+    with_eni.eni = Some(crate::bind::mappings_tests::eni(1));
+    assert!(standing(&with_eni, Ok(())).is_err());
+    let mut empty = mappings.clone();
+    empty.nvme = None;
+    assert!(standing(&empty, Ok(())).is_err());
+    if let Some(local) = of_another_kind(&mappings) {
+        assert!(standing(&local, Ok(())).is_err());
+    }
 }
 
 #[test]
@@ -29,38 +34,22 @@ fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     mappings.write(&path).unwrap();
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let host = (mappings.instance.as_str(), mappings.boot.as_str());
-    let held = mappings.nvme.as_ref().unwrap();
-    let admitted = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(held));
-    assert_eq!(admitted.as_ref(), Ok(held));
+    let (held, _) = standing(&mappings, Ok(())).unwrap();
+    let admitted = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(&held));
+    assert_eq!(admitted.as_ref(), Ok(&held));
     let replaced = admitted_volume(&lock, host, "vol0123456789abcdef1", None);
     assert_eq!(replaced, Err(Refused::new("mappings-volume")));
-    let mut moved = held.clone();
-    moved.bdf = "0000:00:1e.0".to_owned();
-    let elsewhere = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(&moved));
+    let elsewhere = moved(&held, "0000:00:1e.0");
+    let elsewhere = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(&elsewhere));
     assert_eq!(elsewhere, Err(Refused::new("mappings-volume")));
     let by_serial = admitted_volume(&lock, host, "vol0123456789abcdef0", None);
-    assert_eq!(by_serial.as_ref(), Ok(held));
-    let controller = crate::bind::Controller {
-        bdf: held.bdf.clone(),
-        namespace: "nvme1n1".to_owned(),
-        nsid: held.nsid,
-        sector_size: held.sector_size,
-        capacity: held.capacity,
-        kind: held.kind,
-        serial: held.serial.clone(),
-        pci: held.pci,
-    };
-    assert!(same_namespace(&controller, held));
-    let second = crate::bind::Controller {
-        nsid: held.nsid + 1,
-        ..controller.clone()
-    };
-    assert!(!same_namespace(&second, held));
-    let resized = crate::bind::Controller {
-        capacity: held.capacity + 4096,
-        ..controller
-    };
-    assert!(!same_namespace(&resized, held));
+    assert_eq!(by_serial.as_ref(), Ok(&held));
+    let controller = controller_of(&held, (held.nsid(), held.capacity()));
+    assert!(controller.same_namespace(&held));
+    let second = controller_of(&held, (held.nsid() + 1, held.capacity()));
+    assert!(!second.same_namespace(&held));
+    let resized = controller_of(&held, (held.nsid(), held.capacity() + 4096));
+    assert!(!resized.same_namespace(&held));
     let rebooted = (mappings.instance.as_str(), "another boot");
     let stale = admitted_volume(&lock, rebooted, "vol0123456789abcdef0", None);
     assert_eq!(stale, Err(Refused::new("mappings")));

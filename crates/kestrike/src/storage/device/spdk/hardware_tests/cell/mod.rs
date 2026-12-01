@@ -1,5 +1,6 @@
 //! The cell commands: one device's cache owner in the test build, and the measured run over it.
 
+mod binding;
 mod cap;
 mod cap_tests;
 mod device;
