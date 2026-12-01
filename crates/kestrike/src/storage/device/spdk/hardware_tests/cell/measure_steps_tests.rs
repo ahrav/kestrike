@@ -894,7 +894,7 @@ fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
 
 #[test]
 fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
-    use super::owner::{KEPT, keep_store, settle_store, store_absent};
+    use super::owner::{KEPT, keep_store, recover_store, settle_store, store_absent};
     let scratch = Scratch::new();
     let dir = scratch.path();
     let (store, kept) = (dir.join("soak-store"), dir.join(KEPT));
@@ -913,7 +913,10 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     );
     assert_eq!(refused, Err("the soak store refuses a session".to_owned()));
     assert!(kept.is_dir() && store_absent(dir).unwrap());
-    assert_eq!(settle_store(dir, false).map_err(|cut| cut.what), Ok(()));
+    assert_eq!(
+        settle_store(dir, true, false).map_err(|cut| cut.what),
+        Ok(())
+    );
     assert_eq!(
         (read("watermark"), read("volume-vol0abc")),
         (old.clone(), old.clone())
@@ -938,7 +941,10 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert_eq!(read("watermark").as_deref(), Some("a fresh watermark\n"));
     let zeroed = store_absent(dir).unwrap();
     assert!(!zeroed);
-    assert_eq!(settle_store(dir, zeroed).map_err(|cut| cut.what), Ok(()));
+    assert_eq!(
+        settle_store(dir, true, zeroed).map_err(|cut| cut.what),
+        Ok(())
+    );
     assert_eq!(
         (read("watermark"), read("volume-vol0abc")),
         (old.clone(), old)
@@ -948,17 +954,38 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert_eq!(keep_store(dir).map_err(|cut| cut.what), Ok(()));
     let zeroed = store_absent(dir).unwrap();
     assert!(zeroed);
-    assert_eq!(settle_store(dir, zeroed).map_err(|cut| cut.what), Ok(()));
+    assert_eq!(
+        settle_store(dir, true, zeroed).map_err(|cut| cut.what),
+        Ok(())
+    );
     assert!(!kept.exists() && !store.exists() && !dir.join("soak-store.removed").exists());
-    assert_eq!(settle_store(dir, false).map_err(|cut| cut.what), Ok(()));
+    assert_eq!(
+        settle_store(dir, true, false).map_err(|cut| cut.what),
+        Ok(())
+    );
 
     plant("an earlier run's store\n");
     assert_eq!(keep_store(dir).map_err(|cut| cut.what), Ok(()));
-    plant("the live store\n");
+    assert_eq!(recover_store(dir).map_err(|cut| cut.what), Ok(()));
+    let earlier = Some("an earlier run's store\n".to_owned());
+    assert_eq!(read("watermark"), earlier);
+    assert!(!kept.exists());
+
     assert_eq!(keep_store(dir).map_err(|cut| cut.what), Ok(()));
-    let aside = std::fs::read_to_string(kept.join("watermark")).unwrap();
-    assert_eq!(aside, "the live store\n");
-    assert!(store_absent(dir).unwrap());
+    plant("the live store\n");
+    let live = Some("the live store\n".to_owned());
+    assert_eq!(
+        settle_store(dir, false, false).map_err(|cut| cut.what),
+        Ok(())
+    );
+    assert_eq!(read("watermark"), live);
+    assert!(kept.is_dir());
+    assert_eq!(recover_store(dir).map_err(|cut| cut.what), Ok(()));
+    assert_eq!(
+        (read("watermark"), read("volume-vol0abc")),
+        (live.clone(), live)
+    );
+    assert!(!kept.exists() && !dir.join("soak-store.removed").exists());
 }
 
 #[test]
