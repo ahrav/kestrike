@@ -159,7 +159,8 @@ pub(super) struct Script {
     pub(super) no_qpair: bool,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
-    pub(super) active: Option<Vec<u32>>,
+    /// The IDs the active-namespace walk returns, in order.
+    active: Vec<u32>,
     /// `namespace_count` models Identify Controller's `NN`. While `no_namespace` is false, the namespace lookup answers a handle for each ID in `1..=namespace_count`, active or inactive, and a null pointer for every other ID.
     pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
@@ -197,13 +198,9 @@ thread_local! {
 }
 
 impl Script {
-    fn active_ids(&self) -> &[u32] {
-        self.active.as_deref().unwrap_or(&[])
-    }
-
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
     pub(super) fn list_namespaces(&mut self, active: &[u32], count: u32) {
-        self.active = Some(active.to_vec());
+        self.active = active.to_vec();
         self.namespace_count = count;
         if let Some(page) = self.controller.as_mut() {
             page.nn = count;
@@ -522,14 +519,14 @@ unsafe impl Native for Scripted {
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
         record(Call::ActiveNamespace, ctrlr.addr());
-        SCRIPT.with_borrow(|script| script.active_ids().first().copied().unwrap_or(0))
+        SCRIPT.with_borrow(|script| script.active.first().copied().unwrap_or(0))
     }
 
     unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
         record(Call::ActiveNamespace, ctrlr.addr());
         SCRIPT.with_borrow_mut(|script| {
             script.cursors.push(previous);
-            let ids = script.active_ids();
+            let ids = &script.active;
             let at = ids.iter().position(|&id| id == previous);
             at.and_then(|at| ids.get(at + 1).copied()).unwrap_or(0)
         })

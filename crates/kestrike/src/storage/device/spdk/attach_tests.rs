@@ -1777,7 +1777,11 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
 /// The scripted namespace takes 128 KiB commands and `CONFIG` asks for a depth of 8. A Report buffer of
 /// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants. With `max_queue_size` 8 the derived
 /// depth is 6. With `max_transfer` 512 KiB the derived transfer is 256 KiB, which a Report buffer equals at 4094
-/// registrants.
+/// registrants. With a queue of 32 and a boundary of 64 sectors, a command holds at most 5 of the 24 trackers and the
+/// derived depth is 4. An injected `max_transfer` of 255 sectors rounds down to 124 KiB, which a Report buffer equals
+/// at 1982 registrants. With a queue of 12 and a boundary of 512 sectors, a command holds at most 2 of the 9 trackers
+/// and the derived depth is 4. With a queue of 27, the 64-sector boundary and the 255-sector transfer, a command
+/// holds at most 5 of the 21 trackers and the derived depth is 4.
 #[test]
 fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_the_transfer_limit()
 {
@@ -1804,6 +1808,12 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         boundary: 512,
         ..facts()
     };
+    let rounded_transfer_over_a_split = NamespaceFacts {
+        max_queue_size: 27,
+        boundary: 64,
+        max_transfer: 255 * 512,
+        ..facts()
+    };
     let mut wrong = Vec::new();
     for (registrants, commands, injected, fits) in [
         (2046, 7, facts(), true),
@@ -1820,6 +1830,8 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         (1983, 2, transfer_of_255_sectors, false),
         (1, 3, boundary_above_the_transfer, true),
         (1, 4, boundary_above_the_transfer, false),
+        (1, 3, rounded_transfer_over_a_split, true),
+        (1, 4, rounded_transfer_over_a_split, false),
     ] {
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
