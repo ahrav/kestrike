@@ -58,6 +58,11 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("panic", "panic: crates/kestrike/src/contests.rs:1:1", false),
     (
         "panic",
+        "panic: crates/kestrike/src/contests/put.rs:1:1",
+        false,
+    ),
+    (
+        "panic",
         "panic: crates/kestrike/src/testsuite/put.rs:1:1",
         false,
     ),
@@ -78,6 +83,8 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("panic", "panic: crates/kestrike-tools/", false),
     ("panic", "panic: crates/kestrike-tools/te", false),
     ("panic", "panic: crates/kestrike-tools/tests", false),
+    ("panic", "panic: crates/kestrike-tools/tests/", true),
+    ("panic", "panic: crates/kestrike/src/net/put_tests.rs", true),
     ("panic", "panic: crates/kestrike/src/net/put_te", false),
     ("panic", "panic: crates/kestrike/src/net/put_tests", false),
     ("panic", "panic: crates/kestrike/src/net/put_tests.r", false),

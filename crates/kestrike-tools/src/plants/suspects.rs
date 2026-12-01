@@ -16,10 +16,10 @@ use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{Opened, is_link, open_regular};
 use crate::text::{Text, text};
 
+const PANIC: &str = "panic";
 /// The classes of a suspect that can catch a plant;
 /// crates/campaign-supervisor/src/campaign/seeds.rs writes the same two words.
 pub(crate) const CATCH_CLASSES: [&str; 2] = ["violation", PANIC];
-const PANIC: &str = "panic";
 /// The class of a suspect whose replay ran otherwise than its run;
 /// crates/campaign-supervisor/src/campaign/seeds.rs writes the same words.
 pub(crate) const REPLAY_DIFFERS: &str = "replay differs";
@@ -203,13 +203,13 @@ pub(crate) fn finding_of(findings: &[Object], suspect: &Suspect) -> Option<Found
 /// An inline test module inherits its source file's path classification, and a directory above the checkout
 /// counts as part of the path. If truncation removes the only matching test marker and leaves no matching
 /// component, `test_source_panic` returns `false`.
-pub(crate) fn test_source_panic(class: &[u8], key: &[u8]) -> bool {
-    let Some(location) = key.strip_prefix(b"panic: ".as_slice()) else {
-        return false;
-    };
+fn test_source_panic(class: &[u8], key: &[u8]) -> bool {
     if class != PANIC.as_bytes() {
         return false;
     }
+    let Some(location) = key.strip_prefix(b"panic: ".as_slice()) else {
+        return false;
+    };
     let path = location
         .split(|byte| *byte == b':')
         .next()

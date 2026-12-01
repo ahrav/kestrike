@@ -127,8 +127,8 @@ A plant's result, in this order:
   whole path counts, a directory above the checkout included. So a panic
   inside an inline test module of a production file stands at a production
   path and catches, and a check of a history, an oracle or the harness that
-  fires as a panic in a test-named source catches nothing: its plant reads
-  `no verdict`. A `violation` catches whatever its key holds. A catch
+  fires as a panic in a test-named source catches nothing, and with no other
+  catch its plant reads `no verdict`. A `violation` catches whatever its key holds. A catch
   outranks every cause of no verdict
   below, the root's other suspects included, and its record lists each
   confirmed suspect whose seed does not pass on the head. A suspect whose

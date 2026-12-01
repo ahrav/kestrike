@@ -465,8 +465,10 @@ the unpatched head or not. The runner reads a test source from the path in
 the panic's key alone: a directory `tests` or one that ends `_tests`, or a
 file `tests.rs` or one that ends `_tests.rs`, anywhere in the whole path,
 a directory above the checkout included. Such a panic whose seed passes on
-the head leaves the plant with no verdict, and the reason names it, unless a
-`violation` or a panic at a production path catches. A panic inside an
+the head leaves the plant with no verdict unless a `violation` or a panic at
+a production path catches; with no differing replay, failing seed or
+unchecked seed ahead of it, the reason names the first such panic. A panic
+inside an
 inline test module of a production file stands at a production path and
 catches, and a check of a history, an oracle or the harness that fires as a
 panic in a test-named source catches nothing.
