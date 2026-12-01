@@ -337,13 +337,12 @@ fn apply(
 
 /// The place where the reader rejects a text: `Calls` at a call other than `ceil` of one positional
 /// argument, `Other` at every other place.
-#[derive(Clone, Copy, Debug)]
 enum Departure {
     Calls,
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 enum Token {
     Name(Text),
     Literal(u32),
