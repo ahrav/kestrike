@@ -147,6 +147,24 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
+const GOLDEN_WORKLOAD: &[u8] =
+    include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+
+#[test]
+fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
+    let workload = Workload::parse(GOLDEN_WORKLOAD).unwrap();
+    let tape = Tape::parse(TAPE).unwrap();
+    assert_eq!(tape.header.workload_sha256, sha256_of(GOLDEN_WORKLOAD));
+    assert_eq!(tape.header.kind, workload.kind);
+    assert!(workload.seeds.contains(&tape.header.seed));
+    assert!(TAPE.len() as u64 <= workload.tape_bytes());
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    assert!(workload.sized(&plan, &tape).is_ok());
+    let short = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(short.plan("made-run-1", 67108864, u64::MAX), Some(plan));
+    assert_eq!((short.kind, short.seeds), (workload.kind, workload.seeds));
+}
+
 /// A workload file of the golden figures gives the plan the five-phase tests run; an unknown key, a repeated key, a missing key and a figure out of its range are each refused.
 #[test]
 fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
