@@ -722,6 +722,108 @@ fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_th
         assert_eq!(owner.serving_window(), closed);
     });
 }
+/// Returns the `Naming` of a read, sent at `at`, of a store of its own whose bump committed `record`. The `Naming`
+/// names the shard, `(g, owner, E)` and active volume of `record`.
+fn naming_of(record: ShardRecord, at: u64) -> crate::storage::store::Naming {
+    let store = Shared::new();
+    let mut writer = crate::storage::store_tests::client(&store);
+    let before = ShardRecord {
+        attempts: record.attempts - 1,
+        ..record
+    };
+    let read = writer.create_shard(before).expect("the record");
+    let session = Session::activate(writer.bump(&read).expect("the bump")).expect("a session");
+    let mut reader = crate::storage::store_tests::client(&store);
+    let fetched = reader.read_sent::<ShardRecord>(Key::Shard(record.shard), at);
+    let naming = fetched.expect("the bumped record").naming(&session);
+    naming.expect("the read names the session of its own store")
+}
+
+/// The receiving authority compares a `Naming` with its own tenure field by field. A `Naming` whose shard,
+/// generation, owner, attempt or active volume differs alone from the tenure's is rejected and opens no window, and
+/// the `Naming` that agrees in all five opens the window at its own send sample.
+#[test]
+fn the_receiving_authority_rejects_a_naming_that_differs_in_one_field_and_takes_the_matching_one() {
+    use crate::failover::records::Host;
+    use crate::failover::serving::{Outcome, Rejection};
+    use crate::net::ownership::{Shard, ShardGeneration};
+    let world = World::new();
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let (_, named) = shard_now(&world.store);
+        let tenure = owner.tenure();
+        assert_eq!(
+            (named.shard, named.active),
+            (tenure.shard(), tenure.active())
+        );
+        assert_eq!(
+            crate::failover::retire::Target::of(&named),
+            tenure.target(),
+            "premise: the store's record names the owner's tenure"
+        );
+        advance(&mut owner, &world, STEP);
+        let at = world.serving();
+        let others = [
+            (
+                "shard",
+                ShardRecord {
+                    shard: Shard::new(named.shard.get() + 1).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "generation",
+                ShardRecord {
+                    generation: ShardGeneration::new(named.generation.get() + 1).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "owner",
+                ShardRecord {
+                    owner: Host::new(99).unwrap(),
+                    ..named
+                },
+            ),
+            (
+                "attempt",
+                ShardRecord {
+                    attempts: named.attempts + 1,
+                    ..named
+                },
+            ),
+            (
+                "active volume",
+                ShardRecord {
+                    active: VolumeId::new("vol-0f").unwrap(),
+                    ..named
+                },
+            ),
+        ];
+        for (field, record) in others {
+            assert_eq!(
+                owner.authority_renewal(naming_of(record, at), world.now()),
+                Outcome::Rejected(Rejection::Unsupported {
+                    state: State::Recovering
+                }),
+                "a Naming of another {field}"
+            );
+            assert_eq!(
+                owner.serving_window(),
+                (None, None, None),
+                "a Naming of another {field} opens no window"
+            );
+        }
+        owner.authority_renewal(naming_of(named, at), world.now());
+        assert_eq!(
+            owner.serving_window(),
+            (Some(at), Some(at + DELTA), None),
+            "the Naming that agrees in all five fields opens the window at its send sample"
+        );
+    });
+}
+
 /// In `State::Serving`, a bare `Event::Refresh` preserves `window_start`, `window_end` and `expired_at` while the
 /// window is open and after it closed. The open-window refresh samples after the naming read's `sent_at` and the
 /// closed-window refresh samples after `closed_at`, so a bare refresh that renewed would move a bound.

@@ -219,18 +219,44 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
         let (disk, control) = device_with(7, BUFFER);
         (authority, disk, control)
     };
-    for (authority, disk, control) in [single(), reserving()] {
+    let held = || {
+        let (disk, control) = single_reach();
+        let authority = pending_under_a_token_of(own, Fenced::assumed_for(own));
+        (authority, disk, control)
+    };
+    for (authority, disk, control) in [single(), reserving(), held()] {
         let _gated = gated();
         let (arena, storage) = (arena(), plain(2));
         let mut volume = attach_with(&storage, &arena, disk, authority);
+        let token = volume.serving_token().map(|token| (token.exhid, token.key));
         ticks(&mut volume, &control, 32);
         assert_eq!(
             volume.metadata_outcome(),
-            MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+            MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+            "token {token:?}"
         );
         assert!(volume.metadata.fenced.is_none());
+        assert_eq!(control.admissions(), 0, "token {token:?}");
         assert_eq!(medium(&control), 0);
     }
+    let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+    let (mut volume, control, registry) = super::gate_fixture::attach_reserving(
+        &storage,
+        &arena,
+        pending_under_a_token_of(own, Fenced::assumed_record_for(own)),
+    );
+    let token = volume.serving_token().map(|token| (token.exhid, token.key));
+    assert_eq!(token, Some((own.exhid, own.key)), "premise: the own pair");
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+        "a record-basis value under a held token of the same pair on the reservation arm"
+    );
+    assert!(volume.metadata.fenced.is_none());
+    assert!(registry.borrow().admissions.is_empty());
+    assert!(registry.borrow().log.is_empty());
+    assert_eq!(medium(&control), 0);
     let pending = |fenced| {
         let mut authority = ServingAuthority::fixture_pre_boundary();
         authority.pending_fence = Some(fenced);
@@ -251,6 +277,7 @@ fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver
     assert!(volume.metadata.fenced.is_none());
     assert_eq!(volume.window_basis(), None, "no boundary was crossed");
     assert_eq!(medium(&control), 0);
+    assert!(registry.borrow().admissions.is_empty());
     assert!(
         registry.borrow().log.is_empty(),
         "the refusal issues no reservation command"
