@@ -1859,6 +1859,45 @@ fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_repo
 }
 
 #[test]
+fn a_clock_fault_at_the_claim_builder_publishes_no_bit_and_closes_the_record_window() {
+    use crate::net::ownership::Validity;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        let serving = Some((Validity::SERVING | Validity::LIVE, 0));
+        assert_eq!(
+            owner.ownership_claim(),
+            serving,
+            "premise: inside its window the owner asserts SERVING and LIVE"
+        );
+        world.faults.set(1);
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((0, 0)),
+            "a claim built on a faulted reading asserts no validity bit"
+        );
+        assert_eq!(world.faults.get(), 0, "premise: one faulted reading");
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((0, 0)),
+            "a good reading after the fault finds the window closed"
+        );
+        assert_eq!(
+            owner.authority_report().refusal,
+            Some(AuthorityRefusal::Clock)
+        );
+        let (resumed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window().0,
+            Some(resumed),
+            "premise: a naming view read sent after the fault reopened the window"
+        );
+        assert_eq!(owner.ownership_claim(), serving);
+    });
+}
+
+#[test]
 fn from_live_a_record_basis_authority_report_carries_a_read_age_and_no_report_age() {
     live_with_duties(|world, owner, duties, control, _| {
         let (sent_at, exit) = next_view(owner, duties, control, world);

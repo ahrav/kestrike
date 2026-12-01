@@ -627,8 +627,22 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// The authority's report at one serving-clock reading: the two ages, the admission refusal and the withhold
     /// are all judged at that reading, so the report describes one instant and costs one clock reading.
     pub fn authority_report(&self) -> AuthorityReport {
+        self.authority_report_on(self.authority.reading())
+    }
+
+    pub(crate) fn authority_claim(&mut self, token: Token) -> (AuthorityReport, bool) {
+        if self.authority.machine.basis() != Some(super::fence::Basis::Record) {
+            let report = self.authority_report();
+            let admitted = self.admit_authority(Operation::Read, Some(token));
+            return (report, admitted.is_ok());
+        }
+        let now = Some(self.serving_now());
+        let admitted = self.authority.admit_on(Operation::Read, Some(token), now);
+        (self.authority_report_on(now), admitted.is_ok())
+    }
+
+    fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
-        let now = a.reading();
         let basis = a.machine.basis();
         AuthorityReport {
             state: a.machine.state(),
