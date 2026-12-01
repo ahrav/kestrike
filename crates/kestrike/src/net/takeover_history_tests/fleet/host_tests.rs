@@ -525,6 +525,369 @@ fn each_required_outcome_of_a_host_scenario_fails_by_its_rule_and_the_unaltered_
     assert_eq!(hosts::expected(&uncontested), veto);
 }
 
+/// A copy of `report`, a passing run of the outage takeover cell, without the taken shard's refused takeovers of
+/// `rounds`: their incarnations are out of the log, and the one stopped read of the volume record each sent is off
+/// the taker's counts of the whole run and of the store window's two closing snapshots. Panics where `rounds`
+/// holds no takeover of the taken shard.
+fn without_refused_takeovers(report: &Report, rounds: std::ops::Range<u64>) -> Report {
+    use super::faults::Close;
+    use super::restarting::owner_actor;
+    let taken = hosts::TAKEN as u32 + 1;
+    let mut widened = report.clone();
+    let log = &mut widened.degraded.restarts;
+    let logged = log.incarnations.len();
+    (log.incarnations)
+        .retain(|of| !(of.takeover && of.shard == taken && rounds.contains(&of.round)));
+    let removed = (logged - log.incarnations.len()) as u64;
+    assert!(removed > 0, "a refused takeover in rounds {rounds:?}");
+    // The outage stopped each removed takeover at its one read of the volume record.
+    let taker = owner_actor(hosts::TAKER);
+    let read = (
+        taker,
+        Key::Volume(report.shards[hosts::TAKEN].placement.volume),
+    );
+    let total = log.totals.iter_mut().find(|(of, _)| *of == read);
+    let total = &mut total.expect("the taker's whole-run reads").1;
+    (total.reads, total.stopped) = (total.reads - removed, total.stopped - removed);
+    let mut windows = widened.degraded.windows.iter_mut();
+    let window = windows.find(|window| window.reach.holds(taker));
+    let Some(Close::Healed {
+        counts,
+        after: Some(after),
+        ..
+    }) = window.map(|window| &mut window.close)
+    else {
+        panic!("the taker's store window, healed and past its first recovery window");
+    };
+    for snapshot in [counts, after] {
+        let sent = snapshot.get_mut(&read).expect("the taker's reads");
+        (sent.reads, sent.stopped) = (sent.reads - removed, sent.stopped - removed);
+    }
+    widened
+}
+
+/// A sweep row fills the one longer gap between the outage's refused takeovers
+/// (`takeover-refused-in-store-outage`) only for a takeover the report bears out whole. On root 1 the gap holds the
+/// sweeps of s0 and s1, each the recovery sweep of H3's takeover of that shard, and the run passes. Four copies each
+/// change one fact of s1's takeover and read the witness missing. `twice` logs the takeover a second time, its
+/// requests added to its actor's whole-run counts, and splits its sweep row in two, so two takeovers returned one
+/// tenure. `unactivated` removes that tenure from s1's activations. `misreturned` raises by one the attempt count
+/// of the target the takeover's recovery returned, the fact that ties the tenure it served to its one write of the
+/// shard record: the target keeps its generation, which the record clause of the row's judgment reads
+/// (`oracles::admitted`), so the copy stops at the write clause alone. `elsewhere` files the tenure's recovery
+/// under H0, the lost host, where the takeover ran on H3. One clause of the row's judgment
+/// (`oracles::recovery_sweep`) reads each fact, and each copy passes every rule of the outcome and stops at the
+/// witness.
+#[test]
+fn a_sweep_row_fills_the_refused_takeovers_gap_only_for_a_takeover_the_report_bears_out_whole() {
+    use super::restarting::{Ending, Takeover};
+    let report = passing(&Config::takeover(1, Takeover::Outage));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let [(1, ..), (2, then, to)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    let mut incarnations = report.degraded.restarts.incarnations.iter();
+    let taking = incarnations.position(|of| of.takeover && of.shard == 2);
+    let taking = taking.expect("the takeover of s1");
+    let take = &report.degraded.restarts.incarnations[taking];
+    let Ending::Tenure { tenure, .. } = take.ending else {
+        panic!("a takeover that served: {take:?}");
+    };
+    assert_eq!(take.host, H3);
+
+    let mut twice = report.clone();
+    let log = &mut twice.degraded.restarts;
+    for (key, sent) in &take.sent {
+        let mut totals = log.totals.iter_mut();
+        let total = totals.find(|(of, _)| *of == (take.actor, *key));
+        let total = &mut total.expect("the takeover's whole-run count").1;
+        total.reads += sent.reads;
+        total.writes += sent.writes;
+        total.stopped += sent.stopped;
+    }
+    log.incarnations.push(take.clone());
+    let half = then + (to - then) / 2;
+    assert!(then < half && half < to);
+    (twice.hosts.sweeps).splice(1..2, [(2, then, half), (2, half, to)]);
+
+    let mut unactivated = report.clone();
+    let activations = &mut unactivated.evidence.activations;
+    let activated = activations.len();
+    activations.retain(|(shard, at, _)| (shard.get(), *at) != (2, tenure));
+    assert_eq!(activations.len() + 1, activated);
+
+    let mut misreturned = report.clone();
+    let returned = &mut misreturned.degraded.restarts.incarnations[taking].returned;
+    returned
+        .as_mut()
+        .expect("the target s1's takeover returned")
+        .attempts += 1;
+
+    let mut elsewhere = report.clone();
+    let mut recoveries = elsewhere.shards[1].recoveries.iter_mut();
+    let recovery = recoveries.find(|of| of.tenure == tenure);
+    let recovery = recovery.expect("the recovery of s1's takeover");
+    assert_eq!(recovery.host.get(), H3);
+    recovery.host = Host::new(H0).unwrap();
+
+    let copies = [
+        ("twice", twice),
+        ("unactivated", unactivated),
+        ("misreturned", misreturned),
+        ("elsewhere", elsewhere),
+    ];
+    let missing = Verdict::Unrun(hosts::TAKEOVER_REFUSED);
+    let read = copies
+        .iter()
+        .map(|(copy, report)| (*copy, hosts::expected(report)));
+    let other: Vec<_> = read.filter(|(_, verdict)| *verdict != missing).collect();
+    assert!(
+        other.is_empty(),
+        "copies whose sweep row still fills the gap: {other:?}"
+    );
+}
+
+/// A sweep row fills the gap between the outage's refused takeovers only for a takeover whose own read returned
+/// the record that names its host standby. On root 1 the first reply to the read of s1's record that H3's takeover
+/// sent carried a record that names H3 standby, and the run passes. `unreplied` clears that reply and its store
+/// version, as a takeover whose every read of the record the store stopped logs them. `renamed` leaves a reply
+/// that names H5 standby, another record than the version of s1's history the takeover read. Neither copy changes
+/// another fact, the row's judgment reads the reply by one clause (`oracles::admitted` in
+/// `oracles::recovery_sweep`), and each copy passes every rule of the outcome and stops at the witness.
+#[test]
+fn a_sweep_row_fills_the_refused_takeovers_gap_only_under_the_record_its_takeover_read() {
+    use super::restarting::Takeover;
+    let report = passing(&Config::takeover(1, Takeover::Outage));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let [(1, ..), (2, ..)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    let mut incarnations = report.degraded.restarts.incarnations.iter();
+    let taking = incarnations.position(|of| of.takeover && of.shard == 2);
+    let taking = taking.expect("the takeover of s1");
+    let take = &report.degraded.restarts.incarnations[taking];
+    let standby = take.replied.as_ref().and_then(|read| read.standby);
+    assert_eq!(standby.map(|host| host.get()), Some(H3));
+    assert_eq!(take.host, H3);
+
+    let mut unreplied = report.clone();
+    let of = &mut unreplied.degraded.restarts.incarnations[taking];
+    (of.replied, of.replied_version) = (None, None);
+
+    let mut renamed = report.clone();
+    let of = &mut renamed.degraded.restarts.incarnations[taking];
+    let reply = of
+        .replied
+        .as_mut()
+        .expect("the reply to the takeover's read");
+    reply.standby = Host::new(H5);
+
+    let copies = [("unreplied", unreplied), ("renamed", renamed)];
+    let missing = Verdict::Unrun(hosts::TAKEOVER_REFUSED);
+    let read = copies
+        .iter()
+        .map(|(copy, report)| (*copy, hosts::expected(report)));
+    let other: Vec<_> = read.filter(|(_, verdict)| *verdict != missing).collect();
+    assert!(
+        other.is_empty(),
+        "copies whose sweep row still fills the gap: {other:?}"
+    );
+}
+
+/// The gap between the outage's refused takeovers stays open under takeovers and sweep rows made by hand. With the
+/// refused takeovers of root 1 from the fourth one to twelve rounds past the gap removed, and their stopped reads
+/// taken off the taker's counts of the whole run and of the store window's two closing snapshots, the one gap is
+/// wider than the sweeps of s0 and s1, and the witness `takeover-refused-in-store-outage` is missing. `partitioned`
+/// replaces s0's row in that report with four rows that divide the wider gap and logs s0's takeover three times
+/// more, each copy with an empty request list, so every row has a takeover at its place. `foreign` renames s1's
+/// row of the passing report to s5, which H4 serves for the whole run, and adds a takeover of s5 on its standby,
+/// H1, with an empty request list, and the recovery of its tenure on that host. Each made row lasts at most the
+/// rounds a sweep may. Both copies read the witness missing.
+#[test]
+fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_hand() {
+    use super::restarting::{Ending, Takeover, owner_actor};
+    const S5: usize = 5;
+    const H4: u64 = 1005;
+    let report = passing(&Config::takeover(1, Takeover::Outage));
+    let missing = Verdict::Unrun(hosts::TAKEOVER_REFUSED);
+    let [(1, ..), (2, ..)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    let taken = hosts::TAKEN as u32 + 1;
+    let ran = |of: &&super::restarting::Incarnation| of.takeover && of.shard == taken;
+    let incarnations = report.degraded.restarts.incarnations.iter();
+    let rounds: Vec<u64> = incarnations.filter(ran).map(|of| of.round).collect();
+    let mut longer = rounds.windows(2).filter(|pair| pair[1] - pair[0] > 2);
+    let (Some(gap), None) = (longer.next(), longer.next()) else {
+        panic!("one longer gap: {rounds:?}");
+    };
+    let kept = rounds[2];
+    assert!(kept < gap[0]);
+    let resumed = (rounds.iter().copied()).find(|&round| round >= gap[1] + 12);
+    let resumed = resumed.expect("a refused takeover twelve rounds past the gap");
+
+    let widened = without_refused_takeovers(&report, kept + 1..resumed);
+    assert_eq!(hosts::expected(&widened), missing);
+
+    let served = |of: &super::restarting::Incarnation, shard: u32| {
+        of.takeover && of.shard == shard && matches!(of.ending, Ending::Tenure { .. })
+    };
+    let take_of = |shard: u32| {
+        let mut incarnations = report.degraded.restarts.incarnations.iter();
+        let take = incarnations.find(|of| served(of, shard));
+        take.expect("a takeover that served").clone()
+    };
+    let bound = (u64::from(report.config.shape.objects) + 1) * super::degraded::SETTLE_ROUNDS;
+    let mut partitioned = widened.clone();
+    let (first, step) = (kept + 1, (resumed - kept - 1) / 4);
+    let rows = [0, 1, 2, 3].map(|part| {
+        let to = match part {
+            3 => resumed,
+            _ => first + (part + 1) * step,
+        };
+        (1, first + part * step, to)
+    });
+    assert!(
+        rows.iter().all(|&(_, from, to)| to - from <= bound),
+        "{rows:?}"
+    );
+    partitioned.hosts.sweeps.splice(0..1, rows);
+    let mut copy = take_of(1);
+    copy.sent.clear();
+    (partitioned.degraded.restarts.incarnations).extend([copy.clone(), copy.clone(), copy]);
+
+    let mut foreign = report.clone();
+    let (standby, host) = (
+        report.shards[S5].placement.standby,
+        report.shards[S5].standby,
+    );
+    assert_eq!((report.shards[S5].owner.get(), host.get()), (H4, H1));
+    let mut made = take_of(2);
+    let Ending::Tenure { tenure, .. } = made.ending else {
+        unreachable!("a takeover that served");
+    };
+    made.shard = report.shards[S5].placement.shard.get();
+    (made.host, made.actor) = (host.get(), owner_actor(standby));
+    made.volume = report.shards[S5].placement.volume;
+    made.sent.clear();
+    foreign.hosts.sweeps[1].0 = made.shard;
+    foreign.degraded.restarts.incarnations.push(made);
+    let recoveries = &report.shards[1].recoveries;
+    let recovery = recoveries.iter().find(|of| of.tenure == tenure);
+    let recovery = *recovery.expect("the recovery of s1's takeover");
+    (foreign.shards[S5].recoveries).push(Recovered { host, ..recovery });
+
+    let copies = [("partitioned", partitioned), ("foreign", foreign)];
+    let read = copies
+        .iter()
+        .map(|(copy, report)| (*copy, hosts::expected(report)));
+    let other: Vec<_> = read.filter(|(_, verdict)| *verdict != missing).collect();
+    assert!(
+        other.is_empty(),
+        "copies whose made rows fill the gap: {other:?}"
+    );
+}
+
+/// The passing root-1 run of the outage takeover cell, a copy of it without the taken shard's refused takeovers
+/// from the round s1's sweep ended in to the last one that ran at most four rounds past it, and that takeover's
+/// round. The copy's gap between the refused takeovers is wider than the sweeps of s0 and s1, and it reads the
+/// witness `takeover-refused-in-store-outage` missing.
+fn outage_with_a_wider_gap() -> (Report, Report, u64) {
+    use super::restarting::Takeover;
+    let report = passing(&Config::takeover(1, Takeover::Outage));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let [(1, ..), (2, _, to)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    let taken = hosts::TAKEN as u32 + 1;
+    let incarnations = report.degraded.restarts.incarnations.iter();
+    let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
+    let reached = ran.map(|of| of.round).filter(|&round| round <= to + 4);
+    let resumed = reached.max().expect("a refused takeover");
+    let widened = without_refused_takeovers(&report, to..resumed);
+    let missing = Verdict::Unrun(hosts::TAKEOVER_REFUSED);
+    assert_eq!(hosts::expected(&widened), missing);
+    (report, widened, resumed)
+}
+
+/// A sweep row fills the gap between the outage's refused takeovers only when it starts in the round its recovery
+/// ended in or, where that is later, in the round the row before it in the log states as its end. On root 1 the
+/// recoveries of H3's takeovers of s0 and s1 ended in one round: the loop swept s0's from that round and s1's from
+/// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
+/// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
+/// its end. `early` starts s0's row one round before its recovery ended, which is after the takeover before the
+/// gap, so the witness reads the row. Each moved row starts after its takeover and within two rounds of the
+/// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
+/// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
+/// every rule of the outcome and stops at the witness.
+#[test]
+fn a_sweep_row_fills_the_gap_only_from_its_recoverys_end_or_the_end_the_row_before_it_states() {
+    let (report, widened, _) = outage_with_a_wider_gap();
+    let missing = Verdict::Unrun(hosts::TAKEOVER_REFUSED);
+    let [(1, first, ended), (2, then, to)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    assert_eq!(ended, then, "s1's sweep starts as s0's ends");
+    let recoveries = [0, 1].map(|at| report.shards[at].recoveries.last());
+    let rounds = recoveries.map(|of| of.expect("a takeover's recovery").rounds);
+    let crashed = report.hosts.fired[0].expect("the crash of H0");
+    assert_eq!(rounds.map(|rounds| crashed + rounds), [first, first]);
+
+    let mut relocated = widened;
+    relocated.hosts.sweeps[1] = (2, then + 2, to + 2);
+
+    // The witness reads a row that starts after the takeover before the gap, so `early` starts after it.
+    let taken = hosts::TAKEN as u32 + 1;
+    let incarnations = report.degraded.restarts.incarnations.iter();
+    let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
+    let before = ran.map(|of| of.round).filter(|&round| round < first).max();
+    let before = before.expect("a refused takeover before the gap");
+    assert!(before < first - 1, "takeover {before}, sweep {first}");
+    let mut early = report.clone();
+    early.hosts.sweeps[0] = (1, first - 1, ended);
+
+    let copies = [("relocated", relocated), ("early", early)];
+    let read = copies
+        .iter()
+        .map(|(copy, report)| (*copy, hosts::expected(report)));
+    let other: Vec<_> = read.filter(|(_, verdict)| *verdict != missing).collect();
+    assert!(
+        other.is_empty(),
+        "copies whose moved row still fills the gap: {other:?}"
+    );
+}
+
+/// The limit of a sweep row's judgment. A report states the round a sweep ended in by its row alone, so a row
+/// lengthened inside the rounds a sweep may last still fills the gap between the outage's refused takeovers, and
+/// so does the row after it when it starts at the end the longer row states. Both copies stand on the copy
+/// without the refused takeovers past s1's sweep (`outage_with_a_wider_gap`), which reads the witness missing.
+/// `lengthened` ends s1's row two rounds before the first takeover that copy kept. `pushed` ends s0's row two
+/// rounds later and moves s1's row to start there, at its length. Each reads `Pass`: the length bound and the
+/// start of the row after it (`oracles::sweep_start`) are the clauses that read a row's end, and both hold. A
+/// report the fleet writes holds the rounds its sweeps ended in. A judgment that refuses these copies needs a
+/// record of a sweep's end outside its row, and this test then reads the witness missing for both.
+#[test]
+fn a_sweep_row_lengthened_inside_its_length_bound_still_fills_the_refused_takeovers_gap() {
+    let (report, widened, resumed) = outage_with_a_wider_gap();
+    let [(1, first, ended), (2, then, to)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    let bound = (u64::from(report.config.shape.objects) + 1) * super::degraded::SETTLE_ROUNDS;
+
+    let mut lengthened = widened.clone();
+    lengthened.hosts.sweeps[1].2 = resumed - 2;
+    assert!(to < resumed - 2 && resumed - 2 - then <= bound);
+
+    let mut pushed = widened;
+    pushed.hosts.sweeps[0].2 = ended + 2;
+    pushed.hosts.sweeps[1] = (2, then + 2, to + 2);
+    assert!(ended + 2 - first <= bound);
+
+    for (copy, report) in [("lengthened", lengthened), ("pushed", pushed)] {
+        assert_eq!(hosts::expected(&report), Verdict::Pass, "{copy}");
+    }
+}
+
 /// CAS-BEFORE-DEVICE control: the host that takes s0 over starts its fencer's device before its standby's view
 /// period, while the record still names H0 owner and before any takeover write. The fencer's connect records that
 /// record and the period's write log, and the assertion the period makes once `host::stand_by` returns, the one that
@@ -12437,6 +12800,60 @@ fn overlapping_takeover_loads_report_the_rounds_until_their_own_sessions_became_
     assert_eq!(report.hosts.overlapped, 1);
     let rounds = [0, 1, 2].map(|at| report.shards[at].recoveries.last().unwrap().rounds);
     assert_eq!(rounds, [24, 24, 24], "{}", report.summary());
+}
+
+/// A recovery's sweep logs its row (`HostLog::sweeps`) from the hosts' start on, whatever round they started in.
+/// Before the hosts of a host-loss fleet start, s3's boot recovery turns the fleet and sweeps its eight objects,
+/// and the log stays empty. On a fleet whose hosts started in round 0, ahead of every recovery, the restart of s3
+/// by its seeded owner ends its rise in a sweep, and the log holds that sweep's one row: s3's shard, the round the
+/// step that ended the rise began in and the round it returned in, both counted from the hosts' start.
+#[test]
+fn a_recovery_sweep_logs_its_row_from_the_hosts_start_on_and_the_log_is_empty_before_it() {
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let at = 3;
+    let (mut unstarted, mut draws) = hosted_unstarted(&config);
+    let member = unstarted.cells[at].placement.owner;
+    let grounds = [Grounds::over(storage_shared(1, unstarted.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut live: Live<'_> = unstarted.cells.iter().map(|_| None).collect();
+    let booted = unstarted.recover(&mut live, (&grounds[0], &pools[0]), (at, false), &mut draws);
+    booted.expect("a boot recovery inside its wait");
+    let [boot] = unstarted.cells[at].recoveries[..] else {
+        panic!("one boot recovery: {:?}", unstarted.cells[at].recoveries);
+    };
+    assert_eq!(boot.sweep, Some((8, 8)));
+    assert!(unstarted.hosts.is_empty() && unstarted.round > 0);
+    assert_eq!(unstarted.log.sweeps, [], "a sweep before the hosts started");
+
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    assert_eq!((fleet.round, fleet.host_start), (0, 0));
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+    assert!(matches!(restarted, Ok(super::volumes::Restarted::Rising)));
+    let (began, ended) = loop {
+        let began = fleet.round;
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        if fleet.rises.is_empty() {
+            break (began, fleet.round);
+        }
+        fleet.turn(&mut live);
+    };
+    let [served] = fleet.cells[at].recoveries[..] else {
+        panic!("one recovery: {:?}", fleet.cells[at].recoveries);
+    };
+    assert!(served.sweep.is_some() && began < ended, "{served:?}");
+    let shard = fleet.cells[at].placement.shard.get();
+    assert_eq!(fleet.log.sweeps, [(shard, began, ended)]);
 }
 
 /// A cell whose standby's local record reads unreadable beside its enrolled pair holds no local record for the
