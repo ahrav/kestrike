@@ -89,8 +89,9 @@ when its file names IRREVERSIBLE or HIGH-BLAST-RADIUS anywhere, in the header's 
 other line, whole or split by plain markup (RISKY), when its header states no mild effect
 (`stated_effect`: the README's header table under the title, its rows HEADER_ROWS in order, with a READ-ONLY or
 REVERSIBLE cell in plain text), or when it states one over text the check does not read in full (`plainly`: outside
-fenced blocks and code spans, a tag other than one closed anchor that leads its line, a comment, or a link other than
-`[text](destination)` with a plain destination; a character outside ASCII). The check reads text and not the page,
+fenced blocks and code spans, a tag other than one closed anchor that leads its line or a link other than
+`[text](destination)` with a plain destination; on any line, a comment opener or a run of three backticks or tildes
+off the first column; a character outside ASCII). The check reads text and not the page,
 so every form it cannot read in full is held; such an
 entry that is neither DRAFT nor STALE and lists neither rung is an open item of the `runbooks` gate, so a tabletop alone
 lifts no gate for it. `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
@@ -105,8 +106,9 @@ anchor directly above a heading names that heading's section, and a link to the 
 any other place the runbook holds the name README.md, as written or `decoded`, cites the whole README), so a runbook
 that names no README.md is hashed alone. While the README holds a block, a tag or a heading the scan does not read as
 the page does (`sectioned`: a comment opener or a fence run anywhere but at a line's first column, an HTML tag
-outside a code span other than a closed anchor that leads its line, a heading with markup, an underlined heading, a
-heading behind a quote marker, a list marker or four columns), no link to one of its anchors resolves.
+outside a code span other than a closed anchor that leads its line, a `<` behind the end of a comment block on its
+line, a heading with markup, an underlined heading, a heading behind a quote marker, a list marker or four columns),
+no link to one of its anchors resolves.
 A byte change of the file, of a
 README section it links, of a source such a section cites (the entry's digest holds each such file's SHA-256 as its
 own rehearsal met it, `rested_digest`) or of an action's source
@@ -637,21 +639,26 @@ UNSEEN = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
 BLANKS = re.compile(r"[\t\x0c]")
 DESTINATION = r"""[^\s()<>"'\\%&]*"""
 UNSHOWN = rf"(?<=\])\({DESTINATION}\)|[*_~`\[\]]"
-RISKY = re.compile("|".join(rf"(?:[\s-]|{UNSHOWN})*".join(rf"(?:{UNSHOWN})*".join(word) for word in words)
+CLOSED = r"""<a[ \t\f]+(?:id|name)="[^"&\0<>]+"[ \t\f]*>[ \t]*</a>"""
+QUOTED = r"[\r\n](?:[ \t]*>)*"
+RISKY = re.compile("|".join(rf"(?:[^\S\r\n]|-|{QUOTED}|{UNSHOWN}|{CLOSED})*".join(rf"(?:{UNSHOWN})*".join(word)
+                                                                                for word in words)
                             for words in (("irreversible",), ("high", "blast", "radius"))), re.I)
 INLINE = re.compile(r"\[[^\[\]\\`<>&]*\]\([A-Za-z0-9._/#-]*\)")
 MARKUP = re.compile(r"<!--.*?-->|<[^<>\n]*>|[*_~`]")
 LINKED = re.compile(UNSHOWN)
 LIVE = ("isolated-live", "game-day")
 README = RUNBOOKS + "README.md"
-CITES = re.compile(r"(?:\]\(<?|^ {0,3}\[[^\]\n]{0,300}\]:[ \t]*<?)([^][()\s<>]{0,300}?README\.md)"
-                   r"(?:#([^)\s<>]{0,300}))?([)>\s]|\Z)?", re.M)
+TARGET = r"([^][()\s<>]{0,300}?README\.md)(?:#([^)\s<>\\]{0,300}))?"
+CITES = re.compile(rf"(?:\]\(|^ {{0,3}}\[[^\]\n]{{0,300}}\]:[ \t]*)(?:<{TARGET}(>)?|{TARGET}([)\s]|\Z)?)", re.M)
 CITED = re.compile(r"(?:\./)*README\.md")
 WORD = re.compile(r"[A-Za-z0-9_-]+")
-FRAGMENT = re.compile(r"README\.md[^\s<>#]*#([^\s>]*)")
+ESCAPED = r"\\[!-/:-@\[-`{-~]"
+FRAGMENT = re.compile(rf"(?:(<)[^\s<>#]{{0,300}}?)?README\.md[^\s<>#]*#(?(1)((?:[^<>\n\\]|{ESCAPED})*)|(\S*))")
+ENCLOSING = re.compile(rf"{ESCAPED}|[()]")
+SPELLED = re.compile(rf"({ESCAPED})|&#?[0-9A-Za-z]+;")
 SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(?:.*?[^`])?\1(?!`)")
-ANCHORED = (r""" {0,3}(?:(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ) {0,3})*<a[ \t\f]+(?:id|name)="[^"&\0<>]+"[ \t\f]*>"""
-            r"[ \t]*</a>")
+ANCHORED = rf" {{0,3}}(?:(?:>(?: |(?! ))|[-+*] |[0-9]{{1,9}}[.)] ) {{0,3}})*{CLOSED}"
 LED = re.compile(ANCHORED)
 GUIDE = re.compile(r"RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md")
 TAGGED = re.compile(rf"(?:{ANCHORED}|<!--(?:(?!-->).)*-->)?[^<]*")
@@ -672,7 +679,7 @@ UNLETTERED = r"(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^A-Za-z0-9\s<\
 EXTENSION = re.compile(rf"\.{UNLETTERED}*(?:r{UNLETTERED}*s|p{UNLETTERED}*y|(?:[rp]{UNLETTERED}*)?\][(\[])")
 DEFINED = r"^[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
 LOCAL = re.compile(rf"\]\(({DESTINATION})\)|{DEFINED}(\S+)")
-OPENED = re.compile(rf"\]\([ \t]*$|{DEFINED}$")
+OPENED = re.compile(r"\](?:\(|:)[ \t]*$")
 SOURCE = re.compile(r"(?<![\w.-])(?:\.{1,2}/)*([\w.-]+(?:/[\w.-]+)+\.(?:rs|py))(?=\.*(?:[^\w./-]|\Z))",
                     re.ASCII)
 INPUT_LIMIT = 1 << 20
@@ -697,14 +704,16 @@ def pinned_files():
     owns, reads None only when the link-free walk of `open_beneath` reaches a component of its path that nothing
     stands at; otherwise it is read through `open_beneath` and holds at most INPUT_LIMIT bytes, so a link at any
     component of its path, a dangling one included, is refused."""
-    return {key: gate.read_file(ROOT / path, path) if opens is None else optional_file(path)
+    return {key: gate.read_file(ROOT / path, path) if opens is None else optional_file(ROOT, path)
             for key, (path, opens) in PINS.items()}
 
 
-def optional_file(path):
-    """The bytes of the optional pinned file at repository-relative `path`, or None when it is absent."""
+def optional_file(root, path):
+    """The bytes of the optional pinned file at the relative `path` under `root`, or None when it is absent: when
+    the walk of `open_beneath` reaches a component nothing stands at. A Refusal for a link or another entry that
+    is no regular file at the path."""
     try:
-        opened = open_beneath(ROOT, path)
+        opened = open_beneath(root, path)
     except FileNotFoundError:
         return None
     if opened is None:
@@ -1239,29 +1248,40 @@ def anchors(content):
     return {anchor for _, anchor, _ in marks(content)}
 
 
-def visible(content):
-    """The lines of `content` outside the fenced blocks and the HTML comment blocks `anchors` states, each as (line
-    number, line), the lines that open and close a block left out. Lines are numbered from 0 as LINE_END splits
+def blocked(content):
+    """Each line of `content` as (line number, line, block): the block is None for a line outside the fenced blocks
+    and the HTML comment blocks `anchors` states, `fence` for a line of a fenced block and `comment` for a line of
+    a comment block, the lines that open and close a block among them. Lines are numbered from 0 as LINE_END splits
     them."""
     fence, comment = None, False
     for number, line in enumerate(LINE_END.split(content)):
         if comment:
             comment = "-->" not in line
+            yield number, line, "comment"
             continue
         marker = FENCE.match(line)
         if fence is not None:
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(
                     2).strip(" \t"):
                 fence = None
+            yield number, line, "fence"
             continue
         if marker and not (marker.group(1)[0] == "`" and "`" in marker.group(2)):
             fence = marker.group(1)
+            yield number, line, "fence"
             continue
         opener = COMMENT.match(line)
         if opener and "-->" not in line[opener.end() - 2:]:
             comment = True
+            yield number, line, "comment"
             continue
-        yield number, line
+        yield number, line, None
+
+
+def visible(content):
+    """The lines of `content` outside the fenced blocks and the HTML comment blocks `anchors` states (`blocked`),
+    each as (line number, line), the lines that open and close a block left out."""
+    return ((number, line) for number, line, block in blocked(content) if block is None)
 
 
 def marks(content):
@@ -1295,41 +1315,48 @@ def cited_anchors(content):
     page shows as code or as plain text cites what its destination names, and the digest then covers more than the
     page links. Each mention of README.md is counted by itself, so such text leaves a link in another form beside
     it citing the whole README. The destination `README.md#anchor`, alone or with a leading `./`, angle brackets or
-    a title, cites that anchor. An anchor that `decoded` reads another way, as one written with a percent escape, a
-    character reference or a backslash, cites the anchor it decodes to and the whole README. Every other
+    a title, cites that anchor: one that holds no blank, parenthesis, angle bracket or backslash (TARGET) and that
+    its own form of destination ends, `>` in angle brackets and a blank, a closing parenthesis or the text's end
+    in a bare one. An anchor that `decoded` reads another way, as one written with a percent escape or a
+    character reference, cites the anchor it decodes to and the whole README. Every other
     destination naming README.md (one with no anchor, in another directory, in a URL, with an anchor over 300
-    characters) cites the whole README, and so does every
+    characters, with an anchor that holds one of those characters or that the other form's closer follows) cites
+    the whole README, and so does every
     other place `content` holds the name README.md (a reference definition whose destination stands on the line
     after its label, a mention in a sentence) or holds it spelled with such an escape (`decoded`), so an edit
     anywhere in the README stales the entry. Such a place also cites the fragment written after the name, directly
     or behind a query (FRAGMENT, in `content` and in its `decoded` form), so that `cited_sections` looks it up: a
-    dead anchor is reported in whatever place it is written. The fragment runs to the next space, `>` or closing
-    parenthesis of an inline link (`enclosed`), so one that goes on behind a parenthesis, a bracket or a quote is
-    looked up whole and resolves to no anchor. The bounds keep the scan linear in the size of
-    `content`."""
+    dead anchor is reported in whatever place it is written. The fragment is read to where the page ends it:
+    behind a name that stands directly after `<`, with no blank between, to `>` or the line's end, so a
+    parenthesis and a blank are characters of it; behind any other, to the next blank or to the closing
+    parenthesis of an inline link around it (`enclosed`), so `>` is; and a backslash keeps the `>` or the
+    parenthesis behind it in the fragment (ESCAPED). So one that goes on behind `>`, a parenthesis, a bracket or
+    a quote, or behind a blank inside angle brackets, is looked up whole and resolves to no anchor. The bounds
+    keep the scan linear in the size of `content`."""
     whole = decoded(content)
     named = max(content.count("README.md"), whole.count("README.md"))
     if not named:
         return set()
-    links = [match.groups() for match in CITES.finditer(content)]
+    links = [found.groups()[:3] if found.group(1) else found.groups()[3:] for found in CITES.finditer(content)]
     here = [anchor for file, anchor, ended in links if CITED.fullmatch(file) and ended is not None and anchor]
     cited = {decoded(anchor) for anchor in here} | {"" for anchor in here if decoded(anchor) != anchor}
     if named > len(links) or len(here) < len(links):
-        cited |= {"", *(decoded(anchor) for text in (content, whole)
-                        for anchor in map(enclosed, FRAGMENT.findall(text)) if anchor)}
+        cited |= {"", *(decoded(anchor) for text in (content, whole) for angled, held, bare in FRAGMENT.findall(text)
+                        for anchor in [held if angled else enclosed(bare)] if anchor)}
     return cited
 
 
 def enclosed(fragment):
     """`fragment`, a run of text after `#`, up to the first closing parenthesis that no parenthesis of the run
-    opens: the one that ends an inline link around it. A fragment with balanced parentheses is kept whole."""
+    opens: the one that ends an inline link around it. A fragment with balanced parentheses is kept whole, and a
+    parenthesis behind a backslash that escapes it (ESCAPED) neither opens nor closes."""
     depth = 0
-    for at, character in enumerate(fragment):
-        if character == "(":
+    for mark in ENCLOSING.finditer(fragment):
+        if mark.group() == "(":
             depth += 1
-        elif character == ")" and not depth:
-            return fragment[:at]
-        elif character == ")":
+        elif mark.group() == ")" and not depth:
+            return fragment[:mark.start()]
+        elif mark.group() == ")":
             depth -= 1
     return fragment
 
@@ -1372,7 +1399,9 @@ def sectioned(readme):
       anchor `<a id="..."></a>` or `<a name="..."></a>` that leads it, behind the quote and list markers LEADING
       reads and with no other attribute, so that the scan records the one anchor the page has there (ANCHORED),
       or in one comment that leads it (TAGGED). Any other tag can open a raw HTML block, which hides headings,
-      or carry an `id`, a `name` or a heading of its own, which the page can reach by a linked anchor.
+      or carry an `id`, a `name` or a heading of its own, which the page can reach by a linked anchor. The page
+      ends a comment block with the whole line that holds its `-->` and shows what stands behind it as raw HTML,
+      so that line, which the scan leaves out, holds no `<` behind its `-->`.
     - Headings. A heading the scan counts holds ASCII letters, digits, single spaces between them and the marks
       `.,;()/'"?#-`, with a colon only before a space or the line's end (WORDED): the page forms its anchor from
       the text it shows, and reads markup, a short code such as `:dart:`, a run of spaces and the lower case of
@@ -1386,7 +1415,11 @@ def sectioned(readme):
     lines = LINE_END.split(readme)
     if readme.count("<!--") != sum(line.startswith("<!--") for line in lines) or any(map(INSET.search, lines)):
         return False
-    for at, line in visible(readme):
+    for at, line, block in blocked(readme):
+        if block == "comment" and "<" in line.partition("-->")[2]:
+            return False
+        if block:
+            continue
         if (not (WORDED.fullmatch(line) if HEADING.match(line) else not LIFTED.match(line))
                 or not TAGGED.fullmatch(SPAN.sub("", line))
                 or UNDERLINE.fullmatch(line) and (not at or lines[at - 1].strip(" \t>"))):
@@ -1655,9 +1688,12 @@ def check_entry(e, linked, root, readme, sources, seen):
 def linked_source(target, folder):
     """The repository-relative path the link destination `target` of a document in the directory `folder` names, when
     it is a local path to a `.rs` or `.py` file: a destination with no scheme and no host, whose path, without its
-    query and fragment and with its percent escapes decoded, ends so, resolved against the directory. None for every
-    other destination. A path from the site's root (`/x.py`) and one that leaves the repository stay as they
-    resolve, which is no tracked file."""
+    query and fragment and with its percent escapes decoded, ends so, resolved against the directory. The
+    destination is first read as the page reads it: each character reference is decoded and each backslash ahead
+    of an ASCII punctuation character dropped (SPELLED), in one pass, so that neither decoding feeds the other.
+    None for every other destination. A path from the site's root (`/x.py`) and one that leaves the repository
+    stay as they resolve, which is no tracked file."""
+    target = SPELLED.sub(lambda found: found.group()[1] if found.group(1) else html.unescape(found.group()), target)
     try:
         parts = urllib.parse.urlsplit(target)
     except ValueError:
@@ -1683,14 +1719,18 @@ def source_citations(content, anchored, folder):
     counts as production code, which the anchor's own check establishes.
 
     A link is read apart from the text. The destination of an inline link or of a link definition (LOCAL), the
-    definition at the head of its line behind any quote and list markers and its destination every character up to the
+    definition in one form (DEFINED: its label opens the line behind any quote and list markers and at most one
+    ordinal and holds no `]`) and its destination every character up to the
     first blank, that stands outside a code span in a line of plain text, and that `linked_source` resolves against
     `folder`, the directory of the document, cites the one file at that path: a tracked file is a citation by its path
     from the root, and any other path is listed as a link that names no file, which its caller refuses. Such a
     destination is taken out of the line before the text is read, so no tail of it names a file; a destination with a
-    scheme or a host stays text, and a URL so cites the file its path ends in. A destination stands on the line that
-    opens its link: a line that names a source file behind a line ending in an open link or definition (OPENED) is
-    outside plain text.
+    scheme or a host stays text, and a URL so cites the file its path ends in. A line that names a source file and
+    holds `]:` outside a code span, where no definition of that form opens the line, is outside plain text: the page
+    can end a label there that opens on the line above, holds an escaped bracket or stands behind a marker after an
+    ordinal, and the text behind it is then a destination. A destination stands on the line that opens its link: a
+    line that names a source file behind a line ending in `](` or `]:` (OPENED), whatever stands ahead of the
+    bracket, is outside plain text.
 
     Only a line that names a source file is read: one that holds `.rs` or `.py` as written or `decoded`, with any
     marks, link brackets and destinations or tags between the dot and the letters (`named`), which the page does not
@@ -1705,9 +1745,10 @@ def source_citations(content, anchored, folder):
     first column, a comment, or a tag outside a code span other than a closed anchor that leads its line: `visible`
     leaves out the lines of a comment block with the fenced ones, the page shows what follows a comment's end on its
     line, and it opens no fence inside a raw HTML block. In such a text a comment or a tag that runs over a line end
-    (a tag read both to its first `>` and with its quoted values whole) is taken out with the comments and tags
-    directly behind it, and the text on both sides, where both hold any, is
-    read as one line: where that line names a
+    (a tag read both to its first `>` and with its quoted values whole) carries its line on: it is taken out with
+    every comment and tag behind it up to the end of that logical line (`continued`, with each of the two readings
+    of a tag tried first), the text between them is kept, and the text on both sides of it, where both hold any, is
+    read as one line. Where that line names a
     source file, the line the comment or tag opens on is outside plain text. The source tree is listed once in a
     process, and the module tree is read only for a tail several files end in and for a citation no anchor names. A
     Refusal when the source tree cannot be listed."""
@@ -1722,16 +1763,11 @@ def source_citations(content, anchored, folder):
         if "\n" in hidden.group() or "\r" in hidden.group():
             starts = starts or [0, *(end.end() for end in LINE_END.finditer(content))]
             at = bisect.bisect_right(starts, hidden.start()) - 1
-            close = hidden.end()
-            while True:
-                more = SPANNING.match(content, close) or QUOTING.match(content, close)
-                if not more:
-                    break
-                close = more.end()
-            rest = LINE_END.search(content, close)
-            before, after = content[starts[at]:hidden.start()], content[close:rest.start() if rest else None]
-            if before.strip() and after.strip() and at + 1 not in unread and (
-                    named(before + after) or named(decoded(before + after, blanks=True))):
+            before = content[starts[at]:hidden.start()]
+            if before.strip() and at + 1 not in unread and any(
+                    after.strip() and (named(before + after) or named(decoded(before + after, blanks=True)))
+                    for after in {continued(content, hidden.end(), readings)
+                                  for readings in ((SPANNING, QUOTING), (QUOTING, SPANNING))}):
                 unread.append(at + 1)
     for at, line in enumerate(lines):
         whole = line if line.isascii() and not (
@@ -1740,8 +1776,9 @@ def source_citations(content, anchored, folder):
             continue
         if outside is not None and at not in outside:
             held = [cite for text in (line, whole)[:1 + (whole is not line)] for cite in SOURCE.findall(text)]
-        elif line.isascii() and BARE.fullmatch(SPAN.sub("", line)) and not (
-                at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])):
+        elif line.isascii() and BARE.fullmatch(stripped := SPAN.sub("", line)) and not (
+                at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])) and not (
+                "]:" in stripped and not re.match(DEFINED, line)):
             held, spans = [], [span.span() for span in SPAN.finditer(line)]
             for link in reversed(list(LOCAL.finditer(line))):
                 part = 1 if link.group(1) is not None else 2
@@ -1780,6 +1817,24 @@ def source_citations(content, anchored, folder):
         elif files and (files[0] in anchored or built(files[0])):
             found[cite] = (files[0], sorted(held))
     return found, sorted(shared), sorted(unread), sorted(unplaced), sorted(links)
+
+
+def continued(content, start, readings):
+    """The text of `content` from the offset `start` to the end of its logical line, without the comments and tags
+    of that stretch: the next `<` ahead of a line end is taken out with what the first of the patterns `readings`
+    to match there reads from it, and the text ahead of it is kept. A match that holds a line end carries the line
+    on behind it, so the result runs through every comment and tag that opens on the line, to the first line end
+    that stands in none. The text from a `<` that no reading matches is kept as it stands."""
+    kept = []
+    while True:
+        rest = LINE_END.search(content, start)
+        stop = rest.start() if rest else len(content)
+        at = content.find("<", start, stop)
+        more = at >= 0 and next(filter(None, (reading.match(content, at) for reading in readings)), None)
+        if not more:
+            return "".join(kept) + content[start:stop]
+        kept.append(content[start:at])
+        start = more.end()
 
 
 def named(text):
@@ -1942,7 +1997,8 @@ def entry_digest(path, root):
     production sources those sections cite, as the index's sections list anchors them); a rehearsal record takes
     its digest from here. A Refusal for a path `runbook_file` refuses, for a runbook that links a README anchor
     that does not resolve, which `check` would read STALE under any digest, and for an index or a sections list
-    that `check` refuses."""
+    that `check` refuses: the index is read as `check` reads it (`optional_file`), so only an index that nothing
+    stands at reads as empty."""
     data, content = runbook_file(path, path, root)
     cited = cited_anchors(content)
     if not cited:
@@ -1952,12 +2008,7 @@ def entry_digest(path, root):
     if missing:
         raise Refusal(f"runbook {path} links {README} sections {missing}, which "
                       f"{unresolved(readme, 'the README does not hold')}")
-    try:
-        opened = open_beneath(root, PINS["runbooks_sha256"][0])
-    except FileNotFoundError:
-        opened = None
-    index = gate.read_open(*opened, "runbook index", INPUT_LIMIT) if opened else None
-    sources = check_sections(read_index(index)[1], readme, {})
+    sources = check_sections(read_index(optional_file(root, PINS["runbooks_sha256"][0]))[1], readme, {})
     return rested_digest(data, sections, bound_sources(cited, readme, sources))
 
 
@@ -2009,10 +2060,10 @@ def live_rungs(entries, texts, alarms):
             needs.setdefault(e["id"], f"its header, stating no READ-ONLY or REVERSIBLE effect in the row `{EFFECT}` of "
                              "the table under its title, asks of it")
         elif effects[e["file"]] == "marked":
-            needs.setdefault(e["id"], "its text, holding what this check does not read in full (an HTML tag or "
-                             "comment outside a code span, a fence off the first column, a link other than "
-                             "`[text](destination)` with a plain destination, or a character outside ASCII), asks "
-                             "of it")
+            needs.setdefault(e["id"], "its text, holding what this check does not read in full (an HTML tag "
+                             "outside a code span, a comment opener anywhere, a run of three backticks or tildes "
+                             "off the first column of a line, a link other than `[text](destination)` with a plain "
+                             "destination, or a character outside ASCII), asks of it")
     return needs
 
 
@@ -2020,7 +2071,10 @@ def stated_effect(content):
     """How runbook text `content` states its highest effect: `risky`, `mild`, `marked` or None. It is risky when the
     text, as written or `decoded`, names IRREVERSIBLE or HIGH-BLAST-RADIUS anywhere, in any letter case and with
     spaces or hyphens between the words: in the header's row, in a step's Effect field, in a sentence, shown or
-    hidden. The name also counts with plain markup between any two of its characters (UNSHOWN): an emphasis or code
+    hidden. The words also join over what the page shows nothing for where a paragraph runs on to its next line:
+    the line end, the quote markers `>` that open the next line, each behind spaces or tabs (QUOTED), and the
+    closed anchor that may lead a line (CLOSED). A `>` inside a line is text the page shows and joins no words.
+    The name also counts with plain markup between any two of its characters (UNSHOWN): an emphasis or code
     mark `*`, `_`, `~` or backtick, a bracket, and the parenthesized destination of a plain link (`plainly`). A
     runbook whose header understates a step's effect is held by the step, and a mild runbook names neither class
     in its text. It is mild only in the one form the README's header contract gives: the first line is the title
