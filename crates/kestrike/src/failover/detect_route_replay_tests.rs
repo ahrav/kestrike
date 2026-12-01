@@ -586,14 +586,15 @@ impl ReplayScratch {
     pub(in crate::failover) fn run(name: &str, script: &str, args: &[&str]) -> Self {
         let scratch = Self::create(name);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let status = std::process::Command::new("python3")
-            .arg(root.join("quint").join(script))
-            .args(args)
-            .args(["--quint", "quint"])
-            .arg("--output")
-            .arg(&scratch.0)
-            .status()
-            .unwrap();
+        let status = crate::bind::fixture::status_quiet(
+            std::process::Command::new("python3")
+                .arg(root.join("quint").join(script))
+                .args(args)
+                .args(["--quint", "quint"])
+                .arg("--output")
+                .arg(&scratch.0),
+        )
+        .unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
     }
