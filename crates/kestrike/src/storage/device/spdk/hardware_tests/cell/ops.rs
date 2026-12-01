@@ -449,7 +449,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     if self.keep_hits && outcome == Outcome::Hit {
                         self.verified = info.map(|info| Verified {
                             version: info.identity().version,
-                            bytes: content(seed, reading.key, info.identity().version, reading.seen),
+                            bytes: content(
+                                seed,
+                                reading.key,
+                                info.identity().version,
+                                reading.seen,
+                            ),
                         });
                     }
                     ended.push((reading.id, outcome));

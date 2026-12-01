@@ -1242,7 +1242,13 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
     let (scratch, arena) = (Scratch::new(), arena());
     let mut rig = rig(&arena);
     let storages = Storages::default();
-    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+    let (_, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
     let mut wide = shape();
     wide.classes[0].body = usize::MAX / 2;
     let served = super::exercise::serve(
