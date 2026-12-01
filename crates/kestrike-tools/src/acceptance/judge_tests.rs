@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::acceptance::class_support::world;
-use crate::acceptance::context_support::{apply, edited, names_context};
+use crate::acceptance::context_support::{apply, edited, keeping_digest, names_context};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
 use crate::measurement_frame::test_support::{items, members as object};
@@ -2088,4 +2088,77 @@ fn the_receipt_holds_its_members_in_order_and_the_callers_three_digests() {
     );
     let reopen = keys(read(&receipt, &["reopen"]));
     assert_eq!(reopen[reopen.len() - 2..], ["verdict", "reasons"]);
+}
+
+/// When a lane report has a `null` `judge_sha256`, `judge` opens the reopen claim and writes the
+/// `null` into the lane's identity.
+#[test]
+fn a_lane_report_with_a_null_judge_digest_still_opens_the_reopen_claim() {
+    let row = row("judge/reopen");
+    let (record, ctx) = world_of(row);
+    let mut fake = Fake::of(row);
+    for (path, result) in &mut fake.results {
+        if path.to_str() == Some("w") {
+            let Ok(Value::Object(report)) = result else {
+                panic!("the lane's report is an object");
+            };
+            report.insert("judge_sha256", Value::Null);
+        }
+    }
+    let receipt = judge(
+        &record,
+        held(row, "inputs"),
+        &ctx,
+        &mut fake,
+        &ones(),
+        &twos(),
+        &recorded_digest(),
+    )
+    .expect("the lane's report is judged");
+    let receipt = Value::Object(receipt);
+    assert_eq!(verdict(read(&receipt, &["reopen"])), "open");
+    assert!(reasons(&receipt, &["reopen", "reasons"]).is_empty());
+    let digest = ["evidence", "lanes", WORKSPACE, "judge_sha256"];
+    assert_eq!(read(&receipt, &digest), &Value::Null);
+    let control = receipt_of("judge/reopen");
+    assert_eq!(verdict(read(&control, &["reopen"])), "open");
+    assert_ne!(read(&control, &digest), &Value::Null);
+}
+
+/// When the statistics' `power` is `accepted` with a `null` value, the quantitative part of the
+/// progress column of `host-loss` passes with no reason; with the status `provisional` it holds
+/// the reason `power None is provisional`.
+#[test]
+fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
+    let row = row("a_warm_class_passes_only_once_every_kind_and_owner_gate_is_lifted/1");
+    let progress_under = |status: &str| {
+        let (record, mut ctx) = world_of(row);
+        ctx.records = keeping_digest(&ctx.records, RecordKind::Statistics, |document| {
+            let Value::Object(document) = document else {
+                panic!("the statistics are an object");
+            };
+            let power = format!(r#"{{"value": null, "status": "{status}"}}"#);
+            document.insert("power", j(&power));
+        });
+        let receipt = judge(
+            &record,
+            held(row, "inputs"),
+            &ctx,
+            &mut Fake::of(row),
+            &ones(),
+            &twos(),
+            &recorded_digest(),
+        )
+        .expect("the lifted world is judged");
+        let receipt = Value::Object(receipt);
+        read(column(&receipt, "host-loss", "progress"), &["quantitative"]).clone()
+    };
+    let accepted = progress_under("accepted");
+    assert_eq!(verdict(&accepted), "pass");
+    assert!(reasons(&accepted, &["reasons"]).is_empty());
+    let provisional = progress_under("provisional");
+    assert_eq!(
+        reasons(&provisional, &["reasons"]),
+        ["power None is provisional"]
+    );
 }
