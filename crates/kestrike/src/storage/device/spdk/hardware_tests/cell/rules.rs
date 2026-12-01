@@ -249,6 +249,11 @@ pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
     (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
 }
 
+/// The checker requires nondecreasing sessions in the case's ledger and in any peer ledger.
+fn rising(ledger: &Ledger) -> bool {
+    (ledger.lines.windows(2)).all(|pair| pair[0].session <= pair[1].session)
+}
+
 fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
     (clean || open.owner_file) && event != Event::Replace
 }
@@ -346,6 +351,9 @@ impl Case<'_> {
         };
         if !sequenced(self.ledger) || self.peer.is_some_and(|(_, theirs)| !sequenced(theirs)) {
             return Err("a ledger line's seq is not its index".to_owned());
+        }
+        if !rising(self.ledger) || self.peer.is_some_and(|(_, theirs)| !rising(theirs)) {
+            return Err("a ledger's sessions fall as its sequence rises".to_owned());
         }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
