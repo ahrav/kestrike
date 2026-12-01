@@ -77,21 +77,27 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// `Remote::connect` checks the owner's session using the `acked` reply to `SESSION`. A session mismatch fails the connection before the client can issue a volume request.
 const SESSION: &str = "session";
 
-fn asked_line(id: u64, (run, cycle): (&str, u64), op: &str, request: Request) -> String {
+fn asked_line(
+    id: u64,
+    (run, cycle): (&str, u64),
+    op: &str,
+    (key, version, class): (u64, u64, u64),
+) -> String {
     let asked = Asked {
         form: FORM,
         id,
         run: run.to_owned(),
         cycle,
         op: op.to_owned(),
-        key: request.key,
-        version: request.version,
-        class: request.class as u64,
+        key,
+        version,
+        class,
     };
-    format!("{}\n", serde_json::to_string(&asked).unwrap_or_default())
+    let mut line = serde_json::to_string(&asked).unwrap_or_default();
+    line.push('\n');
+    line
 }
 
 pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
@@ -100,7 +106,8 @@ pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> 
         Op::Invalidate => "invalidate",
         Op::Get => "read",
     };
-    asked_line(id, (run, cycle), op, request)
+    let numbers = (request.key, request.version, request.class as u64);
+    asked_line(id, (run, cycle), op, numbers)
 }
 
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
@@ -187,7 +194,6 @@ impl Desk {
             return Ok(Some(self.told(asked.id, "foreign", None)));
         }
         let op = match asked.op.as_str() {
-            SESSION => return Ok(Some(self.told(asked.id, "acked", None))),
             "fill" => Op::Fill,
             "invalidate" => Op::Invalidate,
             "read" => Op::Get,
@@ -436,15 +442,9 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             end_us: limit_us,
             reply: None,
         };
-        let probe = Request {
-            op: Op::Get,
-            key: 0,
-            version: 0,
-            class: 0,
-        };
-        remote.sent(asked_line(u64::MAX, (run, cycle), SESSION, probe).as_bytes())?;
-        match remote.received(u64::MAX)?.replied {
-            Replied::Acked => Ok(remote),
+        remote.sent(asked_line(u64::MAX, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
+        match remote.line(u64::MAX)?.replied {
+            Replied::Foreign => Ok(remote),
             other => Err(format!("the owner answered {other:?} to the session check")),
         }
     }
@@ -468,7 +468,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         Ok(())
     }
 
-    fn received(&mut self, id: u64) -> Result<Reply, String> {
+    fn line(&mut self, id: u64) -> Result<Reply, String> {
         let mut line = Vec::new();
         loop {
             let wait = left(&mut self.clock, self.end_us)?;
@@ -504,6 +504,11 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         if reply.session != self.session {
             return Err(format!("the reply is of session {}", reply.session));
         }
+        Ok(reply)
+    }
+
+    fn received(&mut self, id: u64) -> Result<Reply, String> {
+        let reply = self.line(id)?;
         if reply.replied == Replied::Foreign {
             return Err("the owner is of another run or cycle".to_owned());
         }

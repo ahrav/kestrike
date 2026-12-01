@@ -89,7 +89,10 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             Replied::Miss
         );
         drop(remote);
-        let refused = connect(ids.cycle + 1, session).err().unwrap();
+        let refused = connect(ids.cycle + 1, session)
+            .and_then(|mut remote| remote.call(asked(Op::Get, key, 0)))
+            .err()
+            .unwrap();
         assert!(refused.contains("another run"), "{refused}");
         let refused = connect(ids.cycle, session + 1).err().unwrap();
         assert!(refused.contains("session"), "{refused}");
@@ -160,6 +163,15 @@ fn told(id: u64, session: u64, outcome: &str) -> String {
     format!(r#"{{"form":{FORM},"id":{id},"session":{session},"outcome":"{outcome}"}}"#)
 }
 
+/// Models the reply a form-1 owner of run `run`, cycle 4 and session 9 gives before operation dispatch: `foreign`, with the request's id, to a request of another run or cycle. On `None`, the peer records the request and closes the connection.
+fn answered_ahead_of_any_op(line: &str) -> Option<String> {
+    let asked: serde_json::Value = serde_json::from_str(line).ok()?;
+    if asked["form"] != FORM || (asked["run"] == "run" && asked["cycle"] == 4) {
+        return None;
+    }
+    Some(format!("{}\n", told(asked["id"].as_u64()?, 9, "foreign")))
+}
+
 fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<String>>> {
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
     std::thread::spawn(move || {
@@ -169,7 +181,10 @@ fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<St
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut lines = vec![String::new(), String::new()];
             let _ = reader.read_line(&mut lines[0]);
-            let session = format!("{}\n", told(u64::MAX, 9, "acked"));
+            let Some(session) = answered_ahead_of_any_op(lines[0].trim_end()) else {
+                heard.push(lines);
+                continue;
+            };
             let _ = (&stream).write_all(session.as_bytes());
             if reader.read_line(&mut lines[1]).unwrap() > 0 {
                 let _ = (&stream).write_all(&reply);
@@ -522,6 +537,32 @@ fn a_client_of_another_session_starts_no_operation() {
         "{stale:?}"
     );
     assert_eq!(owner.join().unwrap(), Vec::<u64>::new());
+}
+
+#[test]
+fn the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
+    let owner = std::thread::spawn(move || {
+        let mut held = Held(Some(Outcome::Acked), Vec::new());
+        while !ended.load(Ordering::Relaxed) {
+            server.turn(&mut held);
+            std::thread::yield_now();
+        }
+        held.1
+    });
+    let limit = clock_us().unwrap() + LIMIT_US;
+    let connected = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock_us, limit));
+    done.store(true, Ordering::Relaxed);
+    assert!(connected.is_ok(), "{:?}", connected.err());
+    assert_eq!(owner.join().unwrap(), Vec::<u64>::new());
+    let mut desk = Desk::new("run", 4, 9);
+    let session = request_line(3, "run", 4, filled()).replace("\"fill\"", "\"session\"");
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    assert!(desk.request(session.trim_end(), &mut held).is_err());
+    assert!(held.1.is_empty());
 }
 
 #[test]
