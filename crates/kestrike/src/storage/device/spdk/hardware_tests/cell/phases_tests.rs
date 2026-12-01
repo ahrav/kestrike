@@ -1752,6 +1752,34 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
 }
 
 #[test]
+fn an_opening_line_behind_a_phase_s_end_grows_no_text() {
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let longest = (u64::MAX - 1, Some(u64::MAX));
+    for (next, (begin_us, command_us)) in [("saturation", longest), ("steady", (2, None))] {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "r").unwrap();
+        samples.begin("load", 1, None).unwrap();
+        for key in 0..1_000 {
+            let row = Sample {
+                intended_us: 1,
+                start_us: 1,
+                end_us: 2,
+                op: super::ops::Op::Fill,
+                key,
+                bytes: 4096,
+                outcome: super::ops::Outcome::Acked,
+            };
+            samples.take(row).unwrap();
+        }
+        samples.end(3).unwrap();
+        let (room, written) = (samples.text_capacity(), samples.text().len());
+        samples.begin(next, begin_us, command_us).unwrap();
+        assert_eq!(samples.text_capacity(), room, "{next}");
+        assert!(samples.text().len() > written);
+    }
+}
+
+#[test]
 fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
     let header = Header {
         kind: "made".to_owned(),
