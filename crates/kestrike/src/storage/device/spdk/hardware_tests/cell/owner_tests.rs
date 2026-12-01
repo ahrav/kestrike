@@ -3284,9 +3284,26 @@ fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
             .all(|&byte| byte == 0xA5)
     );
 
+    state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        owner::zero(rig, dir, &shape(), &mut admitting(1))
+    });
+    assert_eq!(zeroed, Err(Cut::new("limit")));
+    assert_eq!(
+        turns(&marks),
+        [],
+        "no driver behind a refusal ahead of the attach"
+    );
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert!(
+        rig.media.borrow()[..prefix]
+            .iter()
+            .all(|&byte| byte == 0xA5)
+    );
+
     let stops = rig.stops;
     let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
-        owner::zero(rig, dir, &shape(), &mut admitting(2))
+        owner::zero(rig, dir, &shape(), &mut admitting(3))
     });
     assert_eq!(zeroed, Err(Cut::new("limit")));
     let stopped = Mark::Stop {
@@ -3365,7 +3382,7 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
     }
 }
 
-/// When the gate refuses its third call, `owner::zero` stops the driver and returns the gate's `Cut` with `what` and `unproven` unchanged.
+/// When the gate refuses its fourth call, `owner::zero` stops the driver and returns the gate's `Cut` with `what` and `unproven` unchanged.
 #[test]
 fn a_zeroing_returns_the_cut_of_a_gate_that_refuses_a_later_write_with_its_flag() {
     let scratch = Scratch::new();
@@ -3376,7 +3393,7 @@ fn a_zeroing_returns_the_cut_of_a_gate_that_refuses_a_later_write_with_its_flag(
         let mut gate = || {
             calls += 1;
             let what = "limit".to_owned();
-            match calls > 2 {
+            match calls > 3 {
                 true => Err(Cut { what, unproven }),
                 false => Ok(()),
             }
@@ -3682,10 +3699,10 @@ fn a_zeroing_stages_each_write_ahead_of_its_gate_reading() {
     owner::zero(&mut rig, scratch.path(), &shape(), &mut gate).unwrap();
     let writes = (shape().prefix().unwrap() as usize).div_ceil(BUFFER_BYTES as usize);
     assert!(writes > 2, "{writes} writes");
-    assert_eq!(free.len(), 1 + writes, "one gate call ahead of each write");
-    assert_eq!(free[0], count, "ahead of the driver");
+    assert_eq!(free.len(), 2 + writes, "one gate call ahead of each write");
+    assert_eq!(free[..2], [count; 2], "ahead of the removal and the attach");
     let staged = |&free: &u32| free == count - 1;
-    assert!(free[1..].iter().all(staged), "{free:?}");
+    assert!(free[2..].iter().all(staged), "{free:?}");
     assert_eq!(arena.report(PoolKind::ReceiveWrite).free, count);
 }
 
@@ -4769,4 +4786,60 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
     assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Error)]);
     drop(ops);
     let _ = stop(&mut rig, tenure);
+}
+
+#[test]
+fn a_zeroing_whose_write_buffer_cannot_be_staged_ends_ahead_of_that_writes_gate_reading() {
+    use crate::storage::PoolKind;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    let store = dir.join(crate::soak::STORE_DIR);
+    private(&store);
+    put(&store.join("watermark"), b"kept").unwrap();
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    let count = arena.report(PoolKind::ReceiveWrite).count;
+    let held: Vec<_> = (0..count)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let mut calls = 0;
+    let mut gate = || {
+        calls += 1;
+        Ok(())
+    };
+    let stops = rig.stops;
+    let cut = owner::zero(&mut rig, dir, &shape(), &mut gate).unwrap_err();
+    assert!(cut.what.starts_with("zero 0 buffer "), "{cut:?}");
+    assert_eq!(calls, 2, "the removal's reading and the attach's");
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    assert!(
+        rig.media.borrow()[..prefix]
+            .iter()
+            .all(|&byte| byte == 0xA5)
+    );
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+    drop(held);
+    zero(&mut rig, dir, &shape()).unwrap();
+    assert!(!store.exists());
+}
+
+#[test]
+fn an_open_over_storages_that_hold_a_storage_names_its_cause() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, tenure) = opened(&mut rig, dir, &storages);
+    stop(&mut rig, tenure).unwrap();
+    let sessions = rig.sessions();
+    let (record, tenure) = open(&mut rig, dir, &shape(), &storages, &mut || {
+        panic!("the open reached its attach hook")
+    });
+    assert!(tenure.is_none());
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("shape", Some("storages: the cell holds a storage")));
+    assert_eq!((record.session, rig.sessions()), (None, sessions));
 }

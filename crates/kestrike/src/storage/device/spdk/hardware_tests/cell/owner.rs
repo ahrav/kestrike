@@ -435,8 +435,9 @@ impl Storages {
         (shape, warm): (&Shape, bool),
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
         let storage = shape.storage(warm).map_err(Refused::shape)?;
-        cell.set(storage).map_err(|_| Refused::new("shape"))?;
-        cell.get().ok_or_else(|| Refused::new("shape"))
+        let taken = || Refused::shape("storages: the cell holds a storage");
+        cell.set(storage).map_err(|_| taken())?;
+        cell.get().ok_or_else(taken)
     }
 }
 
@@ -977,6 +978,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit()?;
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
+    admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
