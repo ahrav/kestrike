@@ -1395,3 +1395,121 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
         "no block of the atomic encoding reaches the sealed area"
     );
 }
+
+#[test]
+fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
+    use super::super::ledger::EngineBudget;
+    use super::super::recovery::checkpoint::Checkpoint;
+    use super::super::recovery::checkpoint_tests::entries;
+    use super::checkpoint::UnitRefused;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let store = media(MEDIA);
+        let held = session_at(3, 1).get();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let buffers = arena(16);
+        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let (mut volume, control) =
+            attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+        bootstrap(&mut volume, &control);
+        let staged = |(shard, session)| {
+            let mut possible = PossiblyNamed::new((shard, session), SLOTS, None);
+            let crc = (Crc32c::detect(), area);
+            let checkpoint = Checkpoint {
+                shard,
+                session,
+                capture: 6,
+            };
+            let budget = EngineBudget::unlimited();
+            let stage =
+                StagedCheckpoint::new(crc, &mut possible, (checkpoint, &entries(13)), &budget);
+            (possible, stage.expect("the entries stage"))
+        };
+        let before = submitted(&control, Operation::Write).len();
+        for pair in [(shard(), session_at(3, 2).get()), (other, held)] {
+            let (mut possible, mut stage) = staged(pair);
+            assert_eq!(
+                volume.stage_unit_write(&possible, &mut stage, 0),
+                Err(UnitRefused::Tenure),
+                "{area:?} {pair:?}"
+            );
+            for _ in 0..8 {
+                tick(&mut volume, &control);
+            }
+            let writes = submitted(&control, Operation::Write).len();
+            assert_eq!(writes, before, "{area:?} {pair:?}: no write is submitted");
+            stage.abandon(&mut possible);
+            let quarantined = possible.quarantined();
+            assert!(
+                quarantined.is_empty(),
+                "{area:?} {pair:?}: the stage is unmarked"
+            );
+        }
+        let (mut possible, mut stage) = staged((shard(), held));
+        let slot = stage.slot();
+        assert_eq!(volume.stage_unit_write(&possible, &mut stage, 0), Ok(()));
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        let writes = submitted(&control, Operation::Write).len();
+        assert_eq!(writes, before + 1, "{area:?}: the control writes its unit");
+        stage.abandon(&mut possible);
+        assert_eq!(
+            possible.quarantined(),
+            [slot],
+            "{area:?}: the control is marked"
+        );
+    }
+}
+
+#[test]
+fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
+    use super::super::volume_fixture::Device;
+    use super::suffix_rewrite_tests::LIMITS;
+    use super::warm::sim_tests::layout;
+    use crate::failover::records::Suffix;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let own = (shard(), session().get());
+    let later = (shard(), session_at(3, 4).get());
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        for (log_shard, log_session) in [later, (other, own.1), own] {
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let storage = suffix_storage(1);
+            let buffers = arena_with(4, 9);
+            let store = media(MEDIA);
+            let authority = ServingAuthority::fixture_under(session());
+            let (mut volume, control) =
+                attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+            bootstrap(&mut volume, &control);
+            let suffix = Suffix {
+                session: log_session,
+                start: 0,
+                certified: 0,
+                end: 16,
+            };
+            let identity = (Crc32c::detect(), log_shard);
+            let opened =
+                storage.with_suffix(|log| log.open(identity, (LIMITS, &layout()), suffix, 0));
+            assert_eq!(opened, Ok(true), "premise: the log opens");
+            let mut dev = Device { volume, control };
+            drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            for _ in 0..16 {
+                tick(&mut dev.volume, &dev.control);
+            }
+            let pair = (log_shard, log_session);
+            let (outcome, blocks) = (dev.volume.metadata_outcome(), delta_writes(&dev.control));
+            if pair == own {
+                assert_ne!(outcome, MetadataOutcome::MetadataFailed, "{area:?}");
+                assert!(!blocks.is_empty(), "{area:?}: the control writes its block");
+            } else {
+                assert_eq!(
+                    outcome,
+                    MetadataOutcome::MetadataFailed,
+                    "{area:?} {pair:?}"
+                );
+                assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
+            }
+        }
+    }
+}

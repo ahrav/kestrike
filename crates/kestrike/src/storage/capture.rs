@@ -566,6 +566,17 @@ impl<P: Platform> Storage<P> {
         self.pool().journal_words().set_block_write(write);
     }
 
+    pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
+        let words = self.live_pool()?.journal_words();
+        words.block_write()?;
+        words.attached()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_attached_pair(&self, pair: (crate::net::ownership::Shard, u64)) {
+        self.pool().journal_words().set_attached(pair);
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///

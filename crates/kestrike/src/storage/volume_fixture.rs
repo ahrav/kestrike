@@ -710,6 +710,30 @@ fn attach_disk<'s, 'a>(
     attach_clocked(storage, arena, disk, control, ScriptedClock::trusted())
 }
 
+fn attach_session<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    (disk, control): (SimDisk, &SimControl),
+    session: super::recovery::Session,
+) -> TestVolume<'s, 'a> {
+    let authority = crate::storage::ServingAuthority::fixture_under(session);
+    let clock = ScriptedClock::trusted();
+    let mut budget = EngineBudget::new(1 << 25);
+    let attached = Volume::attach(
+        storage,
+        arena,
+        disk,
+        clock,
+        authority,
+        DEPTH,
+        TICK,
+        &mut budget,
+    );
+    let mut volume = attached.map_err(|(error, _)| error).expect("attach");
+    bootstrap(&mut volume, control);
+    volume
+}
+
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.
 fn attach_clocked<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -1004,6 +1028,21 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (volume, control) = attach(storage, arena);
         Self { volume, control }
+    }
+
+    pub(crate) fn under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        session: super::recovery::Session,
+    ) -> Self {
+        let (disk, control) = device_with(7, BUFFER);
+        let volume = attach_session(storage, arena, (disk, &control), session);
+        Self { volume, control }
+    }
+
+    pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
+        let session = self.volume.tenure();
+        (session.shard(), session.get())
     }
 
     /// `storage`'s volume, bootstrapped, over a fresh simulated disk whose

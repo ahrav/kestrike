@@ -232,7 +232,8 @@ pub(crate) fn tenure_a_on(
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
-    tenure_on(shard, predecessor_session(), count, content, None).0
+    let session = crate::storage::session_on(shard, 3, 3);
+    tenure_on(shard, session, count, content, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'

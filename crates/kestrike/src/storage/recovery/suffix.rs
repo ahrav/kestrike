@@ -211,6 +211,10 @@ impl SuffixLog {
         self.packer.write()
     }
 
+    pub(crate) fn tenure(&self) -> Option<(Shard, u64)> {
+        self.identity.map(|(_, shard)| (shard, self.session))
+    }
+
     pub fn seals(&mut self, write: BlockWrite) {
         let unused = self.session == 0
             && self.sealed.is_empty()

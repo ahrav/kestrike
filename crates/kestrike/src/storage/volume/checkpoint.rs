@@ -23,6 +23,7 @@ use std::sync::atomic::Ordering;
 
 use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
+use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
 use super::super::device::{BlockWrite, Disk, PoolKind};
@@ -137,6 +138,8 @@ pub(crate) enum UnitRefused {
     Buffer,
     /// The stage's units use a different block-write verdict from the volume's metadata area.
     Encoding,
+    /// The stage and the volume's attached authority differ in shard, session, or both.
+    Tenure,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -146,7 +149,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `Unreserved` when the slot is named, quarantined, or reserved by another stage, or `staged`'s Publish was
-    /// submitted; `Encoding` when `staged` uses a different block-write verdict from the volume's metadata area; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
+    /// submitted; `Tenure` when `staged` and the volume's attached authority differ in shard or session; `Encoding` when `staged` uses a different block-write verdict from the volume's metadata area; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -155,6 +158,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ) -> Result<(), UnitRefused> {
         if !possible.admits(staged) {
             return Err(UnitRefused::Unreserved);
+        }
+        if staged.tenure() != self.attached() {
+            return Err(UnitRefused::Tenure);
         }
         if staged.block_write() != self.metadata.area.block_write() {
             return Err(UnitRefused::Encoding);
@@ -440,7 +446,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             None => self.metadata.delta_retry.0,
         };
         // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
+        let attached = Some(self.attached());
+        let mismatched = log.pending()
+            && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
         let mut fatal = failures > self.metadata.retries || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
@@ -480,6 +488,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if fatal {
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
         }
+    }
+
+    fn attached(&self) -> (Shard, u64) {
+        let session = self.tenure();
+        (session.shard(), session.get())
     }
 
     /// Stages unit `unit` of slot `slot`: a write of `bytes`, or a read-back when `bytes` is `None`.

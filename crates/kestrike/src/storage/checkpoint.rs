@@ -604,6 +604,10 @@ impl StagedCheckpoint {
         self.write
     }
 
+    pub(crate) fn tenure(&self) -> (Shard, u64) {
+        (self.checkpoint.shard, self.checkpoint.session)
+    }
+
     /// The units, unit 0 first.
     pub fn units(&self) -> &[Box<[u8; UNIT_LEN]>] {
         &self.units
@@ -944,6 +948,8 @@ pub struct SuffixBounds {
 ///
 /// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
 ///
+/// The call returns `Tenure` when the set's shard and session differ from `storage.attached_pair()`.
+///
 /// The store refuses the reservation with `Chain` while the record's chain is at its cap.
 /// `open_suffix` tries the capture mutex once to place the log.
 /// A placed log seals the next capture pass's cut at [`suffix_start`], so [`publish`] of that pass drops the
@@ -958,6 +964,9 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     if read.value().checkpoint.is_none() || storage.block_write().is_none() {
         return Ok((read, false));
+    }
+    if storage.attached_pair() != Some(possible.tenure) {
+        return Err(WriteRefused::Tenure);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     let (shard, session) = possible.tenure;

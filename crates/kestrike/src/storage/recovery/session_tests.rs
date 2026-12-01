@@ -32,6 +32,24 @@ fn bump(store: &Shared) -> Result<Bumped, StoreError> {
     attempt(&mut client(store), OWNER)
 }
 
+/// `shard`'s acknowledged bump `E: attempts -> attempts + 1` at `generation` activates the returned session.
+pub(crate) fn session_on(
+    shard: crate::net::ownership::Shard,
+    generation: u64,
+    attempts: u32,
+) -> Session {
+    let store = Shared::new();
+    let record = ShardRecord {
+        shard,
+        generation: ShardGeneration::new(generation).unwrap(),
+        attempts,
+        ..crate::storage::store_tests::record()
+    };
+    let mut client = client(&store);
+    let read = client.create_shard(record).unwrap();
+    Session::activate(client.bump(&read).unwrap()).unwrap()
+}
+
 /// The session of the acknowledged bump `E: attempts -> attempts + 1` at `generation`.
 pub(crate) fn session_at(generation: u64, attempts: u32) -> Session {
     Session::activate(bump(&store_at(generation, attempts)).unwrap()).unwrap()

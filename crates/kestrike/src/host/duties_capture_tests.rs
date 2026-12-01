@@ -2791,3 +2791,90 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
         assert_eq!(quarantined, [0u32; 0], "no unit write exposed the slot");
     });
 }
+
+/// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Confirm,
+    Publish,
+    Retry,
+}
+
+#[test]
+fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&unanswered.armed);
+        let client = Client::open(unanswered, MemLog::default()).unwrap();
+        let mut duties = Duties::new(
+            (
+                &HostGate::qualified(),
+                crate::failover::reconcile::StandbyGate::qualified(),
+            ),
+            Lane::inline(client, stage.storage),
+            records(),
+            None,
+            bounds(),
+            periods(),
+        )
+        .capturing(policy(), EngineBudget::unlimited())
+        .unwrap();
+        let storage = stage.storage;
+        let atomic = crate::storage::device::BlockWrite::Atomic;
+        assert_eq!(storage.block_write(), Some(atomic), "premise");
+        let (mut opens, mut origin, mut stopped) = (Vec::new(), Origin::Confirm, false);
+        let (mut timed_out, mut held) = (false, false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, turn, stop| {
+                if ended.get() || turn > 20_000 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let before = (duties.open, duties.writing);
+                let due = (before == (Open::Confirming, true) || before == (Open::Opening, false))
+                    && opens.len() == 2
+                    && !held;
+                let exit = if due {
+                    held = true;
+                    let turn = storage.with_suffix(|_| duties.turn(owner, now));
+                    turn.expect("the capture mutex")
+                } else {
+                    duties.turn(owner, now)
+                };
+                let after = (duties.open, duties.writing);
+                if after == (Open::Opening, true) && before != after {
+                    opens.push((origin, now));
+                }
+                match after {
+                    (Open::Confirming, _) => origin = Origin::Confirm,
+                    (Open::Opened, _) => origin = Origin::Publish,
+                    (Open::Opening, false) if before == (Open::Opening, true) => {
+                        origin = Origin::Retry
+                    }
+                    _ => {}
+                }
+                let capture = duties.capture.as_ref().unwrap();
+                if matches!(capture.pass, Pass::Publishing { .. }) && !timed_out {
+                    (timed_out, _) = (true, armed.replace(true));
+                }
+                stopped |= duties.open == Open::Stopped;
+                ended.set(stopped || (opens.len() == 4 && log_open(storage)));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(!stopped, "no open is refused: {opens:?}");
+        let origins: Vec<_> = opens.iter().map(|(origin, _)| *origin).collect();
+        let four = [
+            Origin::Confirm,
+            Origin::Publish,
+            Origin::Confirm,
+            Origin::Retry,
+        ];
+        assert_eq!(origins, four, "{opens:?}");
+        assert!(opens[3].1 >= opens[2].1 + VIEW_US, "{opens:?}");
+        assert!(log_open(storage), "the retry opens the log");
+    });
+}

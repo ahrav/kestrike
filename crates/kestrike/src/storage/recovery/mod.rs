@@ -138,7 +138,9 @@ mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
-pub(crate) use session_tests::{next_session, restart_sessions, session_at, upcoming_session};
+pub(crate) use session_tests::{
+    next_session, restart_sessions, session_at, session_on, upcoming_session,
+};
 
 pub use block::FormatId;
 #[cfg(test)]
