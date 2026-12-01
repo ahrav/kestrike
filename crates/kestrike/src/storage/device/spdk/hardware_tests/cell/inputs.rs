@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request};
+use super::ops::{Class, Request, STAGED_LIMIT};
 use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
@@ -46,7 +46,9 @@ Required variables:
                              a regular file, its last name no symbolic link
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
-rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25.
+rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
+or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
+the owner's bound on the bytes of the fills in flight.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
@@ -310,6 +312,18 @@ impl Workload {
         {
             return Err(format!(
                 "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
+            ));
+        }
+        let weighed = object_bytes.iter().zip(&metadata_bytes).zip(&weights_read);
+        let records = weighed.filter(|&(_, &weight)| weight > 0);
+        let largest = (records
+            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata)))
+        .max()
+        .unwrap_or(0);
+        let staged = u128::from(concurrency_read) * largest;
+        if staged > STAGED_LIMIT as u128 {
+            return Err(format!(
+                "rates.concurrency: {concurrency_read} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
             ));
         }
         Ok(Self {

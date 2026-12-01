@@ -751,7 +751,8 @@ fn a_refused_input_is_named_before_any_effect() {
             r#""population_objects":8"#,
             r#""population_objects":33554432"#,
         )
-        .replace("1048576", "1073741568");
+        .replace("1048576", "1073741568")
+        .replace(r#""concurrency":2"#, r#""concurrency":1"#);
     std::fs::write(&workload, crowded).unwrap();
     let unplaced = checked(&|name| whole.get(name).cloned()).err().unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");

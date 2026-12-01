@@ -252,6 +252,34 @@ fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_an
 }
 
 #[test]
+fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_effect() {
+    let wide = |concurrency: u64| {
+        changed(
+            "\"concurrency\":2",
+            &format!("\"concurrency\":{concurrency}"),
+        )
+    };
+    assert_eq!(super::ops::STAGED_LIMIT, 1 << 30);
+    assert!(Workload::parse(wide(1023).as_bytes()).is_ok());
+    let over = "rates.concurrency: 1024 fills in flight of 1048832 bytes stage 1074003968 bytes, above the owner's bound of 1073741824";
+    assert_eq!(Workload::parse(wide(1024).as_bytes()).unwrap_err(), over);
+    let unweighted = wide(1024).replacen("[4096,1048576]", "[1048576,4096]", 1);
+    let unweighted = unweighted.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":4096",
+        1,
+    );
+    assert!(Workload::parse(unweighted.as_bytes()).is_ok());
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    std::fs::write(scratch.path().join("workload.json"), wide(1024)).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert_eq!(refused, format!("KESTRIKE_CELL_WORKLOAD: {over}"));
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
 fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused() {
     let sized = |population: u64, weights: &str| {
         let text = changed(
@@ -362,7 +390,7 @@ fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
             "\"population_objects\":8",
             "\"population_objects\":33554432",
         ),
-        ("\"concurrency\":2", "\"concurrency\":1024"),
+        ("\"concurrency\":2", "\"concurrency\":1023"),
         (
             "\"requests_per_second\":3",
             "\"requests_per_second\":1000000",
