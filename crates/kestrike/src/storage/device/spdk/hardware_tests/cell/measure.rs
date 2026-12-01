@@ -343,12 +343,7 @@ pub(crate) fn admitted_by(
 }
 
 pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
-    let names = [
-        super::record::RECORD,
-        super::record::SAMPLES,
-        MEASURES,
-        TAPE,
-    ];
+    let names = [super::record::RECORD, super::record::SAMPLES];
     let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);
     stale.iter().chain(&names).try_for_each(|stale| {
         let removed = state::remove(state, stale).map(drop);

@@ -688,7 +688,7 @@ fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
 fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let names = ["cell-record", "cell-samples", "cell-measures", "cell-tape"];
+    let names = ["cell-record", "cell-samples"];
     for stale in names {
         std::fs::write(dir.join(stale), "an earlier run's file\n").unwrap();
     }
@@ -707,11 +707,11 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     }
     assert!(dir.join("cell-identity").exists());
     assert_eq!(retired(dir, later), Ok(()));
-    std::fs::create_dir(dir.join("cell-measures")).unwrap();
+    std::fs::create_dir(dir.join("cell-samples")).unwrap();
     assert!(
         retired(dir, later)
             .unwrap_err()
-            .starts_with("cell-measures: ")
+            .starts_with("cell-samples: ")
     );
 }
 
