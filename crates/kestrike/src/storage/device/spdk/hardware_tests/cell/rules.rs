@@ -244,7 +244,7 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     own: Vec<Vec<&'j Line>>,
-    /// The former's lines by key where the case is a successor's, so rule 1 credits a version the former issued.
+    /// For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
     inherited: Option<Vec<Vec<&'j Line>>>,
 }
 
@@ -331,11 +331,11 @@ impl Case<'_> {
         Ok(())
     }
 
-    /// `history` holds the ledgers and open records to the checks `verdict` runs ahead of the answers, so a caller refuses them before its first request.
+    /// `history` lets callers validate ledgers and open records before their first request using the checks `verdict` runs before evaluating answers.
     ///
     /// # Errors
     ///
-    /// `history` returns the first check that fails, in `verdict`'s words.
+    /// `history` returns `verdict`'s error message for the first failing check.
     pub(crate) fn history(&self) -> Result<(), String> {
         self.histories(&self.pattern.acts())
     }
