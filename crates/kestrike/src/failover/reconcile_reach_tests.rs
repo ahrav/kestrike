@@ -645,7 +645,7 @@ fn an_admitted_create_refuses_a_single_reach_shard_before_the_issue_write_and_th
             answer.unwrap();
             assert_eq!(requests[..2], reads);
             assert_eq!(provider.calls, 1);
-            assert_eq!(stored_receipt(&store).phase.volume().is_some(), true);
+            assert!(stored_receipt(&store).phase.volume().is_some());
             continue;
         }
         assert_eq!(

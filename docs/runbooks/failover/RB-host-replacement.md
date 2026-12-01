@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -130,8 +130,9 @@
 - **Effect:** IRREVERSIBLE (the host number is retired for good), TWO-PERSON-REQUIRED
 - **Precondition:** step 2 left no shard record naming the old host owner; `{approver}` checked the reads. No
   census entry of the old host and no live attach of it stands beside a shard record of single reach
-  (`Reach::Instance` or `Reach::Attached`): read the census `standbys#<zone number>`, the shard record
-  `shard#<shard>` of each entry that names the old host, and the active volume record of each shard whose record
+  (`Reach::Instance` or `Reach::Attached`), and the old host owns no shard whose record states single reach: read
+  the census `standbys#<zone number>`, the shard record
+  `shard#<shard>` of each entry that names the old host, every shard record that names the old host owner, and the active volume record of each shard whose record
   states single reach ([reading a store record](README.md#reading-a-store-record)). Where one does, stop here,
   ahead of the stop of the host's processes and the directory edit, and escalate to `{escalation_owner}` with the
   census entry, the shard record and the volume record: the loop releases no such entry and ends no such attach,

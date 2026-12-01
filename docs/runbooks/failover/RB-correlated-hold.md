@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -104,8 +104,9 @@ pending receipt step 2 admits, does not wait for it.
 - **Timeout:** none.
 - **Deviation:** The shard record states single reach (`Reach::Instance` or `Reach::Attached`): stop, release
   nothing and escalate to `{escalation_owner}` with the receipt and the record. No step of the loop advances a
-  receipt beside such a record (`pending` in `failover/zone_loop/plan.rs`), and `Reconciler::create_attempt`
-  and `Reconciler::abandon` refuse it with `SingleReach`. The page `replacement-held` can still count that
+  receipt beside such a record (`pending` in `failover/zone_loop/plan.rs`). While the receipt reads held,
+  `Reconciler::create_attempt` refuses it `Held` ahead of its shard read and `Reconciler::abandon` refuses it
+  `Held` or `Stale`; once released, `create_attempt` refuses it `SingleReach` behind its shard read. The page `replacement-held` can still count that
   receipt, since the status counts the held receipts of a later generation whatever the record's reach. No item: no receipt exists (on this tree no production path writes one, since the loop's
   actuation is behind `StandbyGate`); stop. Read the request's generation before `held`. The request's
   generation is at or below the shard record's, whatever `held` reads: the receipt is an earlier replacement's,
