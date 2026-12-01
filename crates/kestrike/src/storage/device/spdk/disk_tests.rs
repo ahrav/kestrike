@@ -211,6 +211,9 @@ pub(super) struct Script {
     /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
     noticed: u32,
     lookup_counts: BTreeMap<u32, usize>,
+    admin_polls: usize,
+    /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
+    pub(super) noticed_in: Vec<usize>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +230,7 @@ fn serve_notice(change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
         script.notices.served += 1;
         script.noticed += 1;
+        script.noticed_in.push(script.admin_polls);
         let option = script
             .connected_list_option
             .expect("a notice is served on a recorded connect");
@@ -814,6 +818,7 @@ unsafe impl Native for Scripted {
         let (io, rc): (Vec<usize>, _) = SCRIPT.with_borrow_mut(|script| {
             let count = script.admin_runs_io.min(script.queued.len());
             script.noticed = 0;
+            script.admin_polls += 1;
             (
                 script.queued.drain(..count).collect(),
                 script.admin_rc.pop_front(),

@@ -451,6 +451,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         let held = [
             refused == Some(SpdkAttachError::Identity(IdentityPart::Namespace)),
             names_the_connected_controller(&READS),
+            names_the_connected_controller(&[Call::Detach]),
             admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
             log.last() == Some(&Call::Detach),
             log.iter().filter(|&&call| call == Call::Detach).count() == 1,
@@ -466,6 +467,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             let checks = [
                 "refused as Namespace",
                 "reads name the connected controller",
+                "the detach names the connected controller",
                 "second read behind the poll",
                 "detach last",
                 "one detach",
@@ -489,7 +491,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
 type Arm = (
     &'static str,
     fn(fn(&mut Script)),
-    (SpdkAttachError, &'static [i32], bool),
+    (SpdkAttachError, &'static [i32], usize, bool),
 );
 
 #[test]
@@ -501,7 +503,20 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         timeout_admin_us: 3_600_000_000,
         ..CONFIG
     };
-    let arms: [Arm; 7] = [
+    let arms: [Arm; 8] = [
+        (
+            "one poll completes the reply, serves the change and answers zero",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| script.admin_rc.extend([0, -libc::EIO]));
+                notice_at_next_admin_poll(change);
+            },
+            (
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                &[0],
+                1,
+                true,
+            ),
+        ),
         (
             "the first poll reaps the notice alone and the second completes",
             |change| {
@@ -517,6 +532,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::Identity(IdentityPart::Namespace),
                 &[1, 1],
+                1,
                 true,
             ),
         ),
@@ -535,6 +551,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::Identity(IdentityPart::Namespace),
                 &[0, 0],
+                1,
                 true,
             ),
         ),
@@ -553,6 +570,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::Identity(IdentityPart::Namespace),
                 &[0, 1],
+                1,
                 true,
             ),
         ),
@@ -571,6 +589,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::Identity(IdentityPart::Namespace),
                 &[0, 1],
+                2,
                 true,
             ),
         ),
@@ -583,6 +602,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-libc::ENXIO)),
                 &[-libc::ENXIO],
+                1,
                 false,
             ),
         ),
@@ -595,6 +615,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(4)),
                 &[2],
+                1,
                 false,
             ),
         ),
@@ -604,10 +625,10 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
                 SCRIPT.with_borrow_mut(|script| script.feature_host_id = *b"another-host-id!");
                 notice_at_next_admin_poll(change);
             },
-            (SpdkAttachError::HostIdMismatch, &[2], false),
+            (SpdkAttachError::HostIdMismatch, &[2], 1, false),
         ),
     ];
-    for (index, (name, arm, (expected, polls, reread))) in arms.into_iter().enumerate() {
+    for (index, (name, arm, (expected, polls, served_in, reread))) in arms.into_iter().enumerate() {
         let bdf = format!("0000:cd:05.{index}");
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
@@ -636,6 +657,12 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         assert!(!log.contains(&Call::AllocQpair), "{name}");
         assert_eq!(log.last(), Some(&Call::Detach), "{name}");
         assert_eq!(count(Call::Detach), 1, "{name}: {log:?}");
+        assert!(names_the_connected_controller(&[Call::Detach]), "{name}");
+        assert_eq!(
+            SCRIPT.with_borrow(|script| script.noticed_in.clone()),
+            [served_in],
+            "{name}"
+        );
         assert_eq!(
             notices,
             Notices {
