@@ -2061,7 +2061,15 @@ mod field_by_field {
         let flags = Some(r.u8()?)
             .filter(|flags| flags >> 3 == 0 && (serving.is_some() || *flags == 0))
             .ok_or(ReportError::Flag)?;
-        let (withdrawal, refusal) = (optional(r, WITHDRAWALS)?, optional(r, REFUSALS)?);
+        let withdrawal = optional(r, WITHDRAWALS)?;
+        let withdrawn = matches!(
+            serving,
+            Some(serving::State::Withdrawn | serving::State::Closed)
+        );
+        if withdrawal == Some(Withdrawal::Unverified) && !(withdrawn && flags & 4 == 0) {
+            return Err(ReportError::Field);
+        }
+        let refusal = optional(r, REFUSALS)?;
         let (enumeration, watermark) = (r.pick(ENUMERATIONS)?, r.pick(WATERMARKS)?);
         let (report_age_us, own_records) = (take_u64(r)?, flagged(r.u8()?, r.u32()?)?);
         let (checkpoint, checkpoint_age_us) = (r.checkpoint()?, take_u64(r)?);
@@ -2555,8 +2563,16 @@ fn mac_and_bounds() {
     let checked = LABELS.iter().chain(&[
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 270, 343, 351, 412, 508,
     ]);
+    // The four values every byte takes hold neither the flip bit nor the `unverified` withdrawal code, so two more
+    // edits write them: each kind then pairs the label with every serving, flag and refusal byte, and the withdrawn
+    // kind pairs it with the flip bit.
+    let unverified = WITHDRAWALS
+        .iter()
+        .position(|&label| label == Withdrawal::Unverified)
+        .expect("a listed label");
     let edits: Vec<(usize, u8)> = checked
         .flat_map(|&at| [0, 1, 2, u8::MAX].map(|value| (ENTRY + at, value)))
+        .chain([(ENTRY + 37, 4), (ENTRY + 38, unverified as u8 + 1)])
         .collect();
     for (kind, entry) in kinds.iter().enumerate() {
         let body = sealed(1, &state, &[*entry]);
@@ -2707,7 +2723,7 @@ fn report_grants_no_authority() {
                 abandoned: Some(0),
             },
             quarantine: Gauge::known(0, 3),
-            suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
+            publication_due: Some(false),
             roll_due: Some(false),
             roll_active: Some(false),
         };
@@ -3248,8 +3264,9 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 }
 
 /// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
-/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request, or beside another serving state,
-/// refuses at `VolumeEntry::encode`, at the decoder and at `Writer::seal` with `Field`.
+/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request under either of those states, or
+/// beside each other serving state, an absent one included, refuses at `VolumeEntry::encode`, at the decoder and at
+/// `Writer::seal` with `Field`.
 #[test]
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
@@ -3265,16 +3282,32 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
         let bytes = entry.encode().unwrap();
         assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
     }
-    let flipped = VolumeEntry {
-        serving: Some(serving::State::Withdrawn),
+    let flipped = [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
+        serving: Some(serving),
         flip: true,
         ..unverified
-    };
-    let serving = VolumeEntry {
-        serving: Some(serving::State::Serving),
+    });
+    let elsewhere = [
+        None,
+        Some(serving::State::PreBoundary),
+        Some(serving::State::Recovering),
+        Some(serving::State::Serving),
+    ]
+    .map(|serving| VolumeEntry {
+        serving,
         ..unverified
-    };
-    for invalid in [flipped, serving] {
+    });
+    for invalid in flipped.into_iter().chain(elsewhere) {
+        // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
+        let labelled = VolumeEntry {
+            withdrawal: Some(Withdrawal::Unheld),
+            ..invalid
+        };
+        assert_eq!(
+            labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(Ok(labelled)),
+            "{labelled:?}"
+        );
         assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
         assert_eq!(
             VolumeEntry::decode(&entry_bytes(&invalid)),

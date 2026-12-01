@@ -125,6 +125,8 @@ pub enum SpdkAttachError {
     AlreadyAttached,
     /// The host-wide device lock of the recorded address is held elsewhere, or its directory refused the lock.
     DeviceLock(std::io::ErrorKind),
+    /// This variant carries the overflow UID refusal from `DeviceLock::acquire`.
+    OverflowUser(crate::bind::OverflowUserRefusal),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity.
@@ -144,6 +146,15 @@ pub enum SpdkAttachError {
     KernelBinding,
     /// A recorded [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) stops attachment before Get Features and qpair creation.
     Unsupplied(Box<DeviceAcceptance>),
+}
+
+impl SpdkAttachError {
+    pub(crate) fn of_device_lock(error: std::io::Error) -> Self {
+        match crate::bind::OverflowUserRefusal::of(&error) {
+            Some(refusal) => Self::OverflowUser(refusal),
+            None => Self::DeviceLock(error.kind()),
+        }
+    }
 }
 
 /// The refusal's code as [`OpenReason`](crate::storage::OpenReason) writes it. An `Unsupplied` refusal then writes
@@ -606,7 +617,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::KernelBinding);
         }
         let device = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &binding.bdf)
-            .map_err(|error| SpdkAttachError::DeviceLock(error.kind()))?;
+            .map_err(SpdkAttachError::of_device_lock)?;
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();

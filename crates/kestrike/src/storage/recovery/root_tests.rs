@@ -91,8 +91,8 @@ fn a_reset_root_carries_its_generation_as_incarnation_and_the_empty_range() {
 }
 
 /// A whole root of version `0x8003` decodes `Foreign` in either slot, its role byte and crc checking under the shared
-/// header offsets; the same root with a damaged version field, which leaves its crc unmatched, or with another role
-/// byte decodes `Unsupported`.
+/// header offsets; the same root with a damaged version field, which leaves its crc unmatched, decodes `Unsupported`,
+/// and so does one with another role byte under a crc that checks, so the role byte alone refuses it.
 #[test]
 fn a_root_of_the_previous_version_decodes_foreign_and_a_damaged_one_unsupported() {
     let crc = Crc32c::detect();
@@ -110,6 +110,7 @@ fn a_root_of_the_previous_version_decodes_foreign_and_a_damaged_one_unsupported(
             );
             let mut role = bytes.to_vec();
             role[10] = 2;
+            reseal(&mut role);
             assert_eq!(
                 decode(crc, LAYOUT, &role, slot),
                 Err(Undecodable::Unsupported { version: 0x8003 })

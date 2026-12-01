@@ -2147,7 +2147,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// retention account is present once the warm load commits, or ends `Unloadable`, `Collided` or
     /// `MetadataFailed` after its stage recorded the decoded load's account, and then fixed for the attach.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
-    /// quarantine gauge, `publication_due` from its suffix signal, and the roll flags, which the entry copies and
+    /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
     /// The attach's counts restart with each tenure.
     pub fn report_entry(
@@ -2235,7 +2235,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             named: recorded.named,
             roll_due: observed.roll_due,
             roll_active: observed.roll_active,
-            publication_due: observed.suffix_due.map(|due| due.publication),
+            publication_due: observed.publication_due,
             times: if self.volume.recovery_timed() {
                 RecoveryTimes::of(recovery)
             } else {

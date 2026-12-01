@@ -909,7 +909,8 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
 }
 
 #[test]
-fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admission_before_the_bump() {
+fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admission_before_the_bump()
+{
     use crate::failover::admission::AdmissionError;
     use crate::failover::records::Reach;
     use crate::failover::single_reach::tests::{Locals, fresh_for};
