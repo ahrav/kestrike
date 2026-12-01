@@ -518,6 +518,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "which hold only windows in which a byte completed",
             "both write jobs then run at depth 1",
             "offsets past that take a smaller size of the split",
+            "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
+             their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
+             check admits.",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",

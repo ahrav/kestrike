@@ -32,7 +32,9 @@ request a second; a section runs below its cap where the device is slower. read-
 run with no cap. The two write sections of a split of several sizes hold randseed=137, so a pass
 that begins again continues the draw of sizes where the pass before it ended.
 In a job with a size split a block of L bytes starts only at an offset up to span - L; offsets past
-that take a smaller size of the split. fio-job and measure-judge fio refuse a split block above
+that take a smaller size of the split. The write sections are paced in bytes, so the sizes that a
+pass's end forces can raise their request rate above the stated cap, by at most the 1 in 100 writes
+that the fit check admits. fio-job and measure-judge fio refuse a split block above
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
