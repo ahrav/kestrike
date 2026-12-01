@@ -155,8 +155,13 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
 
 #[test]
 fn the_job_file_writes_each_job_as_a_section_of_its_options() {
-    let text = job_file(&made()).expect("the made workload fits");
-    assert!(text.starts_with("[prefill]\nstonewall=1\ndirect=1\n"));
+    let made = made();
+    let text = job_file(&made).expect("the made workload fits");
+    let head = format!(
+        "[prefill]\nstonewall=1\ndescription=workload_sha256={}\ndirect=1\n",
+        made.sha256()
+    );
+    assert!(text.starts_with(&head));
     assert!(text.ends_with("runtime=1\ntime_based=1\n"));
     assert_eq!(text.matches("\n\n[").count(), 5);
 }
@@ -601,11 +606,12 @@ fn the_large_read_rounds_its_block_up_to_a_multiple_of_4096() {
 #[test]
 fn a_flushed_workload_refuses_the_unflushed_output_and_judges_its_own() {
     let flushed = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
+    let mut text = stamped(&flushed, OUTPUT);
+    assert_ne!(text, OUTPUT);
     assert_eq!(
-        judge(&flushed, OUTPUT.as_bytes()),
+        judge(&flushed, text.as_bytes()),
         Err(Refusal::Options("write"))
     );
-    let mut text = OUTPUT.to_owned();
     for (rate, runtime) in [("\"rate\" : \"1048576\",\n        ", "2"), ("", "1")] {
         let from = format!(
             "\"rw\" : \"write\",\n        \"bssplit\" : \"1048576/100\",\n        {rate}\"iodepth\" : \"2\",\n        \"runtime\" : \"{runtime}\",\n        \"time_based\" : \"1\"\n"
@@ -1042,4 +1048,75 @@ fn a_rated_job_whose_rate_times_its_runtime_passes_u128_is_within_its_rate() {
     assert_ne!(long, output);
     let judged = judge(&workload, long.as_bytes());
     assert!(judged.is_ok(), "{judged:?}");
+}
+
+fn stamped(workload: &Workload, output: &str) -> String {
+    output.replace(made().sha256(), workload.sha256())
+}
+
+#[test]
+fn an_output_of_another_workload_files_job_file_is_refused() {
+    let digest = "9999999999999999999999999999999999999999999999999999999999999999";
+    let cases = [
+        (
+            "\"kind\": \"made\"",
+            "\"kind\": \"other\"".to_owned(),
+            "other",
+        ),
+        ("\"seeds\": [6, 5]", "\"seeds\": [6, 4]".to_owned(), "made"),
+        (digest, digest.replacen('9', "8", 1), "made"),
+        (
+            "\"restart_span_s\": 3",
+            "\"restart_span_s\": 4".to_owned(),
+            "made",
+        ),
+    ];
+    for (from, to, kind) in cases {
+        let other = workload_with(&[(from, &to)]);
+        assert_eq!(jobs(&other).len(), jobs(&made()).len());
+        assert_eq!(
+            judge(&other, OUTPUT.as_bytes()),
+            Err(Refusal::Options("prefill")),
+            "{to}"
+        );
+        let own = stamped(&other, OUTPUT);
+        let verdict = judge(&other, own.as_bytes()).expect("its own output is judged");
+        let prefix = format!("MEASURE {{\"target\": \"{kind}.raw-");
+        assert_eq!(verdict.text().matches(&prefix).count(), 7, "{to}");
+    }
+}
+
+#[test]
+fn each_job_of_an_output_holds_the_workload_files_digest() {
+    let made = made();
+    let member = format!(
+        "        \"description\" : \"workload_sha256={}\",\n",
+        made.sha256()
+    );
+    assert_eq!(OUTPUT.matches(&member).count(), 6);
+    let other = member.replacen("workload_sha256=3", "workload_sha256=4", 1);
+    assert_ne!(other, member);
+    for (at, job) in jobs(&made).iter().enumerate() {
+        let name = job.name();
+        let absent = nth(OUTPUT, &member, at, "");
+        assert_eq!(refused(&absent), Refusal::Options(name), "{name}");
+        let changed = nth(OUTPUT, &member, at, &other);
+        assert_eq!(refused(&changed), Refusal::Options(name), "{name}");
+    }
+}
+
+#[test]
+fn every_section_of_the_job_file_holds_the_workload_files_digest_behind_stonewall() {
+    let made = made();
+    let text = job_file(&made).expect("the made workload fits");
+    let line = format!(
+        "]\nstonewall=1\ndescription=workload_sha256={}\ndirect=1\n",
+        made.sha256()
+    );
+    assert_eq!(text.matches(&line).count(), 6);
+    assert_eq!(text.matches("description=").count(), 6);
+    let other = workload_with(&[("\"kind\": \"made\"", "\"kind\": \"other\"")]);
+    let renamed = job_file(&other).expect("the renamed workload fits");
+    assert_ne!(renamed, text);
+    assert_eq!(renamed.replace(other.sha256(), made.sha256()), text);
 }

@@ -35,7 +35,10 @@ raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max,
 windows in which a byte completed.
 The fio output is the JSON file of
   fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
-where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. DEVICE
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. Each job
+of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
+measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
+with the workload file its job file was printed from. DEVICE
 is one path: no colon unless a backslash stands right before it, no ';', '#' or control byte, no
 white space at either end, and not '-'; measure-judge fio refuses an output that names another.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB

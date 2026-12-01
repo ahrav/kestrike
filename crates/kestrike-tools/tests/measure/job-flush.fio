@@ -1,5 +1,6 @@
 [prefill]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio
@@ -11,6 +12,7 @@ bs=1048576
 
 [read]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio
@@ -28,6 +30,7 @@ time_based=1
 
 [read-large]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio
@@ -45,6 +48,7 @@ time_based=1
 
 [write]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio
@@ -63,6 +67,7 @@ end_fsync=1
 
 [read-rate]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio
@@ -79,6 +84,7 @@ time_based=1
 
 [write-rate]
 stonewall=1
+description=workload_sha256=50fd7c7e00154139926dba2caea97f081d3466db52276a32a8cc3d05744a414f
 direct=1
 allow_file_create=0
 ioengine=libaio

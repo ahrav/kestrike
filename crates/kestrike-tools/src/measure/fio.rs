@@ -196,12 +196,14 @@ fn jobs(workload: &Workload) -> Vec<Job> {
     let total: u128 = workload.weights().iter().map(|&w| u128::from(w)).sum();
     let large_rate = at_least_one(rate * large_weight(workload), total);
     let depth = workload.concurrency().to_string();
+    let digest = format!("workload_sha256={}", workload.sha256());
     let job = |name: &'static str,
                seconds: Option<u64>,
                flush: bool,
                rest: Vec<(&'static str, String)>| {
         let mut options: Vec<(&'static str, String)> = [
             ("stonewall", "1"),
+            ("description", digest.as_str()),
             ("direct", "1"),
             ("allow_file_create", "0"),
             ("ioengine", "libaio"),

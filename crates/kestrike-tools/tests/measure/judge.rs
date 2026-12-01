@@ -190,10 +190,52 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let with = String::from_utf8(run.stdout).expect("UTF-8");
     assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
     assert_eq!(with.matches("iodepth=1\n").count(), 2);
-    let unflushed =
-        with.replace("fsync=1\nend_fsync=1\n", "")
-            .replacen("iodepth=1\n", "iodepth=2\n", 2);
+    let digest = |text: &str| {
+        let workload = Workload::read(text.as_bytes()).expect("the workload reads");
+        workload.sha256().to_owned()
+    };
+    let stamp = format!("description=workload_sha256={}\n", digest(&flushed));
+    assert_eq!(with.matches(&stamp).count(), 6);
+    let unflushed = with
+        .replace("fsync=1\nend_fsync=1\n", "")
+        .replacen("iodepth=1\n", "iodepth=2\n", 2)
+        .replace(&digest(&flushed), &digest(&made));
     assert_eq!(unflushed, plain);
+}
+
+#[test]
+fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let other = made.replacen("\"kind\": \"made\"", "\"kind\": \"other\"", 1);
+    assert_ne!(made, other);
+    let workload = scratch.file("other.json", other.as_bytes());
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        &path("fio.json"),
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let reason = "job prefill: its options are not the job file's";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let own = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
+    let own = own.replace(
+        golden_workload().sha256(),
+        Workload::read(other.as_bytes())
+            .expect("the workload reads")
+            .sha256(),
+    );
+    let output = scratch.file("other-fio.json", own.as_bytes());
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout).expect("UTF-8");
+    assert_eq!(
+        lines.matches("MEASURE {\"target\": \"other.raw-").count(),
+        7
+    );
 }
 
 #[test]

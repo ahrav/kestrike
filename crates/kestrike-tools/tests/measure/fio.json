@@ -16,6 +16,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -243,7 +244,8 @@
       "latency_depth" : 1,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     },
     {
       "jobname" : "read",
@@ -253,6 +255,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -486,7 +489,8 @@
       "latency_depth" : 2,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     },
     {
       "jobname" : "read-large",
@@ -496,6 +500,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -729,7 +734,8 @@
       "latency_depth" : 2,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     },
     {
       "jobname" : "write",
@@ -739,6 +745,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -971,7 +978,8 @@
       "latency_depth" : 2,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     },
     {
       "jobname" : "read-rate",
@@ -981,6 +989,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -1213,7 +1222,8 @@
       "latency_depth" : 2,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     },
     {
       "jobname" : "write-rate",
@@ -1223,6 +1233,7 @@
       "elapsed" : 14,
       "job options" : {
         "stonewall" : "1",
+        "description" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
         "direct" : "1",
         "allow_file_create" : "0",
         "ioengine" : "libaio",
@@ -1454,7 +1465,8 @@
       "latency_depth" : 2,
       "latency_target" : 0,
       "latency_percentile" : 100.000000,
-      "latency_window" : 0
+      "latency_window" : 0,
+      "desc" : "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
     }
   ],
   "disk_util" : [
