@@ -1532,6 +1532,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         .run(&mut racing, &mut Locals::default(), &mut script)
         .map(drop)
         .unwrap_err();
+    let requested_after = requests(&store);
     assert_eq!(
         refused.check,
         SingleReachCheck::Named,
@@ -1551,7 +1552,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         "the publication is the shard's last commit: the final confirming write committed nothing"
     );
     assert_eq!(
-        requests(&store) - requested,
+        requested_after - requested,
         4,
         "behind the publication's read and write stand the final confirming write and one reread"
     );
