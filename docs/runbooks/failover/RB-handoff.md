@@ -293,13 +293,17 @@
   `active` as retiring and ends such an attach when it binds an instance and its recorded pair, if it has one,
   holds the attach's own key or a spent one (`end_ready`). Every standby attach the reconciler records has that
   form (`Reconciler::record_standby` binds each live entry, and `VolumeRecord::enroll` takes a pair only under its
-  attach's key). An attach `end_ready` refuses stays, and where its host holds the shard's census entry at the
-  record's target the plan keeps that host as the shard's enrollment candidate: `Zone::slot_failed` reads a
-  retiring entry host as failed only once it holds no live attach, and `Zone::enroll` resumes the entry host's
-  enrollment up to its `Designate`. It asks `Zone::choose`, which refuses a draining host, only where the record
-  names another host a live standby with a live attach. Whether the planner reaches that state, the designation of
-  a draining host on a later tick than the one that spans the edit: `TBD - BLOCKS EXECUTION` (#2598 traces it and
-  asks that the planner designate no draining host). On this tree those steps are behind `StandbyGate`. One
+  attach's key). A tick later than the one that spans the edit gives the host no standby role (DRAIN-YIELDS in
+  `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
+  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
+  plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
+  yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
+  entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
+  slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
+  host, or for the live named standby alone; the attach stays live with no end. At `E = 0` no host is
+  designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
+  names standby keeps that role and its census entry while it holds a live attach. On this tree those steps are
+  behind `StandbyGate`. One
   designation can still land across the edit: the loop carries out a designation it planned on the survey before
   the edit with no further read of the directory (`Reconciler::designate` reads the volume record, the shard
   record and the census), so the tick that spans the edit can name the host standby. That tick has ended once a
@@ -319,7 +323,8 @@
   later pass and hand off every shard the host came to own. A record that names the host
   standby where check 5 named another host or none is a standby role the host gained while it reads `draining`, in
   the Action's read or on a later pass: record it and escalate to `{escalation_owner}`; the Expected invariant
-  allows it only in the tick that spans the edit, and #2598 holds the question of a later tick. The drain then
+  allows it only in the tick that spans the edit, and a later tick gives the host none (DRAIN-YIELDS), so say in
+  the escalation which read first showed the role. The drain then
   stays open and is not reported complete, until a later read shows that record naming another standby or none, or
   the Rollback leaves it unfinished.
 - **Rollback or roll-forward:** set the host `active` again in a later version. That ends the drain unfinished and

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -39,7 +39,12 @@ any other volume of the zone. The active volume of a `Reach::Attached` shard cou
 it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms.
 
 A displaced volume that a crash left recorded active and named by no shard counts beside every later loss of the
-zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md).
+zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md). A volume
+that a create left `Provisioning` with no receipt to record it counts the same way, also beside the loss of its
+own shard, whose pending receipt it can latch: that runbook retires it first and then comes here for the release.
+A volume whose own shard's receipt reads `Open` or `Issued` at the volume's token is no such volume. It is that
+receipt's create in flight, RB-volume-unnamed stops for it, and the release of that receipt, where it is the
+pending receipt step 2 admits, does not wait for it.
 
 ### Step 1: List the zone's impaired and lost volumes
 

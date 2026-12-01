@@ -559,10 +559,47 @@ pub(super) fn restart_unknown_on(root: u64, commit: bool) {
         assert_eq!(judged(&uncaused), Some(oracles::RESTART_MINTED));
         assert!(!superseded(&uncaused));
     }
-    // A takeover that read another attempt count than the held restart is no takeover of the held shard.
-    let mut earlier = report.clone();
-    earlier.degraded.restarts.incarnations[own_at(&report)[0]].from += 1;
-    assert!(!superseded(&earlier));
+    // A takeover that read another attempt count than the held restart is no takeover of the held shard. The held
+    // restart stands as logged and the standby's takeover moves one attempt up as a whole swap: the record it read,
+    // the record it left, the tenure it returned and served, and the shard's activation of that tenure.
+    let mut shifted = report.clone();
+    let above = &mut shifted.degraded.restarts.incarnations[at];
+    (above.from, above.to) = (taken.from + 1, taken.to + 1);
+    let returned = above.returned.as_mut();
+    returned.expect("the returned tenure's target").attempts += 1;
+    if let Ending::Tenure { tenure, .. } = &mut above.ending {
+        tenure.a += 2;
+    }
+    let moved = served(above).expect("the shifted takeover's tenure");
+    let activations = shifted.evidence.activations.iter_mut();
+    let taken_over = activations.filter(|(shard, of, _)| (shard.get(), *of) == (SHARD, tenure));
+    taken_over.for_each(|(_, activated, _)| *activated = moved);
+    assert_eq!(activated(&shifted), [moved]);
+    assert_eq!(judged(&shifted), Some(oracles::RESTART_MINTED));
+    assert!(!superseded(&shifted));
+    // A takeover that ran before the held restart is not one the hold caused: the standby's takeover logged one
+    // round ahead of the restart, a round the cell's store window still covers.
+    let mut ahead = report.clone();
+    rerun_at(&mut ahead, at, unknown.round - 1);
+    let during = window(&report).during().map(|(rounds, _)| rounds);
+    assert!(during.is_some_and(|rounds| rounds.contains(&(unknown.round - 1))));
+    assert_eq!(judged(&ahead), Some(oracles::RESTART_MINTED));
+    assert!(!superseded(&ahead));
+    // The hold is under a record that names the restart's host owner: with the standby named owner in each version
+    // of the record at the attempt count the held restart read, the restart holds nothing and caused no takeover.
+    let standby = report.shards[hosts::FAULTED].standby;
+    let mut unowned = report.clone();
+    let histories = unowned.evidence.histories.iter_mut();
+    let versions = histories.filter(|(shard, _)| shard.get() == SHARD);
+    let versions = versions.flat_map(|(_, records)| records.iter_mut());
+    let mut renamed = 0;
+    for record in versions.filter(|record| record.attempts == unknown.from) {
+        assert_eq!(record.owner.get(), unknown.host);
+        record.owner = standby;
+        renamed += 1;
+    }
+    assert!(renamed > 0, "the record the held restart read");
+    assert!(!superseded(&unowned));
     // The hold that caused the takeover is at the tenure of the record the held restart read, whose bump ended it: a
     // restart logged as held one attempt above caused no takeover, and the standby's tenure is then one no
     // incarnation returned.
@@ -591,7 +628,6 @@ pub(super) fn restart_unknown_on(root: u64, commit: bool) {
     let again = served(&second).expect("the second takeover's tenure");
     twice.degraded.restarts.incarnations.insert(at + 1, second);
     let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
-    let standby = report.shards[hosts::FAULTED].standby;
     twice.evidence.activations.push((s3, again, standby));
     assert_eq!(judged(&twice), Some(oracles::RESTART_MINTED));
     assert!(superseded(&twice));
@@ -1266,6 +1302,9 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     };
     (vast.degraded.restarts.incarnations[0].sent).push((row.0, more));
     assert_eq!(judged(&vast), Some(oracles::UNCOUNTED));
+    // The host rules build the cell's witnesses ahead of the ceiling, and the witnesses sum the same rows: a sum
+    // past `u64` reads its incarnation as one that did not run its arm, and the run's count failure stands.
+    assert_eq!(hosts::expected(&vast).rule(), Some(oracles::UNCOUNTED));
     let mut undeferred = latency;
     if let Ending::Tenure { deferred, .. } =
         &mut undeferred.degraded.restarts.incarnations[0].ending
@@ -2139,6 +2178,22 @@ fn each_takeover_rule_fails_an_altered_report_and_each_witness_needs_its_event()
         judged(&altered)
     };
     assert_eq!(judged(&committed), None);
+    // A second row of `u64::MAX` writes under the key of the takeover's compare-and-swap: the takeover witnesses,
+    // which the host rules build ahead of the ceiling, read a sum past `u64` as no write of the record, and the
+    // run's count failure stands.
+    let mut vast = committed.clone();
+    let taken = &mut vast.degraded.restarts.incarnations[at(&committed)];
+    let swap = taken
+        .sent
+        .iter()
+        .find(|(key, sent)| matches!(key, Key::Shard(_)) && sent.writes == 1);
+    let key = swap.expect("the compare-and-swap's row").0;
+    let more = crate::storage::store::sim::Sent {
+        writes: u64::MAX,
+        ..Default::default()
+    };
+    taken.sent.push((key, more));
+    assert_eq!(hosts::expected(&vast).rule(), Some(oracles::UNCOUNTED));
     assert_eq!(
         rule(&committed, &|r, at| r.degraded.restarts.incarnations[at]
             .commands
@@ -2303,10 +2358,10 @@ fn each_takeover_cell_has_its_own_identity_and_name() {
 /// `each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event` alters: a serving restart that wrote
 /// its shard record twice or not at all fails the bump rule; a charge other than the latency of each request, with
 /// the bring-up waiting the whole charge, fails the latency rule; a second Report of a restart whose bump's reply was
-/// unknown fails the device rule; a second write of the shard record by that restart, one more volume-record read
-/// and one more shard-record read of the restart that serves, its read of another shard's record or of another
-/// shard's volume record, a read of a coverage page at the record's page count, and a request of the restart's
-/// actor outside every incarnation each fail the bound of their span; and one read more than the two of a role read
+/// unknown fails the device rule and its second write of the shard record fails the bump rule; one more volume-record
+/// read and one more shard-record read of the restart that serves, its read of another shard's record or of another
+/// shard's volume record, a read of a coverage page at the record's page count, and a request of the restart's actor
+/// outside every incarnation each fail the bound of their span; and one read more than the two of a role read
 /// that a regressed read ended fails the bound of the cell with no store window. That cell's bound reads the actor's
 /// whole-run counts: an incarnation logged with no request, one more request of the actor than its incarnations
 /// logged and a log with no counts each fail it, and one more read of a coverage page below the record's page count,
@@ -2990,8 +3045,9 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
 /// read of the takeover that serves, its read of another shard's record or of another shard's volume record, a
 /// second request of a takeover whose one read the outage stopped, and a request of the taker's actor outside every
 /// incarnation fail the bound of their span; in the committed cell, which has no store window, a refused takeover
-/// logged with no request and one more request of the taker's actor than its incarnations logged fail the bound over
-/// the whole run. The takeover that serves and the lineage restart hold the swap rule: the record at another attempt
+/// logged with no request fails the unknown rule, and one more request of the taker's actor than its incarnations
+/// logged fails the bound over the whole run.
+/// The takeover that serves and the lineage restart hold the swap rule: the record at another attempt
 /// count at the run's return, no returned tenure or one that names another attempt, and a takeover with no write of
 /// the shard record each fail it. The judgment reads the taken shard through H5's own incarnations: the lineage
 /// restart or the serving takeover logged under another actor or another host fails the minted rule, as does a first
@@ -3543,7 +3599,8 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 /// (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby, takes shard 6
 /// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
 /// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
-/// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name.
+/// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name. The planted
+/// run too counts no rerun of the held restart, and the hold's `Bump` is the one blocker shard 6's report lists.
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
@@ -3602,7 +3659,9 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
+    assert_eq!(planted.hosts.refused_reruns, 0);
     let shard = shard_6(&planted);
+    assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");

@@ -2,11 +2,13 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::genmc::{package_sources, read_source};
+use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::check::check;
 use kestrike_tools::orderings::sites::EXTERNAL;
 
+use super::fixture::{Fixture, head_bytes, replace_entry};
+use super::standins::scoped_files;
 use super::{Scratch, tool, top};
 
 fn status(top: &Path, args: &[&str]) -> String {
@@ -45,7 +47,7 @@ fn the_command_prints_the_report_and_writes_nothing() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     let (expected, code) = check(&read, &top, &top, EXTERNAL, &package_sources);
     assert_eq!(code, 0);
     let printed = String::from_utf8(run.stdout).expect("UTF-8");
@@ -312,4 +314,34 @@ fn tracked_content_that_leaves_the_clone_exits_2_with_one_sentence() {
     restore_entry(&fixture.repo, GENMC);
     let run = tool(&fixture.repo, &["check"], &fixture.base);
     assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn the_command_refuses_a_scoped_file_with_a_lone_carriage_return_beside_its_crlf_control() {
+    let fixture = Fixture::new("check-lone-return");
+    let file = &scoped_files(&fixture.repo)[0];
+    let committed = String::from_utf8(head_bytes(&fixture.repo, file)).expect("UTF-8");
+    let checked = |bytes: &str| {
+        replace_entry(&fixture.repo, file, bytes.as_bytes());
+        let run = tool(&fixture.repo, &["check"], &fixture.repo);
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        (run.status.code(), printed, run.stderr)
+    };
+    let expected = checked(&committed);
+    assert_eq!(expected.0, Some(0), "{expected:?}");
+    let (code, printed, _) = checked(&format!("{committed}\r"));
+    assert_eq!(code, Some(1), "{printed}");
+    let report = json::parse(&printed).expect("one JSON report");
+    let line = committed.matches('\n').count() + 1;
+    let refusal = format!(
+        r#"[{{"refusal": "scope file", "message": "{file}:{line}: a carriage return with no line feed behind it"}}]"#
+    );
+    let Value::Object(report) = report else {
+        panic!("the report is an object");
+    };
+    assert_eq!(
+        report.get("refusals"),
+        Some(&json::parse(&refusal).expect("JSON"))
+    );
+    assert_eq!(checked(&committed.replace('\n', "\r\n")), expected);
 }

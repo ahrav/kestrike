@@ -1201,3 +1201,62 @@ fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
     let number = drift("rmw", "7");
     assert!(matches!(number, Err(Error::Type(_))), "{number:?}");
 }
+
+#[test]
+fn a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_crlf_control() {
+    let binding = production(
+        "weakened",
+        "load",
+        "[]",
+        r#"["SeqCst"]"#,
+        r#""scope": ["fn weakened"], "call": "cell.load""#,
+    );
+    let declared = |strengths: &str| {
+        parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": {strengths},
+                "bindings": [{binding}]}}"#
+        ))
+        .expect("JSON")
+    };
+    let hidden = PRODUCTION.replace(
+        "fn weakened() {\n",
+        "fn weakened() {\n    // note\r/*\n    cell.load(Ordering::Relaxed);\n    // */\n",
+    );
+    let line = hidden
+        .split('\r')
+        .next()
+        .expect("a text")
+        .matches('\n')
+        .count()
+        + 1;
+    let rows = [
+        ("src/p.rs", hidden, "[]", format!("src/p.rs/:{line}: ")),
+        (
+            "kernels/src/k.rs",
+            format!("{STRENGTH}\r"),
+            STRENGTHS,
+            format!("kernels/src/k.rs:{}: ", STRENGTH.matches('\n').count() + 1),
+        ),
+    ];
+    for (file, text, strengths, place) in rows {
+        let drift = |end: &str| {
+            let scratch = planted();
+            fs::write(scratch.0.join(file), text.replace('\r', end)).expect("the source writes");
+            transcription_drift(&declared(strengths), &scratch.0)
+        };
+        match drift("\r") {
+            Err(Error::Refusal(refusal)) => assert_eq!(
+                (refusal.code(), refusal.reason()),
+                (
+                    Code::ToolFailure,
+                    format!("{place}a carriage return with no line feed behind it").as_str()
+                ),
+                "{file}"
+            ),
+            other => panic!("{file}: a refusal, not {other:?}"),
+        }
+        let fed = drift("\n").expect("the sources read");
+        assert_eq!(fed.is_empty(), file == "src/p.rs", "{file}: {fed:?}");
+        assert_eq!(drift("\r\n").expect("the sources read"), fed, "{file}");
+    }
+}
