@@ -215,6 +215,7 @@ fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     }
 }
 

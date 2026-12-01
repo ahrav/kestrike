@@ -1150,12 +1150,16 @@ impl Fleet<'_> {
             return Ok(());
         }
         // A boundary samples the fleet at rest. Until then the host loop heals the fired episodes and runs the queued
-        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`).
-        if !self.rested() {
+        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`). A tenure
+        // that named its exit and waits for the turn that tears it down (`Fleet::ending`) is not at rest either: the
+        // teardown queues its process's next incarnation, which reads the shard's records, and the sample would
+        // read the tables of an owner about to close. The drain's turns can leave such a tenure behind, once the GET
+        // its teardown waited for has settled.
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.drain(live)?;
-        if !self.rested() {
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.sample_boundary(live);
@@ -1168,7 +1172,9 @@ impl Fleet<'_> {
     /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
     /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
     /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
-    /// restart.
+    /// restart. The queues hold what the host loop has yet to run and no tenure's own state: a tenure that named its
+    /// exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the live tenures
+    /// (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
@@ -1469,8 +1475,10 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 /// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
 /// root and its reason, the run lines so far and the report lines of the first of them that ended with a report; a
 /// stopped run has none. The first passing run's report returns the error of [`controls`], which refuses a report
-/// with no boundary sample and a planted form that reads otherwise than its own, each passing run's report the
-/// error of [`unwindowed`], and a census that refuses the runs returns its refusal.
+/// with no boundary sample and a planted form that reads otherwise than its own, and each passing run's report the
+/// error of [`unwindowed`]; either error is followed by the count of the runs that failed ahead of that report,
+/// each with its root and its reason, when there are any. No run to judge, with `configs` empty, is an error, and
+/// a census that refuses the runs returns its refusal.
 pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
     discover_by(configs, replay)
 }
@@ -1512,10 +1520,18 @@ pub(crate) fn discover_by(
             first.get_or_insert_with(|| report.lines().join("\n"));
             continue;
         }
-        if reports.is_empty() {
-            controls(&report)?;
+        let checked = if reports.is_empty() {
+            controls(&report)
+        } else {
+            Ok(())
+        };
+        if let Err(why) = checked.and_then(|()| unwindowed(&report)) {
+            if failed.is_empty() {
+                return Err(why);
+            }
+            let count = failed.len();
+            return Err(format!("{why}\n{count} runs failed: {}", failed.join("; ")));
         }
-        unwindowed(&report)?;
         reports.push(Ran {
             identity: report.identity,
             reached: report.cycles.reached,
@@ -1534,6 +1550,9 @@ pub(crate) fn discover_by(
             failed.join("; "),
             lines.join("\n")
         ));
+    }
+    if reports.is_empty() {
+        return Err("no run to judge".to_owned());
     }
     let rows =
         census(&reports).map_err(|refused| format!("the census refused the runs: {refused:?}"))?;
@@ -1606,8 +1625,16 @@ fn failed_runs(failed: &[String], lines: &[String]) -> String {
 /// The roots of the drawn cycles under a link delay ([`delayed_discovery`]).
 pub(crate) const DELAY_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
 
+/// The kinds the drawn cycles under a link delay draw from ([`delayed_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::LinkDelay`].
+pub(crate) const DELAY_KINDS: Kinds = Kinds::DRAWN.with(Kind::LinkDelay);
+
 /// The roots of the drawn cycles under windows of device errors ([`errored_discovery`]).
 pub(crate) const ERROR_ROOTS: std::ops::RangeInclusive<u64> = 1..=4;
+
+/// The kinds the drawn cycles under windows of device errors draw from ([`errored_discovery`]): [`Kinds::DRAWN`] and
+/// [`Kind::DeviceError`].
+pub(crate) const ERROR_KINDS: Kinds = Kinds::DRAWN.with(Kind::DeviceError);
 
 /// Whether a run's drawn link delays were in force: each of the `delays` drawn rounds of [`Kind::LinkDelay`] held a
 /// delay on some pair of hosts for [`LINK_ROUNDS`] host rounds at least, its own rounds counted apart, and the run sent
@@ -1625,7 +1652,7 @@ pub(crate) fn delayed(delays: usize, delay: &Delay) -> bool {
     }
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::LinkDelay`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`DELAY_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, and its drawn link delays must have been in force
 /// ([`delayed`]). Under a link delay the untouched-shards check can read unrun, since the delayed rounds move the
 /// windows its neighbour GETs must fall in, so these runs witness no pass of it; every other fleet check judges them.
@@ -1642,7 +1669,7 @@ pub(crate) fn delayed_discovery(
     let (mut runs, mut delays, mut total) = (0, 0, Delay::default());
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::LinkDelay),
+            drawn: DELAY_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
@@ -1685,7 +1712,7 @@ pub(crate) fn delayed_discovery(
     Ok(lines)
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] and [`Kind::DeviceError`] on each of `roots`: each
+/// Runs the drawn cycles of `Config::large` with [`ERROR_KINDS`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, which holds the witness that each run that drew windows of
 /// device errors failed a device command in one ([`errored`]). The windows move the rounds of the requests the
 /// untouched-shards check needs, so these runs witness no pass of it. Returns one line a run and a closing line with
@@ -1702,7 +1729,7 @@ pub(crate) fn errored_discovery(
     let (mut runs, mut windows, mut commands) = (0, 0, 0);
     for root in roots {
         let config = Config {
-            drawn: Kinds::DRAWN.with(Kind::DeviceError),
+            drawn: ERROR_KINDS,
             ..Config::large(root)
         };
         let report = match credited_run(config) {
@@ -1746,8 +1773,9 @@ pub(crate) fn lost_and_released(drawn: &[u32], volumes: &super::volumes::VolumeL
 /// The roots of the drawn cycles on two reconcilers a zone ([`reconciled_discovery`]).
 pub(crate) const RECONCILER_ROOTS: std::ops::RangeInclusive<u64> = 1..=2;
 
-/// What a run on two reconcilers a zone shows of its reconcilers: the reconcilers that ticked, the drawn reconciler
-/// faults, and those faults that reached their reconciler alone ([`Reconciled::reaches`]).
+/// What a run on two reconcilers a zone shows of its reconcilers: the reconcilers that ticked, each counted by a
+/// tick that names its zone under its actor (`oracles::of_loop`), the drawn reconciler faults, and those faults that
+/// reached their reconciler alone ([`Reconciled::reaches`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Reconciled {
     pub(crate) ticking: usize,
@@ -1757,13 +1785,14 @@ pub(crate) struct Reconciled {
 
 impl Reconciled {
     /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds` of a topology of
-    /// `members` hosts. Each drawn round's episodes take the next script positions, so a drawn reconciler fault's
-    /// window carries the position its round's episodes start at.
+    /// `shape`, whose reconcilers' actors follow its members'. Each drawn round's episodes take the next script
+    /// positions, so a drawn reconciler fault's window carries the position its round's episodes start at.
     pub(crate) fn of(
         degraded: &super::degraded::DegradedLog,
         kinds: &[Drawn],
-        members: u32,
+        shape: &super::Shape,
     ) -> Self {
+        let members = shape.members();
         let (mut faults, mut reached, mut episode) = (0, 0, 0);
         for &(kind, target) in kinds {
             let at = episode;
@@ -1775,9 +1804,12 @@ impl Reconciled {
             };
             faults += 1;
             let named = members + target as u32 - 1;
-            reached += usize::from(Self::reaches(degraded, (at, action), named));
+            reached += usize::from(Self::reaches(degraded, (at, action), named, shape));
         }
-        let actors: BTreeSet<u32> = degraded.ticks.iter().map(|tick| tick.actor).collect();
+        // A reconciler ticked where the log holds a tick of its zone's loops under its actor.
+        let looped =
+            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(shape, tick, tick.zone));
+        let actors: BTreeSet<u32> = looped.map(|tick| tick.actor).collect();
         Self {
             ticking: actors.len(),
             faults,
@@ -1787,7 +1819,8 @@ impl Reconciled {
 
     /// Whether the drawn reconciler fault of script position `episode` and store action `action` reached reconciler
     /// `named` alone: exactly one window holds that position, of that action and listing `named` alone; it healed;
-    /// another reconciler of `named`'s zone ticked in its rounds `fired..healed`; an outage stopped a request of
+    /// `named`'s first tick is a tick of its zone's loops and another reconciler `shape` runs in that zone ticked
+    /// as one in the window's rounds `fired..healed` (`oracles::of_loop`); an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
     /// round in force. A charge is a row of one round or more: a row that charged no round defers no tick, so it
@@ -1796,6 +1829,7 @@ impl Reconciled {
         degraded: &super::degraded::DegradedLog,
         (episode, action): (usize, Action),
         named: u32,
+        shape: &super::Shape,
     ) -> bool {
         use super::faults::Reach;
         let ticks = &degraded.ticks;
@@ -1812,15 +1846,17 @@ impl Reconciled {
         if window.action != action || window.reach != Reach::Listed(vec![named]) {
             return false;
         }
+        use super::oracles::{loop_zone, of_loop};
         let Some(zone) = (ticks.iter())
             .find(|tick| tick.actor == named)
             .map(|tick| tick.zone)
+            .filter(|zone| loop_zone(shape, named) == Some(*zone))
         else {
             return false;
         };
         let peers: BTreeSet<u32> = (ticks.iter())
             .filter(|tick| {
-                tick.zone == zone
+                of_loop(shape, tick, zone)
                     && tick.actor != named
                     && (window.fired..healed).contains(&tick.round)
             })
@@ -1895,8 +1931,7 @@ pub(crate) fn reconciled_discovery(
                 continue;
             }
         };
-        let members = shape.hosts * u32::from(shape.zones);
-        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, members);
+        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &shape);
         if !reconciled.complete(&shape) {
             failed.push(format!("root {root}: {reconciled:?}"));
             continue;
@@ -2328,7 +2363,7 @@ fn controls(report: &Report) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{hosts, run_shared};
+    use super::super::{Verdicts, hosts, oracles, run_shared};
     use super::*;
 
     /// The planted forms of [`controls`] read their verdicts on a passing report that crashed hosts and on one that
@@ -2387,6 +2422,62 @@ mod tests {
         assert_eq!(quiet.cycles.crashes, 0);
         assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
         assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// The drawn cycles' credit reads the census verdict and the fence verdict. Root 1 of the `large` layout passes
+    /// both and earns credit. Its report with the census left unrun, for no reservation or for a zone whose census
+    /// never covered its named standbys, has that verdict as its credit, and so has its report with the fence check
+    /// left unrun for no admission. The untouched-shards verdict stays out of the credit: its witness admits the one
+    /// unrun reading of a request that no recovery overlapped, and the report that reads so keeps its credit.
+    #[test]
+    fn a_drawn_cycles_report_with_the_census_or_the_fence_check_unrun_earns_no_credit() {
+        let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+        assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+        let credit = |edit: &dyn Fn(&mut Verdicts)| {
+            let mut report = report.clone();
+            edit(&mut report.verdicts);
+            report.credit()
+        };
+        for why in [oracles::NO_RESERVATION, oracles::NO_COVERAGE] {
+            let unrun = Verdict::Unrun(why);
+            let judged = credit(&|verdicts| verdicts.census = Some(Verdict::Unrun(why)));
+            assert_eq!(judged, unrun, "a census left unrun");
+        }
+        let unrun = Verdict::Unrun(oracles::NO_ADMISSION);
+        let judged =
+            credit(&|verdicts| verdicts.fenced = Some(Verdict::Unrun(oracles::NO_ADMISSION)));
+        assert_eq!(judged, unrun, "a fence check left unrun");
+        let judged = credit(&|verdicts| verdicts.untouched = Verdict::Unrun(oracles::NO_OVERLAP));
+        assert_eq!(judged, Verdict::Pass, "a request no recovery overlapped");
+    }
+
+    /// A drawn-cycles run whose loops reserved no census slot earns no credit. Root 1 of the `large` layout under
+    /// host restarts alone loses no host, so no loop names a standby after boot: the run reaches every witness of
+    /// the cycles, every other verdict passes, and the census verdict, unrun for no reservation, is its credit.
+    #[test]
+    fn a_drawn_cycles_run_that_reserved_no_census_slot_earns_no_credit() {
+        let config = Config {
+            drawn: Kinds(0).with(Kind::Restart),
+            ..Config::large(1)
+        };
+        let report = run(&config).expect("a run inside the limits");
+        let restarted = |(kind, _): &Drawn| *kind == Kind::Restart;
+        assert!(report.cycles.kinds.iter().all(restarted), "restarts alone");
+        assert_eq!(report.recon.reservations, 0);
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.summary()
+        );
+        let unreserved = Verdict::Unrun(oracles::NO_RESERVATION);
+        for (name, verdict) in report.verdicts.named() {
+            match name {
+                "census cap" => assert_eq!(*verdict, unreserved),
+                _ => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            }
+        }
+        assert_eq!(report.credit(), unreserved, "{}", report.summary());
     }
 
     /// The device-error witness follows the draw in both directions. Root 1 of the `large` layout draws no window of

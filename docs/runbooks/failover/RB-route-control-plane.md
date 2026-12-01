@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` names [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -34,11 +34,18 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Precondition:** an entry point fired.
 - **Target proof:** the zone part the alarm names.
 - **Action:** read `complete` and `directory_version` in `status.json`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)). All four false with the shards
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). `directory_version` null: the tick's
+  directory read failed or was refused, since the field prints the version of the directory the tick admitted
+  (`Context::of` in `crates/kestrike-reconciler/src/status.rs`), and all four read false beside it. The loop
+  fills the shard rows of such a tick from the directory it last admitted (`survey` in `zone_loop/plan.rs`). With
+  no shard row beside a null version the loop has admitted no directory in this run, or the one it last admitted
+  lists no shard, so no row names a source: the journal's `directory file` line names the failed check
+  (`read_directory` in `crates/kestrike-reconciler/src/run.rs`). All four false with the shards
   `Unobserved` from `Directory` or `Succession`: the directory file failed a check or was refused (the journal names
   the check). All four false with the shards `Unobserved` from `Store`: the store and both listings failed together.
-  `instances` false alone: the EC2 instance listing. `warm-up-unended`: read `holds.warm_up`, and then the
-  `complete` field of each tick's status line in the journal since the service started
+  `instances` false, alone or beside `reports` or `volumes` and short of all four: the EC2 instance listing; on this
+  tree `reports` reads false beside it while the directory lists a host in the zone. `warm-up-unended`: read
+  `holds.warm_up`, and then the `complete` field of each tick's status line in the journal since the service started
   (`journalctl -u kestrike-reconciler --since '{since}'`); `status.json` holds only the latest tick. A source
   that no line lists holds the warm-up; a source that read whole once no longer holds it, though it reads false
   now. The store is the exception: warm-up credits a tick on which the store answered every read, and keeps that

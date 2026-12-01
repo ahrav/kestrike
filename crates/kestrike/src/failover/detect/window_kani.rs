@@ -4,7 +4,11 @@
 //! - a heartbeat whose sequence is at or below the held sequence leaves the peer unchanged;
 //! - a gap, a window closed with `observed = false`, keeps the empty and stalled counts, keeps the declared count
 //!   and the suspicion unless it admitted a healthy heartbeat, which ends the count and turns a declared suspicion
-//!   gray, reports `Dead` only for a suspicion the peer already held and reads a declared suspicion gray;
+//!   gray, reports `Dead` only for a suspicion the peer already held, reads no declared failure, reads a declared
+//!   suspicion it kept gray while the empty count is below `D` and the probe cycle is not exhausted, and sets the
+//!   peer's fresh-declaration flag as an observed close does: exactly when it leaves a declared suspicion, its
+//!   window admitted a heartbeat and no healthy one and the empty count is below `D`, whether or not the probe
+//!   cycle is exhausted;
 //! - an observed window keeps a gray suspicion while the window saw no progress, which turns declared only in a
 //!   declaring window at a declared count of at least `D`;
 //! - an observed window that admitted a healthy heartbeat neither sets nor keeps a declared suspicion and reads no
@@ -96,10 +100,13 @@ mod verification {
     }
 
     /// A heartbeat at or below the held sequence preserves the peer. An unobserved gap preserves the empty and stalled
-    /// counts and the held suspicion, except that a healthy heartbeat turns a declared suspicion gray; a gap resets
-    /// the exit count and blocks recovery for that close. A gray suspicion persists through a window without
-    /// progress, staying gray or turning declared at a declared count of at least `D`. Each clause takes its own
-    /// symbolic peer under [`anchored`], and the `anchored` assertions show that domain holds again after each close.
+    /// counts and the held suspicion, except that a healthy heartbeat turns a declared suspicion gray. It reads a
+    /// declared suspicion it kept gray while the empty count is below `D` and the probe cycle is not exhausted, sets
+    /// the fresh-declaration flag exactly when it leaves a declared suspicion after a declaring window with an empty
+    /// count below `D`, resets the exit count and blocks recovery for that close. A gray suspicion persists through
+    /// a window without progress, staying gray or turning declared at a declared count of at least `D`. Each clause
+    /// takes its own symbolic peer under [`anchored`], and the `anchored` assertions show that domain holds again
+    /// after each close.
     #[kani::proof]
     fn a_gap_adds_no_failure_evidence_a_duplicate_changes_nothing_and_gray_exit_requires_progress()
     {
@@ -123,6 +130,8 @@ mod verification {
         kani::cover!(matches!(closed, Ok(Liveness::Dead(_))));
         kani::cover!(closed.is_ok() && held.suspicion.is_none() && held.empty >= bounds.d);
         kani::cover!(closed.is_err());
+        // The reading that the gap alone turns gray: the window is declaring and the empty count is below `D`.
+        kani::cover!(closed.is_ok() && !exhausted && peer.declares);
         if let Ok(liveness) = closed {
             // A healthy heartbeat the gap admitted ends the declared count and turns a declared suspicion gray.
             let kept = held.suspicion.map(|s| match s.failure {
@@ -139,6 +148,29 @@ mod verification {
             );
             assert!(!matches!(liveness, Liveness::Dead(_)) || held.suspicion.is_some());
             assert!(!matches!(liveness, Liveness::Dead(s) if s.failure == Failure::Declared));
+            // A kept declared suspicion reads gray while the empty count is below `D` and the probe cycle is not
+            // exhausted.
+            let declared = kept.is_some_and(|s| s.failure == Failure::Declared);
+            if let Some(s) = kept
+                && declared
+                && !exhausted
+                && held.empty < bounds.d
+            {
+                assert_eq!(
+                    liveness,
+                    Liveness::Dead(Suspicion {
+                        failure: Failure::Gray,
+                        ..s
+                    })
+                );
+            }
+            // The flag follows the rule of an observed close: a declared suspicion, a declaring window and an
+            // empty count below `D`. Neither the gap's gray reading nor exhaustion clears it.
+            let declaring = held.seen && !held.affirmed;
+            assert_eq!(
+                peer.declares,
+                declared && declaring && peer.empty < bounds.d
+            );
             // A gap resets the exit count, so no peer recovers across it.
             assert_eq!(peer.exit, 0);
             assert!(!peer.recovers());

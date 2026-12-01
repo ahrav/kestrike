@@ -622,6 +622,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
     let deposed_served = "a deposed host served after its zone returned";
     assert_eq!(rule(|r| r.zones.down_writes = 1), Some(down_write));
     assert_eq!(rule(|r| r.zones.down_calls = 1), Some(down_write));
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [1, 0, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 1, 0]),
+        Some(down_write)
+    );
+    assert_eq!(
+        rule(|r| r.zones.down_requests = [0, 0, 1]),
+        Some(down_write)
+    );
     assert_eq!(rule(|r| r.zones.other_moved.push(7)), Some(other_zone));
     assert_eq!(rule(|r| r.zones.other_censuses.push(2)), Some(other_zone));
     // The tenure and its recovery stay as the run left them, and the record the restart read already held the
@@ -634,6 +646,18 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
+    // Each returning owner's record names its checkpoint, so its tenure owes a nonempty retained set: a sweep that
+    // counted no object and a tenure that swept nothing each fail.
+    let emptied = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((0, 0));
+    };
+    assert_eq!(rule(emptied), Some(cold));
+    let unswept = |r: &mut Report| {
+        let shard = r.zones.restarts[0].0 as usize;
+        r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = None;
+    };
+    assert_eq!(rule(unswept), Some(cold));
     // H3's record named H0 before its restart, and the restart returned a session.
     let served = |r: &mut Report| {
         let restarted = super::zones::RESTARTED.to_owned();
@@ -1084,9 +1108,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         "one fence write for each coverage page of each returning tenure"
     );
     each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
-    // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host
-    // among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick outside the
-    // hold does among the altered copies above.
+    // The hold witness pairs each committed end with one tick of the loop's own end of its shard and host: a tick of
+    // another host among three, one tick fewer and every tick outside the hold each leave it unreached, as one tick
+    // outside the hold does among the altered copies above.
     let ticks = report.zones.end_ticks.clone();
     let mut foreign = ticks.clone();
     foreign[0].1 = h0 + 1;
@@ -1108,9 +1132,14 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
 /// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
 /// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
-/// end that was not committed or was committed twice, no committed end, an end planned on a tick without the hold,
-/// no planned end, a committed end with no planned end of its shard and host, and a pair drop or a detach one short
-/// of the leftover entries.
+/// end that was not committed or was committed twice, no committed end, an end of the loop on a tick without the
+/// hold, no end of the loop, a committed end with no end of the loop for its shard and host, and a pair drop or a
+/// detach one short of the leftover entries. Four more copies alter the leftover set and every list that follows it,
+/// so their ends, ticks, drops and detaches agree with the set they hold and the exact-ends witness alone reads them
+/// unrun: the set short of one of the paused host's three shards, with an entry of another host in place of the
+/// paused host's, with a fourth entry on a shard the paused host never owned, and with one entry listed twice. A last
+/// copy holds the entry of another host and names that host the owner in its shard's row, and reads unrun by the
+/// same witness.
 fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
     type Edit = fn(&mut zones::ZoneLog);
     let judged = |edit: Edit| {
@@ -1118,18 +1147,36 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         edit(&mut report.zones);
         hosts::expected(&report)
     };
-    let broken: [Edit; 5] = [
+    let broken: [Edit; 6] = [
         |zones| zones.down_requests = [1, 0, 0],
         |zones| zones.down_requests = [0, 1, 0],
         |zones| zones.down_requests = [0, 0, 1],
         |zones| zones.down_writes = 1,
         |zones| zones.down_calls = 1,
+        // A sum of these counts in a `u32` wraps to zero.
+        |zones| zones.down_requests = [u32::MAX, 1, 0],
     ];
     for (at, edit) in broken.into_iter().enumerate() {
         let verdict = judged(edit);
         assert_eq!(verdict.rule(), Some(hosts::DOWN_ZONE_WRITE), "edit {at}");
     }
-    let missing: [(Edit, &str); 8] = [
+    // The first entry under another host, with its end and its tick.
+    let foreign: Edit = |zones| {
+        let (shard, host) = zones.leftover[0];
+        let other = |entry: &mut (u32, u64)| {
+            if *entry == (shard, host) {
+                entry.1 = host + 1;
+            }
+        };
+        zones.leftover.iter_mut().for_each(other);
+        zones.down_ends.iter_mut().for_each(other);
+        for tick in &mut zones.end_ticks {
+            if (tick.0, tick.1) == (shard, host) {
+                tick.1 = host + 1;
+            }
+        }
+    };
+    let missing: [(Edit, &str); 12] = [
         (
             |zones| {
                 zones.down_ends.pop();
@@ -1144,6 +1191,47 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
             hosts::LEFTOVER_ENDS,
         ),
         (|zones| zones.down_ends.clear(), hosts::LEFTOVER_ENDS),
+        // One leftover entry fewer, with its end, its tick, its drop, its detach and its gone mark.
+        (
+            |zones| {
+                let last = zones.leftover.pop().expect("a leftover entry");
+                zones.down_ends.retain(|end| *end != last);
+                (zones.end_ticks).retain(|tick| (tick.0, tick.1) != last);
+                zones.drops_at_return.pop();
+                zones.dropped -= 1;
+                zones.detached -= 1;
+                zones.reclaimed -= 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        (foreign, hosts::LEFTOVER_ENDS),
+        // A fourth entry of the paused host on shard 4, which H3 owns at boot with the paused host its standby.
+        (
+            |zones| {
+                let (_, host) = zones.leftover[0];
+                let (_, _, round, _) = zones.end_ticks[0];
+                zones.leftover.push((4, host));
+                zones.down_ends.push((4, host));
+                zones.end_ticks.push((4, host, round, true));
+                zones.drops_at_return.push(None);
+                zones.dropped += 1;
+                zones.detached += 1;
+                zones.reclaimed += 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        // The first entry listed twice, with a drop and a detach for the repeat.
+        (
+            |zones| {
+                let again = zones.leftover[0];
+                zones.leftover.push(again);
+                let dropped = zones.drops_at_return[0].clone();
+                zones.drops_at_return.push(dropped);
+                zones.dropped += 1;
+                zones.detached += 1;
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
         (|zones| zones.end_ticks[0].3 = false, hosts::HELD_ENDS),
         (|zones| zones.end_ticks.clear(), hosts::HELD_ENDS),
         (
@@ -1156,12 +1244,33 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
         (|zones| zones.dropped -= 1, hosts::LEFTOVER_DROPS),
         (|zones| zones.detached -= 1, hosts::LEFTOVER_DETACHES),
     ];
-    for (at, (edit, witness)) in missing.into_iter().enumerate() {
-        assert_eq!(judged(edit), Verdict::Unrun(witness), "edit {at}");
-    }
+    // Every copy is judged before any is asserted, so a failure lists each edit that read another verdict.
+    let misjudged: Vec<(usize, Verdict)> = (missing.into_iter().enumerate())
+        .map(|(at, (edit, witness))| (at, judged(edit), Verdict::Unrun(witness)))
+        .filter(|(_, verdict, unrun)| verdict != unrun)
+        .map(|(at, verdict, _)| (at, verdict))
+        .collect();
+    assert_eq!(
+        misjudged,
+        [],
+        "each edit that did not read its witness unrun"
+    );
+    // The same entry under another host in a copy whose row of that shard names that host its owner: the witness
+    // takes the paused host's shards from the run's shape, so the report's rows do not stand in for them.
+    let mut rowed = report.clone();
+    let (shard, _) = rowed.zones.leftover[0];
+    foreign(&mut rowed.zones);
+    let (_, other) = rowed.zones.leftover[0];
+    rowed.shards[shard as usize - 1].owner = Host::new(other).expect("a host");
+    assert_eq!(
+        hosts::expected(&rowed),
+        Verdict::Unrun(hosts::LEFTOVER_ENDS),
+        "the first entry under another host, which the shard's row names its owner"
+    );
 }
 
-/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name.
+/// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name, through the
+/// one refused commit alone.
 #[test]
 #[ignore = "the zone rule's control of a role host's end; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
@@ -1169,6 +1278,14 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let report =
         run(&Config::zone_paused(1).hostile(Plant::RoleEnd, 0)).expect("a run inside the limits");
     assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!(
+        (zones.down_writes, zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(zones.down_requests, [0, 0, 0]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1178,7 +1295,9 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control role-end root 1: pass");
 }
 
-/// The zone rule's control: a pair drop in a down zone's volume record fails it by name.
+/// The zone rule's control: a pair drop in a down zone's volume record fails it by name. The drop has two effects,
+/// and the control names both: the one refused commit, and the detach requests the down zone's loop then sends for
+/// the ended entry the dropped pair no longer pins.
 #[test]
 #[ignore = "the zone rule's control of a pair drop; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
@@ -1186,6 +1305,13 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownPairDrop, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!(
+        (report.zones.down_writes, report.zones.down_calls),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
         Some(rule),
@@ -1195,7 +1321,8 @@ fn control_a_down_zone_pair_drop_fails_the_zone_rule() {
     println!("fleet: scheduled zone-rule control pair-drop root 1: pass");
 }
 
-/// The zone rule's control: one detach request into a down zone, with no create, fails it by name.
+/// The zone rule's control: one detach request into a down zone, with no create, fails it by name, through the
+/// request count alone.
 #[test]
 #[ignore = "the zone rule's control of a detach into a down zone; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
@@ -1203,6 +1330,7 @@ fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
     let report = run(&Config::zone_paused(1).hostile(Plant::DownDetach, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
+    assert_eq!((report.zones.down_writes, report.zones.down_calls), (0, 0));
     assert_eq!(report.zones.down_requests, [0, 0, 1]);
     assert_eq!(
         hosts::expected(&report).rule(),
@@ -1499,11 +1627,32 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
-/// passes the zone rule and the exact-ends witness. The loop plans an `End` tick for each of the other two entries, so
-/// the planned ticks differ from the three committed ends, and the run fails the witness by name.
+/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of each of the other two
+/// entries, so its two ticks differ from the three committed ends, and the run fails the witness by name.
 #[test]
 fn control_a_leftover_end_the_loop_planned_on_no_tick_fails_the_held_ends_witness() {
     let report = run(&Config::zone_paused(1).hostile(Plant::LeftoverEnd, 0))
+        .expect("a run inside the limits");
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 3));
+    assert_eq!(zones.leftover.len(), 3);
+    assert_eq!(zones.end_ticks.len(), 2, "{:?}", zones.end_ticks);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness ends-under-zone-hold missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// The held-ends witness's second control: one leftover entry that a survey of the open outage plans to end is ended
+/// by a write of the plant's own ahead of that survey's actuation. The entry passes the zone rule and the exact-ends
+/// witness, and the loop commits the ends of the other two alone, so its two ticks differ from the three committed
+/// ends, and the run fails the witness by name.
+#[test]
+fn control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness() {
+    let report = run(&Config::zone_paused(1).hostile(Plant::EndedElsewhere, 0))
         .expect("a run inside the limits");
     assert!(report.planted);
     let zones = &report.zones;
@@ -1764,4 +1913,89 @@ fn a_host_that_stops_again_before_its_queued_restart_queues_each_cell_once() {
     returns.retain(|&queued| queued != (0, 0));
     zones::returned(&mut returns, &mut held, 2);
     assert_eq!(returns, [(1, 0), (4, 2), (5, 2)]);
+}
+
+/// A capturing cell's further INVALIDATEs on the two-zone layout, where the fleet judges the fence-before-admission
+/// check. In the zone-loss run s0's duties run under a capture policy, and s0's boot workload acknowledges, after
+/// its own INVALIDATE, an INVALIDATE of the other object of the group the history oracle judges its first
+/// checkpoint object in ([`Fleet::also_invalidated`]). `Fleet::invalidate_each` stamps no admission for that
+/// INVALIDATE. The check needs none: it judges a tenure's first admitted operation, the operation submitted
+/// first, and s0's boot tenure submitted the first hit of its sweep before its workload ran. The stamp is that
+/// hit's, and it reads fewer page commits than the shard's pages hold when the run ends, the workload's coverage
+/// writes among them. The returning tenure restarts from a checkpoint the boot tenure published, is stamped by
+/// its own sweep's first hit, and that sweep counts and receives the six seeded objects outside the two
+/// INVALIDATEs. The fence check, retention and one owner pass, and the six returning owners acknowledge their
+/// workloads.
+#[test]
+fn a_capturing_cells_further_invalidate_on_two_zones_leaves_its_tenures_stamped_by_their_sweeps() {
+    use crate::oracle::MAX_KEYS;
+    const CAPTURING: usize = 0;
+    let config = Config::zone_loss(1);
+    let mut draws = draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let objects = &fleet.cells[CAPTURING].world.objects;
+    let numbers: Vec<u8> = objects.iter().map(|object| object.n).collect();
+    let mut groups = numbers.chunks(MAX_KEYS);
+    let group = groups.find(|group| group.contains(&BOOT_INVALIDATE));
+    let group = group.expect("the group of the first checkpoint object");
+    let other = group.iter().copied().find(|n| *n != BOOT_INVALIDATE);
+    let other = other.expect("a whole group");
+    // The return's workload invalidates object 2, which the boot workload must leave to it.
+    assert_ne!(other, 2, "the group's other object");
+    fleet.capturing = vec![CAPTURING];
+    fleet.also_invalidated = vec![other];
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let shard = &report.shards[CAPTURING];
+    let (boot, returned) = (shard.recoveries[0], shard.recoveries[1]);
+    assert_eq!(shard.recoveries.len(), 2, "the boot and the return");
+    assert_eq!(
+        shard.invalidated,
+        BTreeSet::from([BOOT_INVALIDATE, 2, other])
+    );
+    assert_eq!((boot.sweep, returned.sweep), (Some((8, 8)), Some((6, 6))));
+    let (_, versions) = &report.evidence.histories[CAPTURING];
+    let bump = versions.iter().find(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2)
+            == (returned.tenure.g, returned.tenure.a)
+    });
+    let named = bump.expect("the return's bump").checkpoint;
+    let session = named.expect("a named checkpoint").session;
+    assert_eq!(
+        tenure_of(session),
+        boot.tenure,
+        "the return loaded a checkpoint the boot tenure published"
+    );
+    let (_, pages) = &report.evidence.fences[CAPTURING];
+    let committed: usize = pages.iter().map(Vec::len).sum();
+    for tenure in [boot.tenure, returned.tenure] {
+        let stamps = report.evidence.admissions.iter();
+        let stamp = stamps
+            .into_iter()
+            .find(|of| of.shard == shard.placement.shard && of.tenure == tenure);
+        let stamp = stamp.expect("the tenure's first admission");
+        assert_eq!(stamp.admitted, Admitted::Hit, "{tenure:?}");
+        assert!(stamp.pages.iter().sum::<usize>() < committed, "{tenure:?}");
+    }
+    assert_eq!(report.zones.acknowledged, 6, "{:?}", report.zones.restarts);
+    assert_eq!(
+        report.verdicts.fenced,
+        Some(Verdict::Pass),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
 }

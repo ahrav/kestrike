@@ -196,6 +196,9 @@ fn the_gate_verdict_mints_for_the_one_registrant_and_refuses_a_second_pair() {
 struct Refused {
     /// The debug assertion's message, when the pass panicked.
     panicked: Option<String>,
+    /// Whether the storage's admission stood closed once the pass had returned or unwound, before any tick.
+    closed: bool,
+    /// The driver's medium admissions after the ticks that followed.
     admissions: Vec<(usize, bool)>,
     outcome: MetadataOutcome,
     readiness: State,
@@ -206,9 +209,9 @@ struct Refused {
 
 /// A passing gate verdict reaches a serving machine that closed during the gate, so `cross_boundary` rejects the
 /// crossing. The driver's medium gate stays shut in every build. A build with debug assertions panics at the
-/// assertion on the crossing; a build without them records the `Boundary` refusal and ends the attach
-/// `Unfenced(AuthorityLost)`, so admission closes, the readiness word reads `Withheld` and no medium command
-/// follows.
+/// assertion on the crossing, with admission still open; a build without them records the `Boundary` refusal and
+/// ends the attach `Unfenced(AuthorityLost)`, so the pass closes admission, the readiness word reads `Withheld`,
+/// and the ticks that follow add no medium admission and no medium command.
 #[test]
 fn a_rejected_boundary_crossing_keeps_the_medium_gate_shut_and_ends_the_attach() {
     let arena = arena();
@@ -241,7 +244,7 @@ fn a_rejected_boundary_crossing_keeps_the_medium_gate_shut_and_ends_the_attach()
             .cloned()
             .unwrap_or_default()
     });
-    let admissions = registry.borrow().admissions.clone();
+    let admission_closed = storage.is_closed();
     let after_pass = (
         volume.metadata_outcome(),
         volume.readiness(),
@@ -250,8 +253,10 @@ fn a_rejected_boundary_crossing_keeps_the_medium_gate_shut_and_ends_the_attach()
     if panicked.is_none() {
         ticks(&mut volume, &control, ROUNDS);
     }
+    let admissions = registry.borrow().admissions.clone();
     let shown = Refused {
         panicked: panicked.map(|message| message.split(':').next().unwrap_or_default().to_owned()),
+        closed: admission_closed,
         admissions,
         outcome: after_pass.0,
         readiness: after_pass.1,
@@ -264,6 +269,7 @@ fn a_rejected_boundary_crossing_keeps_the_medium_gate_shut_and_ends_the_attach()
     let expected = if cfg!(debug_assertions) {
         Refused {
             panicked: Some("a passing gate moves a PreBoundary machine to Recovering".to_owned()),
+            closed: false,
             admissions: Vec::new(),
             outcome: MetadataOutcome::Bootstrapping,
             readiness: State::Detached,
@@ -273,6 +279,7 @@ fn a_rejected_boundary_crossing_keeps_the_medium_gate_shut_and_ends_the_attach()
     } else {
         Refused {
             panicked: None,
+            closed: true,
             admissions: Vec::new(),
             outcome: MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
             readiness: State::Withheld,

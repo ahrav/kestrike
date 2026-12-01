@@ -1,9 +1,14 @@
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Seek, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::read_closing;
+use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record, version};
 use crate::fixtures::close;
+use crate::json::{self, Value};
+use crate::rust_text::code;
 
 fn scratch() -> PathBuf {
     let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
@@ -33,7 +38,10 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
         let got = read_closing(&path, twice, close).map_err(|error| error.to_string());
         if read {
             assert_eq!(got, Ok(line.to_vec()));
-            assert_eq!(asked, 3, "the third metadata read is the answer");
+            assert_eq!(
+                asked, 4,
+                "the third metadata read answers ahead of the read and the fourth behind it"
+            );
         } else {
             assert_eq!(got, Err("[Errno 5] Input/output error".to_owned()));
             assert_eq!(asked, 1, "another error ends the read");
@@ -49,7 +57,235 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
     };
     let refused = read_closing(&path, once, failing).expect_err("the close fails");
     assert_eq!(refused.to_string(), "[Errno 5] Input/output error");
+    assert_eq!(
+        asked, 3,
+        "one retry ahead of the read and one read behind it"
+    );
+    for (errno, read) in [(libc::EINTR, true), (libc::EIO, false)] {
+        let mut asked = 0;
+        let late = |file: &fs::File| {
+            asked += 1;
+            if asked == 2 {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            file.metadata()
+        };
+        let got = read_closing(&path, late, close).map_err(|error| error.to_string());
+        if read {
+            assert_eq!(got, Ok(line.to_vec()));
+            assert_eq!(asked, 3, "the metadata read behind the read is tried again");
+        } else {
+            assert_eq!(got, Err("[Errno 5] Input/output error".to_owned()));
+            assert_eq!(asked, 2, "another error behind the read ends it");
+        }
+    }
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
+    let mut file = file;
+    let expected = if asked == 1 { 0 } else { read };
+    assert_eq!(
+        file.stream_position()?,
+        u64::try_from(expected).expect("a length fits 64 bits"),
+        "the descriptor's offset at metadata check {asked}"
+    );
+    Ok(())
+}
+
+/// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
+/// `read_closing` returns an error if the file size, modification time or change time differs
+/// between the two checks. The descriptor's offset shows that the first check precedes the read
+/// and the second follows it. When size, change time, and whole modification-time seconds match,
+/// `read_closing` rejects a rewrite if the modification-time nanoseconds differ. When size and
+/// modification time match, `read_closing` rejects a rewrite if the change time differs.
+/// An attempt isolates its arm's member when the two checks differ in that member alone, with equal
+/// `ctime()` and `ctime_nsec()`. A `ctime` change can trigger refusal even if `version` ignores the
+/// field the arm changes.
+#[test]
+fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    let local = [EBS, b"nvme.kind=nvme\n"].concat();
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let ahead = |file: &fs::File| {
+        asked += 1;
+        placed(file, asked, local.len())?;
+        let read = file.metadata();
+        if asked == 1 {
+            fs::write(&path, &local).expect("the mappings file is rewritten in place");
+        }
+        read
+    };
+    let got = read_closing(&path, ahead, close).map_err(|error| error.to_string());
+    assert_eq!(got, changed, "a longer version ahead of the bytes' read");
     assert_eq!(asked, 2);
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let behind = |file: &fs::File| {
+        asked += 1;
+        placed(file, asked, EBS.len())?;
+        if asked == 2 {
+            fs::write(&path, &EBS[1..]).expect("the mappings file is rewritten in place");
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, behind, close).map_err(|error| error.to_string());
+    assert_eq!(got, changed, "a shorter version behind the bytes' read");
+    assert_eq!(asked, 2);
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut asked = 0;
+    let touched = |file: &fs::File| {
+        asked += 1;
+        placed(file, asked, EBS.len())?;
+        if asked == 2 {
+            let earlier = file.metadata()?.modified()? - std::time::Duration::from_secs(60);
+            let writer = fs::OpenOptions::new().write(true).open(&path)?;
+            writer.set_modified(earlier)?;
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, touched, close).map_err(|error| error.to_string());
+    assert_eq!(
+        got, changed,
+        "the same size under another modification time"
+    );
+    assert_eq!(asked, 2);
+    let whole = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let shorter = u64::try_from(EBS.len() - 1).expect("a length fits 64 bits");
+    for (arm, expected, shorten, offset) in [
+        ("size", [true, false, false], true, Duration::ZERO),
+        (
+            "seconds",
+            [false, true, false],
+            false,
+            Duration::from_secs(1),
+        ),
+        (
+            "nanoseconds",
+            [false, false, true],
+            false,
+            Duration::from_millis(500),
+        ),
+    ] {
+        let mut isolated = false;
+        for _ in 0..64 {
+            fs::write(&path, EBS).expect("the mappings file is written");
+            let mut asked = 0;
+            let mut checks = Vec::new();
+            let one = |file: &fs::File| {
+                asked += 1;
+                placed(file, asked, EBS.len())?;
+                let writer = fs::OpenOptions::new().write(true).open(&path)?;
+                if asked > 1 && shorten {
+                    writer.set_len(shorter)?;
+                }
+                writer.set_modified(whole + if asked == 1 { Duration::ZERO } else { offset })?;
+                let seen = file.metadata()?;
+                checks.push(seen.clone());
+                Ok(seen)
+            };
+            let got = read_closing(&path, one, close).map_err(|error| error.to_string());
+            assert_eq!(got, changed, "the {arm} arm: one member changed");
+            let [first, second] = checks.as_slice() else {
+                panic!("the read makes two metadata checks");
+            };
+            assert_eq!(
+                [
+                    second.len() != first.len(),
+                    second.mtime() != first.mtime(),
+                    second.mtime_nsec() != first.mtime_nsec(),
+                ],
+                expected,
+                "the {arm} arm changes its member alone of the size and the modification time"
+            );
+            let (was, now) = (version(first), version(second));
+            assert_eq!(
+                [now.0 != was.0, now.1 != was.1, now.2 != was.2],
+                expected,
+                "the {arm} arm: `version` holds the member the arm changes"
+            );
+            if (second.ctime(), second.ctime_nsec()) == (first.ctime(), first.ctime_nsec()) {
+                isolated = true;
+                break;
+            }
+        }
+        if !isolated {
+            let notice = format!("the {arm} arm isolated its member in none of 64 attempts\n");
+            io::stderr()
+                .write_all(notice.as_bytes())
+                .expect("the notice reaches standard error");
+        }
+    }
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let local = String::from_utf8_lossy(EBS)
+        .replace("1d0f:8061", "1d0f:cd01")
+        .into_bytes();
+    assert_eq!(local.len(), EBS.len());
+    let mut asked = 0;
+    let restored = |file: &fs::File| {
+        asked += 1;
+        placed(file, asked, EBS.len())?;
+        if asked == 2 {
+            let first = file.metadata()?;
+            fs::write(&path, &local)?;
+            let writer = fs::OpenOptions::new().write(true).open(&path)?;
+            let limit = Instant::now() + Duration::from_secs(10);
+            loop {
+                writer.set_modified(first.modified()?)?;
+                let now = file.metadata()?;
+                assert_eq!(
+                    (now.len(), now.mtime(), now.mtime_nsec()),
+                    (first.len(), first.mtime(), first.mtime_nsec()),
+                    "the rewrite keeps the size and the modification time"
+                );
+                if (now.ctime(), now.ctime_nsec()) != (first.ctime(), first.ctime_nsec()) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < limit,
+                    "the change time moves within ten seconds of the first write"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, restored, close).map_err(|error| error.to_string());
+    assert_eq!(
+        got, changed,
+        "the same size and modification time under another change time"
+    );
+    assert_eq!(asked, 2);
+    assert_eq!(
+        fs::read(&path).expect("the mappings file reads"),
+        local,
+        "the refused read left the rewritten bytes"
+    );
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let read = read_closing(&path, fs::File::metadata, close).expect("an unchanged file reads");
+    assert_eq!(read, EBS);
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+#[test]
+fn the_version_of_a_file_holds_its_change_time() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let seen = fs::metadata(&path).expect("the mappings file's metadata reads");
+    assert_ne!(
+        seen.ctime(),
+        0,
+        "the file's change time is behind the Epoch"
+    );
+    let held = version(&seen);
+    assert_eq!((held.3, held.4), (seen.ctime(), seen.ctime_nsec()));
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
@@ -77,4 +313,450 @@ fn a_failed_close_takes_the_place_of_a_refused_file_type() {
         "{directory}"
     );
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+struct Chunks(Vec<Vec<u8>>);
+
+/// `Passes` advances to the next byte sequence on each seek to offset 0.
+/// Both metadata checks read `file`, a regular file.
+/// With `error = Some((pass, errno))`, the first read past the end of `passes[pass]` fails with
+/// `errno`.
+struct Passes {
+    file: fs::File,
+    passes: Vec<Vec<u8>>,
+    pass: usize,
+    at: usize,
+    error: Option<(usize, i32)>,
+}
+
+impl io::Read for Passes {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = self
+            .passes
+            .get(self.pass)
+            .map_or(&[][..], |bytes| &bytes[self.at..]);
+        let length = rest.len().min(buffer.len());
+        if let (0, Some((pass, error))) = (length, self.error)
+            && pass == self.pass
+        {
+            return Err(io::Error::from_raw_os_error(error));
+        }
+        buffer[..length].copy_from_slice(&rest[..length]);
+        self.at += length;
+        Ok(length)
+    }
+}
+
+impl io::Seek for Passes {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        assert_eq!(to, io::SeekFrom::Start(0));
+        self.pass += 1;
+        self.at = 0;
+        Ok(0)
+    }
+}
+
+fn read_passes(path: &Path, passes: &[&[u8]]) -> Result<Vec<u8>, String> {
+    read_source(path, passes, None)
+}
+
+fn read_source(
+    path: &Path,
+    passes: &[&[u8]],
+    error: Option<(usize, i32)>,
+) -> Result<Vec<u8>, String> {
+    let mut source = Passes {
+        file: fs::File::open(path).expect("the mappings file opens"),
+        passes: passes.iter().map(|bytes| bytes.to_vec()).collect(),
+        pass: 0,
+        at: 0,
+        error,
+    };
+    contents(&mut source, path, |source: &Passes| source.file.metadata())
+        .map_err(|error| error.to_string())
+}
+
+/// `contents` returns the bytes only when a second read from offset 0 gives the same bytes.
+/// Both metadata checks report the same values, so the differing bytes cause each refusal.
+#[test]
+fn two_reads_that_differ_under_equal_metadata_are_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    let local = String::from_utf8_lossy(EBS)
+        .replace("1d0f:8061", "1d0f:cd01")
+        .into_bytes();
+    assert_eq!(local.len(), EBS.len());
+    let longer = [EBS, b"x"].concat();
+    assert_eq!(read_passes(&path, &[EBS, EBS]), Ok(EBS.to_vec()));
+    assert_eq!(
+        read_passes(&path, &[&local, EBS]),
+        changed,
+        "a byte differs"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &local]),
+        changed,
+        "a byte differs"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &EBS[..EBS.len() - 1]]),
+        changed,
+        "the second read is shorter"
+    );
+    assert_eq!(
+        read_passes(&path, &[EBS, &longer]),
+        changed,
+        "the second read is longer"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+/// `contents` propagates `EIO` from either pass even after that pass has supplied a complete
+/// eligible record.
+#[test]
+fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    assert!(record(EBS).is_ok(), "the bytes are an eligible record");
+    assert_eq!(read_source(&path, &[EBS, EBS], None), Ok(EBS.to_vec()));
+    for (pass, read) in [(0, "first"), (1, "second")] {
+        assert_eq!(
+            read_source(&path, &[EBS, EBS], Some((pass, libc::EIO))),
+            Err("[Errno 5] Input/output error".to_owned()),
+            "the {read} read fails behind the record's last byte"
+        );
+    }
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+/// `contents` refuses a read that ends before the size both metadata checks report, counted up
+/// to one byte past `MAPPINGS_BYTES`. Both reads return the same bytes, so each refusal comes
+/// from the count.
+#[test]
+fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        crate::text::Text::from_os(path.as_os_str()).repr()
+    ));
+    let prefix = &EBS[..EBS.len() - 1];
+    assert_eq!(read_passes(&path, &[EBS, EBS]), Ok(EBS.to_vec()));
+    assert_eq!(
+        read_passes(&path, &[prefix, prefix]),
+        changed,
+        "one byte short"
+    );
+    assert_eq!(read_passes(&path, &[b"", b""]), changed, "no byte read");
+    let large = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the mappings file opens");
+    large
+        .set_len(u64::try_from(MAPPINGS_BYTES + 2).expect("a length fits 64 bits"))
+        .expect("the mappings file grows");
+    let whole = vec![b'x'; MAPPINGS_BYTES + 1];
+    assert_eq!(
+        read_passes(&path, &[&whole, &whole]).map(|read| read.len()),
+        Ok(MAPPINGS_BYTES + 1),
+        "a larger file reads to one byte past the bound"
+    );
+    assert_eq!(
+        read_passes(&path, &[&whole[1..], &whole[1..]]),
+        changed,
+        "one byte short of the bound's extra byte"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+impl io::Read for Chunks {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Some(chunk) = self.0.first_mut() else {
+            return Ok(0);
+        };
+        if chunk.is_empty() {
+            self.0.remove(0);
+            return Err(io::Error::from_raw_os_error(libc::EINTR));
+        }
+        let length = chunk.len().min(buffer.len());
+        buffer[..length].copy_from_slice(&chunk[..length]);
+        chunk.drain(..length);
+        if chunk.is_empty() {
+            self.0.remove(0);
+        }
+        Ok(length)
+    }
+}
+
+const EBS: &[u8] =
+    b"format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+
+#[test]
+fn a_record_split_across_short_reads_is_judged_whole() {
+    let split = EBS.len() / 2;
+    let mut reader = Chunks(vec![
+        EBS[..split].to_vec(),
+        Vec::new(),
+        EBS[split..].to_vec(),
+    ]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(data, EBS);
+    assert_eq!(
+        record(&data).map(|volume| volume.to_string()),
+        Ok("vol-0123456789abcdef0".to_owned())
+    );
+    let mut reader = Chunks(vec![EBS.to_vec(), b"nvme.kind=nvme\n".to_vec()]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(
+            "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume"
+                .to_owned()
+        )
+    );
+    let mut reader = Chunks(vec![EBS.to_vec(), b"nvme.pci=1d0f:8061\n".to_vec()]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(
+            "the mappings record kind ['ebs'] on ['1d0f:8061', '1d0f:8061'], which is no EBS volume"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_read_stops_one_byte_past_the_bound() {
+    let mut reader = Chunks(vec![vec![b'x'; MAPPINGS_BYTES], vec![b'y'; 10]]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(data.len(), MAPPINGS_BYTES + 1);
+    assert_eq!(
+        reader.0,
+        [vec![b'y'; 9]],
+        "nothing past the extra byte is read"
+    );
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(format!(
+            "the mappings file is larger than {MAPPINGS_BYTES} bytes"
+        ))
+    );
+}
+
+fn refusal(data: &[u8]) -> String {
+    record(data).expect_err("the record is refused").to_string()
+}
+
+/// Line counts keep the refusal short even when a damaged mappings file contains long or repeated
+/// values.
+#[test]
+fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
+    let long = [
+        b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=".as_slice(),
+        &vec![0; 1 << 20],
+        b"\nnvme.pci=1d0f:8061\n",
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&long),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
+    );
+    let many = [EBS, "nvme.kind=\n".repeat(100_000).as_bytes()].concat();
+    assert_eq!(
+        refusal(&many),
+        "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
+    );
+    let filled = "x".repeat(256 - "1d0f:8061".len());
+    let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={filled}\nnvme.pci=1d0f:8061\n");
+    assert_eq!(
+        refusal(at.as_bytes()),
+        format!("the mappings record kind ['{filled}'] on ['1d0f:8061'], which is no EBS volume"),
+        "values of 256 bytes are listed"
+    );
+    assert_eq!(
+        refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "one byte past 256"
+    );
+    let wide = format!("{}x", "\u{e9}".repeat(123));
+    assert_eq!(wide.len() + "1d0f:8061".len(), 256);
+    let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={wide}\nnvme.pci=1d0f:8061\n");
+    assert_eq!(
+        refusal(at.as_bytes()),
+        format!("the mappings record kind ['{wide}'] on ['1d0f:8061'], which is no EBS volume"),
+        "two-byte characters that fill 256 bytes are listed"
+    );
+    assert_eq!(
+        refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "one byte past 256 in 134 characters"
+    );
+    let repeated = |kinds: usize| [EBS, "nvme.kind=\n".repeat(kinds - 1).as_bytes()].concat();
+    assert_eq!(
+        refusal(&repeated(7)),
+        format!(
+            "the mappings record kind ['ebs'{}] on ['1d0f:8061'], which is no EBS volume",
+            ", ''".repeat(6)
+        ),
+        "8 values are listed"
+    );
+    assert_eq!(
+        refusal(&repeated(8)),
+        "the mappings record 8 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "one value past 8"
+    );
+}
+
+/// The refusal reports line counts when `nvme.kind` and `nvme.pci` together exceed eight lines.
+#[test]
+fn a_refusal_past_the_cap_by_pair_lines_states_the_counts_of_the_lines() {
+    let pairs = [
+        b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\n".as_slice(),
+        "nvme.pci=1d0f:8061\n".repeat(8).as_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&pairs),
+        "the mappings record 1 nvme.kind and 8 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
+    );
+    let mixed = [
+        b"nvme.volume=vol-0123456789abcdef0\n".as_slice(),
+        "nvme.kind=ebs\n".repeat(4).as_bytes(),
+        "nvme.pci=1d0f:8061\n".repeat(5).as_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&mixed),
+        "the mappings record 4 nvme.kind and 5 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "nine values with neither key at eight lines"
+    );
+}
+
+/// The refusal displays `0xff` as U+FFFD in either `nvme.kind` or `nvme.pci`.
+/// Appending `0xff` to `nvme.kind` or `nvme.pci` changes the decoded key, so the refusal reports
+/// `[]` for the corresponding field.
+#[test]
+fn a_byte_outside_utf_8_on_a_kind_or_pair_line_is_refused() {
+    let kind = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=e\xffbs\nnvme.pci=1d0f:8061\n";
+    assert_eq!(
+        refusal(kind),
+        "the mappings record kind ['e\u{fffd}bs'] on ['1d0f:8061'], which is no EBS volume"
+    );
+    let pair = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\xff\n";
+    assert_eq!(
+        refusal(pair),
+        "the mappings record kind ['ebs'] on ['1d0f:8061\u{fffd}'], which is no EBS volume"
+    );
+    let kind = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind\xff=ebs\nnvme.pci=1d0f:8061\n";
+    assert_eq!(
+        refusal(kind),
+        "the mappings record kind [] on ['1d0f:8061'], which is no EBS volume",
+        "the byte in the kind line's key"
+    );
+    let pair = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci\xff=1d0f:8061\n";
+    assert_eq!(
+        refusal(pair),
+        "the mappings record kind ['ebs'] on [], which is no EBS volume",
+        "the byte in the pair line's key"
+    );
+}
+
+/// The kind and PCI pair that the binder records for each of its identity rows whose serial is the
+/// volume ID.
+const RECORDED_BINDINGS: &str = include_str!("../../../kestrike/src/bind/volume_id_bindings.json");
+
+#[test]
+fn the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs() {
+    let Ok(Value::Array(rows)) = json::parse(RECORDED_BINDINGS) else {
+        panic!("the recorded pairs are a JSON array");
+    };
+    let mut recorded: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| match row {
+            Value::Array(pair) => match pair.as_slice() {
+                [Value::String(kind), Value::String(pci)] => (kind.to_string(), pci.to_string()),
+                other => panic!("a recorded pair is a kind and a PCI pair: {other:?}"),
+            },
+            other => panic!("a recorded pair is an array: {other:?}"),
+        })
+        .collect();
+    let mut admitted: Vec<(String, String)> = VOLUME_ID_BINDINGS
+        .iter()
+        .map(|(kind, pci)| ((*kind).to_owned(), (*pci).to_owned()))
+        .collect();
+    recorded.sort();
+    admitted.sort();
+    assert_eq!(admitted, recorded);
+}
+
+const BINDER_MAPPINGS: &str = include_str!("../../../kestrike/src/bind/mappings.rs");
+
+const DATAGRAM: &str = include_str!("../../../kestrike/src/net/datagram.rs");
+
+const NET: &str = include_str!("../../../kestrike/src/net/mod.rs");
+
+/// `MAPPINGS_BYTES` must match the bound the binder builds from its own `NEXT_HOP_BYTES` and
+/// `net::datagram::MAX_PEERS`.
+#[test]
+fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
+    macro_rules! peers {
+        ($width:ident) => {
+            (stringify!($width), usize::from($width::MAX))
+        };
+    }
+    let (hop, rest, (width, peers)) = (34_usize, 20_u32, peers!(u16));
+    let (binder_code, datagram_code) = (code(BINDER_MAPPINGS), code(DATAGRAM));
+    let binder = "crates/kestrike/src/bind/mappings.rs";
+    for (source, file, declaration) in [
+        (
+            &binder_code,
+            binder,
+            "use crate::net::MAX_PEERS;".to_owned(),
+        ),
+        (
+            &binder_code,
+            binder,
+            format!("const NEXT_HOP_BYTES: u64 = {hop};"),
+        ),
+        (
+            &binder_code,
+            binder,
+            format!(
+                "pub(crate) const MAPPINGS_BYTES: u64 = MAX_PEERS as u64 * NEXT_HOP_BYTES + (1 << {rest});"
+            ),
+        ),
+        (
+            &datagram_code,
+            "crates/kestrike/src/net/datagram.rs",
+            format!("pub const MAX_PEERS: usize = {width}::MAX as usize;"),
+        ),
+    ] {
+        assert_eq!(
+            source
+                .lines()
+                .filter(|line| line.trim_end() == declaration)
+                .count(),
+            1,
+            "{file} holds the line `{declaration}` once outside comments and literals"
+        );
+    }
+    let net = code(NET);
+    let exports = net
+        .split("pub use datagram::{")
+        .skip(1)
+        .filter_map(|after| after.split_once('}'))
+        .filter(|(group, _)| group.split(',').any(|item| item.trim() == "MAX_PEERS"))
+        .count();
+    assert_eq!(
+        exports, 1,
+        "crates/kestrike/src/net/mod.rs re-exports `MAX_PEERS` of `datagram` once under its own name"
+    );
+    assert_eq!(MAPPINGS_BYTES, peers * hop + (1 << rest));
 }
