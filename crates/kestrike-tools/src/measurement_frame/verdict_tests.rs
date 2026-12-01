@@ -1401,14 +1401,31 @@ fn a_level_that_is_a_list_holding_an_unassigned_code_point_leaves_the_stratum_in
     let found = members(&found);
     assert_eq!(*member(found, "verdict"), string(UNDECIDED));
     assert_eq!(*member(found, "merges"), Value::Bool(false));
-    let Value::String(first) = &items(member(found, "reasons"))[0] else {
-        panic!("a reason is a text");
-    };
-    let first = first.to_string();
-    assert!(
-        first.starts_with("warm-takeover/idle holds bounds on ")
-            && first.contains("u0378")
-            && first.contains('\u{378}'),
-        "{first}"
+    assert_eq!(member(found, "members"), member(recorded, "members"));
+    let section = members(member(row, "section"));
+    let rows = members(member(
+        members(member(members(member(section, "bounds")), "warm-takeover")),
+        "idle",
+    ));
+    let mut held: Vec<Text> = rows.iter().map(|(key, _)| key.clone()).collect();
+    held.sort();
+    let mut keys: Vec<Text> = held
+        .iter()
+        .map(|key| match key.to_string().as_str() {
+            "retained_hit_recovery/['\\u0378']" => Text::from("retained_hit_recovery/['\u{378}']"),
+            _ => key.clone(),
+        })
+        .collect();
+    assert_ne!(
+        held, keys,
+        "the script's spelling of the level stands among the rows"
     );
+    keys.sort();
+    let mut reasons = vec![string(&format!(
+        "warm-takeover/idle holds bounds on {}, not on {}",
+        repr(&texts(&held)),
+        repr(&texts(&keys))
+    ))];
+    reasons.extend(items(member(recorded, "reasons")).iter().cloned());
+    assert_eq!(*member(found, "reasons"), Value::Array(reasons));
 }
