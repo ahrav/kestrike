@@ -65,6 +65,10 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
 			       spdk_nvme_cmd_cb cb_fn, void *cb_arg);
 
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_sys_nvme_ns_cmd_flush),
+					    __typeof__(spdk_nvme_ns_cmd_flush)),
+	       "the Flush shim takes the installed spdk_nvme_ns_cmd_flush signature");
+
 int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
 			       spdk_nvme_cmd_cb cb_fn, void *cb_arg)
 {

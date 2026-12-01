@@ -43,7 +43,7 @@ fn the_golden_header_checksums_to_its_published_value() {
 
 #[test]
 // Passing `flush` to `black_box` requires the linker to resolve `spdk_sys_nvme_ns_cmd_flush`.
-fn the_flush_shim_links_with_its_declared_signature() {
+fn the_flush_shim_links() {
     use crate::{spdk_nvme_cmd_cb, spdk_nvme_ns, spdk_nvme_qpair, spdk_sys_nvme_ns_cmd_flush};
     use core::ffi::{c_int, c_void};
 

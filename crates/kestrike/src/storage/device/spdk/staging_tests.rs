@@ -328,6 +328,127 @@ fn a_record_goes_from_accept_to_free_through_its_callback_pointers() {
     free(slots);
 }
 
+/// With `Hold::BehindFlush`, the Flush callback context remains valid across moves of `slots`.
+#[test]
+fn the_flush_record_goes_from_accept_to_free_through_its_callback_pointer() {
+    let mut slots = Slots::new(1, Hold::BehindFlush);
+    let write = state(&mut slots).accept_write(7).unwrap();
+    callback(&slots, write, Some(0));
+    state(&mut slots).certify();
+    assert!(state(&mut slots).wants_flush());
+    let flush = state(&mut slots).accept_flush().unwrap();
+    let context = slots.context(flush);
+    let moved = Box::new(slots);
+    let done = cpl(0);
+    // SAFETY: the slots are alive and no reference into the staging is held across the callback.
+    unsafe { staging::complete(context, &raw const done) };
+    let mut slots = *moved;
+    assert!(
+        drain(&mut slots, 1).is_empty(),
+        "the write waits for the poll that certifies its Flush"
+    );
+    state(&mut slots).certify();
+    assert_eq!(drain(&mut slots, 1), [(7, 0)]);
+    let again = state(&mut slots).accept_write(8).unwrap();
+    callback(&slots, again, Some(0));
+    state(&mut slots).certify();
+    assert_eq!(state(&mut slots).accept_flush(), Some(flush));
+    // SAFETY: `context` still points to the reused Flush record, and the callback has exclusive access to staging.
+    unsafe { staging::complete(context, &raw const done) };
+    state(&mut slots).discard();
+    let s = state(&mut slots);
+    assert_eq!((s.staged(), s.accepted(), s.strays), (0, 0, 0));
+    assert!(!s.flush_outstanding() && !s.wants_flush());
+    free(slots);
+}
+
+/// With `Hold::BehindFlush`, the model releases or fails only the writes staged before a Flush's submit.
+#[test]
+fn seeded_holding_histories_match_a_model_of_the_flush_cover() {
+    const DEPTH: u32 = 5;
+    const FAILED: u16 = 0x0006 << 1;
+    let mut slots = Slots::new(DEPTH, Hold::BehindFlush);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut model: VecDeque<(u64, bool, u16, u64, bool)> = VecDeque::new();
+    let (mut token, mut order, mut accepted) = (0u64, 0u64, Vec::new());
+    let (mut certified, mut flush, mut flushes) = (0usize, None::<(u64, Option<u16>)>, 0);
+    let held = |entry: &(u64, bool, u16, u64, bool)| entry.1 && entry.2 == 0 && !entry.4;
+    for _ in 0..20_000 {
+        match next() % 6 {
+            0 => {
+                let write = next() % 2 == 0;
+                let s = state(&mut slots);
+                let taken = if write {
+                    s.accept_write(token)
+                } else {
+                    s.accept(token)
+                };
+                assert_eq!(
+                    taken.is_some(),
+                    accepted.len() + model.len() < DEPTH as usize
+                );
+                if let Some(index) = taken {
+                    accepted.push((index, token, write));
+                    token += 1;
+                }
+            }
+            1 if !accepted.is_empty() => {
+                let (index, token, write) = accepted.swap_remove(next() as usize % accepted.len());
+                let status = if next() % 4 == 0 { FAILED } else { 0 };
+                callback(&slots, index, Some(status));
+                model.push_back((token, write, status, order, false));
+                order += 1;
+            }
+            2 => {
+                if let Some((cover, Some(status))) = flush {
+                    for entry in model.iter_mut().filter(|entry| entry.3 < cover) {
+                        if held(entry) && status != 0 {
+                            entry.2 = status;
+                        }
+                        entry.4 = true;
+                    }
+                    flush = None;
+                }
+                state(&mut slots).certify();
+                certified = model.iter().position(held).unwrap_or(model.len());
+            }
+            3 => {
+                let wants = flush.is_none() && model.get(certified).is_some_and(held);
+                assert_eq!(state(&mut slots).wants_flush(), wants);
+                if wants && certified == 0 {
+                    assert_eq!(state(&mut slots).accept_flush(), Some(DEPTH));
+                    flush = Some((order, None));
+                    flushes += 1;
+                }
+            }
+            4 if matches!(flush, Some((_, None))) => {
+                let status = if next() % 3 == 0 { FAILED } else { 0 };
+                callback(&slots, DEPTH, Some(status));
+                flush = flush.map(|(cover, _)| (cover, Some(status)));
+            }
+            _ => {
+                let limit = next() as usize % 3;
+                let expected: Vec<(u64, u16)> = model
+                    .drain(..limit.min(certified))
+                    .map(|entry| (entry.0, entry.2))
+                    .collect();
+                certified -= expected.len();
+                assert_eq!(drain(&mut slots, limit), expected);
+            }
+        }
+        assert_eq!(state(&mut slots).accepted(), accepted.len() + model.len());
+        assert_eq!(state(&mut slots).staged(), model.len());
+    }
+    assert!(flushes > 100, "the histories reach the Flush: {flushes}");
+    free(slots);
+}
+
 /// Miri control: a callback through a context pointer after the free
 /// reads freed memory. The Miri lane runs it alone and requires the
 /// interpreter's use-after-free report.

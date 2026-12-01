@@ -29,6 +29,7 @@ const HDD_CD02: usize = 2;
 const HDD_8061: usize = 3;
 const LEN: u32 = 4096;
 const INTERNAL_ERROR: u16 = 0x0006 << 1;
+const SQ_DELETION: u16 = 0x0008 << 1;
 
 fn setup(row: usize, bdf: &str, entries: u32) -> Setup {
     let setup = recorded_attach(row, Live::Recorded, bdf);
@@ -351,17 +352,23 @@ fn a_failed_flush_fails_each_write_it_covers_with_its_status_and_leaves_the_driv
 
 #[test]
 fn an_aborted_flush_ends_the_incarnation_and_delivers_its_writes_failed() {
-    holding("0000:c2:01.5", |disk, page| {
-        write(disk, page, 1);
-        assert_eq!(pick(disk), []);
-        SCRIPT.with_borrow_mut(|script| script.status.push_back(ABORTED_BY_REQUEST));
-        assert_eq!(pick(disk), [(1, ABORTED_BY_REQUEST)]);
-        assert_eq!(disk.controller_event(), Some(ControllerEvent::Abort));
-        assert_eq!(
-            try_read(disk, page, 2).map_err(|refusal| refusal.reason),
-            Err(RefusalReason::DeviceGone)
-        );
-    });
+    let cases = [
+        (ABORTED_BY_REQUEST, ControllerEvent::Abort, "0000:c2:01.5"),
+        (SQ_DELETION, ControllerEvent::QueueDelete, "0000:c2:06.5"),
+    ];
+    for (status, event, bdf) in cases {
+        holding(bdf, |disk, page| {
+            write(disk, page, 1);
+            assert_eq!(pick(disk), []);
+            SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
+            assert_eq!(pick(disk), [(1, status)]);
+            assert_eq!(disk.controller_event(), Some(event));
+            assert_eq!(
+                try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+                Err(RefusalReason::DeviceGone)
+            );
+        });
+    }
 }
 
 #[test]
@@ -715,9 +722,15 @@ fn with_the_hold_off_no_attach_submits_a_flush() {
 #[test]
 fn a_setter_that_replaces_the_facts_or_the_record_leaves_the_hold_the_attach_fixed() {
     holding("0000:c2:05.4", |disk, _| {
-        let facts = disk.attach_facts().unwrap().clone();
         let record = disk.acceptance().clone();
-        disk.set_facts(facts);
+        disk.set_facts(super::super::identify_fixture::facts(
+            super::super::identify_fixture::HDD_8061,
+        ));
+        assert_eq!(
+            hold(disk),
+            Hold::BehindFlush,
+            "facts with the cache bit clear leave the hold"
+        );
         disk.set_acceptance(record);
         assert_eq!(hold(disk), Hold::BehindFlush);
     });
@@ -728,4 +741,101 @@ fn a_setter_that_replaces_the_facts_or_the_record_leaves_the_hold_the_attach_fix
         Hold::Off,
         "a driver built past the attach holds nothing"
     );
+}
+
+#[test]
+fn a_failed_flush_fails_only_the_successful_writes_staged_before_its_submit() {
+    holding("0000:c2:06.0", |disk, page| {
+        write(disk, page, 1);
+        read(disk, page, 2);
+        write(disk, page, 3);
+        SCRIPT.with_borrow_mut(|script| {
+            script
+                .status
+                .extend([0, 0, INTERNAL_ERROR, 0, INTERNAL_ERROR]);
+            script.finished.extend([3, 1, 1, 1]);
+        });
+        assert_eq!(pick(disk), []);
+        write(disk, page, 4);
+        assert_eq!(
+            pick(disk),
+            [],
+            "the fourth write completes while the Flush is outstanding"
+        );
+        assert_eq!(
+            pick(disk),
+            [(1, INTERNAL_ERROR), (2, 0), (3, INTERNAL_ERROR)],
+            "the read and the failed write keep their own status"
+        );
+        assert_eq!(
+            pick(disk),
+            [(4, 0)],
+            "the write staged after the submit waits for the next Flush"
+        );
+        assert_eq!(flushes(), 2);
+    });
+}
+
+#[test]
+fn the_hold_needs_the_named_kind_the_named_identity_and_a_reported_cache() {
+    let cases = [
+        (
+            HDD_CD02,
+            "0000:c2:06.1",
+            (DeviceKind::Hdd, CD02),
+            false,
+            Hold::Off,
+        ),
+        (
+            EBS,
+            "0000:c2:06.2",
+            (DeviceKind::Hdd, CD02),
+            true,
+            Hold::Off,
+        ),
+        (
+            HDD_CD02,
+            "0000:c2:06.3",
+            (DeviceKind::Nvme, CD02),
+            true,
+            Hold::Off,
+        ),
+        (
+            HDD_CD02,
+            "0000:c2:06.4",
+            (DeviceKind::Hdd, CD02),
+            true,
+            Hold::BehindFlush,
+        ),
+    ];
+    for (row, bdf, (kind, pci), cached, expected) in cases {
+        let setup = recorded_attach(
+            row,
+            if cached {
+                Live::VolatileCache
+            } else {
+                Live::Recorded
+            },
+            bdf,
+        );
+        if !cached {
+            SCRIPT.with_borrow_mut(|script| {
+                script.controller.as_mut().unwrap().vwc.set_present(0);
+            });
+        }
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let _hold = hold_behind_flush(kind, pci);
+        let _supplies = (row != EBS).then(|| assume_supplies(DeviceKind::Hdd));
+        let mut disk = attach(&setup, &mut registration).unwrap();
+        assert_eq!(hold(&mut disk), expected, "{bdf}");
+        let (queue, requests) = SCRIPT.with_borrow(|script| script.qpair_sizes.unwrap());
+        let kept = u32::from(expected == Hold::BehindFlush);
+        assert_eq!(
+            (queue, requests),
+            (256, CONFIG.queue_depth + kept),
+            "{bdf}: the qpair asks one request beyond the depth's commands only under the hold"
+        );
+        stop(&mut disk, registration);
+    }
 }

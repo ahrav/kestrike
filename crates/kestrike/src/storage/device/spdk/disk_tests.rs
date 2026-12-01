@@ -160,6 +160,7 @@ pub(super) struct Script {
     pub(super) facts: Option<NamespaceFacts>,
     /// Whether the qpair allocation fails.
     pub(super) no_qpair: bool,
+    pub(super) qpair_sizes: Option<(u32, u32)>,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     pub(super) active: Option<Vec<u32>>,
@@ -558,9 +559,12 @@ unsafe impl Native for Scripted {
 
     unsafe fn alloc_io_qpair(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: &sys::spdk_nvme_io_qpair_opts,
+        opts: &sys::spdk_nvme_io_qpair_opts,
     ) -> *mut sys::spdk_nvme_qpair {
         record(Call::AllocQpair, ctrlr.addr());
+        SCRIPT.with_borrow_mut(|script| {
+            script.qpair_sizes = Some((opts.io_queue_size, opts.io_queue_requests));
+        });
         if SCRIPT.with_borrow(|script| script.no_qpair) {
             std::ptr::null_mut()
         } else {
