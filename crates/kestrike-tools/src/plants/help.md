@@ -119,7 +119,20 @@ A plant's result, in this order:
   that `confirm` turned into a finding of that class, whose seed passes
   (`sim run` exits 0 with the class `counts`) on the unpatched head's
   archive, and whose profile, run and seed have no `replay differs` line in
-  the root's `suspects.jsonl`. A catch outranks every cause of no verdict
+  the root's `suspects.jsonl`. A `panic` in a test source is no catch. The
+  run reads a test source from the names alone of the path in the panic's
+  key, `panic: ` and `file:line:column`: the text behind `panic: ` up to its
+  first `:`, split at `/`, is a test source where a directory is `tests` or
+  ends `_tests`, or where the file is `tests.rs` or ends `_tests.rs`, and the
+  whole path counts, a directory above the checkout included. So a panic
+  inside an inline test module of a production file stands at a production
+  path and catches, as does one in a file compiled for tests alone when no
+  directory or file in the path its key records is a test name, such as
+  `panic: crates/kestrike/src/storage/owner_fixture.rs:482:10`,
+  and a check of a history, an oracle or the harness that
+  fires as a panic in a test-named source catches nothing, and with no other
+  catch its plant reads `no verdict`. A `violation` catches whatever its key holds. A catch
+  outranks every cause of no verdict
   below, the root's other suspects included, and its record lists each
   confirmed suspect whose seed does not pass on the head. A suspect whose
   replay differs gives no catch, since its seed does not determine its run;
@@ -131,13 +144,17 @@ A plant's result, in this order:
   differing replay of any of its runs: no suspect of that profile gives a
   catch;
 - `no verdict`: a cause of step 2 or a failed apply check; the sweep's
-  replay of a confirmed suspect's run differs; the planted tree or the unpatched head does not build
+  replay of a confirmed suspect's run differs, or a differing replay of it
+  may be unlisted; the planted tree or the unpatched head does not build
   (`sim archive` exits 3) or `sim archive` exits another nonzero code; a
   `campaign` command exits with another code than 0 (or 1 for a sweep), or
   `confirm` leaves jobs queued; the suspect's seed ran on the unpatched head
   and did not pass (`sim run` exits 1 or 4 with a worker result), or its seed
   check did not run: its manifest differs from the confirmed job's, or `sim
-  run` exits another code or prints no result; the root holds `alarm`,
+  run` exits another code or prints no result; a confirmed panic in a test
+  source, where the sweep's replay of the suspect's run does not differ, no
+  differing replay of it may be unlisted and its seed passes on the unpatched head
+  (the reason names the first such suspect); the root holds `alarm`,
   `no_pass`, `unreached` or `no_window` (the record names
   the key); `confirm` makes no finding of a suspect; the root holds any other
   suspect, in any profile, or `suspects.jsonl` lists one; a profile stays

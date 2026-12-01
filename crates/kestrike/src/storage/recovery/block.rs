@@ -9,7 +9,7 @@
 //! The crc field at bytes 64..68 and the crc's rule keep their offsets and meaning in every encoding version as well, so a reader of any version can tell a whole block of another version from a damaged one.
 //!
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
-//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
+//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 were damaged reads `Unsupported` and one whose layout bytes 12..24 were damaged reads `ForeignLayout`, each of which refuses a cold attach, where damage elsewhere reads `Invalid`. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::Crc32c;
 

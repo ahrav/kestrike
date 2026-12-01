@@ -7,7 +7,7 @@
 //! source of the tree from the recorded replies.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::Constants;
@@ -92,6 +92,17 @@ pub(crate) fn records() -> Records {
 /// files they name.
 pub(crate) fn records_with(overrides: &Object) -> Records {
     let recorded = members(recorded("records"));
+    let names: Vec<String> = recorded.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "frame.json",
+            "statistics.json",
+            "policy.json",
+            "revisions.json"
+        ],
+        "the recorded records are the four record files"
+    );
     for (name, _) in overrides.iter() {
         assert!(
             recorded.get_text(name).is_some(),
@@ -127,6 +138,14 @@ pub(crate) fn planted() -> Planted {
             other => panic!("a file is a path and a text, not {other:?}"),
         })
         .collect();
+    for (path, _) in &files {
+        assert!(
+            Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "a planted path is relative and of plain names, not {path:?}"
+        );
+    }
     let tree = repository("worksheet", &files);
     let root = tree.0.clone();
     let stand_ins = Scratch::new("worksheet-lister");
@@ -156,11 +175,14 @@ pub(crate) fn planted() -> Planted {
 }
 
 impl Planted {
-    /// The returned `Sources` runs the replaying stand-in as Cargo; the tree's anchors are Rust
-    /// files, and a case that adds a path ending in `.py` adds a Python stand-in by `with_python`.
+    /// The returned `Sources` runs the replaying stand-in as Cargo, and its Python command is an
+    /// absent file of the stand-ins' directory, so a path ending in `.py` faults unless the case
+    /// sets a stand-in by `with_python`.
     pub(crate) fn sources(&self) -> (Sources, Constants) {
         (
-            sources(&self.root).with_cargo(self.cargo.clone().into()),
+            sources(&self.root)
+                .with_cargo(self.cargo.clone().into())
+                .with_python(self._stand_ins.0.join("absent-python").into()),
             Constants::new(),
         )
     }

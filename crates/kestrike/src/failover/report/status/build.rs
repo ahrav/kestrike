@@ -32,7 +32,7 @@ use super::part::{
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::Phase as ReceiptPhase;
-use crate::failover::records::{ATTEMPTS_MAX, EventKind, Host, ShardRecord, VolumeRecord};
+use crate::failover::records::{ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::report::{
     Hold, HostReport, MAX_LEN as MAX_REPORT, Members, Metadata, Phase, ReportError, VolumeEntry,
 };
@@ -162,7 +162,8 @@ fn entry_class(entry: &VolumeEntry) -> Class {
     }
 }
 
-/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
+/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
+/// `Attached` reach or an `Initial` shard; `Unknown`
 /// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
 /// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
 /// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and the plan's
@@ -176,7 +177,9 @@ fn standby(
     reserved: bool,
     verdict: impl Fn(Host) -> HostEvidence,
 ) -> Standby {
-    if records.is_some_and(|held| held.record.attempts == 0) {
+    let takes_none =
+        |held: &ShardRecords| held.record.attempts == 0 || held.record.reach != Reach::Shared;
+    if records.is_some_and(takes_none) {
         return Standby::Unneeded;
     }
     let unjudged = records.is_some_and(|held| {

@@ -7,11 +7,14 @@
 pub(super) mod values {
     use core::num::{NonZeroU16, NonZeroU32};
 
+    use super::super::attachments::InstanceId;
     use super::super::records::{
-        Ancestry, Host, MAX_CHAIN, NamedCheckpoint, Namespace, ShardRecord, Suffix, VolumeId,
+        Ancestry, Execution, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
+        ShardRecord, Suffix, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::storage::FormatId;
 
     pub(crate) fn host() -> Host {
         let host = Host::new(kani::any());
@@ -96,6 +99,35 @@ pub(super) mod values {
             namespace: namespace(),
             ancestry: Ancestry::new(&suffixes[..len]).unwrap(),
             standby: kani::any::<bool>().then(host),
+            reach: reach(),
+            label: kani::any::<bool>().then(label),
+            binding: kani::any::<bool>().then(binding),
+        }
+    }
+
+    pub(crate) fn reach() -> Reach {
+        match kani::any::<u8>() % 3 {
+            0 => Reach::Shared,
+            1 => Reach::Instance,
+            _ => Reach::Attached,
+        }
+    }
+
+    fn label() -> Label {
+        let state = match kani::any::<bool>() {
+            false => LabelState::Pending,
+            true => LabelState::Committed,
+        };
+        Label {
+            state,
+            id: FormatId(kani::any()),
+        }
+    }
+
+    fn binding() -> TenureBinding {
+        TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(kani::any()),
         }
     }
 }

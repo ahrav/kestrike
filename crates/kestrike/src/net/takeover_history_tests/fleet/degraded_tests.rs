@@ -1478,10 +1478,12 @@ fn a_request_a_dead_incarnation_refuses_counts_as_passed_and_does_not_reach_the_
 /// and the volume record enrolls no pair of H4. After `enroll_stuck_us` the loop ends the attach, and on its next
 /// tick it reads the volume record once for its witness and requests the detach of H4's instance, which the zone
 /// double takes with no order break: the ended entry pins no pair. The loop then plans the release of the entry on
-/// every tick to the end of the run and designates H0 for s4, and every shard ends served with an enrolled standby.
-/// Every tick sends on each record exactly the requests of its survey and of its steps, the detach among them. The
-/// tick that detaches allows the volume record one read for the detach beside its survey's and its reservation's,
-/// and one more read of that record passes the tick's bound by no row.
+/// each tick, designates H0 for s4 while the release waits, and releases the entry once, on the tick that holds two
+/// listings a settle time apart with the attach gone, and every shard ends served with an enrolled standby.
+/// Every tick sends on each record exactly the requests of its survey and of its steps other than a waiting
+/// release, the detach and each release that runs among them. The tick that detaches allows the volume record one
+/// read for the detach beside its survey's and its reservation's, and one more read of that record passes the
+/// tick's bound by no row.
 pub(super) fn a_store_outage_of_an_attached_host_holds_its_enrollment_and_the_loop_detaches_its_instance_on(
     root: u64,
     bound: &'static str,
@@ -2540,8 +2542,8 @@ fn a_charge_that_does_not_explain_the_tick_gap_reads_the_deferred_tick_witness_u
         .find(|round| **round > at)
         .expect("a next tick");
     assert!(rounds.contains(&at) && healed + 2 <= *next);
-    // The charge ends in the round of the next tick, so a charge one round later or longer still ends inside
-    // the tick period before it.
+    // The charge ends one round before the next tick, so a charge taken one round later or one round longer ends
+    // in that tick's round, inside the tick period before it.
     assert_eq!(at + charge + 1, *next);
     let lacks = |altered: &Report, case: &str| {
         assert_eq!(judged(altered), None, "{case}");
@@ -2569,11 +2571,39 @@ fn a_charge_that_does_not_explain_the_tick_gap_reads_the_deferred_tick_witness_u
     lacks(&late, "a later next tick");
 }
 
-/// A control-plane window is its scripted episode's in length too, and its closing reading of provider calls is
-/// no lower than the firing's: a heal one round later than the script's fails the unscripted rule, and a firing
-/// reading above the closing one fails the count rule.
+/// The deferred tick's charge is read at the top of the round range: the store latency report moved so that the
+/// tick its charge deferred runs at `u64::MAX`, one round after the charge's end, still reads
+/// `latency-deferred-tick` reached, with no sum past the last round a report can hold.
 #[test]
-fn a_control_plane_window_of_another_length_or_a_regressed_create_count_fails() {
+fn the_deferred_tick_witness_holds_at_the_last_rounds_a_report_can_hold() {
+    let mut slow = passing(&Config::store_latency(1));
+    let [(actor, at, charge)] = slow.degraded.charges[..] else {
+        panic!("one charge: {:?}", slow.degraded.charges);
+    };
+    let rounds = (slow.degraded.ticks.iter()).filter(|tick| tick.actor == actor);
+    let next = rounds.map(|tick| tick.round).find(|round| *round > at);
+    let next = next.expect("a next tick");
+    assert_eq!(at + charge + 1, next);
+    let shift = u64::MAX - next;
+    let window = &mut slow.degraded.windows[0];
+    window.fired += shift;
+    let super::faults::Close::Healed { round, .. } = &mut window.close else {
+        panic!("a healed window");
+    };
+    *round += shift;
+    let ticks = slow.degraded.ticks.iter_mut();
+    ticks.for_each(|tick| tick.round = tick.round.saturating_add(shift));
+    slow.degraded.charges = vec![(actor, at + shift, charge)];
+    let witnesses = oracles::store_latency_witnesses(&slow);
+    assert!(witnesses.contains(&(true, oracles::LATENCY_DEFERRED)));
+}
+
+/// A control-plane window is its scripted episode's in length too, and its closing readings of provider calls and
+/// of returned takeovers are no lower than the firing's: a heal one round later than the script's fails the
+/// unscripted rule, and a firing reading of provider calls above the closing one fails the count rule, as does a
+/// firing reading of returned takeovers one above the closing one.
+#[test]
+fn a_control_plane_window_of_another_length_or_a_regressed_create_or_takeover_count_fails() {
     let plane = passing(&Config::plane_outage(1));
     let mut longer = plane.clone();
     let healed = &mut longer.degraded.planes[0].healed;
@@ -2582,6 +2612,12 @@ fn a_control_plane_window_of_another_length_or_a_regressed_create_count_fails() 
     let mut regressed = plane.clone();
     regressed.degraded.planes[0].at_fire.creates += 1;
     assert_eq!(judged(&regressed), Some(oracles::UNCOUNTED));
+    let mut untaken = plane.clone();
+    let window = &mut untaken.degraded.planes[0];
+    let closing = window.at_close.as_ref().expect("a closing reading").taken;
+    assert!(window.at_fire.taken <= closing);
+    window.at_fire.taken = closing + 1;
+    assert_eq!(judged(&untaken), Some(oracles::UNCOUNTED));
 }
 
 /// A tick's bound reads each key's requests summed over its rows: a tick whose requests on one record stand in two
@@ -3567,6 +3603,99 @@ fn volume_cycles(root: u64) -> Config {
         drawn,
         ..Config::large(root)
     }
+}
+
+/// A drawn-cycles run is read by the unplanned rule and by the recovery judgment whatever its root drew. Root 1 of
+/// the `large` layout draws its sixteen rounds from a set this case names for itself, which holds no kind that opens
+/// a store or control-plane window: the eleven of `Kinds::ELEVEN` less the reconciler's and the serving duties'
+/// store outage and latency and the control-plane outage, with the link drop, the timed impairment, the released
+/// volume loss, the reconciler crash and the restart with an unknown bump reply. The report holds no window, logs
+/// ticks whose steps their outcome rows bear out, ends with every shard served and earns credit. Each altered copy
+/// keeps the verdicts the run stored, so the dependency-fault judgment alone fails it, and the copy's credit is
+/// that failure: a reservation that no outcome row bears out, added to the first tick whose plan holds a step,
+/// fails the unplanned rule at that tick; s2 ended unserved with no blocker fails the recovery rule; and s2 ended
+/// unserved under `VolumeImpaired`, with no impairment of its volume in the volume log, fails the unexcused rule.
+#[test]
+fn a_drawn_cycles_run_that_opens_no_window_is_read_by_the_unplanned_rule_and_the_recovery_judgment()
+{
+    const SHARD: u32 = 2;
+    let unplanned = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
+    let unrecovered =
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended";
+    let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
+    let texts = [
+        (unplanned, oracles::UNPLANNED),
+        (unrecovered, oracles::UNRECOVERED),
+        (unexcused, oracles::UNEXCUSED),
+    ];
+    for (text, rule) in texts {
+        assert_eq!(text, rule);
+    }
+    let drawn = {
+        use super::cycles::{Kind, Kinds};
+        Kinds::ELEVEN
+            .without(Kind::ReconcilerOutage)
+            .without(Kind::ReconcilerLatency)
+            .without(Kind::DutyOutage)
+            .without(Kind::DutyLatency)
+            .without(Kind::PlaneOutage)
+            .with(Kind::LinkDrop)
+            .with(Kind::VolumeImpair)
+            .with(Kind::VolumeLoss)
+            .with(Kind::ReconcilerCrash)
+            .with(Kind::RestartUnknown)
+    };
+    let config = Config {
+        drawn,
+        ..Config::large(1)
+    };
+    let report = run(&config).expect("a run inside the limits");
+    let log = &report.degraded;
+    assert!(log.planes.is_empty() && log.windows.is_empty());
+    assert_eq!(oracles::degraded(&report), None);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(unserved(&report), []);
+    let judged = |altered: &Report| (oracles::degraded(altered), altered.credit());
+    let fails = |rule: &'static str, at: String| {
+        let failed = Verdict::Fail(rule, at);
+        (Some(failed.clone()), failed)
+    };
+
+    let stepping = tick_at(&report, |tick| tick.actuated && !tick.steps.is_empty());
+    let tick = &log.ticks[stepping];
+    let mut stepped = report.clone();
+    let steps = &mut stepped.degraded.ticks[stepping].steps;
+    steps.push((Kind::Reserve, tick.shards[0]));
+    let unborne = format!(
+        "{}: steps {steps:?}, outcomes {:?}",
+        place(&report, stepping),
+        tick.steps
+    );
+
+    let row = SHARD as usize - 1;
+    let settled = report.evidence.settled[row];
+    assert_eq!(
+        (settled.shard.get(), settled.served, settled.blocker),
+        (SHARD, true, None)
+    );
+    let spans = report.volumes.impaired.iter();
+    assert_eq!(spans.filter(|&&(of, ..)| of == SHARD).count(), 0);
+    let ended = |blocker: Option<Blocker>| {
+        let mut ended = report.clone();
+        let settled = &mut ended.evidence.settled[row];
+        (settled.served, settled.blocker) = (false, blocker);
+        ended
+    };
+    let altered = [stepped, ended(None), ended(Some(Blocker::VolumeImpaired))];
+
+    assert_eq!(
+        altered.each_ref().map(judged),
+        [
+            fails(unplanned, unborne),
+            fails(unrecovered, format!("shard {SHARD}")),
+            fails(unexcused, format!("shard {SHARD} VolumeImpaired")),
+        ]
+    );
 }
 
 /// A run whose reconcilers run holds one settled row for each shard row, in the rows' order, so the recovery
