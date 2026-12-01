@@ -967,6 +967,7 @@ pub(crate) fn single_exit(
         | C::Origin
         | C::Local(_)
         | C::EnrollRefused(_) => parked(),
+        C::Named if refused.recovery.is_some_and(|target| target.attempts > 0) => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)

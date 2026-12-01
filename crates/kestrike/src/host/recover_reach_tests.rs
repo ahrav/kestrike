@@ -658,3 +658,98 @@ fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_i
         assert_eq!(medium, 0, "{reach:?}");
     }
 }
+
+#[test]
+fn a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm() {
+    use crate::failover::single_reach::tests::{Locals, Script, fresh_for, named_checkpoint};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let store = fresh_store(single(fresh_tests::shard_record(0), instance()));
+    let writer = store.clone();
+    let mut script = Script::new(fresh_tests::own()).on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(crate::storage::store::Key::Shard(shard())).unwrap();
+        let named = ShardRecord {
+            checkpoint: Some(named_checkpoint()),
+            cut: 5,
+            ..*read.value()
+        };
+        other.replace(&read, named).unwrap();
+    });
+    let refused = fresh_for(instance())
+        .run(&mut client(&store), &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, SingleReachCheck::Named);
+    assert_eq!(shard_now(&store).attempts, 1);
+    let (exit, refusal) = super::recover::single_exit(&refused, Role::Fresh);
+    assert_eq!(
+        exit,
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Named)),
+        "a Named refusal at E = 1 parks"
+    );
+    assert!(refusal.is_some());
+    let holder = fresh_tests::holder();
+    assert_eq!(
+        super::recover::role(&mut client(&store), shard(), &holder),
+        Ok(Role::Restart),
+        "the record names the restart role the park waits under"
+    );
+    let stop = AtomicBool::new(false);
+    let mut periods = 0;
+    let waited = super::serve::wait(
+        &HostGate::qualified(),
+        Role::Restart,
+        (shard(), &holder),
+        &mut client(&store),
+        &stop,
+        || {
+            periods += 1;
+            stop.store(periods > 2, Ordering::Release);
+        },
+    );
+    assert_eq!(waited, Exit::Stopped, "the park holds across its role reads");
+    let at_zero = crate::failover::single_reach::Refused {
+        check: SingleReachCheck::Named,
+        recovery: Some(crate::failover::retire::Target::of(&fresh_tests::shard_record(0))),
+    };
+    assert_eq!(
+        super::recover::single_exit(&at_zero, Role::Fresh).0,
+        Exit::Rerun(Rerun::Unactivated),
+        "a step-1 Named at E = 0 refuses again on the next start"
+    );
+}
+
+#[test]
+fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device, Statement};
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let (disk, control) = disk_over(&device, Some(Reach::Instance), own);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &mapped(DeviceKind::Nvme),
+        move || Ok((disk, own)),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    Device::start(&mut fencer).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::SingleReach, Some(Reach::Instance)))
+    );
+    let session = crate::storage::session_at(3, 1);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_some(),
+        "the checked reach mints"
+    );
+    control.state_single_reach(own, Reach::Attached);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "a statement of another reach than the checked one mints nothing"
+    );
+    assert!(Device::mint(&fencer, &session, own, Reach::Attached).is_some());
+    assert_eq!(medium(&control), 0);
+}

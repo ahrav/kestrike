@@ -129,9 +129,9 @@ impl Device for Script {
         Ok((stated, mapped))
     }
 
-    fn mint(&self, _: &Session, own: Pair) -> Option<Fenced> {
+    fn mint(&self, _: &Session, own: Pair, reach: Reach) -> Option<Fenced> {
         let stated = self.call("mint") && self.statement.get() == Statement::SingleReach;
-        (stated && own == self.own).then(|| Fenced::assumed_for(own))
+        (stated && own == self.own && reach == self.mapped).then(|| Fenced::assumed_for(own))
     }
 }
 
@@ -966,6 +966,43 @@ fn single_reach_check_suffix_only_without_a_checkpoint() {
 }
 
 #[test]
+fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect() {
+    use crate::net::ownership::session_of;
+    let base = single(restart_fixture::shard_record(3), instance());
+    let generation = base.generation.get() as u32;
+    let named = |session| ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            session,
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    for session in [
+        session_of(generation + 1, 2),
+        session_of(generation, 3),
+        session_of(generation, 0),
+        session_of(generation, 8),
+    ] {
+        let record = named(session);
+        let check = refused_before_device(record, restart_fixture::volume_record());
+        assert_eq!(check, SingleReachCheck::Named, "{session:#x}");
+    }
+    for session in [session_of(generation, 2), session_of(generation, 6)] {
+        let store = restart_store(named(session));
+        let mut script = restart_script();
+        let refused = restarted(&store, &mut script).map(drop).err();
+        assert_ne!(
+            refused.map(|refused| refused.check),
+            Some(SingleReachCheck::Named),
+            "{session:#x}: a checkpoint of the record's own tenures passes"
+        );
+        assert_eq!(script.calls()[..2], ["start", "ready"], "{session:#x}");
+        assert_eq!(shard_now(&store).attempts, 4, "{session:#x}: the bump ran");
+    }
+}
+
+#[test]
 fn single_reach_check_local_on_an_absent_local_record() {
     let record = single(restart_fixture::shard_record(3), instance());
     let store = restart_store(record);
@@ -1137,8 +1174,8 @@ impl Device for Moved<'_> {
         self.0.ready(own)
     }
 
-    fn mint(&self, session: &Session, own: Pair) -> Option<Fenced> {
-        self.0.mint(session, own)
+    fn mint(&self, session: &Session, own: Pair, reach: Reach) -> Option<Fenced> {
+        self.0.mint(session, own, reach)
     }
 }
 
@@ -1282,7 +1319,7 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         .expect("a same-value rewrite confirms");
 }
 
-fn named_checkpoint() -> crate::failover::records::NamedCheckpoint {
+pub(crate) fn named_checkpoint() -> crate::failover::records::NamedCheckpoint {
     crate::failover::records::NamedCheckpoint {
         slot: 1,
         session: crate::storage::session_at(3, 0).get(),
@@ -1447,7 +1484,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Superseded, "deposed"),
-        (SingleReachCheck::Named, "reruns"),
+        (SingleReachCheck::Named, "parks"),
         (
             SingleReachCheck::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
                 page: 0,

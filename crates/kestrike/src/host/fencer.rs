@@ -621,12 +621,12 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
         Ok(stated)
     }
 
-    fn mint(&self, _: &crate::storage::Session, own: Pair) -> Option<Fenced> {
+    fn mint(&self, _: &crate::storage::Session, own: Pair, expected: Reach) -> Option<Fenced> {
         let State::Stated { disk, pair } = &self.state else {
             return None;
         };
         let reach = disk.single_reach()?;
-        let single = *pair == own && reach.own() == own;
+        let single = *pair == own && reach.own() == own && reach.reach() == expected;
         (single && disk.reservation_limits().is_none())
             .then(|| Fenced::single_reach(&reach, own))
             .flatten()

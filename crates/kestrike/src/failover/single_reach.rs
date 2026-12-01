@@ -23,7 +23,12 @@
 //!   a checkpoint, so `E` stays 0 and every start refuses again
 //!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
 //!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
-//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`).
+//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). That refusal parks the incarnation under the
+//!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
+//!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
+//!   checkpoint whose session belongs to another generation or whose epoch is zero, odd, or greater than `2E`
+//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`).
 
 use sha2::{Digest, Sha256};
 
@@ -78,7 +83,7 @@ pub trait Device {
 
     fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed>;
 
-    fn mint(&self, session: &Session, own: Pair) -> Option<Fenced>;
+    fn mint(&self, session: &Session, own: Pair, reach: Reach) -> Option<Fenced>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +170,9 @@ impl Restart<'_> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(refuse(SingleReachCheck::SuffixOnly));
         }
+        if !possible(&record) {
+            return Err(refuse(SingleReachCheck::Named));
+        }
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
         connect(device, own, record.reach).map_err(refuse)?;
@@ -176,7 +184,7 @@ impl Restart<'_> {
             recovery: Some(target),
         };
         let fenced = device
-            .mint(&session, own)
+            .mint(&session, own, record.reach)
             .ok_or(bumped(SingleReachCheck::Mint))?;
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
@@ -195,6 +203,17 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
         instance: holder.instance,
         execution,
     }
+}
+
+/// A checkpoint the record names is possible when its capturing session is of the record's generation with an even
+/// epoch in `2..=2E`. A record that names no checkpoint passes.
+fn possible(record: &ShardRecord) -> bool {
+    record.checkpoint.is_none_or(|named| {
+        let epoch = u64::from(named.session as u32);
+        named.session >> 32 == record.generation.get()
+            && epoch % 2 == 0
+            && (2..=2 * u64::from(record.attempts)).contains(&epoch)
+    })
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
@@ -391,7 +410,7 @@ impl Fresh {
         };
         connect(device, own, shard.value().reach).map_err(refuse)?;
         let fenced = device
-            .mint(&session, own)
+            .mint(&session, own, shard.value().reach)
             .ok_or(refuse(SingleReachCheck::Mint))?;
         let confirmed = self
             .confirm(client, own_target, &committed)
