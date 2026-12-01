@@ -18,7 +18,7 @@ mod receipt;
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use check::{LEVELS, PINNED, STORE, WORKSHEET, check, load};
 pub use constants::{Constants, constant, declared};
-pub use evaluate::{ENVELOPE, ESTIMATE, PROVENANCE, evaluate};
+pub use evaluate::{ENVELOPE, ESTIMATE, Judges, PROVENANCE, evaluate};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
 pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};

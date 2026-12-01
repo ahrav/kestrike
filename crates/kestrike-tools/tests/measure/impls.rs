@@ -72,6 +72,10 @@ fn outer<'t>(
 
 /// `sealed` holds the names of the types the sealed files declare. A name the file declares itself
 /// as a struct, enum, union or trait is its own type.
+///
+/// `outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type` pins four forms that return
+/// `Ok`: an alias declared behind its use, a file that nests a declaration of the sealed name, a
+/// braced const argument ahead of the implementing type, and a source file of another suffix.
 pub(crate) fn outside(text: &str, sealed: &[String]) -> Result<(), String> {
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;

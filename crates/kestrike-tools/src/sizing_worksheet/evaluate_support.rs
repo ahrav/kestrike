@@ -2,16 +2,16 @@
 //! the records, and a directory of its own for the evaluation's evidence files and receipts.
 //!
 //! The recorded document's first member `recorded` names the commit, the interpreter's release and
-//! the commands that recorded it. A recorded file's text and an output's text write the case
-//! directory as `{dir}`, and each file digest as the digest of that token form, so an evaluation
-//! in a directory of its own compares with its recording.
+//! the commands that recorded it. A recorded file's text, the inputs document and an output's text
+//! write the case directory as `{dir}`, so an evaluation in a directory of its own compares with its
+//! recording.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::LazyLock;
 
 use super::check_support::{self, Planted, checked, planted, records_with, word};
-use super::{Constants, evaluate};
+use super::{Constants, Judges, evaluate};
 use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -32,7 +32,7 @@ pub(crate) static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
 /// interpreter's release below 3.12, the machine and the C library, a non-empty list of commands, the
 /// token `{dir}`, and the SHA-256 of the worksheet's script, of its self-test, of the measurement
 /// frame's judge, of the manifest and of the recorder. A release from 3.12 on sums floats by a
-/// compensated sum, which can move a recorded time or sensitivity by its last bit.
+/// compensated sum, whose result for three or more terms can differ from the fold in step order.
 ///
 /// # Errors
 ///
@@ -287,17 +287,7 @@ pub(crate) fn worksheet(held: &Records) -> Value {
 pub(crate) struct Placed {
     pub(crate) scratch: Scratch,
     directory: String,
-    /// Each pair holds the digest of a file's token form and the digest of the bytes written.
-    digests: Vec<(String, String)>,
     pub(crate) document: Value,
-}
-
-fn localized(text: &str, directory: &str, digests: &[(String, String)]) -> String {
-    let mut text = text.replace(TOKEN, directory);
-    for (token, written) in digests {
-        text = text.replace(token, written);
-    }
-    text
 }
 
 impl Placed {
@@ -311,45 +301,39 @@ impl Placed {
             .expect("TMPDIR and the scratch path are UTF-8")
             .to_owned();
         assert!(
-            directory
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() && !b"\"\\'{}".contains(&byte)),
+            directory.bytes().all(
+                |byte| (byte == b' ' || byte.is_ascii_graphic()) && !b"\"\\'{}".contains(&byte)
+            ),
             "the scratch path {directory} is written in JSON and in a sentence as it stands"
         );
-        let mut digests = Vec::new();
         let files = arrangement.get("files").expect("an arrangement's files");
         for (name, at) in members(files).iter() {
             let token = word(&texts[index_of(at)]);
-            let written = token.replace(TOKEN, &directory);
+            assert!(
+                !token.contains(TOKEN),
+                "the recorded file {name} keeps its digest wherever it is written"
+            );
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(scratch.0.join(name.to_string()))
-                .and_then(|mut file| file.write_all(written.as_bytes()))
+                .and_then(|mut file| file.write_all(token.as_bytes()))
                 .expect("a recorded file is written");
-            if written != token {
-                digests.push((hexdigest(token.as_bytes()), hexdigest(written.as_bytes())));
-            }
         }
         let inputs = arrangement
             .get("document")
             .expect("an arrangement's document");
-        let inputs = json::parse(&localized(&json::text(inputs), &directory, &digests))
+        let inputs = json::parse(&json::text(inputs).replace(TOKEN, &directory))
             .expect("the document is JSON");
         Self {
             scratch,
             directory,
-            digests,
             document: inputs,
         }
     }
 
     pub(crate) fn tokened(&self, text: &str) -> String {
-        let mut text = text.replace(&self.directory, TOKEN);
-        for (token, written) in &self.digests {
-            text = text.replace(written, token);
-        }
-        text
+        text.replace(&self.directory, TOKEN)
     }
 }
 
@@ -428,10 +412,14 @@ impl Run {
         self.made += 1;
         let placed = Placed::of(self.document, self.arrangement(at));
         let mut opens = watch.then(|| Opens::of(&placed.scratch.0));
-        let judges = (
-            &self.digest("measurement_frame_sha256"),
-            &self.digest("sizing_worksheet_sha256"),
+        let (frame, judge) = (
+            self.digest("measurement_frame_sha256"),
+            self.digest("sizing_worksheet_sha256"),
         );
+        let judges = Judges {
+            frame: &frame,
+            worksheet: &judge,
+        };
         let result = self.call(worksheet, held, &placed, judges, counts);
         let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
         let recorded = |member: &str| call.get(member).map(word);
@@ -490,7 +478,7 @@ impl Run {
         worksheet: &Value,
         held: &Records,
         placed: &Placed,
-        judges: (&Text, &Text),
+        judges: Judges<'_>,
         counts: &[&str],
     ) -> Result<Value, Refusal> {
         evaluate(
@@ -532,12 +520,21 @@ impl Run {
         )
     }
 
+    /// `inputs` returns the recorded inputs document of evaluation `at`, with its case directory
+    /// written as `{dir}`.
+    pub(crate) fn inputs(&self, at: usize) -> &'static Value {
+        let arrangements = items(member_of(self.document, "arrangements"));
+        members(&arrangements[self.arrangement(at)])
+            .get("document")
+            .expect("an arrangement's document")
+    }
+
     pub(crate) fn judged(
         &mut self,
         worksheet: &Value,
         held: &Records,
         at: usize,
-        judges: (&Text, &Text),
+        judges: Judges<'_>,
     ) -> (Result<Value, Refusal>, Placed) {
         let placed = Placed::of(self.document, self.arrangement(at));
         let result = self.call(worksheet, held, &placed, judges, &super::COUNTS);

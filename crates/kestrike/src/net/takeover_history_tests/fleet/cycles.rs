@@ -1175,12 +1175,26 @@ impl Fleet<'_> {
     /// restart. A fresh activation the host loop has yet to run keeps the fleet from rest as a queued process does,
     /// since it reads and writes its shard's records when it runs: one that is due, a first activation or a retry
     /// ([`Fleet::fresh_due`]), and one refused for the first time that waits for its retry's turn
-    /// ([`Fleet::fresh_first`]). The queues hold what the host loop has yet to run and no tenure's own state: a tenure
-    /// that named its exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the
-    /// live tenures (`Fleet::ending`).
+    /// ([`Fleet::fresh_first`]). A cell whose device reads `Device::Lost`, whose operator's release (`Action::Release`)
+    /// has fired and whose record still names the lost volume active keeps the fleet from rest as well: the flip
+    /// writes that shard's record when it runs, so an episode that fired ahead of it would sample the shard as
+    /// untouched and then see the write. The queues hold what the host loop has yet to run and no tenure's own state:
+    /// a tenure that named its exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it
+    /// from the live tenures (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
+        use super::volumes::Device;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
+        let released = |at: usize| {
+            let script = self.faults.episodes.iter().zip(&self.faults.fired);
+            let mut fired = script.filter(|(_, fired)| fired.is_some());
+            fired.any(|(episode, _)| episode.action == Action::Release(at))
+        };
+        let unflipped = self.cells.iter().enumerate().any(|(at, cell)| {
+            cell.device == Device::Lost
+                && released(at)
+                && self.record_now(at).active == cell.placement.volume
+        });
         self.faults.healed()
             && self.rises.is_empty()
             && self.restarts.is_empty()
@@ -1192,6 +1206,7 @@ impl Fleet<'_> {
             && !down
             && self.fresh_due().is_none()
             && !self.fresh_first()
+            && !unflipped
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
