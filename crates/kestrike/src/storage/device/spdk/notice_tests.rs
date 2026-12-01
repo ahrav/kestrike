@@ -646,6 +646,19 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
         let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
+        let second_read: &[Call] = if reread {
+            &[
+                Call::ControllerData,
+                Call::ActiveNamespace,
+                Call::Namespace,
+                Call::NamespaceData,
+                Call::Detach,
+            ]
+        } else {
+            &[Call::Detach]
+        };
+        let tail = last_admin.map(|at| &log[at + 1..]);
+        assert_eq!(tail, Some(second_read), "{name}: {log:?}");
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
         assert_eq!(polled, polls, "{name}: {log:?}");
         assert_eq!(
