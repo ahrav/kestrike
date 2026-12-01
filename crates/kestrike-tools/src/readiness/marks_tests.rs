@@ -3,28 +3,22 @@ use std::sync::LazyLock;
 use super::{UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned};
 use crate::classes;
 use crate::json::{Object, Value};
-use crate::readiness::documents_support::{self, object, text_of};
+use crate::readiness::documents_support::{self, object, spanned, text, text_of};
 
 const VALUES: &str = include_str!("marks_recorded.json");
 
 static RECORDED: LazyLock<Object> =
     LazyLock::new(|| object(VALUES).unwrap_or_else(|why| panic!("{why}")));
 
-fn text(text: &str) -> Value {
-    Value::String(text.into())
-}
-
 fn used(used: &str, input: &str) -> Value {
     match used {
         "unshown" => Value::Bool(classes::compiled(UNSHOWN).is_match(input)),
+        "unshown_all" => {
+            Value::Bool(classes::compiled(&format!(r"\A(?:{UNSHOWN})*\z")).is_match(input))
+        }
         "unlinked" => text(&unlinked(input)),
         "unled" => text(&unled(input)),
-        "spans" => Value::Array(
-            spans(input)
-                .into_iter()
-                .map(|span| Value::Array(vec![text(&input[..span.start]), text(&input[span])]))
-                .collect(),
-        ),
+        "spans" => spanned(input, spans(input)),
         "unspanned" => text(&unspanned(input)),
         "tagged" => Value::Bool(tagged(input)),
         "bare" => Value::Bool(bare(input)),
@@ -78,7 +72,7 @@ fn each_shared_pattern_has_ten_rows_or_more() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert!(documents_support::pairs_hold(&rows) >= 15);
+    assert_eq!(documents_support::pairs_hold(&rows), 37);
 }
 
 #[test]

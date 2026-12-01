@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use super::{anchors, enclosed, heading, line_ends, lines, marks, visible};
 use crate::json::{Object, Value};
 use crate::python;
-use crate::readiness::documents_support::{self, admitted, text_of};
+use crate::readiness::documents_support::{self, admitted, spanned, text, text_of};
 
 fn set(anchors: &[&str]) -> BTreeSet<String> {
     anchors.iter().map(|&anchor| anchor.to_owned()).collect()
@@ -327,10 +327,6 @@ const VALUES: &str = include_str!("scan_recorded.json");
 static RECORDED: LazyLock<Object> =
     LazyLock::new(|| admitted(VALUES).unwrap_or_else(|why| panic!("{why}")));
 
-fn text(text: &str) -> Value {
-    Value::String(text.into())
-}
-
 fn number(number: usize) -> Value {
     Value::Integer(number.into())
 }
@@ -358,12 +354,7 @@ fn shown(found: Vec<(usize, &str)>) -> Value {
 fn used(used: &str, input: &str) -> Value {
     match used {
         "lines" => Value::Array(lines(input).into_iter().map(text).collect()),
-        "line_ends" => Value::Array(
-            line_ends(input)
-                .into_iter()
-                .map(|end| Value::Array(vec![text(&input[..end.start]), text(&input[end])]))
-                .collect(),
-        ),
+        "line_ends" => spanned(input, line_ends(input)),
         "visible" => shown(visible(input)),
         "marks" => marked(marks(input)),
         "heading" => heading(input).map_or(Value::Null, |(end, level)| {
@@ -374,36 +365,47 @@ fn used(used: &str, input: &str) -> Value {
     }
 }
 
-const DIFFERENCES: [(&str, &str); 7] = [
-    ("a letter assigned after Unicode 13.0.0", "a\u{b2}\u{a7c1}"),
+const DIFFERENCES: [(&str, &str, &str); 7] = [
+    (
+        "a letter assigned after Unicode 13.0.0",
+        "a\u{b2}\u{a7c1}",
+        "a\u{b2}",
+    ),
     (
         "an uppercase letter assigned after Unicode 13.0.0",
         "a\u{a7c1}",
+        "a",
     ),
     (
         "a sigma before a letter that is cased under Unicode 13.0.0 alone",
         "a\u{3c2}\u{295}",
+        "a\u{3c3}\u{295}",
     ),
     (
         "a sigma before a mark assigned after Unicode 13.0.0",
         "a\u{3c3}b",
+        "a\u{3c2}b",
     ),
     (
         "a sigma before a mark that is case-ignorable under Unicode 13.0.0 alone",
         "a\u{3c2}b",
+        "a\u{3c3}b",
     ),
     (
         "a sigma before a sign that is case-ignorable under Unicode 13.0.0 alone",
         "a\u{3c2}b",
+        "a\u{3c3}b",
     ),
     (
         "a sigma behind a letter that is cased under Unicode 13.0.0 alone",
         "\u{295}\u{3c3}",
+        "\u{295}\u{3c2}",
     ),
 ];
 
 #[test]
 fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
+    LazyLock::force(&RECORDED);
     let paths: Vec<&str> = documents_support::documents()
         .map(|(path, _)| path)
         .collect();
@@ -488,9 +490,14 @@ fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
     assert!(rows.len() > 80, "{} rows", rows.len());
     for row in &rows {
         let found = used(row.used, row.input);
-        if let Some(&(_, slug)) = DIFFERENCES.iter().find(|(name, _)| *name == row.name) {
-            assert_eq!(found, marked(vec![(0, slug.to_owned(), 1)]), "{}", row.name);
-            assert_ne!(&found, row.result, "{}", row.name);
+        if let Some(&(_, ours, theirs)) = DIFFERENCES.iter().find(|(name, ..)| *name == row.name) {
+            assert_eq!(found, marked(vec![(0, ours.to_owned(), 1)]), "{}", row.name);
+            assert_eq!(
+                row.result,
+                &marked(vec![(0, theirs.to_owned(), 1)]),
+                "{}",
+                row.name
+            );
         } else {
             assert_eq!(&found, row.result, "{}: {:?}", row.name, row.input);
         }
@@ -500,35 +507,46 @@ fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert!(documents_support::pairs_hold(&rows) >= 30);
+    assert_eq!(documents_support::pairs_hold(&rows), 48);
 }
 
 #[test]
 fn each_stated_difference_has_its_row() {
     let rows = documents_support::rows(&RECORDED);
-    for (name, _) in DIFFERENCES {
+    for (name, ..) in DIFFERENCES {
         assert!(rows.iter().any(|row| row.name == name), "{name}");
     }
 }
 
-fn code_point(value: &Value) -> u32 {
-    match value {
-        Value::Integer(code) => code
-            .to_string()
-            .parse()
-            .unwrap_or_else(|why| panic!("{code} is a code point: {why}")),
-        other => panic!("a code point is an integer, not {other:?}"),
-    }
+fn code_point(value: &Value) -> Result<u32, String> {
+    let Value::Integer(code) = value else {
+        return Err(format!("a code point is an integer, not {value:?}"));
+    };
+    code.to_string()
+        .parse()
+        .ok()
+        .filter(|&code| code <= 0x10_ffff)
+        .ok_or_else(|| format!("{code} is a code point"))
 }
 
-fn ranges(recorded: &[Value]) -> Vec<(u32, u32)> {
-    recorded
-        .iter()
-        .map(|range| match range {
-            Value::Array(range) => (code_point(&range[0]), code_point(&range[1])),
-            other => panic!("a range is a pair, not {other:?}"),
-        })
-        .collect()
+fn ranges(recorded: &[Value]) -> Result<Vec<(u32, u32)>, String> {
+    let mut found: Vec<(u32, u32)> = Vec::with_capacity(recorded.len());
+    for (at, range) in recorded.iter().enumerate() {
+        let Value::Array(range) = range else {
+            return Err(format!("the range at {at} is a pair, not {range:?}"));
+        };
+        let [low, high] = range.as_slice() else {
+            return Err(format!(
+                "the range at {at} holds two code points: {range:?}"
+            ));
+        };
+        let (low, high) = (code_point(low)?, code_point(high)?);
+        if low > high || found.last().is_some_and(|&(_, last)| low <= last) {
+            return Err(format!("the range at {at} stands in order: {low}..={high}"));
+        }
+        found.push((low, high));
+    }
+    Ok(found)
 }
 
 fn within(ranges: &[(u32, u32)], code: u32) -> bool {
@@ -547,17 +565,57 @@ fn lowercasing(member: &str) -> &'static [Value] {
     }
 }
 
+fn lowered(entries: &[Value]) -> Result<HashMap<u32, &str>, String> {
+    let mut lowered = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let Value::Array(pair) = entry else {
+            return Err(format!("a changed code point is a pair, not {entry:?}"));
+        };
+        let [code, low] = pair.as_slice() else {
+            return Err(format!("{entry:?} holds a code point and a text"));
+        };
+        let code = code_point(code)?;
+        if char::from_u32(code).is_none() {
+            return Err(format!("{code} is a Unicode scalar value"));
+        }
+        let low = text_of(Some(low)).ok_or_else(|| format!("{entry:?} holds a text"))?;
+        if lowered.insert(code, low).is_some() {
+            return Err(format!("{code} is recorded once"));
+        }
+    }
+    Ok(lowered)
+}
+
+#[test]
+fn the_recorded_tables_refuse_a_malformed_or_repeated_entry() {
+    let pair = |code: usize, low: &str| Value::Array(vec![number(code), text(low)]);
+    assert!(lowered(&[pair(0x41, "a"), pair(0x130, "i\u{307}")]).is_ok());
+    for entries in [
+        vec![pair(0x41, "a"), pair(0x41, "a")],
+        vec![pair(0xd800, "a")],
+        vec![pair(0x11_0000, "a")],
+        vec![Value::Array(vec![number(0x41), text("a"), text("b")])],
+        vec![Value::Array(vec![number(0x41)])],
+    ] {
+        assert!(lowered(&entries).is_err(), "{entries:?}");
+    }
+    let range = |low: usize, high: usize| Value::Array(vec![number(low), number(high)]);
+    assert!(ranges(&[range(0, 0), range(1, 5), range(0xd800, 0x10_ffff)]).is_ok());
+    for recorded in [
+        vec![range(5, 1)],
+        vec![range(4, 6), range(1, 2)],
+        vec![range(1, 5), range(5, 6)],
+        vec![range(1, 0x11_0000)],
+        vec![Value::Array(vec![number(1)])],
+    ] {
+        assert!(ranges(&recorded).is_err(), "{recorded:?}");
+    }
+}
+
 #[test]
 fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_leaves_unassigned() {
-    let mut lowered = std::collections::HashMap::new();
-    for entry in lowercasing("changed") {
-        let Value::Array(pair) = entry else {
-            panic!("a changed code point is a pair, not {entry:?}");
-        };
-        let low = text_of(pair.get(1)).unwrap_or_else(|| panic!("{entry:?} holds a text"));
-        lowered.insert(code_point(&pair[0]), low);
-    }
-    let assigned = ranges(lowercasing("assigned"));
+    let lowered = lowered(lowercasing("changed")).unwrap_or_else(|why| panic!("{why}"));
+    let assigned = ranges(lowercasing("assigned")).unwrap_or_else(|why| panic!("{why}"));
     let mut differing = Vec::new();
     for character in (0..=0x10_ffff).filter_map(char::from_u32) {
         let code = u32::from(character);
@@ -581,8 +639,8 @@ fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_l
 #[test]
 fn a_sigma_takes_another_form_than_the_interpreter_s_beside_610_code_points() {
     let (medial, assigned) = (
-        ranges(lowercasing("medial")),
-        ranges(lowercasing("assigned")),
+        ranges(lowercasing("medial")).unwrap_or_else(|why| panic!("{why}")),
+        ranges(lowercasing("assigned")).unwrap_or_else(|why| panic!("{why}")),
     );
     let mut differing = Vec::new();
     for character in (0..=0x10_ffff).filter_map(char::from_u32) {

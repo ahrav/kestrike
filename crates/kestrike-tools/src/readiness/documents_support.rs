@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use crate::json::{self, Object, Value};
@@ -111,7 +112,8 @@ pub(crate) struct Row<'v> {
 /// # Panics
 ///
 /// `rows` panics when `values` holds no array `rows` of objects with a text `name`, `use` and `input`
-/// and a `result`.
+/// and a `result`, when a row holds a `pair` that is no text, or when a row holds a key other than
+/// `pattern`, `name`, `use`, `input`, `pair` and `result`.
 pub(crate) fn rows(values: &Object) -> Vec<Row<'_>> {
     let Some(Value::Array(rows)) = values.get("rows") else {
         panic!("the values file holds an array rows");
@@ -121,6 +123,15 @@ pub(crate) fn rows(values: &Object) -> Vec<Row<'_>> {
             let Value::Object(row) = row else {
                 panic!("a row is an object, not {row:?}");
             };
+            for (key, _) in row.iter() {
+                assert!(
+                    matches!(
+                        key.to_str(),
+                        Some("pattern" | "name" | "use" | "input" | "pair" | "result")
+                    ),
+                    "the row {row:?} holds the key {key:?}"
+                );
+            }
             let field = |key| {
                 text_of(row.get(key))
                     .unwrap_or_else(|| panic!("the row {row:?} holds a text {key}"))
@@ -129,7 +140,7 @@ pub(crate) fn rows(values: &Object) -> Vec<Row<'_>> {
                 name: field("name"),
                 used: field("use"),
                 input: field("input"),
-                pair: text_of(row.get("pair")),
+                pair: row.get("pair").map(|_| field("pair")),
                 result: row
                     .get("result")
                     .unwrap_or_else(|| panic!("the row {row:?} holds a result")),
@@ -138,38 +149,67 @@ pub(crate) fn rows(values: &Object) -> Vec<Row<'_>> {
         .collect()
 }
 
-/// `one_apart` takes the common head and tail off `one` and `other`. It returns true when the rests
-/// hold one character and at most one character, in either order, or when both rests are runs of one
-/// repeated character each, of one length.
-pub(crate) fn one_apart(one: &str, other: &str) -> bool {
-    let (one, other): (Vec<char>, Vec<char>) = (one.chars().collect(), other.chars().collect());
-    let head = one.iter().zip(&other).take_while(|(a, b)| a == b).count();
-    let (one, other) = (&one[head..], &other[head..]);
-    let tail = one
-        .iter()
-        .rev()
-        .zip(other.iter().rev())
+/// `rests` takes the common head and tail off `one` and `other` and returns what remains of each.
+fn rests<'t>(one: &'t str, other: &'t str) -> (&'t str, &'t str) {
+    let head: usize = one
+        .chars()
+        .zip(other.chars())
         .take_while(|(a, b)| a == b)
-        .count();
-    let (one, other) = (&one[..one.len() - tail], &other[..other.len() - tail]);
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let (one, other) = (&one[head..], &other[head..]);
+    let tail: usize = one
+        .chars()
+        .rev()
+        .zip(other.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    (&one[..one.len() - tail], &other[..other.len() - tail])
+}
+
+/// `one_apart` returns true when the rests [`rests`] gives hold one character and at most one
+/// character, in either order, or when both rests are runs of one repeated character each, of one
+/// length.
+pub(crate) fn one_apart(one: &str, other: &str) -> bool {
+    let (one, other) = rests(one, other);
+    let (one, other): (Vec<char>, Vec<char>) = (one.chars().collect(), other.chars().collect());
     let run = |part: &[char]| part.iter().all(|c| *c == part[0]);
     match (one.len(), other.len()) {
         (0, 0) => false,
         (0, 1) | (1, 0) | (1, 1) => true,
-        (a, b) => a == b && run(one) && run(other),
+        (a, b) => a == b && run(&one) && run(&other),
     }
 }
 
-fn shown<'v>(used: &str, result: &'v Value) -> Vec<&'v Value> {
+fn shown(used: &str, result: &Value) -> Value {
     match (used, result) {
-        ("visible", Value::Array(lines)) => lines
-            .iter()
-            .map(|line| match line {
-                Value::Array(pair) => &pair[0],
-                other => other,
-            })
-            .collect(),
-        _ => vec![result],
+        ("visible", Value::Array(lines)) => Value::Array(
+            lines
+                .iter()
+                .map(|line| match line {
+                    Value::Array(pair) => pair
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| panic!("a visible line holds its number: {line:?}")),
+                    other => other.clone(),
+                })
+                .collect(),
+        ),
+        _ => result.clone(),
+    }
+}
+
+fn echoed(value: &Value, from: &str, to: &str) -> Value {
+    match value {
+        Value::String(text) => text.to_str().map_or_else(
+            || value.clone(),
+            |text| Value::String(text.replace(from, to).into()),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| echoed(item, from, to)).collect())
+        }
+        other => other.clone(),
     }
 }
 
@@ -193,13 +233,31 @@ pub(crate) fn pairs_hold(rows: &[Row<'_>]) -> usize {
             row.input,
             other.input
         );
-        assert_ne!(
-            shown(row.used, row.result),
-            shown(row.used, other.result),
-            "{:?} and {pair:?}",
-            row.name
-        );
+        let (found, expected) = (shown(row.used, row.result), shown(row.used, other.result));
+        assert_ne!(found, expected, "{:?} and {pair:?}", row.name);
+        let (from, to) = rests(row.input, other.input);
+        if !from.is_empty() {
+            assert_ne!(
+                echoed(&found, from, to),
+                expected,
+                "{:?} and {pair:?} differ in the echoed input alone",
+                row.name
+            );
+        }
         paired += 1;
     }
     paired
+}
+
+pub(crate) fn text(text: &str) -> Value {
+    Value::String(text.into())
+}
+
+pub(crate) fn spanned(input: &str, ranges: Vec<Range<usize>>) -> Value {
+    Value::Array(
+        ranges
+            .into_iter()
+            .map(|range| Value::Array(vec![text(&input[..range.start]), text(&input[range])]))
+            .collect(),
+    )
 }
