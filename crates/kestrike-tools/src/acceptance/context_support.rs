@@ -68,7 +68,7 @@ pub(crate) fn record() -> Object {
 }
 
 pub(crate) fn context() -> Context {
-    context_of(&members())
+    context_of(members())
 }
 
 fn text(value: &Value) -> String {
@@ -78,49 +78,55 @@ fn text(value: &Value) -> String {
     }
 }
 
+fn taken(object: &mut Object, key: &str) -> Value {
+    object
+        .remove(key)
+        .unwrap_or_else(|| panic!("the context members hold {key}"))
+}
+
 /// The context of `members`, an object of the [`MEMBERS`] that may differ from the recorded ones.
 /// Each record is the document and the digest that `members` holds under its kind, so an edit of a
 /// document keeps the digest beside it.
-pub(crate) fn context_of(members: &Value) -> Context {
-    let Value::Object(members) = members else {
+pub(crate) fn context_of(members: Value) -> Context {
+    let Value::Object(mut members) = members else {
         panic!("the context members are an object, not {members:?}");
     };
-    let records = member(members, "records");
-    let record = |kind: RecordKind| match &records {
-        Value::Object(records) => match member(records, kind.name()) {
-            Value::Array(pair) => match pair.as_slice() {
-                [document, sha256] => Record::of(document.clone(), text(sha256)),
-                _ => panic!("the {} record is a document and a digest", kind.name()),
-            },
-            other => panic!("the {} record is an array, not {other:?}", kind.name()),
-        },
-        other => panic!("the records are an object, not {other:?}"),
+    let Value::Object(mut records) = taken(&mut members, "records") else {
+        panic!("the records are an object");
     };
-    let open = match member(members, "open") {
+    let of_kind = |kind: RecordKind| match taken(&mut records, kind.name()) {
+        Value::Array(pair) => match <[Value; 2]>::try_from(pair) {
+            Ok([document, sha256]) => Record::of(document, text(&sha256)),
+            Err(_) => panic!("the {} record is a document and a digest", kind.name()),
+        },
+        other => panic!("the {} record is an array, not {other:?}", kind.name()),
+    };
+    let records = Records::of(RecordKind::ALL.map(of_kind));
+    let open = match taken(&mut members, "open") {
         Value::Array(items) => items
-            .iter()
+            .into_iter()
             .map(|item| match item {
-                Value::String(item) => item.clone(),
+                Value::String(item) => item,
                 other => panic!("an open item is a text, not {other:?}"),
             })
             .collect(),
         other => panic!("the open items are an array, not {other:?}"),
     };
-    let catalog = match member(members, "catalog") {
+    let catalog = match taken(&mut members, "catalog") {
         Value::Object(catalog) => catalog,
         other => panic!("the catalog is an object, not {other:?}"),
     };
     Context {
-        document: member(members, "document"),
-        manifest_sha256: text(&member(members, "manifest_sha256")),
-        records: Records::of(RecordKind::ALL.map(record)),
+        document: taken(&mut members, "document"),
+        manifest_sha256: text(&taken(&mut members, "manifest_sha256")),
+        records,
         open,
         catalog,
-        quint: member(members, "quint"),
-        catalog_sha256: text(&member(members, "catalog_sha256")),
-        quint_sha256: text(&member(members, "quint_sha256")),
-        sizing: text(&member(members, "sizing")).into_bytes(),
-        sizing_sha256: text(&member(members, "sizing_sha256")),
+        quint: taken(&mut members, "quint"),
+        catalog_sha256: text(&taken(&mut members, "catalog_sha256")),
+        quint_sha256: text(&taken(&mut members, "quint_sha256")),
+        sizing: text(&taken(&mut members, "sizing")).into_bytes(),
+        sizing_sha256: text(&taken(&mut members, "sizing_sha256")),
         classes: &NAMES,
         rows: ROWS,
         kinds: &KINDS,

@@ -6,6 +6,8 @@ use crate::acceptance::context_support::{
 };
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::test_support::{items, members as object};
 use crate::measurement_frame::{CLASSES, RecordKind};
 use crate::python::hexdigest;
 use crate::recovery_packages::KINDS;
@@ -27,25 +29,17 @@ const STATED: [&str; 2] = [
     "253 frame class cold that is no boolean beside a false cold",
 ];
 
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
+/// Each row puts into a hardware retention term's strata the list `['\u0378']` beside a text
+/// stratum and a citation of one spelling of it. The interpreter writes the list's row name with
+/// the escape and the library with the code point, so the recorded class passes on the escaped
+/// spelling and is refused on the raw one, and the library gives the reverse.
+const UNASSIGNED: [&str; 2] = [
+    "273 a list stratum with an unassigned code point beside its escaped spelling",
+    "273 a list stratum with an unassigned code point beside its raw spelling",
+];
 
-fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
-    }
+fn stated(row: &Object) -> bool {
+    STATED.contains(&name(row)) || UNASSIGNED.contains(&name(row))
 }
 
 fn rows() -> &'static [Value] {
@@ -81,71 +75,78 @@ fn outcome(result: Result<Value, Refusal>) -> Value {
     Value::Object(outcome)
 }
 
-/// The outcomes of a row's calls, in order, and the owner they leave.
-fn run(row: &Object) -> (Vec<Value>, Value) {
+fn results(row: &Object) -> (Vec<Result<Value, Refusal>>, Value) {
     let mut world = world();
     for edit in items(row.get("edits").expect("a row holds its edits")) {
         apply(&mut world, items(edit));
     }
-    let world = object(&world);
+    let Value::Object(mut world) = world else {
+        panic!("the world is an object");
+    };
+    let ctx = context_of(world.remove("ctx").expect("the world holds the context"));
     let record = object(world.get("record").expect("the world holds the record"));
-    let ctx = context_of(world.get("ctx").expect("the world holds the context"));
     let mut owner = row
         .get("owner")
         .map_or_else(Object::new, |owner| object(owner).clone());
-    let member = |holder: &str, name: &Text| {
-        let held = object(
-            record
-                .get(holder)
-                .expect("the record holds the member a call names"),
-        );
-        held.get_text(name)
-            .expect("the record holds the value a call names")
-            .clone()
-    };
-    let mut outcomes = Vec::new();
+    let mut results = Vec::new();
     for call in items(row.get("calls").expect("a row holds its calls")) {
-        let call = items(call);
-        let name = text(&call[1]);
-        let result = match text(&call[0]).to_str().expect("a call names its check") {
-            "check_source" => {
-                check_source(name, &member("sources", name), record, &ctx, &mut owner)
-                    .map(|()| Value::Null)
+        let result = match items(call) {
+            [check, source] if *text(check) == "check_source" => {
+                let source = text(source);
+                let held = member_of(record, "sources", source);
+                check_source(source, held, record, &ctx, &mut owner).map(|()| Value::Null)
             }
-            "check_citation" => {
-                let class = member("classes", name);
-                check_citation(
-                    name,
-                    object(&class),
-                    text(&call[2]),
-                    text(&call[3]),
-                    &call[4],
-                    record,
-                    &ctx,
-                )
-                .map(|(judge, item)| Value::Array(vec![judge, Value::String(item)]))
+            [check, class, kind, column, cite] if *text(check) == "check_citation" => {
+                let class = text(class);
+                let held = object(member_of(record, "classes", class));
+                check_citation(class, held, text(kind), text(column), cite, record, &ctx)
+                    .map(|(judge, item)| Value::Array(vec![judge, Value::String(item)]))
             }
-            "check_class" => {
-                check_class(name, &member("classes", name), record, &ctx).map(|()| Value::Null)
+            [check, class] if *text(check) == "check_class" => {
+                let class = text(class);
+                let held = member_of(record, "classes", class);
+                check_class(class, held, record, &ctx).map(|()| Value::Null)
             }
-            other => panic!("a row calls {other}"),
+            other => panic!("the row {} makes the call {other:?}", name(row)),
         };
-        outcomes.push(outcome(result));
+        results.push(result);
     }
-    (outcomes, Value::Object(owner))
+    (results, Value::Object(owner))
 }
 
-/// The recorded outcomes with each `raised` class read as the library's unnamed fault.
+fn member_of<'r>(record: &'r Object, holder: &str, name: &Text) -> &'r Value {
+    object(
+        record
+            .get(holder)
+            .expect("the record holds the member a call names"),
+    )
+    .get_text(name)
+    .expect("the record holds the value a call names")
+}
+
+/// `run` returns the outcomes in call order and the owner after the last call.
+fn run(row: &Object) -> (Vec<Value>, Value) {
+    let (results, owner) = results(row);
+    (results.into_iter().map(outcome).collect(), owner)
+}
+
 fn expected(row: &Object) -> Vec<Value> {
     items(row.get("expected").expect("a row holds its outcomes"))
         .iter()
-        .map(|outcome| match object(outcome).get("raised") {
-            Some(_) => {
-                let mut raised = Object::new();
-                raised.insert("raised", Value::Null);
-                Value::Object(raised)
+        .map(|outcome| {
+            let entries: Vec<_> = object(outcome).iter().collect();
+            let [(key, value)] = entries.as_slice() else {
+                panic!("the row {} records the outcome {outcome:?}", name(row));
+            };
+            match (key.to_str(), value) {
+                (Some("result"), _) | (Some("refused"), Value::String(_)) => outcome.clone(),
+                (Some("raised"), Value::String(class)) if !class.is_empty() => {
+                    let mut raised = Object::new();
+                    raised.insert("raised", Value::Null);
+                    Value::Object(raised)
+                }
+                _ => panic!("the row {} records the outcome {outcome:?}", name(row)),
             }
-            None => outcome.clone(),
         })
         .collect()
 }
@@ -156,11 +157,23 @@ fn name(row: &Object) -> &str {
         .expect("a row's name is UTF-8")
 }
 
+fn calls_a_source(row: &Object) -> bool {
+    items(row.get("calls").expect("a row holds its calls"))
+        .iter()
+        .any(|call| *text(&items(call)[0]) == "check_source")
+}
+
 #[test]
 fn each_row_gives_the_recorded_sentence_result_or_fault() {
     let mut differing = Vec::new();
     for row in rows().iter().map(object) {
-        if STATED.contains(&name(row)) {
+        assert_eq!(
+            row.get("owner_after").is_some(),
+            calls_a_source(row),
+            "{} records owner_after exactly where it calls check_source",
+            name(row)
+        );
+        if stated(row) {
             continue;
         }
         let (outcomes, owner) = run(row);
@@ -174,7 +187,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 308, "the count of recorded rows");
+    assert_eq!(rows().len(), 344, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -386,41 +399,42 @@ fn apart(one: &Object, other: &Object) -> usize {
     arguments + edits + usize::from(one.get("owner") != other.get("owner"))
 }
 
-/// The fault row whose fault reads a member that no passing value of the same call can hold: a
-/// column outside the five beside a class without a package refuses under any column of the five.
-const FAULTS_WITHOUT_CONTROL: [&str; 1] = ["235 a column outside the five beside no package"];
-
 fn single(row: &&Object) -> bool {
     items(row.get("calls").expect("a row holds its calls")).len() == 1
 }
 
-/// Each single-call fault row outside [`FAULTS_WITHOUT_CONTROL`] has a passing single-call row one
-/// member apart.
+/// A fault row has a passing row one member apart. A fault row named `order …` puts a raising read
+/// ahead of a rule that refuses, and has instead a refusing row one member apart.
 #[test]
 fn each_fault_fires_beside_a_control_that_passes() {
-    let passing: Vec<&Object> = rows()
-        .iter()
-        .map(object)
-        .filter(single)
-        .filter(|row| object(&expected(row)[0]).get("result").is_some())
-        .collect();
+    let with = |outcome: &'static str| -> Vec<&Object> {
+        rows()
+            .iter()
+            .map(object)
+            .filter(single)
+            .filter(|row| !stated(row))
+            .filter(|row| object(&expected(row)[0]).get(outcome).is_some())
+            .collect()
+    };
+    let (passing, refusing) = (with("result"), with("refused"));
     let mut faults = 0;
     for row in rows().iter().map(object).filter(single) {
-        let raised = object(&expected(row)[0]).get("raised").is_some();
-        if !raised || FAULTS_WITHOUT_CONTROL.contains(&name(row)) {
+        if object(&expected(row)[0]).get("raised").is_none() {
             continue;
         }
         faults += 1;
+        let controls = if name(row).starts_with("order ") {
+            &refusing
+        } else {
+            &passing
+        };
         assert!(
-            passing.iter().any(|control| apart(row, control) == 1),
-            "{} stands beside a passing row one member apart",
+            controls.iter().any(|control| apart(row, control) == 1),
+            "{} stands beside a control row one member apart",
             name(row)
         );
     }
-    assert!(
-        faults > 70,
-        "the rows hold the recorded faults, {faults} of them"
-    );
+    assert_eq!(faults, 83, "the count of single-call fault rows");
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
@@ -653,4 +667,153 @@ fn the_frame_classes_a_class_may_name_are_the_context_s_own() {
         *refusal.sentence(),
         "malformed acceptance record: class host-loss frame class 'warm-takeover'"
     );
+}
+
+/// `ctx.classes` decides the frame classes a comparison row admits where the row has no
+/// `row_classes` entry: a table without `warm-takeover` refuses the citation the recorded table
+/// passes.
+#[test]
+fn the_frame_classes_a_comparison_row_admits_are_the_context_s_own() {
+    const NARROW: [&str; 2] = ["same-host-restart", "volume-loss-control"];
+    let (record, cite) = (
+        record(),
+        json::parse(r#""comparisons:s_membership/recovery""#).expect("JSON"),
+    );
+    let class = object(member_of(&record, "classes", &Text::from("host-loss")));
+    let (name, kind, column) = (
+        Text::from("host-loss"),
+        Text::from("hardware"),
+        Text::from("retention"),
+    );
+    let mut ctx = context();
+    let passed = check_citation(&name, class, &kind, &column, &cite, &record, &ctx);
+    assert_eq!(
+        passed,
+        Ok((
+            Value::String(Text::from("comparison")),
+            Text::from("s_membership/recovery")
+        ))
+    );
+    ctx.classes = &NARROW;
+    let refusal = check_citation(&name, class, &kind, &column, &cite, &record, &ctx)
+        .expect_err("a frame class outside the context's is refused");
+    assert_eq!(
+        *refusal.sentence(),
+        "malformed acceptance record: class host-loss cites comparisons:s_membership/recovery, \
+         which is no hardware comparison row of its frame class"
+    );
+}
+
+fn fault_of(row_name: &str) -> Text {
+    let (results, _) = results(row(row_name));
+    let [Err(refusal)] = results.as_slice() else {
+        panic!("{row_name} gives one refusal");
+    };
+    assert_eq!(refusal.kind(), Kind::Fault, "{row_name} faults");
+    refusal.sentence().clone()
+}
+
+/// A fault names the member it reads: a set's member, the key sought in a row's classes, and the
+/// absent `controls` of a record whose tests hold an array. The catalog check reads `controls`
+/// before it checks a test with `hashable`, so the absent `controls` decides the fault.
+#[test]
+fn a_fault_names_the_member_it_reads() {
+    assert_eq!(
+        fault_of("199 a Quint test that is an array"),
+        "the acceptance check looks up a member of the Quint manifest's tests, an array or an \
+         object, in a set"
+    );
+    assert_eq!(
+        fault_of("243 frame class an array against an object of row classes"),
+        "the acceptance check looks up an array or an object among the keys of a row's classes"
+    );
+    let absent = row("210 controls absent");
+    let mut edits = items(absent.get("edits").expect("a row holds its edits")).to_vec();
+    edits.push(
+        json::parse(r#"["set", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "tests"], [[]]]"#)
+            .expect("JSON"),
+    );
+    let (results, _) = results(&replaced(absent, "edits", Value::Array(edits)));
+    let [Err(refusal)] = results.as_slice() else {
+        panic!("a record of an array test and no controls faults");
+    };
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        *refusal.sentence(),
+        "the acceptance check reads member 'controls' of a catalog record, which is no object or \
+         holds no such member"
+    );
+    assert_eq!(
+        fault_of("210 a test that is an array"),
+        "the acceptance check looks up a case a catalog record names, an array or an object, in a \
+         set"
+    );
+}
+
+/// The library writes the list stratum's row name with the code point U+0378 itself, where the
+/// interpreter writes its escape. The library refuses the escaped row and passes the raw row; the
+/// interpreter does the reverse, and both pass the row without the list.
+#[test]
+fn a_list_stratum_with_an_unassigned_code_point_names_its_row_with_the_code_point() {
+    let passed = vec![json::parse(r#"{"result": null}"#).expect("JSON")];
+    let [escaped, raw] = UNASSIGNED.map(row);
+    assert_eq!(expected(escaped), passed);
+    let (results, _) = results(escaped);
+    let [Err(refusal)] = results.as_slice() else {
+        panic!("{} refuses in the library", UNASSIGNED[0]);
+    };
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert!(
+        refusal
+            .sentence()
+            .to_str()
+            .is_some_and(|sentence| sentence.contains("s_membership/['\u{378}']")),
+        "the library names the row with the code point: {:?}",
+        refusal.sentence()
+    );
+    assert!(object(&expected(raw)[0]).get("refused").is_some());
+    assert_eq!(run(raw).0, passed);
+    assert_eq!(run(row("class same-host-restart passes")).0, passed);
+}
+
+fn replaced(row: &Object, key: &str, value: Value) -> Object {
+    let mut row = row.clone();
+    row.insert(key, value);
+    row
+}
+
+fn panics(run: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
+}
+
+/// A row's call holds two members for a source or a class and five for a citation; a citation
+/// call of six or of four members panics, where the recorded call runs to its fault.
+#[test]
+fn a_call_of_another_shape_panics() {
+    let fault = row("235 a column outside the five beside no package");
+    let call = call_of(fault).to_vec();
+    assert_eq!(run(fault).0, expected(fault));
+    let mut longer = call.clone();
+    longer.push(Value::Null);
+    let shorter = call[..4].to_vec();
+    for call in [longer, shorter] {
+        let row = replaced(fault, "calls", Value::Array(vec![Value::Array(call)]));
+        assert!(panics(|| drop(run(&row))), "a call of another shape panics");
+    }
+}
+
+#[test]
+fn an_outcome_of_another_shape_panics() {
+    let fault = row("235 a column outside the five beside no package");
+    assert_eq!(expected(fault).len(), 1);
+    for outcome in [
+        r#"{"raised": null}"#,
+        r#"{"raised": "KeyError", "result": null}"#,
+        r#"{"refused": 1}"#,
+        r#"{"raised": ""}"#,
+    ] {
+        let outcome = json::parse(outcome).expect("JSON");
+        let row = replaced(fault, "expected", Value::Array(vec![outcome]));
+        assert!(panics(|| drop(expected(&row))), "{row:?} panics");
+    }
 }
