@@ -3,6 +3,7 @@
 //! Each `LazyLock` compiles its pattern on first access, and every function accepts any `&str`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -120,27 +121,20 @@ fn runs(line: &str) -> Vec<Run> {
 /// The walk reads the maximal runs of backticks from the left. A run with no backslash directly ahead
 /// of it opens; `k` is its length. The first later run of exactly `k` backticks closes it, a run behind
 /// a backslash included, where no line feed stands between the two runs or one line feed stands
-/// directly ahead of the closing run; the range runs from the opening run's start to the closing run's
-/// end. The walk goes on behind the closing run, or behind the opening run where none closes.
+/// directly ahead of the closing run; the byte range runs from the opening run's start to the closing
+/// run's end. The walk goes on behind the closing run, or behind the opening run where none closes.
 pub fn spans(line: &str) -> Vec<Range<usize>> {
     let runs = runs(line);
-    let longest = runs.iter().map(|run| run.length).max().unwrap_or(0);
-    let mut by_length: Vec<Vec<usize>> = vec![Vec::new(); longest + 1];
-    for (index, run) in runs.iter().enumerate() {
-        by_length[run.length].push(index);
+    let mut later: HashMap<usize, usize> = HashMap::new();
+    let mut next = vec![None; runs.len()];
+    for (index, run) in runs.iter().enumerate().rev() {
+        next[index] = later.insert(run.length, index);
     }
-    let mut cursors = vec![0; longest + 1];
     let (mut found, mut index) = (Vec::new(), 0);
     while let Some(open) = runs.get(index) {
+        let closing = next[index].filter(|_| !open.escaped);
         index += 1;
-        if open.escaped {
-            continue;
-        }
-        let (same, cursor) = (&by_length[open.length], &mut cursors[open.length]);
-        while same.get(*cursor).is_some_and(|&later| later < index) {
-            *cursor += 1;
-        }
-        if let Some(&close) = same.get(*cursor)
+        if let Some(close) = closing
             && (runs[close].segment == open.segment
                 || runs[close].fed && runs[close].segment == open.segment + 1)
         {
