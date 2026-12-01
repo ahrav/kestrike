@@ -37,6 +37,7 @@ enum Tail {
 struct Seen {
     warm: MetadataOutcome,
     removed: Option<Result<(), LookupError>>,
+    found: usize,
     cold: MetadataOutcome,
     written: Written,
 }
@@ -103,7 +104,7 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     let own = taken.fenced().own();
     let (authority, _fencing) =
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let (warm, removed) = {
+    let (warm, removed, found) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
@@ -125,8 +126,15 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
             let mut reader = storage.register().expect("a registration");
             lookup(&mut reader, &object_key(REMOVED), 4).map(drop)
         });
+        let found = {
+            let pool = storage.live_pool().expect("the pool");
+            let mut access = pool.lock().expect("the pool gate");
+            let resident = access.tables().state.ledger.resident;
+            access.release();
+            resident
+        };
         PARK.with(|park| park.set(false));
-        (warm, removed)
+        (warm, removed, found)
     };
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -137,6 +145,7 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     Seen {
         warm,
         removed,
+        found,
         cold,
         written,
     }
@@ -151,10 +160,7 @@ fn a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_the_next_at
             MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding),
             "{area:?}: {seen:?}"
         );
-        assert_eq!(
-            seen.removed, None,
-            "{area:?}: the refused load installs nothing"
-        );
+        assert_eq!(seen.found, 0, "{area:?}: the refused load installs nothing");
         assert_eq!(seen.cold, MetadataOutcome::Open, "{area:?}: {seen:?}");
     }
 }
@@ -177,6 +183,7 @@ fn a_warm_load_over_a_suffix_block_of_its_own_encoding_opens_and_applies_the_rem
         };
         assert_eq!(seen.written, written, "{area:?}: the writers' encodings");
         assert_eq!(seen.warm, MetadataOutcome::Open, "{area:?}: {seen:?}");
+        assert_eq!(seen.found, usize::from(COUNT) - 1, "{area:?}: {seen:?}");
         assert_eq!(
             seen.removed,
             Some(Err(LookupError::Missing)),
@@ -203,6 +210,6 @@ fn a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_r
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
             "{area:?}: {seen:?}"
         );
-        assert_eq!(seen.removed, None, "{area:?}: {seen:?}");
+        assert_eq!(seen.found, 0, "{area:?}: {seen:?}");
     }
 }

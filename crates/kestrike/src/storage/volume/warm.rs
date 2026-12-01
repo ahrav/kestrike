@@ -1194,8 +1194,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
         let refused = match load.verdict {
             Err(refusal) => Some(refusal),
-            Ok(()) if !load.suffix.other.is_empty() => Some(LoadRefusal::OtherEncoding),
             Ok(()) if unread || !load.suffix.unread.is_empty() => Some(LoadRefusal::Unreadable),
+            Ok(()) if !load.suffix.other.is_empty() => Some(LoadRefusal::OtherEncoding),
             Ok(()) if !load.installable() => Some(LoadRefusal::StaleWrite),
             Ok(()) if lost => Some(LoadRefusal::StaleWrite),
             Ok(()) if load.slot_withheld > 0 || !load.suffix.withheld.is_empty() => {

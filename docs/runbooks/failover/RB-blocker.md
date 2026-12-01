@@ -641,8 +641,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   `entries.load_refusal` `other-encoding`, which tells this device's changed verdict apart from a failed
   checkpoint's `stale-write`. This refusal holds at this head as every unloadable warm state does: the
   readiness is withheld, the bring-up ends held with the checkpoint still named and the shard record unchanged,
-  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone, and a suffix whose failed blocks at or above the certified end verify under
-  neither encoding, load warm without those records. The limit of the check: a sector that holds bytes of
+  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone, and a suffix whose failed blocks lie at or above the certified end, verify
+  under neither encoding and have no later block of their suffix that passed its checks, load warm without those
+  records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
   no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
   crc matches as well.
 - On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
@@ -793,8 +794,10 @@ While the remedy is open, the operator does not:
   step 3. The entry reads `serving` on a later
   report: the refusal came from an earlier attach; record it and stop. A `foreign-format` entry whose version reads
   `0x8005` (`SECTORED`): the root is this build's other encoding, the sealed root that this build writes on a device
-  admitted as sealed blocks, on a device whose attach now admits it as atomic; the volume is no newer build's, and
-  step M2 lists it with the other `foreign-format` entries. A `foreign-format` entry whose version, where it can be
+  admitted as sealed blocks, on a device whose attach now admits it as atomic. The version names the encoding and
+  shows no newer build by itself: read which build last served the volume as for an `unsupported` entry, and while
+  a rollback is open escalate to `{escalation_owner}` before step M3. Step M2 lists it with the other
+  `foreign-format` entries. A `foreign-format` entry whose version, where it can be
   read, is above this build's `VERSION` and is not `0x8005`: the volume is a newer build's; do not take step M3 while a
   rollback is open, and escalate to `{escalation_owner}`. An entry that reads `unsupported` or `unloadable` with
   `stale-write` on a volume last served by a build of this build's `recovery block` version: the cause is damage to
