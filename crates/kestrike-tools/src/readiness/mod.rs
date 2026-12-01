@@ -2,6 +2,7 @@
 
 mod classes;
 mod constants;
+mod decode;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
@@ -10,6 +11,7 @@ pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
+pub use decode::{decoded, unescape, unquote, unseen};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,
