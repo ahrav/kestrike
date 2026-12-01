@@ -601,7 +601,9 @@ fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<
 /// verdicts, and `accepted`, which holds where that verdict is `pass` and no gate stands. The three
 /// digest members preserve the caller's values verbatim. `judge` meets the condition of
 /// [`judge_class`] that the record passes [`check`] against the same `ctx`, since its first step
-/// runs that check.
+/// runs that check. It takes the frame's records of `ctx` and each judge's report as given beyond
+/// the members the receipt reads, so the caller answers for a context that
+/// [`context`](fn@super::context) did not build and for each judge's digests.
 ///
 /// The record, the context and each judge's `Ok` value nest within
 /// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `judge` copies and digests them by
