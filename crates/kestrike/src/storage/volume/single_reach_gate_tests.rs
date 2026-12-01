@@ -669,31 +669,173 @@ fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admis
     }
 }
 
+/// `fence_uses` classifies the token patterns of `text` that read as a `.fenced` field access: `set` before
+/// `= Some(`, `present` before `.is_some()` or `.is_none()`, and otherwise up to four following tokens joined by
+/// spaces. It skips a `.fenced(` call and a `..fenced` range.
+fn fence_uses(text: &str) -> Vec<String> {
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    let mut uses = Vec::new();
+    for at in 0..tokens.len() {
+        let field = tokens[at] == "." && tokens.get(at + 1) == Some(&"fenced");
+        if !field || (at > 0 && tokens[at - 1] == ".") {
+            continue;
+        }
+        match &tokens[at + 2..] {
+            ["(", ..] => {}
+            ["=", "Some", "(", ..] => uses.push("set".to_owned()),
+            [".", "is_some" | "is_none", "(", ")", ..] => uses.push("present".to_owned()),
+            rest => uses.push(rest.iter().take(4).copied().collect::<Vec<_>>().join(" ")),
+        }
+    }
+    uses
+}
+
+/// `production_sources` returns production `.rs` sources under `root`, nested directories included, as sorted
+/// pairs of the path below `root` and the text. It opens each file with `O_NOFOLLOW` and reads the text through
+/// that descriptor after its metadata identifies the opened file as a regular file.
+///
+/// # Errors
+///
+/// The walk accepts directories and regular files. Type violations (including links) and I/O errors report the
+/// affected path.
+fn production_sources(root: &std::path::Path) -> Result<Vec<(String, String)>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let named =
+        |path: &std::path::Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let irregular = |path: &std::path::Path| {
+        format!(
+            "{} is neither a directory nor a regular file",
+            path.display()
+        )
+    };
+    let (mut pending, mut found) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|error| named(&dir, error))? {
+            let path = entry.map_err(|error| named(&dir, error))?.path();
+            let kind = std::fs::symlink_metadata(&path)
+                .map_err(|error| named(&path, error))?
+                .file_type();
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(irregular(&path));
+            }
+            let name = (path
+                .strip_prefix(root)
+                .expect("the walk stays under its root"))
+            .to_string_lossy()
+            .into_owned();
+            if !name.ends_with(".rs") || crate::bind::kind_guard_tests::test_source(&name) {
+                continue;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+                .map_err(|error| named(&path, error))?;
+            let opened = file.metadata().map_err(|error| named(&path, error))?;
+            if !opened.is_file() {
+                return Err(irregular(&path));
+            }
+            let mut text = String::new();
+            file.read_to_string(&mut text)
+                .map_err(|error| named(&path, error))?;
+            found.push((name, text));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `fence_findings` treats `set` and `present` as allowed forms. It returns path-labeled violations and the
+/// sorted set of forms `fence_uses` found.
+fn fence_findings(sources: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut forms) = (Vec::new(), std::collections::BTreeSet::new());
+    for (name, text) in sources {
+        for form in fence_uses(text) {
+            if form != "set" && form != "present" {
+                wrong.push(format!("{name}: .fenced {form}"));
+            }
+            forms.insert(form);
+        }
+    }
+    (wrong, forms.into_iter().collect())
+}
+
 #[test]
 fn the_volume_s_sources_only_set_the_fence_value_and_test_its_presence() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/volume");
-    let allowed = [".is_some()", ".is_none()", " = Some("];
-    let (mut sites, mut wrong) = (0, Vec::new());
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        for (number, line) in text.lines().enumerate() {
-            for (at, field) in line.match_indices("metadata.fenced") {
-                sites += 1;
-                let rest = &line[at + field.len()..];
-                if !allowed.iter().any(|use_| rest.starts_with(use_)) {
-                    wrong.push(format!("{name}:{}: {}", number + 1, line.trim()));
-                }
-            }
-        }
-    }
+    let sources = production_sources(&dir)
+        .expect("the volume's directory holds directories and regular files");
+    let (wrong, forms) = fence_findings(&sources);
     assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(
+        forms,
+        ["present", "set"],
+        "the scan read a set and a presence test, and no other form"
+    );
+}
+
+#[test]
+fn the_fence_scan_reads_field_accesses_by_token_under_nested_directories_and_refuses_a_link() {
+    let rows: [(&str, &[&str]); 12] = [
+        ("a.metadata.fenced = Some(x);", &["set"]),
+        ("a.metadata.fenced.is_some()", &["present"]),
+        ("a.metadata . fenced\n    . is_none ( )", &["present"]),
+        ("a.metadata . fenced.clone()", &[". clone ( )"]),
+        ("a.metadata.fenced /* held */ .take()", &[". take ( )"]),
+        (
+            "let m = &mut a.metadata; m.fenced.as_ref()",
+            &[". as_ref ( )"],
+        ),
+        ("a.metadata.fenced == Some(x)", &["= = Some ("]),
+        ("keep(a.metadata.fenced)", &[")"]),
+        ("a.fenced()", &[]),
+        ("for at in 0..fenced {}", &[]),
+        ("Metadata { fenced: None }", &[]),
+        (
+            "// a.metadata.fenced.take()\nlet s = \"a.metadata.fenced.take()\";",
+            &[],
+        ),
+    ];
+    for (text, uses) in rows {
+        assert_eq!(fence_uses(text), uses, "{text}");
+    }
+
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "fence-scan", 0o700);
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    std::fs::create_dir_all(root.join("nested/deeper")).unwrap();
+    std::fs::create_dir(root.join("cases_tests")).unwrap();
+    write("top.rs", "a.metadata.fenced = Some(x);");
+    write("nested/deeper/inner.rs", "a.metadata.fenced.take()");
+    write("top_tests.rs", "a.metadata.fenced.take()");
+    write("cases_tests/case.rs", "a.metadata.fenced.take()");
+    write("notes.txt", "a.metadata.fenced.take()");
+    let read = production_sources(&root);
+    let walked = read.as_ref().is_ok_and(|sources| {
+        let names = sources.iter().map(|(name, _)| name.as_str());
+        names.eq(["nested/deeper/inner.rs", "top.rs"])
+    });
+    let findings = read.as_deref().map(fence_findings);
+    let target = root.join("top.rs");
+    std::os::unix::fs::symlink(&target, root.join("nested/linked.rs")).unwrap();
+    let linked = production_sources(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(walked, "{read:?}");
+    assert_eq!(
+        findings,
+        Ok((
+            vec!["nested/deeper/inner.rs: .fenced . take ( )".to_owned()],
+            vec![". take ( )".to_owned(), "set".to_owned()],
+        ))
+    );
     assert!(
-        sites >= 8,
-        "the scan read the sites that hold the value: {sites}"
+        linked.as_ref().is_err_and(
+            |error| error.contains("linked.rs is neither a directory nor a regular file")
+        ),
+        "{linked:?}"
     );
 }
