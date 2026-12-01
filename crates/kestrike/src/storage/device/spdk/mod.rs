@@ -112,6 +112,8 @@ pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls};
 pub use limits::LimitsError;
+#[cfg(test)]
+pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
