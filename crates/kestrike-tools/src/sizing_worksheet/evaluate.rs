@@ -72,6 +72,11 @@ pub struct Judges<'a> {
 /// command run under the limit of `sources`, and Git's listing of the tracked files waits under no
 /// limit.
 ///
+/// The caller passes `records` that `measurement_frame::check` has validated, and a `worksheet`
+/// and a frame record that nest at most [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, as
+/// [`check`] requires of both: a fault's sentence writes an offending array or object by
+/// [`repr`], which recurses once for each level of its nesting.
+///
 /// # Errors
 ///
 /// `document` of other members gives the refusal `malformed inputs file: its keys are not receipt
