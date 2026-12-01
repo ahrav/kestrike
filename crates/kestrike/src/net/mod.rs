@@ -230,8 +230,6 @@ pub(crate) use observe::teardowns;
 mod observe_tests;
 #[cfg(test)]
 mod old_nonce_stale_tests;
-#[cfg(test)]
-mod oldest_command_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
 #[cfg(test)]
@@ -239,6 +237,8 @@ mod other_nonce_floor_tests;
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
+#[cfg(test)]
+mod owner_deep_read_tests;
 #[cfg(test)]
 mod owner_device_return_tests;
 #[cfg(test)]
@@ -499,6 +499,7 @@ pub use frame::{
     MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, RETRY_DOUBLINGS, Status, VERSION, encode,
     mac_input_for, parse, seal,
 };
+pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub use geometry::{

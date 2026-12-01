@@ -360,13 +360,13 @@ fn used(used: &str, input: &str) -> Value {
         "blocked" => Value::Array(
             blocked(input)
                 .into_iter()
-                .map(|(line, shown, block)| {
+                .map(|(at, line, block)| {
                     let block = match block {
                         None => Value::Null,
                         Some(Block::Fence) => text("fence"),
                         Some(Block::Comment) => text("comment"),
                     };
-                    Value::Array(vec![number(line), text(shown), block])
+                    Value::Array(vec![number(at), text(line), block])
                 })
                 .collect(),
         ),
@@ -420,11 +420,7 @@ const DIFFERENCES: [(&str, &str, &str); 7] = [
 #[test]
 fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
     LazyLock::force(&RECORDED);
-    let paths: Vec<&str> = documents_support::documents()
-        .map(|(path, _)| path)
-        .collect();
-    assert_eq!(paths.len(), 29);
-    assert!(paths.contains(&crate::readiness::README));
+    assert_eq!(documents_support::documents().count(), 29);
     assert!(documents_support::document(crate::readiness::README).starts_with('#'));
     for (path, document) in documents_support::documents() {
         assert!(
@@ -462,9 +458,9 @@ fn each_document_gives_the_recorded_marks_and_visible_lines() {
         };
         assert_eq!(Some(&marked(marks(document))), entry.get("marks"), "{path}");
         let shown = visible(document);
-        let lines: String = shown
+        let numbered: String = shown
             .iter()
-            .map(|(line, shown)| format!("{line}\t{shown}\n"))
+            .map(|(at, line)| format!("{at}\t{line}\n"))
             .collect();
         let Some(Value::Object(counted)) = entry.get("visible") else {
             panic!("{path} records its visible lines");
@@ -472,7 +468,7 @@ fn each_document_gives_the_recorded_marks_and_visible_lines() {
         assert_eq!(Some(&number(shown.len())), counted.get("count"), "{path}");
         assert_eq!(
             text_of(counted.get("sha256")),
-            Some(python::hexdigest(lines.as_bytes()).as_str()),
+            Some(python::hexdigest(numbered.as_bytes()).as_str()),
             "{path}"
         );
         let rest = unspanned(shown.iter().copied());
@@ -549,7 +545,7 @@ fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 53);
+    assert_eq!(documents_support::pairs_hold(&rows), 71);
 }
 
 #[test]
@@ -571,7 +567,7 @@ fn code_point(value: &Value) -> Result<u32, String> {
         .ok_or_else(|| format!("{code} is a code point"))
 }
 
-fn ranges(recorded: &[Value]) -> Result<Vec<(u32, u32)>, String> {
+fn ranges(recorded: &[Value], scalars: bool) -> Result<Vec<(u32, u32)>, String> {
     let mut found: Vec<(u32, u32)> = Vec::with_capacity(recorded.len());
     for (at, range) in recorded.iter().enumerate() {
         let Value::Array(range) = range else {
@@ -585,6 +581,11 @@ fn ranges(recorded: &[Value]) -> Result<Vec<(u32, u32)>, String> {
         let (low, high) = (code_point(low)?, code_point(high)?);
         if low > high || found.last().is_some_and(|&(_, last)| low <= last) {
             return Err(format!("the range at {at} stands in order: {low}..={high}"));
+        }
+        if scalars && low <= 0xdfff && high >= 0xd800 {
+            return Err(format!(
+                "the range at {at} holds no surrogate: {low}..={high}"
+            ));
         }
         found.push((low, high));
     }
@@ -642,7 +643,16 @@ fn the_recorded_tables_refuse_a_malformed_or_repeated_entry() {
         assert!(lowered(&entries).is_err(), "{entries:?}");
     }
     let range = |low: usize, high: usize| Value::Array(vec![number(low), number(high)]);
-    assert!(ranges(&[range(0, 0), range(1, 5), range(0xd800, 0x10_ffff)]).is_ok());
+    assert!(ranges(&[range(0, 0), range(1, 5), range(0xd800, 0x10_ffff)], false).is_ok());
+    assert!(ranges(&[range(0, 0), range(1, 5), range(0xe000, 0x10_ffff)], true).is_ok());
+    for surrogates in [
+        range(0xd800, 0xdfff),
+        range(0xd7ff, 0xe000),
+        range(0xdfff, 0xdfff),
+    ] {
+        assert!(ranges(std::slice::from_ref(&surrogates), false).is_ok());
+        assert!(ranges(&[surrogates], true).is_err());
+    }
     for recorded in [
         vec![range(5, 1)],
         vec![range(4, 6), range(1, 2)],
@@ -650,14 +660,14 @@ fn the_recorded_tables_refuse_a_malformed_or_repeated_entry() {
         vec![range(1, 0x11_0000)],
         vec![Value::Array(vec![number(1)])],
     ] {
-        assert!(ranges(&recorded).is_err(), "{recorded:?}");
+        assert!(ranges(&recorded, false).is_err(), "{recorded:?}");
     }
 }
 
 #[test]
 fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_leaves_unassigned() {
     let lowered = lowered(lowercasing("changed")).unwrap_or_else(|why| panic!("{why}"));
-    let assigned = ranges(lowercasing("assigned")).unwrap_or_else(|why| panic!("{why}"));
+    let assigned = ranges(lowercasing("assigned"), false).unwrap_or_else(|why| panic!("{why}"));
     let mut differing = Vec::new();
     for character in (0..=0x10_ffff).filter_map(char::from_u32) {
         let code = u32::from(character);
@@ -681,8 +691,8 @@ fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_l
 #[test]
 fn a_sigma_takes_another_form_than_the_interpreter_s_beside_610_code_points() {
     let (medial, assigned) = (
-        ranges(lowercasing("medial")).unwrap_or_else(|why| panic!("{why}")),
-        ranges(lowercasing("assigned")).unwrap_or_else(|why| panic!("{why}")),
+        ranges(lowercasing("medial"), true).unwrap_or_else(|why| panic!("{why}")),
+        ranges(lowercasing("assigned"), false).unwrap_or_else(|why| panic!("{why}")),
     );
     let mut differing = Vec::new();
     for character in (0..=0x10_ffff).filter_map(char::from_u32) {

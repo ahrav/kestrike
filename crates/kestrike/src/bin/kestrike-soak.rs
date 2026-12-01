@@ -93,13 +93,13 @@ fn soak() -> ExitCode {
         number("KESTRIKE_SOAK_SECONDS", 60).filter(|&seconds| seconds > 0),
         number("KESTRIKE_SOAK_SEED", 1),
     ) else {
-        eprintln!(
-            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero"
+        complain(
+            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero",
         );
         return ExitCode::from(2);
     };
     if !names_mappings(Path::new(&mappings)) {
-        eprintln!("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
+        complain("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
         return ExitCode::from(2);
     }
     let bound = BoundConfig {
@@ -111,14 +111,14 @@ fn soak() -> ExitCode {
     match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(failure)) => {
-            eprintln!("kestrike-soak: {failure:?}");
+            complain(format_args!("kestrike-soak: {failure:?}"));
             if let Some(remedy) = failure.remedy() {
-                eprintln!("kestrike-soak: {remedy}");
+                complain(format_args!("kestrike-soak: {remedy}"));
             }
             ExitCode::from(1)
         }
         Err(error) => {
-            eprintln!("kestrike-soak: {error}");
+            complain(format_args!("kestrike-soak: {error}"));
             ExitCode::from(2)
         }
     }

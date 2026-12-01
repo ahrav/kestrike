@@ -27,8 +27,8 @@ use super::volume_tests::{
     CHUNK, SESSION, TICK, arena_with_reads, attach, place, record, storage_reading_ahead_by,
 };
 use super::{ReadEvent, ReadOp};
-use crate::storage::device::sim::{Event, Fault};
-use crate::storage::device::{CommandToken, DeviceStatus};
+use crate::storage::device::sim::{Event, Fault, SimControl};
+use crate::storage::device::{CommandToken, DeviceStatus, Operation};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/read.qnt");
 const STATE: &str = "readCase::read::st";
@@ -62,7 +62,7 @@ const FIXTURES: [(&str, &str); 16] = fixtures![
 
 /// How the replay maps a model step to production inputs.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Driver {
+pub(crate) enum Driver {
     /// Every model step runs its production input.
     Faithful,
     /// A terminal the model records as failed completes as read.
@@ -94,40 +94,132 @@ fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
 
-/// The events the model's step delivers: each handed-off command's chunk
-/// range, then its `Done`.
-fn delivered(ev: &Value) -> Vec<String> {
-    let mut events: Vec<String> = ev["handed"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|command| format!("{:?}", RANGES[command.as_u64().unwrap() as usize - 1]))
-        .collect();
-    match ev["done"].as_str().unwrap() {
-        "" => {}
-        status => events.push(format!("Done {status}")),
-    }
-    events
+/// The read a trace drives, and what the replay reads back from it.
+pub(crate) trait Driven<'a> {
+    /// The model instance the read realises: its commands and its read-ahead.
+    fn instance(&self) -> (u64, u64);
+    /// Admits the read, which submits its first command.
+    fn admit(&mut self) -> Result<(), String>;
+    /// Grants the read one command and names the answer.
+    fn grant(&mut self) -> String;
+    /// Cancels the read and names a refusal.
+    fn cancel(&mut self) -> String;
+    fn control(&self) -> &SimControl;
+    /// One device step and one tick.
+    fn step(&mut self, out: &mut Vec<ReadEvent<'a>>);
+    /// Steps after each input, enough for the volume to finish what the input enabled.
+    fn steps(&self) -> usize;
+    fn drained(&self) -> bool;
+    fn payload(&self) -> &[u8];
+    /// The name of a handed-off payload range.
+    fn handed(&self, range: &std::ops::Range<u64>) -> String;
+    /// The name of the range command `command` hands off, counted from 1.
+    fn command(&self, command: u64) -> String;
 }
 
-/// Replays one trace and returns the `(action, result, done)` of every state,
-/// `init` first.
+/// The record of [`RANGES`] on a volume that reads one command ahead.
+struct Record<'s, 'a> {
+    volume: super::volume_tests::TestVolume<'s, 'a>,
+    control: SimControl,
+    placed: super::volume_tests::Record,
+    op: Option<ReadOp>,
+}
+
+impl<'a> Driven<'a> for Record<'_, 'a> {
+    fn instance(&self) -> (u64, u64) {
+        (RANGES.len() as u64, 1)
+    }
+
+    fn admit(&mut self) -> Result<(), String> {
+        let op = self.volume.read_raw(&self.placed.read, u64::MAX);
+        self.op = Some(op.map_err(|refusal| format!("{refusal:?}"))?);
+        Ok(())
+    }
+
+    fn grant(&mut self) -> String {
+        match self.volume.grant_read(self.op.expect("an admitted read")) {
+            Ok(grant) => format!("{grant:?}"),
+            Err(refusal) => format!("{refusal:?}"),
+        }
+    }
+
+    fn cancel(&mut self) -> String {
+        match self.volume.cancel_read(self.op.expect("an admitted read")) {
+            Ok(()) => String::new(),
+            Err(refusal) => format!("{refusal:?}"),
+        }
+    }
+
+    fn control(&self) -> &SimControl {
+        &self.control
+    }
+
+    fn step(&mut self, out: &mut Vec<ReadEvent<'a>>) {
+        step(&mut self.volume, &self.control, 0, out);
+    }
+
+    fn steps(&self) -> usize {
+        3
+    }
+
+    fn drained(&self) -> bool {
+        self.op.is_some_and(|op| self.volume.read_drained(op))
+    }
+
+    fn payload(&self) -> &[u8] {
+        &self.placed.payload
+    }
+
+    fn handed(&self, range: &std::ops::Range<u64>) -> String {
+        format!(
+            "{:?}",
+            range.start / u64::from(CHUNK)..range.end / u64::from(CHUNK)
+        )
+    }
+
+    fn command(&self, command: u64) -> String {
+        format!("{:?}", RANGES[command as usize - 1])
+    }
+}
+
+/// Replays one trace against the record of [`RANGES`]; see [`replay_on`].
+fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, String> {
+    let storage = storage_reading_ahead_by(2, 1);
+    let arena = arena_with_reads(5, 2 * CHUNK);
+    let (volume, control) = attach(&storage, &arena, TICK);
+    let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
+    place(&storage, &control, &placed);
+    let mut read = Record {
+        volume,
+        control,
+        placed,
+        op: None,
+    };
+    replay_on(json, driver, &mut read)
+}
+
+/// Replays one trace against `read` and returns the `(action, result, done)`
+/// of every state, `init` first.
 ///
 /// # Errors
 ///
-/// A trace that does not parse, has no states, or whose model digest or
-/// length is wrong; otherwise the first state whose recorded action differs
-/// from its event's or is unknown, whose event lacks its action, result, flag
-/// or outstanding commands, whose admission is refused, whose terminal names
-/// no accepted command, or whose production result, delivered events, newly
-/// accepted command count, drained flag or handed-off bytes differ from the
-/// model's state.
+/// A trace that does not parse, has no states, or whose model digest,
+/// instance or length is wrong; otherwise the first state whose recorded
+/// action differs from its event's or is unknown, whose event lacks its
+/// action, result, flag or outstanding commands, whose admission is refused,
+/// whose terminal names no accepted command, or whose production result,
+/// delivered events, newly accepted command count, drained flag or
+/// handed-off bytes differ from the model's state.
 ///
 /// # Panics
 ///
 /// If a number, the handed-off list, the done string or an outstanding
 /// command the trace records is missing or has another type.
-fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, String> {
+pub(crate) fn replay_on<'a>(
+    json: &str,
+    driver: Driver,
+    read: &mut dyn Driven<'a>,
+) -> Result<Vec<(String, String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
         .iter()
@@ -137,26 +229,22 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
         return Err("fixture model digest".into());
     }
     plain(&mut trace);
+    let meta = &trace["#meta"]["read"];
+    if (meta["commands"].as_u64(), meta["ahead"].as_u64())
+        != (Some(read.instance().0), Some(read.instance().1))
+    {
+        return Err("fixture instance".into());
+    }
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as u64 != n(&trace["#meta"]["read"], "steps") + 1 {
+    if states.len() as u64 != n(meta, "steps") + 1 {
         return Err("fixture length".into());
     }
-    let storage = storage_reading_ahead_by(2, 1);
-    let arena = arena_with_reads(5, 2 * CHUNK);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
-    place(&storage, &control, &placed);
+    // The read commands the device accepted before the trace's first input.
+    let earlier = submitted(read.control()).len();
     // The read's commands in submission order, each held at its acceptance.
     let mut tokens: Vec<CommandToken> = Vec::new();
-    let accepted = |tokens: &mut Vec<CommandToken>| {
-        let all: Vec<CommandToken> = control
-            .events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Submitted(token, _) => Some(*token),
-                _ => None,
-            })
-            .collect();
+    let accepted = |control: &SimControl, tokens: &mut Vec<CommandToken>| {
+        let all = submitted(control).split_off(earlier);
         let new = all.len() - tokens.len();
         for token in &all[tokens.len()..] {
             control.hold(*token);
@@ -164,7 +252,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
         *tokens = all;
         new
     };
-    let mut op: Option<ReadOp> = None;
     let mut out = Vec::with_capacity(16);
     let mut bytes = Vec::new();
     let mut reached = vec![("init".to_owned(), String::new(), String::new())];
@@ -177,24 +264,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
         }
         let result = match act {
             "admit" => {
-                op = Some(
-                    volume
-                        .read_raw(&placed.read, u64::MAX)
-                        .map_err(|refusal| format!("admit at {i}: {refusal:?}"))?,
-                );
+                read.admit()
+                    .map_err(|refusal| format!("admit at {i}: {refusal}"))?;
                 String::new()
             }
-            "grant" => match volume.grant_read(op.ok_or("no read")?) {
-                Ok(grant) => format!("{grant:?}"),
-                Err(refusal) => format!("{refusal:?}"),
-            },
+            "grant" => read.grant(),
             "cancel" if driver == Driver::CancelDropped => {
                 ev["res"].as_str().ok_or("event result")?.to_owned()
             }
-            "cancel" => match volume.cancel_read(op.ok_or("no read")?) {
-                Ok(()) => String::new(),
-                Err(refusal) => format!("{refusal:?}"),
-            },
+            "cancel" => read.cancel(),
             "terminal" => {
                 let command = n(ev, "arg") as usize - 1;
                 let ok = ev["ok"].as_bool().ok_or("event flag")?;
@@ -209,9 +287,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
                     Some(other) if driver == Driver::OtherReleased => tokens[*other as usize - 1],
                     _ => *tokens.get(command).ok_or("no such command")?,
                 };
-                control.release(token);
+                read.control().release(token);
                 if !ok && driver != Driver::FaultDropped {
-                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    read.control()
+                        .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                 }
                 String::new()
             }
@@ -220,10 +299,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
         if result != ev["res"].as_str().ok_or("event result")? {
             return Err(format!("{act} at {i}: result {result}"));
         }
-        let mut new = accepted(&mut tokens);
-        for _ in 0..3 {
-            step(&mut volume, &control, 0, &mut out);
-            new += accepted(&mut tokens);
+        let mut new = accepted(read.control(), &mut tokens);
+        for _ in 0..read.steps() {
+            read.step(&mut out);
+            new += accepted(read.control(), &mut tokens);
         }
         let mut events = Vec::new();
         for event in out.drain(..) {
@@ -232,16 +311,23 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
                     if range.start != bytes.len() as u64 {
                         return Err(format!("bytes at {i}: a chunk out of payload order"));
                     }
-                    events.push(format!(
-                        "{:?}",
-                        range.start / u64::from(CHUNK)..range.end / u64::from(CHUNK)
-                    ));
+                    events.push(read.handed(&range));
                     bytes.extend_from_slice(chunk.bytes());
                 }
                 ReadEvent::Done { status, .. } => events.push(format!("Done {status:?}")),
             }
         }
-        if events != delivered(ev) {
+        let mut delivered: Vec<String> = ev["handed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| read.command(command.as_u64().unwrap()))
+            .collect();
+        match ev["done"].as_str().unwrap() {
+            "" => {}
+            status => delivered.push(format!("Done {status}")),
+        }
+        if events != delivered {
             return Err(format!("{act} at {i}: events {events:?}"));
         }
         if new as u64 != n(ev, "issued") {
@@ -252,11 +338,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
                 .as_array()
                 .ok_or("outstanding commands")?
                 .is_empty();
-        if op.is_some_and(|op| volume.read_drained(op)) != drained {
+        if read.drained() != drained {
             return Err(format!("drained at {i}: {}", !drained));
         }
-        if !placed.payload.starts_with(&bytes)
-            || (ev["done"] == "Complete" && bytes != placed.payload)
+        if !read.payload().starts_with(&bytes)
+            || (ev["done"] == "Complete" && bytes != read.payload())
         {
             return Err(format!("bytes at {i}: {} handed off", bytes.len()));
         }
@@ -267,6 +353,18 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, S
         ));
     }
     Ok(reached)
+}
+
+/// The tokens of the read commands the device accepted, oldest first.
+fn submitted(control: &SimControl) -> Vec<CommandToken> {
+    control
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Submitted(token, Operation::Read) => Some(*token),
+            _ => None,
+        })
+        .collect()
 }
 
 fn fixture(name: &str) -> &'static str {

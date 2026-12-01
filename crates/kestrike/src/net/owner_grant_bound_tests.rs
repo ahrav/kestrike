@@ -1,16 +1,18 @@
 //! The read commands the owner grants one bound read.
 //!
-//! The owner grants each bound read the commands its request asks for, up to `1 + read_ahead`; a read
-//! answered `Exhausted` takes no further grants.
+//! The owner grants each bound read the commands its request asks for, and a request asks while it has a free
+//! buffer of its `BUFFERS_PER_READ + read_ahead`; a read answered `Exhausted` takes no further grants.
 //!
 //! The scenario starts an owner over the simulated device and link of `net::owner_tests`, on a volume that
 //! reads 0 commands ahead and on one that reads 1 ahead, publishes one object of four read commands, and opens
 //! one client whose window is one fragment. The client sends its GET and then stops polling, so it acknowledges
 //! nothing. The owner and the device then turn `SILENT_TURNS` times, the device answering every command, and
 //! the test counts the read commands the volume accepted since the GET (`Owner::volume_report().reads_submitted`).
-//! The count must reach `1 + read_ahead` and never pass it. The counterpart test runs the same steps with a client
-//! that keeps polling and releases what it receives: it takes all four commands and delivers the exact bytes,
-//! so the bound the scenario reads is the owner's grant bound and not the size of the object.
+//! The count must reach `BUFFERS_PER_READ + read_ahead` and never pass it: each command's chunk stays in one of the
+//! request's buffers, since the client acknowledges nothing, and a request whose buffers are full asks for no
+//! command. The counterpart test runs the same steps with a client that keeps polling and releases what it
+//! receives: it takes all four commands and delivers the exact bytes, so the bound the scenario reads is the
+//! owner's grant bound and not the size of the object.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +23,7 @@ use crate::storage::owner_fixture::{arena, storage_reading_ahead_by};
 
 use super::client::Client;
 use super::fetch::{Outcome, Releases};
+use super::geometry::BUFFERS_PER_READ;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner_tests::{
     TestOwner, client_config, collect, configured_client, drive, key, open, payload, pool, start,
@@ -109,8 +112,8 @@ fn commands_for_a_silent_client(ahead: u8) -> Vec<u64> {
     counts
 }
 
-fn the_silent_client_takes_one_plus_read_ahead(ahead: u8) {
-    let bound = 1 + u64::from(ahead);
+fn the_silent_client_fills_its_buffers(ahead: u8) {
+    let bound = u64::from(BUFFERS_PER_READ) + u64::from(ahead);
     assert!(
         bound < OBJECT_COMMANDS,
         "premise: the object needs more commands than the bound allows, {ahead} ahead"
@@ -124,29 +127,29 @@ fn the_silent_client_takes_one_plus_read_ahead(ahead: u8) {
     for (turn, count) in counts.iter().enumerate() {
         assert!(
             *count <= bound,
-            "a bound read is granted at most 1 + read_ahead = {bound} commands, but the volume took {count} \
-             for a client that acknowledged nothing, by owner turn {turn}, {ahead} ahead"
+            "a bound read is granted at most BUFFERS_PER_READ + read_ahead = {bound} commands, but the volume \
+             took {count} for a client that acknowledged nothing, by owner turn {turn}, {ahead} ahead"
         );
     }
     assert_eq!(
         last, bound,
-        "a bound read is granted the commands its request asks for, up to 1 + read_ahead = {bound}, \
-         {ahead} ahead"
+        "a bound read is granted the commands its request asks for, up to BUFFERS_PER_READ + read_ahead = \
+         {bound}, {ahead} ahead"
     );
 }
 
-/// On a volume that reads no command ahead: the GET of a silent one-fragment client takes exactly one
-/// read command.
+/// On a volume that reads no command ahead: the GET of a silent one-fragment client takes exactly two
+/// read commands, one for each of its buffers.
 #[test]
-fn a_silent_client_is_granted_one_command_on_a_volume_that_reads_none_ahead() {
-    the_silent_client_takes_one_plus_read_ahead(0);
+fn a_silent_client_is_granted_two_commands_on_a_volume_that_reads_none_ahead() {
+    the_silent_client_fills_its_buffers(0);
 }
 
-/// On a volume that reads one command ahead: the GET of a silent one-fragment client takes exactly two
-/// read commands.
+/// On a volume that reads one command ahead: the GET of a silent one-fragment client takes exactly three
+/// read commands, one for each of its buffers.
 #[test]
-fn a_silent_client_is_granted_two_commands_on_a_volume_that_reads_one_ahead() {
-    the_silent_client_takes_one_plus_read_ahead(1);
+fn a_silent_client_is_granted_three_commands_on_a_volume_that_reads_one_ahead() {
+    the_silent_client_fills_its_buffers(1);
 }
 
 /// The counterpart without the fault: the same owner, object and one-fragment window with a client that keeps
