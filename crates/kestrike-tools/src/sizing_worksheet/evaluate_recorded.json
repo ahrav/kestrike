@@ -9,7 +9,7 @@
   "self_test_sha256": "cc961385281de581419707e863b1ce063129c0df07abfe0f2036b497c4315e1d",
   "measurement_frame_sha256": "37d4dce44be5ef720255aee2c3bc6a05c22b2beea907b434451dc560e9f9b8b2",
   "manifest_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
-  "recorder_sha256": "f3ea1649bfd0f409b13724011b50dd5d3cbbca1abe18549c3b4e64d8619ebaee",
+  "recorder_sha256": "6d51a2cbfc9327ea63b0011479f71c874c1b85fb4bf57e5b88531b11fe239211",
   "commands": [
    "python3 -I record.py <checkout at 15466011f8d015236bd6e288b462a0ec909db447> evaluate_recorded.json"
   ]
@@ -4732,8 +4732,8 @@
    },
    {
     "arrangement": 1,
-    "sha256": "885d68db795883e5427671477a864300b780e715abcfa0ffeaea8a072b49ce89",
-    "order_sha256": "bb6c43533c013048053f751442d34eff6c405e79709526d1dc74bad9b7a87dab"
+    "sha256": "db6acf6005492e2c2c4e28da7ce866ae0152745c66b6c27179d1c56007f176a4",
+    "order_sha256": "fe94a938512bf22e823e3234df40b7c32020aab2a84cfa5a54dc2f3e3d1d84b1"
    }
   ],
   "each_refusal_of_a_row_fires_beside_the_filled_worksheet_that_passes": [

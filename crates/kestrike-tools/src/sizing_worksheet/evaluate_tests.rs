@@ -1431,7 +1431,7 @@ mod new {
         let keys_refused = "malformed sizing worksheet: the worksheet keys are not";
         let values_refused =
             "malformed inputs file: it supplies volume_bandwidth, which is no measured input";
-        for (at, (worksheet, refusal)) in [
+        for (arm, (worksheet, refusal)) in [
             (
                 &refused,
                 "malformed inputs file: its keys are not receipt and values",
@@ -1444,15 +1444,26 @@ mod new {
         .into_iter()
         .enumerate()
         {
-            let found = run
-                .evaluate(worksheet, &held, &COUNTS)
-                .expect_err("a check refuses");
-            assert!(sentence(&found).starts_with(refusal), "arm {at}: {found}");
+            let (found, opened) = run.watched(worksheet, &held, &COUNTS);
+            let found = found.expect_err("a check refuses");
+            assert!(sentence(&found).starts_with(refusal), "arm {arm}: {found}");
+            let receipt = file_name(at(
+                &Placed::of(run.arrangement(arm)).document,
+                &["receipt", "path"],
+            ));
+            assert!(!opened.contains(&receipt), "arm {arm} reads no receipt");
         }
-        let out = run
-            .evaluate(&sheet, &held, &COUNTS)
-            .expect("an absent receipt leaves the values admitted to their checks");
+        let (out, opened) = run.watched(&sheet, &held, &COUNTS);
+        let out = out.expect("a receipt off its digest leaves the values admitted to their checks");
         assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
+        let receipt = file_name(at(
+            &Placed::of(run.arrangement(5)).document,
+            &["receipt", "path"],
+        ));
+        assert!(
+            opened.contains(&receipt),
+            "the control arm reads the receipt"
+        );
         run.done();
     }
 
@@ -1535,7 +1546,7 @@ mod new {
         );
         let out = full(&mut run, |sheet| {
             match object_mut(sheet, &["scenarios", TAKEOVER]).get_mut("capacity") {
-                Some(Value::Array(rows)) => rows.push(text("store_load")),
+                Some(Value::Array(rows)) => rows.push(text("volume_attachments")),
                 other => panic!("a capacity list, not {other:?}"),
             }
         });
@@ -1544,11 +1555,15 @@ mod new {
         assert_eq!(
             listed
                 .iter()
-                .filter(|row| **row == text("store_load"))
+                .filter(|row| **row == text("volume_attachments"))
                 .count(),
             2
         );
         assert_eq!(at(scenario, &["unfit"]), &texts(&[]));
+        assert_eq!(
+            at(scenario, &["capacity", "tightest"]),
+            &text("volume_attachments")
+        );
         assert!(!keys(at(scenario, &["capacity"])).contains(&"tied".to_owned()));
         run.done();
     }

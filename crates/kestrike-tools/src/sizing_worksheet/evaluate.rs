@@ -61,7 +61,7 @@ pub const ESTIMATE: &str = "each measured input enters at the scenario's quantil
 /// worksheet`. The refusals and faults of [`check`], [`check_values`], [`receipt_problem`],
 /// [`calibration_problem`], [`admit`] and [`Expression::derive`] pass through. A fault stands for a
 /// member the evaluation reads that is absent or of another type, a step ratio that is an integer
-/// past the range of a double, a step with no rows, or a scenario with no scored steps.
+/// past the range of a double, a step with no rows, or a scenario whose `steps` list is empty.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(
     worksheet: &Value,
