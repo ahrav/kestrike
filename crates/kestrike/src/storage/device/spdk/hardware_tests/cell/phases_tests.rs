@@ -773,7 +773,7 @@ fn each_zeroing_removes_the_owner_file_ahead_of_its_open() {
 
 #[test]
 fn the_fixture_pair_agrees_with_its_workload_file_and_the_golden_tape_with_the_golden_samples() {
-    let golden = Tape::parse(TAPE).unwrap().header;
+    let golden = Tape::parse(TAPE).unwrap().header().clone();
     let first = SAMPLES.lines().next().unwrap();
     let samples: Value = serde_json::from_str(first).unwrap();
     assert_eq!(samples["workload_sha256"], golden.workload_sha256.as_str());
@@ -783,7 +783,7 @@ fn the_fixture_pair_agrees_with_its_workload_file_and_the_golden_tape_with_the_g
 
     {
         let (plan, tape, workload) = (planned(200_000), WARM_TAPE, WARM_WORKLOAD);
-        let header = Tape::parse(tape).unwrap().header;
+        let header = Tape::parse(tape).unwrap().header().clone();
         let digest: String = (Sha256::digest(workload.as_bytes()).iter())
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -864,43 +864,60 @@ fn a_plan_of_no_slot_is_refused_ahead_of_the_first_clock_reading() {
 
 #[test]
 fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
-    let mut short = Tape::parse(TAPE).unwrap();
-    short.open.truncate(3);
-    let mut bare = Tape::parse(TAPE).unwrap();
-    bare.saturation.clear();
-    let mut classed = Tape::parse(TAPE).unwrap();
-    classed.load[0].request.class = 2;
-    let mut long = Tape::parse(TAPE).unwrap();
-    long.open.push(long.open[0]);
-    let mut rated = Tape::parse(TAPE).unwrap();
-    rated.rate = 9;
-    let mut loaded = Tape::parse(TAPE).unwrap();
-    loaded.load.pop();
-    let mut cycled = Tape::parse(TAPE).unwrap();
-    cycled.saturation.pop();
+    let lines: Vec<&str> = TAPE.lines().collect();
+    let at = |opening: &str| lines.iter().position(|line| line.starts_with(opening));
+    let open_at = at("{\"section\":\"open\"").unwrap();
+    let behind = at("{\"section\":\"saturation\"").unwrap();
+    let parsed = |lines: &[&str]| {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        assert_ne!(text, TAPE);
+        Tape::parse(&text).unwrap()
+    };
+    let changed = |row: &str, to: &str| {
+        let at = lines.iter().position(|line| *line == row).unwrap();
+        let mut lines = lines.clone();
+        lines[at] = to;
+        parsed(&lines)
+    };
+    let opening = |rows: usize, rate: u64| {
+        format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}")
+    };
+    assert_eq!(lines[open_at], opening(9, 3));
+
+    let mut short = lines.clone();
+    let three = opening(3, 3);
+    short[open_at] = &three;
+    short.drain(open_at + 4..behind);
+    let short = parsed(&short);
+    let mut long = lines.clone();
+    let ten = opening(10, 3);
+    long[open_at] = &ten;
+    long.insert(behind, "[3000000,\"get\",4,1,1]");
+    let long = parsed(&long);
+    let nine = opening(9, 9);
+    let offsets: Vec<String> = (lines[open_at + 1..behind].iter().enumerate())
+        .map(|(index, row)| {
+            let rest = row.split_once(',').unwrap().1;
+            format!("[{},{rest}", index as u64 * SECOND_US / 9)
+        })
+        .collect();
+    let mut rated = lines.clone();
+    rated[open_at] = &nine;
+    for (row, offset) in rated[open_at + 1..behind].iter_mut().zip(&offsets) {
+        *row = offset;
+    }
+    let rated = parsed(&rated);
+    let classed = changed("[null,\"fill\",0,1,1]", "[null,\"fill\",0,2,1]");
     let whole = Tape::parse(TAPE).unwrap();
     let populated = Plan {
         population: 9,
         ..plan()
     };
-    let mut reclassed = Tape::parse(TAPE).unwrap();
-    assert!(reclassed.open[0].request.key < 8);
-    reclassed.open[0].request.class = 0;
-    let mut spun = Tape::parse(TAPE).unwrap();
-    spun.saturation[0].request.class = 0;
-    let mut missed = Tape::parse(TAPE).unwrap();
-    assert_eq!(
-        (missed.open[1].request.key, missed.open[5].request.key),
-        (8, 9)
-    );
-    missed.open[5].request.key = 8;
-    let mut far = Tape::parse(TAPE).unwrap();
-    far.open[1].request.key = 9;
-    let mut unordered = Tape::parse(TAPE).unwrap();
-    unordered.load.swap(2, 5);
-    let taped = [
-        short, bare, classed, long, rated, loaded, cycled, reclassed, spun, missed, far, unordered,
-    ];
+    let reclassed = changed("[0,\"get\",4,1,1]", "[0,\"get\",4,0,1]");
+    let spun = changed("[null,\"get\",7,1,1]", "[null,\"get\",7,0,1]");
+    let missed = changed("[1666666,\"get\",9,1,1]", "[1666666,\"get\",8,1,1]");
+    let far = changed("[333333,\"get\",8,1,1]", "[333333,\"get\",9,1,1]");
+    let taped = [short, classed, long, rated, reclassed, spun, missed, far];
     let planned = taped.into_iter().map(|tape| (plan(), tape));
     for (plan, tape) in planned.chain([(populated, whole)]) {
         let plan = Plan {
@@ -1166,7 +1183,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
     ] {
         let mut samples = Samples::bounded(u64::MAX);
         samples.header(&header, "r").unwrap();
-        samples.begin("load", 1, None).unwrap();
+        samples.begin("steady", 1, None).unwrap();
         let before = samples.text().len();
         let row = sample(number, op, outcome);
         samples.take(row).unwrap();
@@ -1223,29 +1240,36 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         (Outcome::Error, "error"),
     ];
     let (mut rows, mut cuts) = (0, 0);
-    for (op, op_word) in ops {
-        for (outcome, word) in outcomes {
-            let mut samples = Samples::bounded(u64::MAX);
-            samples.header(&header, "r").unwrap();
-            samples.begin("load", 1, None).unwrap();
-            let before = samples.text().len();
-            let taken = samples.take(sample(7, op, outcome));
-            samples.rows().unwrap();
-            let written = &samples.text()[before..];
-            if listed.contains(&(op_word, word)) {
-                assert!(taken.is_ok(), "{op_word} {word}");
-                let row = format!("[7,7,7,\"{op_word}\",7,7,\"{word}\"]\n");
-                assert_eq!(written, row);
-                rows += 1;
-            } else {
-                let pair = format!("samples: a row of {op_word} {word}");
-                assert_eq!(taken.unwrap_err().what, pair);
-                assert_eq!(written, "");
-                cuts += 1;
+    for phase in PHASES.map(Some).into_iter().chain([None]) {
+        for (op, op_word) in ops {
+            for (outcome, word) in outcomes {
+                let mut samples = Samples::bounded(u64::MAX);
+                samples.header(&header, "r").unwrap();
+                if let Some(phase) = phase {
+                    samples.begin(phase, 1, None).unwrap();
+                }
+                let before = samples.text().len();
+                let taken = samples.take(sample(7, op, outcome));
+                samples.rows().unwrap();
+                let written = &samples.text()[before..];
+                let filling = matches!(phase, Some("load" | "refill"));
+                let placed = phase.is_some() && !(filling && op == Op::Get);
+                if placed && listed.contains(&(op_word, word)) {
+                    assert!(taken.is_ok(), "{phase:?} {op_word} {word}");
+                    let row = format!("[7,7,7,\"{op_word}\",7,7,\"{word}\"]\n");
+                    assert_eq!(written, row);
+                    rows += 1;
+                } else {
+                    let under = phase.unwrap_or("no phase");
+                    let pair = format!("samples: a row of {op_word} {word} under {under}");
+                    assert_eq!(taken.unwrap_err().what, pair);
+                    assert_eq!(written, "");
+                    cuts += 1;
+                }
             }
         }
     }
-    assert_eq!((rows, cuts), (7, 8));
+    assert_eq!((rows, cuts), (3 * 7 + 2 * 3, 3 * 8 + 2 * 12 + 15));
 }
 
 fn reading_of(watch: &Watch, at_us: u64) -> u64 {

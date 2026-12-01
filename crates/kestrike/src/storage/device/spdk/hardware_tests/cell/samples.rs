@@ -30,12 +30,14 @@ pub(crate) struct Samples {
     limit: u64,
 }
 
-fn listed(op: Op, outcome: Outcome) -> bool {
+fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
     use Outcome::{Acked, Error, Hit, Miss, Refused};
-    matches!(
-        (op, outcome),
-        (Op::Get, Hit | Miss | Refused | Error) | (Op::Fill, Acked | Refused | Error)
-    )
+    match (phase, op, outcome) {
+        (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
+        (_, Op::Get, Hit | Miss | Refused | Error) => true,
+        (_, Op::Fill, Acked | Refused | Error) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
@@ -127,9 +129,12 @@ impl Samples {
 
     pub(crate) fn take(&mut self, sample: Sample) -> Result<(), Cut> {
         let (op, outcome) = (sample.op, sample.outcome);
-        if !listed(op, outcome) {
+        if !listed(self.open, op, outcome) {
             let (op, outcome) = (op.word(), outcome.word());
-            return Err(Cut::new(format!("samples: a row of {op} {outcome}")));
+            let phase = self.open.unwrap_or("no phase");
+            return Err(Cut::new(format!(
+                "samples: a row of {op} {outcome} under {phase}"
+            )));
         }
         let total = self.fits(row_bytes(&sample))?;
         let short = |_| Cut::new("samples: no memory for a row");

@@ -8,9 +8,9 @@ use super::tape::Tape;
 fn a_malformed_tape_is_refused() {
     let tape = Tape::parse(TAPE).unwrap();
     for (section, rows) in [
-        ("load", &tape.load),
-        ("open", &tape.open),
-        ("saturation", &tape.saturation),
+        ("load", tape.load()),
+        ("open", tape.open()),
+        ("saturation", tape.saturation()),
     ] {
         let read: Vec<_> = (rows.iter())
             .map(|row| {
@@ -33,7 +33,7 @@ fn a_malformed_tape_is_refused() {
         assert_eq!(read, lines_of(TAPE, section), "{section}");
     }
     let rate = lines_of(TAPE, "open").len() as u64 / 3;
-    assert_eq!(tape.rate, rate);
+    assert_eq!(tape.rate(), rate);
 
     let at = |start: &str| {
         TAPE.lines()
@@ -103,12 +103,12 @@ fn refusal(text: &str) -> String {
 #[test]
 fn a_row_of_another_operation_version_or_offset_is_refused() {
     let tape = Tape::parse(TAPE).unwrap();
-    let rate = u128::from(tape.rate);
-    for (at, row) in tape.open.iter().enumerate() {
+    let rate = u128::from(tape.rate());
+    for (at, row) in tape.open().iter().enumerate() {
         let due = at as u128 * 1_000_000 / rate;
         assert_eq!(row.offset_us.map(u128::from), Some(due));
     }
-    let second = tape.open[1];
+    let second = tape.open()[1];
     let line = |offset: u64, op: &str, row: &super::timed::Row, version: u64| {
         let (key, class) = (row.request.key, row.request.class);
         format!("\n[{offset},\"{op}\",{key},{class},{version}]\n")
@@ -151,7 +151,7 @@ fn a_header_reads_in_the_generator_spelling_of_control_characters() {
     };
     let spelled = "a\\u0009\\u000a\\u0001\\u000d\\u0008\\u000c\\\"\\\\n";
     let tape = Tape::parse(&header(spelled)).unwrap();
-    assert_eq!(tape.header.kind, "a\t\n\u{1}\r\u{8}\u{c}\"\\n");
+    assert_eq!(tape.header().kind, "a\t\n\u{1}\r\u{8}\u{c}\"\\n");
     assert_eq!(refusal(&header("a\\t")), "line 1: the tape's header");
 }
 

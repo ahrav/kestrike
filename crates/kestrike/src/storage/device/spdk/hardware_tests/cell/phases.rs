@@ -140,7 +140,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         span: Span,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
-        let seed = self.tape.header.seed;
+        let seed = self.tape.header().seed;
         let Some(mut ops) = Local::new(self.rig, &mut tenure, seed, &shape.classes) else {
             return Err(self.halt(tenure, Cut::new("reader")));
         };
@@ -176,18 +176,17 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn fits(&self) -> bool {
         let (tape, plan) = (self.tape, self.plan);
         let spans = plan.steady_s.max(plan.restart_span_s);
-        let sized = |rows: &[Row]| rows.len() as u64 == plan.population;
-        let classed = (tape.load.iter().chain(&tape.open).chain(&tape.saturation))
+        let (load, open, saturation) = (tape.load(), tape.open(), tape.saturation());
+        let classed = (load.iter().chain(open).chain(saturation))
             .all(|row| row.request.class < plan.shape.classes.len());
-        let ordered = (tape.load.iter().enumerate()).all(|(at, row)| row.request.key == at as u64);
         let loaded = |row: &Row| {
             let load = usize::try_from(row.request.key)
                 .ok()
-                .and_then(|key| tape.load.get(key));
+                .and_then(|key| load.get(key));
             load.is_some_and(|load| load.request.class == row.request.class)
         };
         let mut misses = 0u64;
-        let keyed = tape.open.iter().all(|row| {
+        let keyed = open.iter().all(|row| {
             if row.request.key < plan.population {
                 return loaded(row);
             }
@@ -196,14 +195,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             next
         });
         plan.population > 0
-            && tape.rate == plan.rate
-            && plan.rate.checked_mul(spans) == Some(tape.open.len() as u64)
-            && sized(&tape.load)
-            && sized(&tape.saturation)
+            && tape.rate() == plan.rate
+            && plan.rate.checked_mul(spans) == Some(open.len() as u64)
+            && load.len() as u64 == plan.population
             && classed
-            && ordered
             && keyed
-            && tape.saturation.iter().all(loaded)
+            && saturation.iter().all(loaded)
     }
 
     fn all(&mut self) -> Result<(), Cut> {
@@ -233,10 +230,10 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let storages = Storages::default();
         let (tenure, _) = self.open(&storages, None)?;
         let (tenure, _) = self.begin(tenure, "load")?;
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, whole)?;
+        let tenure = self.timed(tenure, tape.load(), Mode::Closed, whole)?;
 
         let (tenure, begin_us) = self.begin(tenure, "steady")?;
-        let rows = &tape.open[..steady];
+        let rows = &tape.open()[..steady];
         let open = Mode::Open {
             begin_us,
             until_us: None,
@@ -246,7 +243,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, begin_us) = self.begin(tenure, "saturation")?;
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
-        let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default())?;
+        let tenure = self.timed(tenure, tape.saturation(), cycle, Span::default())?;
         clean_stop(
             self.rig,
             tenure,
@@ -264,7 +261,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             begin_us: command_us,
             until_us: Some(until),
         };
-        let tenure = self.timed(tenure, &tape.open, replay, Span::default())?;
+        let tenure = self.timed(tenure, tape.open(), replay, Span::default())?;
         stop(self.rig, tenure)?;
         drop(storages);
 
@@ -285,7 +282,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             cap_us: Some(cap),
             ..Span::default()
         };
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, span)?;
+        let tenure = self.timed(tenure, tape.load(), Mode::Closed, span)?;
         stop(self.rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -319,7 +316,7 @@ pub(crate) fn five_phases<'a, R: CellRig<'a>>(
         opens,
         marker: std::marker::PhantomData,
     };
-    let cut = (runner.samples.header(&tape.header, &plan.run))
+    let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| runner.all())
         .err()
         .map(|cut| cut.what);
