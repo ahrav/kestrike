@@ -523,3 +523,45 @@ fn a_client_of_another_session_starts_no_operation() {
     );
     assert_eq!(owner.join().unwrap(), Vec::<u64>::new());
 }
+
+#[test]
+fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
+    let scratch = Scratch::new();
+    let late = format!("{}\n", told(7, 9, "acked")).into_bytes();
+    let peer = peer(scratch.path(), vec![late]);
+    let mut remote = remote(scratch.path(), LIMIT_US);
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Error)]);
+    let later = remote.call(asked(Op::Get, 1, 0));
+    assert!(
+        later.as_ref().is_err_and(|error| error.contains("earlier")),
+        "{later:?}"
+    );
+    assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
+    drop(remote);
+    let heard = peer.join().unwrap();
+    assert_eq!(heard[0].len(), 2, "the peer heard no request behind the failed one: {heard:?}");
+}
+
+#[test]
+fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call() {
+    let scratch = Scratch::new();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let miss = format!("{}\n", told(0, 9, "miss")).into_bytes();
+    let peer = peer(scratch.path(), vec![acked.clone(), miss, acked]);
+    let mut ended = Vec::new();
+    let mut read = remote(scratch.path(), LIMIT_US);
+    assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
+    read.step(&mut ended);
+    drop(read);
+    let mut filled = remote(scratch.path(), LIMIT_US);
+    assert_eq!(filled.start(0, asked(Op::Fill, 1, 1)), None);
+    filled.step(&mut ended);
+    drop(filled);
+    assert_eq!(ended, [(0, Outcome::Error), (0, Outcome::Error)]);
+    let called = remote(scratch.path(), LIMIT_US).call(asked(Op::Get, 1, 0));
+    assert_eq!(called.map(|reply| reply.replied), Ok(Replied::Acked));
+    peer.join().unwrap();
+}

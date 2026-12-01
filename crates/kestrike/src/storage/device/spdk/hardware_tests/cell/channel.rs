@@ -378,14 +378,15 @@ fn dial(path: &Path) -> std::io::Result<UnixStream> {
 
 /// The client side of the owner's socket, with one operation pending at a time.
 ///
-/// `connect` retries until `limit_us` on `clock`, in microseconds, and keeps the time it was given as `span_us`. Each later operation may wait `span_us`, counted from that operation's start, across its send and its reply. A reply is accepted as one line within `2 * largest + 1024` bytes, of the request's id and of the expected session; a reply that names another run or cycle is an identity error.
+/// `connect` retries until `limit_us` on `clock`, in microseconds, and keeps the time it was given as `span_us`. Each later operation may wait `span_us`, counted from that operation's start, across its send and its reply. A reply is accepted as one line within `2 * largest + 1024` bytes, of the request's id and of the expected session; a reply that names another run or cycle is an identity error. A failed send or receive ends the `Remote`: every later operation fails before it writes. Through `Ops`, `step` waits on the socket for the pending reply, a reply of a kind the request cannot take reads `Error`, and a hit is the owner's wire answer, whose bytes `Call::call` returns for the caller to judge.
 pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     stream: UnixStream,
     run: String,
     cycle: u64,
     session: u64,
     next: u64,
-    pending: Option<u64>,
+    pending: Option<(u64, Op)>,
+    broken: bool,
     max_reply: usize,
     block: Vec<u8>,
     clock: C,
@@ -429,6 +430,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             session,
             next: 0,
             pending: None,
+            broken: false,
             max_reply: largest.saturating_mul(2).saturating_add(MAX_REQUEST),
             block: vec![0u8; 65536],
             clock,
@@ -516,6 +518,10 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         if self.pending.is_some() {
             return Some(Outcome::Error);
         }
+        if self.broken {
+            self.reply = Some(Err("the channel failed on an earlier operation".to_owned()));
+            return Some(Outcome::Error);
+        }
         let line = request_line(id, &self.run, self.cycle, request);
         let begun = (self.clock)().ok_or("the clock is unreadable".to_owned());
         let sent = begun.and_then(|now| {
@@ -524,10 +530,11 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         });
         match sent {
             Ok(()) => {
-                self.pending = Some(id);
+                self.pending = Some((id, request.op));
                 None
             }
             Err(error) => {
+                self.broken = true;
                 self.reply = Some(Err(error));
                 Some(Outcome::Error)
             }
@@ -535,17 +542,19 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
     }
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let Some(id) = self.pending.take() else {
+        let Some((id, op)) = self.pending.take() else {
             return;
         };
         let reply = self.received(id);
+        self.broken |= reply.is_err();
+        let read = op == Op::Get;
         let outcome = match &reply {
             Ok(reply) => match reply.replied {
-                Replied::Acked => Outcome::Acked,
-                Replied::Hit { .. } => Outcome::Hit,
-                Replied::Miss => Outcome::Miss,
+                Replied::Acked if !read => Outcome::Acked,
+                Replied::Hit { .. } if read => Outcome::Hit,
+                Replied::Miss if read => Outcome::Miss,
                 Replied::Refused => Outcome::Refused,
-                Replied::Error | Replied::Foreign => Outcome::Error,
+                _ => Outcome::Error,
             },
             Err(_) => Outcome::Error,
         };

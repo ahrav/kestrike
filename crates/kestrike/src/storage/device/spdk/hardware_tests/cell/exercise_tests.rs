@@ -1645,6 +1645,32 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }
 
+#[test]
+fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let key = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Once).unwrap();
+    let (dir, shape) = (cycle.dir(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED + 1, &shape.classes).unwrap();
+    let (outcome, _) = read(&mut ops, key, pattern.class(key));
+    assert_eq!((outcome, ops.verified.is_none()), (Outcome::Error, true));
+    ops.keep_hits = true;
+    let (outcome, _) = read(&mut ops, key, pattern.class(key));
+    assert_eq!(outcome, Outcome::Error, "the owner's own judgment is unchanged");
+    let kept = ops.verified.take().unwrap();
+    assert_eq!((kept.version, kept.bytes), (1, pattern.content(key, 1)));
+    let absent = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Invalidated).unwrap();
+    let (outcome, _) = read(&mut ops, absent, pattern.class(absent));
+    assert_eq!((outcome, ops.verified.is_none()), (Outcome::Miss, true));
+    drop(ops);
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
+}
+
 struct Counted(u32);
 
 impl Call for Counted {
