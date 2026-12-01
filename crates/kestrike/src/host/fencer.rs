@@ -57,7 +57,7 @@ use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 use crate::storage::device::connect::ConnectError;
 pub use crate::storage::device::connect::Connected;
-use crate::storage::device::{Mechanism, Supply, mechanism, reach_of};
+use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism, reach_of};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReservationCommand, ReservationLimits,
@@ -203,6 +203,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     /// `reach_of` classifies the entry's kind and PCI identity as `Instance` or `Attached`. Before running `connect`,
     /// `single_reach` returns `SingleReachCheck::Statement(Statement::Limits)` on `Some(Mechanism::NvmeReservations)`
     /// and `SingleReachCheck::Statement(Statement::Neither)` on each remaining result and on a `Shared` reach.
+    /// `Fencer::single_reach` requires the build to supply `mapped.kind`.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
@@ -219,6 +220,9 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
         let reach = reach_of(mapped.kind, mapped.pci);
         if reach == Reach::Shared {
             return Err(SingleReachCheck::Statement(Statement::Neither));
+        }
+        if !attaches_kind(mapped.kind) {
+            return Err(SingleReachCheck::Unsupplied(mapped.kind));
         }
         Ok(Self {
             arena,

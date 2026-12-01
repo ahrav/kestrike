@@ -984,7 +984,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
   refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's read of the shard record failed
   behind a confirming write that was refused or whose reply was lost (`SingleReachCheck::Reread`; a `confirm` that
-  reruns reads `entries.ended` `rerun`), and a coverage refusal of the classes that
+  reruns reads `entries.ended` `rerun`), `driver` where this build attaches no device of the mapped kind
+  (`SingleReachCheck::Unsupplied`, refused before any store write), and a coverage refusal of the classes that
   [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No rerun follows a park and no retirement
   request stands behind it: escalate to `{escalation_owner}` with the entry and the shard record. Behind a parked
   `confirm` the record is unread: read the shard record first, and name in the escalation whether it names a

@@ -72,7 +72,8 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   ([a full registrant table](#a-full-registrant-table)). Beside a shard record of single reach
   (`Reach::Instance` or `Reach::Attached`) the restart issues no reservation command, and two labels name more:
   `driver` also names an attach refusal outside `restart::Driver`, a driver that states reservation limits or
-  no single reach, and a device whose mapped reach differs from the record's; `ready` also names a fence the
+  no single reach, a device whose mapped reach differs from the record's, and a mapped kind this build attaches
+  no device of, which parks with no hold; `ready` also names a fence the
   device seam did not mint behind the bump (`single_reach_check` in `failover/report/recovery.rs`). The routes from
   here to the end of this Action are for the entry of the owner the shard record names: step L1, RB-blocker step 3, a held owner on a live host and step
   D2 each read the record's owner. The planner raises the blocker for another host as well, on any held entry of

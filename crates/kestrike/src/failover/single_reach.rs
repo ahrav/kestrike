@@ -53,6 +53,7 @@
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::DeviceKind;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
@@ -136,6 +137,8 @@ pub enum SingleReachCheck {
     Confirm(StoreError),
     /// The fresh sequence failed to reread the shard record during confirmation.
     Reread(StoreError),
+    /// `Fencer::single_reach` requires the build to supply the mapped `DeviceKind`.
+    Unsupplied(DeviceKind),
     Superseded,
     Named,
     Coverage(FenceRefused),

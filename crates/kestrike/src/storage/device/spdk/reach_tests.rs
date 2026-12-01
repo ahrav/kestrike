@@ -650,6 +650,7 @@ fn restart_over_native_at<'l>(
     use crate::failover::single_reach::tests::restart_for;
     use crate::host::fencer::{Fencer, Release};
     let gate = crate::host::HostGate::qualified();
+    let _assumed = assume_supplies(kind);
     let mut fencer = Fencer::single_reach(
         &gate,
         &crate::bind::NvmeBinding {

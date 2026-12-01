@@ -363,6 +363,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Superseded", "single_reach_check_superseded_when_another_tenure_moves_the_record"),
     ("SingleReachCheck::Named", "single_reach_check_named_when_a_checkpoint_appears"),
     ("SingleReachCheck::Coverage", "single_reach_check_coverage_on_a_newer_fence"),
+    ("SingleReachCheck::Unsupplied", "single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of"),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -681,6 +682,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
         single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
+        single(Check::Unsupplied(crate::bind::DeviceKind::Hdd), "SingleReachCheck::Unsupplied kind=hdd"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];
     printed

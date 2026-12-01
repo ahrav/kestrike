@@ -46,6 +46,20 @@ pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
     Box::new(|_| Ok(()))
 }
 
+fn single_fencer<'a, D, C>(
+    gate: &HostGate,
+    mapped: &crate::bind::NvmeBinding,
+    parts: (C, super::fencer::Admit<'a>),
+    arena: &'a BufferArena<TestPlatform>,
+) -> Result<Fencer<'a, TestPlatform, D, C>, SingleReachCheck>
+where
+    D: crate::storage::Disk,
+    C: FnOnce() -> super::fencer::Connected<D>,
+{
+    let _assumed = crate::storage::device::assume_supplies(mapped.kind);
+    Fencer::single_reach(gate, mapped, parts, arena)
+}
+
 fn disk_over(
     store: &Media,
     stated: Option<crate::failover::records::Reach>,
@@ -80,7 +94,7 @@ fn recovered<'a>(
     let log = fresh_tests::Log::default();
     let mut local = local_for(role, store, &log);
     let gate = HostGate::qualified();
-    let fencer = Fencer::single_reach(
+    let fencer = single_fencer(
         &gate,
         &mapped_at(record.reach),
         (move || Ok((disk, own)), admitted()),
@@ -264,7 +278,7 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     let store = restart_store(record);
     let arena = arena_with(16, 9);
     let gate = HostGate::qualified();
-    let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> = Fencer::single_reach(
+    let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> = single_fencer(
         &gate,
         &mapped(DeviceKind::Nvme),
         (
@@ -384,7 +398,7 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
     let connected = Rc::new(std::cell::Cell::new(false));
     let called = Rc::clone(&connected);
     let gate = HostGate::qualified();
-    let built = Fencer::single_reach(
+    let built = single_fencer(
         &gate,
         &mapped(DeviceKind::Ebs),
         (
@@ -407,6 +421,7 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
     );
     assert_eq!(medium(&control), 0, "no device command");
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
             &gate,
             &mapped(kind),
@@ -861,7 +876,7 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
     let (disk, control) = disk_over(&device, Some(Reach::Instance), own);
     let arena = arena_with(16, 9);
     let gate = HostGate::qualified();
-    let mut fencer = Fencer::single_reach(
+    let mut fencer = single_fencer(
         &gate,
         &mapped(DeviceKind::Nvme),
         (move || Ok((disk, own)), admitted()),
@@ -913,7 +928,7 @@ fn a_single_reach_fencer_refuses_a_start_for_another_reach_than_its_mapping_befo
         let (disk, control) = disk_over(&device, Some(mapping), own);
         let connected = Rc::new(std::cell::Cell::new(false));
         let called = Rc::clone(&connected);
-        let mut fencer = Fencer::single_reach(
+        let mut fencer = single_fencer(
             &gate,
             &mapped_at(mapping),
             (
@@ -982,7 +997,7 @@ fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admissi
             Rc::new(std::cell::Cell::new(false)),
         );
         let (called, asked) = (Rc::clone(&connected), Rc::clone(&admitted));
-        let mut fencer = Fencer::single_reach(
+        let mut fencer = single_fencer(
             &gate,
             &mapped_at(mapping),
             (
@@ -1044,7 +1059,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         let (disk, control) = disk_over(&device, Some(locked), own);
         let connected = Rc::new(std::cell::Cell::new(false));
         let called = Rc::clone(&connected);
-        let mut fencer = Fencer::single_reach(
+        let mut fencer = single_fencer(
             &gate,
             &mapped_at(Reach::Attached),
             (
@@ -1092,7 +1107,7 @@ fn the_fencer_s_ready_wait_counts_a_statement_for_the_local_record_s_pair_alone_
     let session = crate::storage::session_at(3, 1);
     let fencer_over = |stated_for, connected_as| {
         let (disk, control) = disk_over(&device, Some(Reach::Instance), stated_for);
-        let fencer = Fencer::single_reach(
+        let fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
             (move || Ok((disk, connected_as)), admitted()),
@@ -1163,7 +1178,7 @@ fn a_restart_over_a_fencer_whose_driver_states_another_pair_refuses_its_statemen
     for (stated_for, connected_as) in [(own, own), (foreign, own), (own, foreign)] {
         let store = restart_store(record);
         let (disk, control) = disk_over(&device, Some(Reach::Instance), stated_for);
-        let mut fencer = Fencer::single_reach(
+        let mut fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
             (move || Ok((disk, connected_as)), admitted()),
@@ -1207,7 +1222,7 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
         if stated {
             control.state_single_reach(own, Reach::Instance);
         }
-        let fencer = Fencer::single_reach(
+        let fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
             (move || Ok((disk, own)), admitted()),
@@ -1247,4 +1262,69 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
     assert_eq!(shard_now(&store), record, "no bump");
     assert!(super::fencer_tests::commands(&registry).is_empty());
     assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let entry = mapped(kind);
+        let record = single(fresh_tests::shard_record(0), reach_of_entry(&entry));
+        let store = fresh_store(record);
+        let key = crate::storage::store::Key::Shard(shard());
+        let commits = store.0.borrow().commit_count(&key);
+        let requests = store.0.borrow().requests(&key);
+        let arena = arena_with(16, 9);
+        let gate = HostGate::qualified();
+        let called = Rc::new(std::cell::Cell::new(0));
+        let (connects, admits) = (Rc::clone(&called), Rc::clone(&called));
+        let connect = move || -> super::fencer::Connected<SimDisk> {
+            connects.set(connects.get() + 1);
+            Err(crate::storage::device::connect::ConnectError::Attach(
+                crate::storage::SpdkAttachError::Config,
+            ))
+        };
+        let admit: super::fencer::Admit<'_> = Box::new(move |_| {
+            admits.set(admits.get() + 1);
+            Ok(())
+        });
+        let built = Fencer::single_reach(&gate, &entry, (connect, admit), &arena);
+        assert_eq!(
+            built.err(),
+            Some(SingleReachCheck::Unsupplied(kind)),
+            "{kind:?}: a supply slot of the kind names no mechanism in this build"
+        );
+        assert_eq!(called.get(), 0, "{kind:?}: no admission and no connect");
+        assert_eq!(
+            store.0.borrow().requests(&key),
+            requests,
+            "{kind:?}: no store request"
+        );
+        assert_eq!(
+            store.0.borrow().commit_count(&key),
+            commits,
+            "{kind:?}: no shard write"
+        );
+        assert_eq!(shard_now(&store), record, "{kind:?}: E stays 0");
+        let supplied = single_fencer(
+            &gate,
+            &entry,
+            (
+                || -> super::fencer::Connected<SimDisk> {
+                    Err(crate::storage::device::connect::ConnectError::Attach(
+                        crate::storage::SpdkAttachError::Config,
+                    ))
+                },
+                admitted(),
+            ),
+            &arena,
+        );
+        assert!(
+            supplied.is_ok(),
+            "{kind:?}: the same mapping builds once the supply is assumed"
+        );
+    }
+}
+
+fn reach_of_entry(entry: &crate::bind::NvmeBinding) -> crate::failover::records::Reach {
+    crate::storage::device::reach_of(entry.kind, entry.pci)
 }
