@@ -471,7 +471,7 @@ pub(crate) fn bind(
     bound.ok_or_else(unrecorded)
 }
 
-fn timely(
+pub(crate) fn timely(
     clock: &mut dyn FnMut() -> Option<u64>,
     limit_us: u64,
     device: &Device,

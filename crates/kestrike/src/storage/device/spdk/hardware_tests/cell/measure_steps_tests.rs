@@ -1602,3 +1602,30 @@ fn the_owner_lock_of_an_unproven_stop_stays_held_and_every_other_lock_is_release
     assert!(OwnerLock::acquire(&unstopped).is_err());
     parted(None, true);
 }
+
+#[test]
+fn a_limit_reached_ahead_of_the_bind_names_what_stands_for_each_step() {
+    use super::measure::{Standing, timely};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let taken = || OwnerLock::acquire(dir).map_err(|_| "the owner lock".to_owned());
+    let steps = [
+        (Binding::Bind, Standing::None),
+        (Binding::Reuse, Standing::Unrestored),
+        (Binding::RemoveThenBind, Standing::Stale),
+        (Binding::Refuse, Standing::Stale),
+    ];
+    for (step, standing) in steps {
+        let admitted = device(&inputs, step);
+        for reading in [Some(20), Some(21), None] {
+            let lock = freed(taken).unwrap();
+            let late = timely(&mut || reading, 20, &admitted, lock).unwrap_err();
+            let why = "the limit passed ahead of the bind".to_owned();
+            assert_eq!(late, (why, standing), "{step:?} {reading:?}");
+        }
+        let lock = freed(taken).unwrap();
+        let kept = timely(&mut || Some(19), 20, &admitted, lock);
+        assert!(kept.is_ok() && OwnerLock::acquire(dir).is_err());
+    }
+}
