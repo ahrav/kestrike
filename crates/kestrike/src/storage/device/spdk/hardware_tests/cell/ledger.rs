@@ -202,7 +202,17 @@ impl Book {
         let removed = std::fs::remove_file(&staged).map_err(failed);
         published?;
         removed?;
-        state::sync_directory(dir).map_err(failed)?;
+        if let Err(error) = state::sync_directory(dir) {
+            let unlinked = std::fs::remove_file(dir.join(LEDGER));
+            return Err(match unlinked {
+                Ok(()) => failed(error),
+                Err(kept) => format!(
+                    "{}; its removal failed ({:?}), so the ledger's name stands unsynced",
+                    failed(error),
+                    kept.kind()
+                ),
+            });
+        }
         Ok(Self::over(file, header.keys, line.len() as u64))
     }
 

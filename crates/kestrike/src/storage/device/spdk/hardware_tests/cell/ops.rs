@@ -216,6 +216,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     staged: usize,
     pub(super) staged_limit: usize,
     pub(super) prepared: Option<(Request, Vec<u8>)>,
+    /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
+    /// class's record length; exceeding that length discards the entire retained buffer.
     pub(crate) keep_hits: bool,
     pub(crate) verified: Option<Verified>,
 }
@@ -444,7 +446,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
-                            reading.kept.extend_from_slice(chunk.bytes());
+                            let length = reading.class.metadata + reading.class.body;
+                            if reading.seen > length {
+                                reading.kept = Vec::new();
+                            } else {
+                                reading.kept.extend_from_slice(chunk.bytes());
+                            }
                         }
                     }
                     let _ = self.volume.grant_read(op);
