@@ -683,6 +683,7 @@ impl Replay<'_> {
             fence: 0,
             pairs: Vec::new(),
             events: Vec::new(),
+            shard: None,
         };
         for &h in live {
             let seq = held.push(EventKind::Attach, host(h), ERA).ok_or("attach")?;

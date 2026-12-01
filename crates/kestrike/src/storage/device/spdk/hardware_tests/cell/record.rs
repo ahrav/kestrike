@@ -46,16 +46,6 @@ pub(crate) enum Binding {
     Refuse,
 }
 
-/// The step for the mappings file: `current` is `None` for an absent file and otherwise whether it is of this boot, and `kernel` is whether the controller reads on its kernel driver.
-pub(crate) fn binding(current: Option<bool>, kernel: bool) -> Binding {
-    match (current, kernel) {
-        (None, _) => Binding::Bind,
-        (Some(true), _) => Binding::Reuse,
-        (Some(false), true) => Binding::RemoveThenBind,
-        (Some(false), false) => Binding::Refuse,
-    }
-}
-
 pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
     let value = json!({
         "form": FORM,
@@ -73,6 +63,7 @@ pub(crate) struct Provenance {
     pub(crate) executable_sha256: Option<String>,
     pub(crate) tools_sha256: Option<String>,
     pub(crate) workload_sha256: String,
+    pub(crate) wc_manifest_sha256: Option<String>,
     pub(crate) samples_sha256: Option<String>,
     pub(crate) load_start: Option<String>,
     pub(crate) load_end: Option<String>,
@@ -140,6 +131,7 @@ pub(crate) fn ended(
         "load_start": provenance.load_start,
         "load_end": provenance.load_end,
         "workload_sha256": provenance.workload_sha256,
+        "wc_manifest_sha256": provenance.wc_manifest_sha256,
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
         "opens": opens,

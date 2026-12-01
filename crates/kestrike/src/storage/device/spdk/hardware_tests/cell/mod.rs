@@ -1,4 +1,4 @@
-//! The cell commands: one device's cache owner in the test build, and the measured run over it.
+//! `owner` opens, clean-stops and zeroes one device's cache over a rig in the test build. `ops` runs fills, invalidations and gets over an open tenure.
 
 mod binding;
 mod binding_tests;

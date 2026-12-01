@@ -21,7 +21,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Watchdog};
 use crate::storage::device::{
-    CommandTable, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits, SubmitRefusal,
+    CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
+    SubmitRefusal,
 };
 
 /// Why a connect produced no ready driver: the attach refused, or a readiness step failed after it, with the
@@ -143,9 +144,43 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
-            hold(&format!("attach: {error:?} kept the controller attached"));
+            hold(&format!(
+                "attach: {error}\nkestrike: the refused attach kept the controller attached"
+            ));
         }
     })
+}
+
+/// [`SpdkDisk::inspect`] connects the driver for inspection only. `Inspected` exposes the acceptance record and
+/// [`Inspected::stop`] while the registration remains unmapped, so its holder submits only the attach's own admin
+/// commands and the stop.
+#[must_use]
+pub(crate) struct Inspected<'l, N: Native>(SpdkDisk<'l, N>);
+
+impl<'l, N: Native> Inspected<'l, N> {
+    pub(super) fn new(disk: SpdkDisk<'l, N>) -> Self {
+        Self(disk)
+    }
+
+    pub(crate) fn acceptance(&self) -> &DeviceAcceptance {
+        self.0.acceptance()
+    }
+
+    /// # Errors
+    ///
+    /// As [`stop`].
+    pub(crate) fn stop(
+        self,
+        registration: ArenaRegistration<'_>,
+        patience: Duration,
+    ) -> Result<Watchdog, String> {
+        stop(self.0, registration, patience)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_disk(self) -> SpdkDisk<'l, N> {
+        self.0
+    }
 }
 
 fn readied<'l, N: Native>(

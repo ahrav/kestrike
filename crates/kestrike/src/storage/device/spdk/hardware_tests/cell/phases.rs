@@ -37,7 +37,7 @@ pub(crate) struct Ran {
 #[derive(Clone, Copy, Default)]
 struct Span {
     cap_us: Option<u64>,
-    filling: bool,
+    filling: Option<&'static str>,
 }
 
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
@@ -58,6 +58,13 @@ fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64
         Some(at) if at >= limit_us => Err(Cut::new("limit")),
         Some(at) => Ok(at),
     }
+}
+
+fn admitting<'c>(
+    clock: &'c mut impl FnMut() -> Option<u64>,
+    limit_us: u64,
+) -> impl FnMut() -> Result<(), Cut> + 'c {
+    move || reading(clock, limit_us).map(|_| ())
 }
 
 impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
@@ -211,17 +218,22 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         }
         (plan.shape.prefix()).map_err(|refused| Cut::new(format!("shape {refused}")))?;
         let steady = (plan.rate * plan.steady_s) as usize;
-        let fill = Span {
-            filling: true,
+        let whole = Span {
+            filling: Some("load"),
             ..Span::default()
         };
         self.now()?;
-        zero(self.rig, self.dir, &plan.shape)?;
+        zero(
+            self.rig,
+            self.dir,
+            &plan.shape,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(&storages, None)?;
         let (tenure, _) = self.begin(tenure, "load")?;
-        let tenure = self.timed(tenure, &tape.load, Mode::Closed, fill)?;
+        let tenure = self.timed(tenure, &tape.load, Mode::Closed, whole)?;
 
         let (tenure, begin_us) = self.begin(tenure, "steady")?;
         let rows = &tape.open[..steady];
@@ -235,7 +247,11 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
         let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default())?;
-        clean_stop(self.rig, tenure)?;
+        clean_stop(
+            self.rig,
+            tenure,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         drop(storages);
 
         let begin_us = self.now()?;
@@ -253,7 +269,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         drop(storages);
 
         self.now()?;
-        zero(self.rig, self.dir, &plan.shape)?;
+        zero(
+            self.rig,
+            self.dir,
+            &plan.shape,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         let begin_us = self.now()?;
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
@@ -262,7 +283,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, cap) = self.live(tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
-            ..fill
+            ..Span::default()
         };
         let tenure = self.timed(tenure, &tape.load, Mode::Closed, span)?;
         stop(self.rig, tenure)?;

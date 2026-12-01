@@ -148,9 +148,11 @@ only on the form it can read in full, and every other form is held:
   reference to a character outside ASCII. Outside fenced blocks and code
   spans, a line holds an HTML tag only as one closed anchor
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
-  with a destination free of spaces, quotes, parentheses, backslashes, `%`
-  and `&`: no other tag, no comment, no image, no reference link and no link
-  title. A fenced block opens and closes at the first column of its line. A
+  with a destination free of spaces, quotes, parentheses, angle brackets,
+  backslashes, `%` and `&`: no other tag, no image, no reference link and no
+  link title. On every line, inside a fenced block or a code span too, the
+  text holds no comment opener, and a run of three backticks or tildes
+  stands only at the first column. A
   mild header over other text is held as a header that states no effect is.
 - A guide reaches a procedure for an alarm when a line of the guide that holds
   the alarm's id also holds the procedure's file name, in a plain link or
@@ -204,16 +206,23 @@ only on the form it can read in full, and every other form is held:
   names no file ask for nothing. A link is read apart from the text: a link
   or a link definition outside a code span whose destination is a local path
   to a `.rs` or `.py` file, before any query or fragment and with its
+  character references, its backslashes ahead of punctuation and its
   percent escapes decoded, cites the file at that path from the runbook's
   directory, and `check` refuses the entry where
-  git tracks no file there.
+  git tracks no file there. `check` reads a link definition in one form: its
+  label opens the line, behind quote and list markers and at most one
+  ordinal, and holds no closing bracket. A line that names a `.rs` or `.py`
+  file and holds `]:` outside a code span in any other place is refused, and
+  so is one that names such a file behind a line that ends in `](` or `]:`.
   A tail that more than one production source ends
   in is refused: cite a path that names one file. A Rust file that `check`
   cannot place in a build (no `mod` line it reads declares the file) is
   refused too: name such a file without its directory. A line that names a
   `.rs` or `.py` file keeps to plain text, as a runbook with a mild header
   does, or `check` refuses the entry; a line of a fenced block is read as
-  written and with its escapes decoded, in a runbook that holds no comment and no other tag than such an
+  written and with its escapes decoded, in a runbook that holds no comment
+  opener, no run of three backticks or tildes off the first column of a
+  line, and no other tag than such an
   anchor. Cite a source by path only where the procedure rests on it.
 - A change that cites a `.rs` or `.py` file outside test code in this README
   anchors one declaration of that file in the member `sections` of
@@ -222,7 +231,8 @@ only on the form it can read in full, and every other form is held:
   change that removes the last such citation from a section removes the
   anchor. `check` refuses a README citation the list does not anchor and a
   listed source its section does not cite, and the rules above for a path that
-  names one file, a file `check` can place and a line in plain text hold for
+  names one file, a file `check` can place, a local link to a file git
+  tracks and a line in plain text hold for
   this README too. An entry rests on the sources that the sections it links
   cite; a link to the whole README rests on every source the README cites, so
   link the section a step reads.
@@ -247,9 +257,14 @@ only on the form it can read in full, and every other form is held:
   rehearsed entry with such a link reads `STALE`. A comment and a
   fenced block open at the first column of their line, and a fenced block
   closes there, never behind a list marker, a quote marker or spaces.
+  Every comment opener and every run of three backticks or tildes in this
+  README stands at the first column of its line, in a code span and inside
+  a fenced block too.
   Outside fenced blocks, comments and code spans, a line holds an HTML tag
   only as one closed anchor `<a id="..."></a>` that leads the line and
-  carries no other attribute. A heading is
+  carries no other attribute. The line that ends a comment block holds no
+  `<` behind the comment's end: the page shows what stands there as raw
+  HTML. A heading is
   a line that starts with its `#` run behind at most three spaces, holds
   ASCII letters, digits, single spaces and the marks `.,;()/'"?#-`, a colon only
   before a space, and stands behind no list or quote marker; no heading is
@@ -380,6 +395,14 @@ gated steps take a gate (`StandbyGate`, `OperatorRelease`) whose constructor is
 test-only. Six of its write steps take no gate (`Reconciler::create_shard`,
 `provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
 the service calls none of them. So every step here that drives a reconciler
-write reads `TBD - BLOCKS EXECUTION` until a change adds its command, which for
-a gated step is the change that opens the production gate.
-[RB-activation](RB-activation.md) lists the conditions that change must meet.
+write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
+gated step that is the change that opens the production gate. Four of the six
+writes that take no gate pair a volume with a shard on their caller's word:
+`retire`, `retire_spare`, `add_spare` and `create_shard`. For a step that
+drives one of them it is any change that gives that write a caller outside
+the zone loop's actuation, an operator's retire command among them, whether
+or not it opens a gate.
+[RB-activation](RB-activation.md) lists the conditions each of those changes
+must meet, and its
+[step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)
+holds each such caller. No step here drives `add_spare` or `create_shard`.

@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Recorded, admitted_volume};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, variant};
-use crate::bind::{Host, OwnerLock};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -45,6 +44,12 @@ pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Va
 fn noted(step: &str, detail: &dyn std::fmt::Debug) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+}
+
+pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
+    for report in started.drain(..) {
+        noted("startup", &report);
+    }
 }
 
 pub(crate) fn no_iommu_allowed() -> bool {
@@ -97,19 +102,17 @@ pub(crate) fn authorities(
 ) -> VecDeque<Result<ServingAuthority, Refused>> {
     (0..count)
         .map(|_| {
-            catch_unwind(AssertUnwindSafe(|| crate::soak::tenure_authority(lock)))
-                .map_err(|_| Refused::new("store"))
+            catch_unwind(AssertUnwindSafe(|| {
+                crate::soak::tenure_authority(&mut lock.0)
+            }))
+            .map_err(|_| Refused::new("store"))
         })
         .collect()
 }
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
-        .map_err(|error| format!("watchdog {:?}", error.kind()))?;
-    env.finish(&watchdog)
-        .inspect_err(|error| noted("environment", error))
-        .map_err(|_| "the environment stayed unfinished".to_owned())?;
+    unbound(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {
@@ -126,6 +129,7 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
+    pub(crate) host: Host,
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
@@ -134,6 +138,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
+    pub(crate) started: Vec<crate::native::DmaReport>,
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
@@ -182,9 +187,8 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
-        let host = Host::system();
-        let attached = SpdkDisk::attach_qualification(
-            &host,
+        let attached = attach(
+            &self.host,
             self.lock,
             &mut registration,
             CONFIG,
@@ -211,7 +215,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
                     .map_err(|_| "registration")
             })
             .and_then(|report| {
-                noted("startup", &report);
+                self.started.push(report);
                 disk.enable_reservations(&registration)
                     .inspect_err(|error| noted("reservations", error))
                     .map_err(|_| "reservations")

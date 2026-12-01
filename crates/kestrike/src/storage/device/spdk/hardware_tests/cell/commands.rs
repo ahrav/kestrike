@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
+use super::binding::{Binder, Host, Manifest, OwnerLock, mappings_path, prepare_state_dir};
 use super::channel::{Call, Remote, SOCKET};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
@@ -11,8 +12,8 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger};
 use super::measure::{
-    Device, NODE_POLL, Stopped, admit, bind, clock_us, custody_begun, custody_ended, device,
-    kernel_read, manifest, marked, persisted, release, state_rule, tagged,
+    Admitted, NODE_POLL, Stopped, admit, begun, bind, clock_us, custody_begun, custody_ended,
+    device, marked, persisted, release, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -20,7 +21,6 @@ use super::record::Released;
 use super::rules::Opening;
 use super::state;
 use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
-use crate::bind::{Binder, Host, SysfsKernel, mappings_path, prepare_state_dir};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
@@ -94,12 +94,8 @@ pub(crate) fn ceased(
     Ok(())
 }
 
-fn binder(base: &Base) -> Binder<SysfsKernel> {
-    Binder {
-        host: Host::system(),
-        kernel: SysfsKernel,
-        state_dir: base.state.clone(),
-    }
+fn binder(base: &Base) -> Binder {
+    Binder::new(Host::system(), base.state.clone())
 }
 
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
@@ -126,7 +122,7 @@ fn rooted(host: &Host) -> bool {
     root && host.in_initial_pid_namespace().is_ok_and(|own| own)
 }
 
-fn held(base: &Base, host: &Host) -> Result<(Device, crate::bind::OwnerLock), String> {
+fn held(base: &Base, host: &Host) -> Result<Admitted, String> {
     if !rooted(host) {
         return Err("the command runs as root in the host's PID namespace".to_owned());
     }
@@ -137,14 +133,14 @@ fn held(base: &Base, host: &Host) -> Result<(Device, crate::bind::OwnerLock), St
 }
 
 /// A release runs where the mappings file stands; either way the volume's block node must answer a read inside the limit.
-fn settled(base: &Base, serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+fn settled(base: &Base, serial: &str, binder: &Binder, limit_us: u64) -> Released {
     let standing = std::fs::symlink_metadata(mappings_path(&base.state));
     match standing {
         Ok(_) => release(serial, None, binder, limit_us),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut now = clock_us;
             let read = super::measure::awaited(
-                || kernel_read(&binder.host, serial, None),
+                || unrecorded_read(binder.host(), serial),
                 &mut now,
                 limit_us,
                 || std::thread::sleep(NODE_POLL),
@@ -161,12 +157,12 @@ fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
         eprintln!("cell: {error}");
     }
     let read = released.clone().unwrap_or_else(|_| "Unopened".to_owned());
-    tagged(
-        &mut std::io::stdout().lock(),
-        "RELEASE",
-        &serde_json::json!({"kernel_read": read}).to_string(),
-    );
-    released.is_ok()
+    let line = serde_json::json!({"kernel_read": read}).to_string();
+    let written = tagged(&mut std::io::stdout().lock(), "RELEASE", &line);
+    if let Err(error) = &written {
+        eprintln!("cell: standard output: {:?}", error.kind());
+    }
+    released.is_ok() && written.is_ok()
 }
 
 fn refusal(code: &str) -> OpenRecord {
@@ -216,7 +212,7 @@ fn custody_cleared(dir: &Path) {
 
 /// The binding the owner attaches: the mappings file's volume of this boot whose serial is the held one, read under the owner lock.
 fn binding_of(dir: &Path, serial: &str) -> Result<super::binding::Recorded, Refused> {
-    let lock = crate::bind::OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
+    let lock = OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = Host::system()
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
@@ -258,6 +254,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     let guard = AbortOnUnwind;
     let mut rig = Spdk {
         lock: &lock,
+        host: Host::system(),
         env: &env,
         arena: &arena,
         registration: None,
@@ -266,6 +263,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         bytes: shape.bytes,
         unstopped: false,
         io: None,
+        started: Vec::new(),
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
@@ -302,7 +300,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     custody_cleared(dir);
     drop(lock);
     let freed = binder(base)
-        .release(&[])
+        .release(serial, None)
         .map_err(|error| eprintln!("cell: release: {error}"));
     served && freed.is_ok()
 }
@@ -350,7 +348,7 @@ fn start_command(var: Var<'_>) -> i32 {
     );
     let read = Exercise::read(var).and_then(|exercise| {
         exercise.loaded()?;
-        let manifest = manifest(&exercise.base.wc_manifest)
+        let manifest = Manifest::read(&exercise.base.wc_manifest, 0)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
         Ok((exercise, manifest, first.ok_or("the clock")?))
     });
@@ -382,7 +380,7 @@ fn start_command(var: Var<'_>) -> i32 {
         }
         Err(error) => return failed(&error),
     }
-    let (device, lock) = match held(base, &host) {
+    let Admitted { device, lock, left } = match held(base, &host) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
@@ -399,6 +397,9 @@ fn start_command(var: Var<'_>) -> i32 {
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
         return failed("the clock");
     };
+    if let Err((error, _)) = begun(dir, &device, left) {
+        return failed(&error);
+    }
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock, clock, base) {
         return failed(&error);
@@ -417,9 +418,10 @@ fn start_command(var: Var<'_>) -> i32 {
         .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {
         Ok(Some((opening, line))) => {
-            tagged(&mut std::io::stdout().lock(), "OPEN", line.trim_end());
-            if opening.open != Opened::Refused {
-                return 0;
+            match tagged(&mut std::io::stdout().lock(), "OPEN", line.trim_end()) {
+                Ok(()) if opening.open != Opened::Refused => return 0,
+                Ok(()) => {}
+                Err(error) => eprintln!("cell: standard output: {:?}", error.kind()),
             }
         }
         Ok(None) => eprintln!("cell: the unit ended with no open record"),
@@ -645,14 +647,17 @@ fn check_command(var: Var<'_>) -> i32 {
     match super::exercise::check(&scene, (ledger, &mut book), call, &mut clock_us) {
         Ok(result) => {
             let mut out = std::io::stdout().lock();
-            tagged(&mut out, "RESULT", &result.to_string());
             let clock = serde_json::json!({
                 "source": if same { "monotonic" } else { "none" },
                 "boot_id": boot,
                 "start_boot_id": start.boot_id,
             });
-            tagged(&mut out, "CLOCK", &clock.to_string());
-            0
+            let written = tagged(&mut out, "RESULT", &result.to_string())
+                .and_then(|()| tagged(&mut out, "CLOCK", &clock.to_string()));
+            match written {
+                Ok(()) => 0,
+                Err(error) => failed(&format!("standard output: {:?}", error.kind())),
+            }
         }
         Err(error) => failed(&error),
     }

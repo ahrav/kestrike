@@ -113,12 +113,16 @@ FLEET_SITUATIONS = (
 FLEET_SCENARIOS_ROW = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "fleet-scenarios")
 FLEET_JUDGED = {name: group for group in FLEET_SCENARIOS_ROW["judged"] for name in group["scenarios"]}
 # The outcome a run line of each hostile catalog entry carries, from its profile to its reached situations: the verdicts
-# its run judges, and the credit and the count of situations the row's hostile table declares.
+# the row's hostile table names for it, in their order, each with the word its run prints, and the credit and the
+# count of situations the table declares. Every verdict of a store-kill run passes; the foreign registrant's run fails
+# `volume kept` by its credit and leaves `untouched shards` unrun.
 FLEET_FLIP = "FAIL [a recovery requested a flip with no volume lost] at 1 requests"
+FLEET_FOREIGN_WORDS = {"volume kept": FLEET_FLIP,
+                       "untouched shards": "unrun [no request reached an untouched shard during a recovery]"}
 FLEET_HOSTILE = {
-    name: f"profile {outcome['profile']}: one owner per tenure pass; "
-          + (f"volume kept {FLEET_FLIP}; untouched shards unrun [no request reached an untouched shard during a recovery]"
-             if name == "foreign" else "volume kept pass")
+    name: f"profile {outcome['profile']}: "
+          + "; ".join(f"{verdict} {FLEET_FOREIGN_WORDS.get(verdict, 'pass') if name == 'foreign' else 'pass'}"
+                      for verdict in outcome["verdicts"])
           + f"; credit {outcome['credit']}; situations {outcome['situations']} of {outcome['situations']}"
     for name, outcome in FLEET_SCENARIOS_ROW["hostile"].items()
 }
@@ -1746,12 +1750,25 @@ class SelectTests(unittest.TestCase):
             "a judged scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0]["scenarios"].append(
                 "restarts-wide"),
             "a hostile scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].update(
-                {"foreign-wide": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}}),
+                {"foreign-wide": {"profile": "hostile:store-kill", "verdicts": ["volume kept"],
+                                  "credit": "unrun [a hostile profile earns no credit]", "situations": 1}}),
             "a member scenario in neither table": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].pop("foreign"),
             "a hostile entry without its situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].pop(
                 "situations"),
             "a hostile entry with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
                 situations=True),
+            # A table's verdict list names one verdict or more, each as a run line prints it: lower-case words with one
+            # blank between them. A name of blanks would bind a line's verdict of blanks.
+            "a hostile entry with no verdict": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(verdicts=[]),
+            "a hostile entry with an empty verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
+                verdicts=[""]),
+            "a hostile entry with a blank verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
+                verdicts=[" "]),
+            "a hostile entry with a verdict name that ends in a blank": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"][
+                "foreign"]["verdicts"].append("fence "),
+            "a judged group with no verdict": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(verdicts=[]),
+            "a judged group with a blank verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(
+                verdicts=[" "]),
             "a judged group with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(
                 situations=False),
             "a fleet-cycles row without members": lambda inv: [
@@ -2167,6 +2184,13 @@ class SelectTests(unittest.TestCase):
 
         unrun, flip = "credit unrun [a hostile profile earns no credit]", f"credit {FLEET_FLIP}"
         self.assertEqual(FLEET_SCENARIOS_ROW["hostile"]["foreign"]["credit"], FLEET_FLIP)
+        # The verdicts the table names for the two regressed-read entries; the two restart entries hold the first four,
+        # and the foreign registrant's entry holds `settle or blocker` as well.
+        store_kill = ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"]
+        for name, verdicts in (("page-regressed", store_kill), ("record-regressed", store_kill),
+                               ("restart-lost-write", store_kill[:4]), ("restart-stale-current-read", store_kill[:4]),
+                               ("foreign", [*store_kill[:3], "settle or blocker", *store_kill[3:]])):
+            self.assertEqual(FLEET_SCENARIOS_ROW["hostile"][name]["verdicts"], verdicts)
         paused = FLEET_JUDGED["zone-paused"]["situations"]
 
         def edited(at, old, new):
@@ -2203,8 +2227,27 @@ class SelectTests(unittest.TestCase):
             ("a store-kill run short of a situation", edited(" page-regressed root 2 ", "situations 4 of 4", "situations 3 of 4"), None),
             ("a store-kill run with two credits", edited(" restart-lost-write root 3 ", unrun, f"credit pass; {unrun}"), None),
             ("a foreign run under the hostile credit", edited(" foreign root 2 ", flip, unrun), None),
-            ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"), None),
+            # The member expression refuses this line, and so does the judge by itself: a credit that names a failure
+            # stands on a verdict the line fails.
+            ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"),
+             f"foreign root 3 fails no verdict, not by its credit {FLEET_FLIP}"),
             ("a foreign run short of its witness", edited(" foreign root 3 ", "situations 1 of 1", "situations 0 of 1"), None),
+            # The member expression accepts each of the five hostile lines below, so the judge alone refuses it: the
+            # line names other verdicts than the row's hostile table holds for its scenario, or fails a verdict at
+            # another place than its credit names.
+            ("a hostile run with a verdict removed", edited(" page-regressed root 2 ", "volume kept pass; ", ""),
+             f"page-regressed root 2 judges {store_kill[:1] + store_kill[2:]}, the row {store_kill}"),
+            ("a hostile run with two verdicts swapped",
+             edited(" record-regressed root 3 ", "volume kept pass; retained set pass", "retained set pass; volume kept pass"),
+             f"record-regressed root 3 judges {[store_kill[0], store_kill[2], store_kill[1], *store_kill[3:]]}, the row {store_kill}"),
+            ("a hostile run with a verdict renamed", edited(" restart-lost-write root 4 ", "volume kept pass", "fake pass"),
+             f"restart-lost-write root 4 judges {[store_kill[0], 'fake', *store_kill[2:4]]}, the row {store_kill[:4]}"),
+            ("a hostile run with a word between a verdict's name and its pass",
+             edited(" restart-stale-current-read root 5 ", "volume kept pass", "volume kept fake pass"),
+             f"restart-stale-current-read root 5 judges {[store_kill[0], 'volume kept fake', *store_kill[2:4]]}, the row {store_kill[:4]}"),
+            ("a foreign run that fails its verdict at another place than its credit",
+             edited(" foreign root 6 ", f"volume kept {FLEET_FLIP}", f"volume kept {FLEET_FLIP.replace('at 1 requests', 'at 9 requests')}"),
+             f"foreign root 6 fails a verdict by {FLEET_FLIP.replace('at 1 requests', 'at 9 requests')}, not by its credit {FLEET_FLIP}"),
             ("a hostile scenario under the legal profile", edited(" page-regressed root 4 ", FLEET_HOSTILE["page-regressed"],
                                                                  "profile legal: volume kept pass; credit pass; situations 1 of 1"), None),
             ("a zone-paused run that fails the zone rule",
@@ -2541,6 +2584,8 @@ class SelectTests(unittest.TestCase):
             return f"the situations line counts {total + counted}, the lines reached {total + reached}"
 
         stall = ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"]
+        kill = row["hostile"]["page-regressed"]["verdicts"]
+        self.assertEqual(kill, stall[:3] + stall[4:])
         one_fewer = edited(situations, "veto 16", "veto 15")
         for name, lines, reasons in (
             ("a skipped root", [line for line in scenarios if " host-loss root 7 " not in line],
@@ -2585,6 +2630,14 @@ class SelectTests(unittest.TestCase):
             ("a hostile run that requires fewer situations than the row's, and counted so",
              edited(" page-regressed root 5 ", "situations 4 of 4", "situations 3 of 3", one_fewer),
              ["page-regressed root 5 requires 3 situations, the row 4"]),
+            ("a hostile run that names one verdict fewer", edited(" page-regressed root 5 ", "; untouched shards pass", ""),
+             [f"page-regressed root 5 judges {kill[:4]}, the row {kill}"]),
+            ("a hostile verdict without its word", edited(" page-regressed root 5 ", "volume kept pass", "volume kept"),
+             unnamed("page-regressed", 5) + [f"page-regressed root 5 judges {[kill[0], None, *kill[2:]]}, the row {kill}"]),
+            ("a hostile run that fails a verdict beside its unrun credit",
+             edited(" page-regressed root 5 ", "volume kept pass", "volume kept FAIL [a rule] at 1"),
+             unnamed("page-regressed", 5)
+             + ["page-regressed root 5 fails a verdict by FAIL [a rule] at 1, not by its credit unrun [a hostile profile earns no credit]"]),
             ("a situations line that disagrees with its lines", edited(situations, "veto 16", "veto 17"), [sums(1, 0)]),
         ):
             with self.subTest(edit=name):
@@ -2681,7 +2734,7 @@ class SelectTests(unittest.TestCase):
         """The row's table of judged verdicts and hostile outcomes is refused when a scenario stands in two groups or
         in both tables, a group is no table or its verdicts, scenarios or situations are malformed, a table is empty
         beside members that name the other table's scenarios alone, or a hostile outcome is no table, names the legal
-        profile or no credit, or holds a profile or a credit that is no string."""
+        profile or no credit, holds a profile or a credit that is no string, or lacks its verdicts or names one twice."""
         self.assertIsNone(select_tests.check_inventory(COMMITTED))
         refusal = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes"
 
@@ -2708,6 +2761,9 @@ class SelectTests(unittest.TestCase):
             "a hostile outcome that is no table": lambda row: row["hostile"].update(foreign="FAIL"),
             "a hostile outcome with a negative situation count": lambda row: row["hostile"]["foreign"].update(situations=-1),
             "a hostile outcome with no situation count": lambda row: row["hostile"]["foreign"].pop("situations"),
+            "a hostile outcome without its verdicts": lambda row: row["hostile"]["foreign"].pop("verdicts"),
+            "a hostile outcome with a repeated verdict": lambda row: row["hostile"]["foreign"]["verdicts"].append(
+                row["hostile"]["foreign"]["verdicts"][0]),
         }
         for name, edit in edits.items():
             with self.subTest(edit=name):

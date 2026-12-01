@@ -890,6 +890,37 @@ fn first_line(mut errors: impl Read) -> String {
     String::from_utf8_lossy(line.unwrap_or_default()).into_owned()
 }
 
+/// How long a replay waits, once its pen is empty, for the thread that
+/// reads its worker's standard error to reach the pipe's end.
+const ERRORS_WAIT: Duration = Duration::from_secs(1);
+
+/// Joins `reader`, the thread that reads a replay's standard error to its
+/// end, and returns the first line it read, or an empty line when the
+/// thread panicked or [`ERRORS_WAIT`] passes first.
+///
+/// The caller's pen holds no process, so every writer the pen held has
+/// closed the pipe and the thread is at its end or about to reach it. A
+/// joined thread has exited before the join returns, so the thread's
+/// handle never detaches it beside its exit. The join starts once the
+/// thread's closure has returned, and so waits only for that exit.
+///
+/// A process that left the pen can hold the pipe open for as long as it
+/// lives. The thread is then still in its read when the wait ends, and its
+/// handle drops unjoined, which detaches it. Nothing orders that detach
+/// ahead of the thread's end: a holder that closes the pipe as the wait
+/// ends lets the thread end beside it.
+fn error_line(reader: std::thread::JoinHandle<String>) -> String {
+    const POLL: Duration = Duration::from_millis(1);
+    let deadline = Instant::now() + ERRORS_WAIT;
+    while !reader.is_finished() {
+        if Instant::now() >= deadline {
+            return String::new();
+        }
+        std::thread::sleep(POLL);
+    }
+    reader.join().unwrap_or_default()
+}
+
 /// The key of the uncredited runs that ended unsuccessful under `rule`.
 fn unsuccessful_key(rule: &str) -> String {
     format!("unsuccessful: {rule}")
@@ -1533,6 +1564,14 @@ impl Frozen<'_> {
     /// The cause is read once the worker is retired. After the worker the thread kills every
     /// process left in the pen, and a replay that agrees and left one
     /// makes the run a suspect of class `left a process`.
+    ///
+    /// A thread reads the worker's standard error to its end. Once the pen
+    /// is empty the replay joins it through [`error_line`], which bounds
+    /// the wait for a pipe that a process outside the pen holds. A worker
+    /// that exited with the gate's code is judged by the line that thread
+    /// read, so its replay joins the thread without that bound. A replay
+    /// that fails to empty its pen returns with the thread unjoined, since
+    /// a process the pen still holds can keep the pipe open.
     fn replay(
         &self,
         index: usize,
@@ -1599,6 +1638,14 @@ impl Frozen<'_> {
         let bounded = read.is_ok_and(|read| read as u64 <= BLOCK_BOUND);
         let (status, overdue) = self.retire(index, bounded);
         let left = pen.empty().map_err(held)?;
+        let exited = status.and_then(|status| status.code());
+        // An exit with the gate's code is judged by the reader's line, so
+        // that reader is joined however long its pipe stays open.
+        let line = if crate::exit::gate_code(exited) {
+            errors.join().unwrap_or_default()
+        } else {
+            error_line(errors)
+        };
         // The count is read once the worker is retired, so it holds a
         // kill at any time of the replay.
         let memory = pen.out_of_memory().map_err(held)?;
@@ -1611,16 +1658,10 @@ impl Frozen<'_> {
         if status.is_some_and(crate::sys::interrupted) {
             return Ok(());
         }
-        // Joining the reader waits for every writer to close the stderr
-        // pipe.
-        let exited = status.and_then(|status| status.code());
-        if crate::exit::gate_code(exited) {
-            let line = errors.join().unwrap_or_default();
-            if crate::exit::gate_failed(exited, &line) {
-                return Err(Error::Held(format!(
-                    "a replay's gate failed before it started the worker: {line}"
-                )));
-            }
+        if crate::exit::gate_failed(exited, &line) {
+            return Err(Error::Held(format!(
+                "a replay's gate failed before it started the worker: {line}"
+            )));
         }
         self.progress
             .lock()

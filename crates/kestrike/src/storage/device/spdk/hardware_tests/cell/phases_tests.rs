@@ -3,7 +3,8 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
@@ -14,9 +15,10 @@ use super::sim::Sim;
 use super::state;
 use super::tape::{Header, Tape};
 use super::timed::Sample;
+use crate::storage::device::sim::SimControl;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
-use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
 
 pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
@@ -189,13 +191,14 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 }
 
-struct Watch {
-    ran: Ran,
+pub(crate) struct Watch {
+    pub(crate) ran: Ran,
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
     attached: bool,
     log: Vec<u64>,
+    writes: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -224,6 +227,13 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     rig.gone_from_us = gone_from_us;
     rig.sim.budget = budget.unwrap_or(rig.sim.budget);
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let (stopped, live) = (Rc::clone(&writes), RefCell::new(None::<SimControl>));
+    rig.sim.watch = Some(Box::new(move |control| {
+        if let (Some(driver), None) = (live.replace(control.cloned()), control) {
+            stopped.borrow_mut().push(driver.accepted(Operation::Write));
+        }
+    }));
     let mut log = Vec::new();
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
         let reading = log.len() as u64 + 1;
@@ -242,6 +252,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         attached_at: rig.attached_at,
         attached: rig.sim.attached(),
         log,
+        writes: writes.take(),
     }
 }
 
@@ -645,29 +656,37 @@ fn a_refill_past_its_cap_cuts_the_run() {
     assert_eq!(ran.opens.len(), 3);
 }
 
-#[test]
-fn a_fill_of_refill_that_is_not_acked_cuts_the_run_in_its_phase() {
+pub(crate) fn refill_gone(scratch: &Scratch) -> (Watch, Watch) {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
-    let kept = whole.ran.samples.text();
-    let (_, _, phases) = form(kept);
+    let (_, _, phases) = form(whole.ran.samples.text());
     let first = (phases[4].rows.iter().map(|row| row.start_us).min()).unwrap();
     let gone = Faults {
         gone_from_us: Some(first),
         ..Faults::default()
     };
-    let watch = watched(&plan(), TAPE, &Scratch::new(), gone);
-    assert_eq!(watch.ran.cut.as_deref(), Some("fill error"));
+    let watch = watched(&plan(), TAPE, scratch, gone);
+    (whole, watch)
+}
+
+#[test]
+fn a_refill_whose_fills_fail_writes_each_row_and_closes_its_phase() {
+    let (whole, watch) = refill_gone(&Scratch::new());
+    let kept = whole.ran.samples.text();
+    assert_eq!(watch.ran.cut, None);
     let text = watch.ran.samples.text();
     let opening = kept.find("{\"phase\":\"refill\"").unwrap();
     assert_eq!(text[..opening], kept[..opening]);
-    let (_, _, cut) = form(text);
-    assert_eq!(names(&cut), PHASES);
-    let refill = &cut[4];
-    assert!(refill.end_us.is_none() && !watch.ran.samples.whole());
-    assert!(!refill.of("fill", "error").is_empty(), "{text}");
-    let last = refill.rows.last().unwrap();
-    assert_eq!((last.op.as_str(), last.outcome.as_str()), ("fill", "error"));
-    assert!(refill.rows.len() < 8, "{text}");
+    let (_, _, ran) = form(text);
+    assert_eq!(names(&ran), PHASES);
+    let refill = &ran[4];
+    assert!(refill.end_us.is_some() && watch.ran.samples.whole());
+    let failed = refill.of("fill", "error");
+    assert!(!failed.is_empty(), "{text}");
+    let mut keys: Vec<u64> = refill.rows.iter().map(|row| row.key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..8).collect::<Vec<u64>>(), "{text}");
+    let first_failed = (refill.rows.iter()).position(|row| row.outcome == "error");
+    assert!(first_failed.unwrap() + 1 < refill.rows.len(), "{text}");
     assert_eq!(watch.starts, watch.stops);
 }
 
@@ -941,9 +960,11 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
     let mut plan = plan();
     plan.shape.keys = 3;
     let watch = watched(&plan, TAPE, &scratch, Faults::default());
-    assert_eq!(watch.ran.cut.as_deref(), Some("fill refused"));
     let text = watch.ran.samples.text();
     let (_, _, phases) = form(text);
+    let refused = phases[0].rows.last().unwrap().key;
+    let cut = format!("load: fill of key {refused} refused");
+    assert_eq!(watch.ran.cut, Some(cut));
     assert_eq!(names(&phases), ["load"]);
     let load = &phases[0];
     assert!(load.end_us.is_none() && !watch.ran.samples.whole());
@@ -983,16 +1004,18 @@ fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
     assert!(owner.is_some());
 
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let gate = reading_of(&whole, whole.attached_at[0]) as usize;
     let ahead_of_the_open = Plan {
-        limit_us: FIRST_US + 2 * STEP_US,
+        limit_us: whole.log[gate - 2],
         ..plan()
     };
     let watch = watched(&ahead_of_the_open, TAPE, &Scratch::new(), Faults::default());
     assert_eq!(watch.ran.cut.as_deref(), Some("limit"));
     assert_eq!((watch.starts, watch.stops), (1, 1));
+    assert_eq!(watch.writes, whole.writes[..1]);
     assert!(watch.ran.opens.is_empty() && watch.attached_at.is_empty());
 
-    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let behind_the_restart = Plan {
         limit_us: phases[3].end_us.unwrap() + 1,
@@ -1583,4 +1606,44 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
         cut.starts + 1,
         "the rig stops the refused attach's driver"
     );
+}
+
+#[test]
+fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_their_drivers() {
+    let limited = Plan {
+        limit_us: FIRST_US + 100 * SECOND_US,
+        ..plan()
+    };
+    let late = 200 * SECOND_US;
+    let whole = watched(&limited, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(whole.ran.cut, None);
+    assert!(whole.writes[0] > 1, "a prefix of several writes");
+
+    let second_write = Faults {
+        jump: Some((4, late)),
+        ..Faults::default()
+    };
+    let cut = watched(&limited, TAPE, &Scratch::new(), second_write);
+    assert_eq!(cut.ran.cut.as_deref(), Some("limit"));
+    assert_eq!(cut.writes, [1]);
+    assert_eq!((cut.starts, cut.stops, cut.attached), (1, 1, false));
+    assert!(cut.ran.opens.is_empty());
+    assert_eq!(cut.ran.samples.text().lines().count(), 1);
+
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let last_unit = reading_of(&whole, phases[3].begin_us) - 1;
+    let scratch = Scratch::new();
+    let unit = Faults {
+        jump: Some((last_unit, late)),
+        ..Faults::default()
+    };
+    let cut = watched(&limited, TAPE, &scratch, unit);
+    assert_eq!(cut.ran.cut.as_deref(), Some("limit"));
+    let (_, _, begun) = form(cut.ran.samples.text());
+    assert_eq!(names(&begun), PHASES[..3]);
+    assert_eq!(begun[2].end_us, phases[2].end_us);
+    assert_eq!(cut.writes[..1], whole.writes[..1]);
+    assert!(cut.writes[1] < whole.writes[1], "{:?}", cut.writes);
+    assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
+    assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
 }
