@@ -206,6 +206,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
             ("description", digest.as_str()),
             ("direct", "1"),
             ("allow_file_create", "0"),
+            ("create_on_open", "1"),
             ("ioengine", "libaio"),
             ("lat_percentiles", "1"),
             ("clat_percentiles", "0"),

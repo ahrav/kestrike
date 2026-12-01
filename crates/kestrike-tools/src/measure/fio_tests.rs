@@ -831,11 +831,13 @@ fn a_write_share_under_one_request_a_second_runs_at_one() {
 }
 
 #[test]
-fn every_section_forbids_fio_to_create_a_file_at_the_device_path() {
+fn every_section_forbids_fio_to_create_or_lay_out_a_file_at_the_device_path() {
     let text = job_file(&made()).expect("the made workload fits");
     let sections = text.matches("\n[").count() + 1;
     assert_eq!(sections, 6);
-    assert_eq!(text.matches("\nallow_file_create=0\n").count(), sections);
+    let held = "\nallow_file_create=0\ncreate_on_open=1\nioengine=libaio\n";
+    assert_eq!(text.matches(held).count(), sections);
+    assert_eq!(text.matches("create_on_open").count(), sections);
 }
 
 fn option_of(workload: &Workload, name: &str, key: &str) -> Option<String> {
@@ -931,9 +933,11 @@ fn a_rare_class_merged_into_its_block_and_a_colliding_split_rate_follow_the_grou
 }
 
 #[test]
-fn an_output_without_allow_file_create_is_refused() {
+fn an_output_without_allow_file_create_or_create_on_open_is_refused() {
     let dropped = nth(OUTPUT, "        \"allow_file_create\" : \"0\",\n", 1, "");
     assert_eq!(refused(&dropped), Refusal::Options("read"));
+    let laid_out = nth(OUTPUT, "        \"create_on_open\" : \"1\",\n", 3, "");
+    assert_eq!(refused(&laid_out), Refusal::Options("write"));
 }
 
 #[test]
