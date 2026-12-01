@@ -427,13 +427,10 @@ fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writ
 
 #[test]
 fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_error_refuses_writes() {
+    use std::io::Write;
     let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     usage.env_clear();
-    let mut mappings = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    mappings
-        .env_clear()
-        .env("KESTRIKE_MAPPINGS", "notes")
-        .env("KESTRIKE_SOAK_RECEIPT", "receipt");
+    let mappings = soak_command(Path::new("notes"), Path::new("receipt"), "1");
     let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
     error.env_remove("KESTRIKE_N_REG");
     let lines = [
@@ -450,7 +447,9 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n",
         ),
     ];
-    let expected = lines.each_ref().map(|&(_, line)| (line, Some(2), vec![]));
+    let expected = lines
+        .each_ref()
+        .map(|&(_, line)| (line, [(Some(2), vec![]), (Some(2), vec![])]));
     let ends: Vec<_> = lines
         .into_iter()
         .map(|(mut command, line)| {
@@ -464,12 +463,28 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
                 (Some(2), line.into()),
                 "the child reaches its line"
             );
-            let full = fs::OpenOptions::new()
+            let mut full = fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
                 .unwrap();
-            let output = command.stderr(full).output().unwrap();
-            (line, output.status.code(), output.stdout)
+            assert_eq!(
+                full.write(b"x").unwrap_err().raw_os_error(),
+                Some(libc::ENOSPC),
+                "the child's standard error refuses writes"
+            );
+            let filled = command.stderr(full).output().unwrap();
+            let (reader, mut gone) = std::io::pipe().unwrap();
+            drop(reader);
+            assert_eq!(
+                gone.write(b"x").unwrap_err().raw_os_error(),
+                Some(libc::EPIPE),
+                "the child's standard error is a pipe whose reader has gone"
+            );
+            let broken = command.stderr(gone).output().unwrap();
+            (
+                line,
+                [filled, broken].map(|output| (output.status.code(), output.stdout)),
+            )
         })
         .collect();
     assert_eq!(ends, expected);

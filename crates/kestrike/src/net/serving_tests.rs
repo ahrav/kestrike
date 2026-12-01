@@ -72,21 +72,31 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or_default()
 }
 
-/// Runs `body` with descriptor 2 pointed at `target` and returns its result once descriptor 2 is restored, so a
-/// caller's assertion failures after the call reach the original standard error. `body` must not unwind.
-fn on_standard_error<R>(target: std::os::fd::BorrowedFd<'_>, body: impl FnOnce() -> R) -> R {
-    use std::os::fd::AsRawFd;
-    // SAFETY: descriptor 2 is open; `F_DUPFD_CLOEXEC` copies it to a new close-on-exec number this function owns.
-    let saved = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 0) };
-    assert!(saved >= 0, "descriptor 2 is saved");
+/// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
+/// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
+/// swap or restore makes `on_standard_error` panic.
+fn on_standard_error<R>(
+    target: std::os::fd::BorrowedFd<'_>,
+    body: impl FnOnce() -> R,
+) -> std::thread::Result<R> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("descriptor 2 is saved");
     // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
-    assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), 2) }, 2);
-    let result = body();
+    assert_eq!(
+        unsafe { libc::dup2(target.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 points at the target"
+    );
+    let result = catch_unwind(std::panic::AssertUnwindSafe(body));
     // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
-    let restored = unsafe { libc::dup2(saved, 2) };
-    // SAFETY: `saved` is open and owned by this function alone.
-    let closed = unsafe { libc::close(saved) };
-    assert_eq!((restored, closed), (2, 0), "descriptor 2 is restored");
+    assert_eq!(
+        unsafe { libc::dup2(saved.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 is restored"
+    );
     result
 }
 
@@ -230,59 +240,82 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
 
 #[test]
 fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::fd::AsFd;
     crate::exact_child::run(REFUSING, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
-        let (written, refusal, started) = on_standard_error(full.as_fd(), || {
-            // SAFETY: the one-byte buffer lives across the call.
-            let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
-            let refusal = std::io::Error::last_os_error().raw_os_error();
-            (written, refusal, catch_unwind(|| Serving::start(LIMIT)))
-        });
-        assert_eq!(
-            (written, refusal),
-            (-1, Some(libc::ENOSPC)),
-            "standard error refused the write"
-        );
-        let serving = started.unwrap_or_else(|panic| {
-            panic!(
-                "the start panicked with `{}`",
-                panic_message(panic.as_ref())
-            )
-        });
-        assert_ne!(
-            sigterm_action().0,
-            inherited.0,
-            "the returned guard holds SIGTERM"
-        );
-        drop(serving);
-        assert_eq!(
-            sigterm_action(),
-            inherited,
-            "the guard's drop restores the inherited action"
-        );
-
-        let (mut reader, writer) = std::io::pipe().unwrap();
-        let later = on_standard_error(writer.as_fd(), || catch_unwind(|| Serving::start(LIMIT)));
-        drop(writer);
-        drop(later.unwrap_or_else(|panic| {
+        let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
+        let ready = on_standard_error(ready_writer.as_fd(), || Serving::start(LIMIT));
+        drop(ready_writer);
+        let ready = ready.unwrap_or_else(|panic| {
             panic!(
                 "a start onto a pipe panicked with `{}`",
                 panic_message(panic.as_ref())
             )
-        }));
+        });
+        let held = sigterm_action();
+        assert_ne!(held.0, inherited.0, "the start onto a pipe holds SIGTERM");
+        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
+        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
+        drop(refused_writer);
+        drop(ready);
+        let message = refused.unwrap_or_else(|panic| {
+            panic!(
+                "a refused start's check panicked with `{}`",
+                panic_message(panic.as_ref())
+            )
+        });
+        assert!(
+            message.contains(OWNERSHIP),
+            "the start beside the live guard panicked with `{message}`"
+        );
         let mut line = String::new();
-        reader.read_to_string(&mut line).unwrap();
+        ready_reader.read_to_string(&mut line).unwrap();
         assert_eq!(
             line, "owner serving until 600s or SIGTERM\n",
             "the start writes its ready mark to descriptor 2"
         );
+        let mut refused_text = String::new();
+        refused_reader.read_to_string(&mut refused_text).unwrap();
+        assert!(
+            !refused_text.contains("owner serving until"),
+            "a start refused its install writes no ready mark: `{refused_text}`"
+        );
+
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let (reader, gone) = std::io::pipe().unwrap();
+        drop(reader);
+        for (target, errno) in [(full.as_fd(), libc::ENOSPC), (gone.as_fd(), libc::EPIPE)] {
+            let started = on_standard_error(target, || {
+                let refusal = std::io::stderr()
+                    .write(b"x")
+                    .err()
+                    .and_then(|error| error.raw_os_error());
+                (refusal, Serving::start(LIMIT))
+            });
+            let (refusal, serving) = started.unwrap_or_else(|panic| {
+                panic!(
+                    "the start panicked with `{}`",
+                    panic_message(panic.as_ref())
+                )
+            });
+            assert_eq!(refusal, Some(errno), "standard error refused the write");
+            assert_eq!(
+                sigterm_action(),
+                held,
+                "errno {errno}: the returned guard holds the action the start onto a pipe held"
+            );
+            drop(serving);
+            assert_eq!(
+                sigterm_action(),
+                inherited,
+                "errno {errno}: the guard's drop restores the inherited action"
+            );
+        }
     });
 }
 
