@@ -1,7 +1,9 @@
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
+use crate::measurement_frame::test_support::items;
 use crate::measurement_frame::tracked_tree::starts;
 use crate::measurement_frame::{COLUMNS, RecordKind};
+use crate::python::round;
 use crate::sizing_worksheet::evaluate_support::{
     DOCUMENT, Run, about, fill, fills, number, provenance, recorded, records, worksheet,
 };
@@ -18,10 +20,6 @@ fn at<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
         Value::Array(items) => &items[step.parse::<usize>().expect("an index")],
         other => panic!("{step} of {other:?}"),
     })
-}
-
-fn float(value: &Value) -> f64 {
-    number(value)
 }
 
 fn text(value: &str) -> Value {
@@ -43,13 +41,24 @@ fn same(left: &Value, right: &Value) -> bool {
 }
 
 /// `almost` holds `first` and `second` to `places` decimal places, as the self-test's
-/// `assertAlmostEqual` does: their difference rounds to zero at that many places.
-fn almost(first: f64, second: f64, places: i32, what: &str) {
-    let rounded = ((first - second).abs() * 10_f64.powi(places)).round_ties_even();
+/// `assertAlmostEqual` does: equal values pass, and otherwise their absolute difference, rounded
+/// to `places` digits by `round`, must be zero.
+fn almost(first: f64, second: f64, places: usize, what: &str) {
+    let rounded = round(&Value::Float((first - second).abs()), places);
     assert!(
-        first == second || rounded == 0.0,
+        first == second || rounded == Some(Value::Float(0.0)),
         "{what}: {first} and {second} differ at {places} places"
     );
+}
+
+#[test]
+fn almost_rounds_the_difference_as_python_does() {
+    almost(4.9e-6, 0.0, 5, "below the half");
+    almost(f64::INFINITY, f64::INFINITY, 5, "equal infinities");
+    for (first, second) in [(5e-6, 0.0), (0.0, 5e-6), (f64::NAN, 0.0)] {
+        let held = std::panic::catch_unwind(|| almost(first, second, 5, "the half"));
+        assert!(held.is_err(), "{first} and {second} differ at 5 places");
+    }
 }
 
 fn object_mut<'v>(value: &'v mut Value, path: &[&str]) -> &'v mut Object {
@@ -112,7 +121,7 @@ fn floor(name: &str) -> f64 {
 }
 
 fn e_max() -> f64 {
-    float(at(
+    number(at(
         records(&DOCUMENT, Some(0.05), "statistics")
             .get(RecordKind::Frame)
             .document(),
@@ -146,13 +155,6 @@ fn among(value: &Value, wanted: &[Value]) -> Vec<Value> {
         .filter(|item| wanted.contains(item))
         .cloned()
         .collect()
-}
-
-fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("a list, not {other:?}"),
-    }
 }
 
 fn holds(list: &Value, wanted: &str) -> bool {
@@ -282,7 +284,7 @@ fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
     let rows = takeover_rows();
     for (name, value) in &rows {
         almost(
-            float(at(scenario, &["rows", name, "value"])),
+            number(at(scenario, &["rows", name, "value"])),
             *value,
             9,
             name,
@@ -290,7 +292,7 @@ fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
     }
     let read = at(scenario, &["steps", "2"]);
     almost(
-        float(at(read, &["L_S"])),
+        number(at(read, &["L_S"])),
         expected(&rows, "volume_read"),
         7,
         "L_S",
@@ -306,9 +308,9 @@ fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
     .iter()
     .map(|name| expected(&rows, name))
     .fold(f64::NEG_INFINITY, f64::max);
-    almost(float(at(read, &["L_h"])), host, 7, "L_h");
+    almost(number(at(read, &["L_h"])), host, 7, "L_h");
     let time = measured("l_data_ratio") * expected(&rows, "volume_read");
-    almost(float(at(read, &["time"])), time, 7, "the read's time");
+    almost(number(at(read, &["time"])), time, 7, "the read's time");
     assert_eq!(
         at(scenario, &["steps", "1", "binding"]),
         &text("store_steps")
@@ -322,8 +324,8 @@ fn the_standby_takeover_names_its_binding_resource_path_and_levels() {
         )
     ));
     let total =
-        expected(&rows, "detection") + expected(&rows, "store_steps") + float(at(read, &["time"]));
-    almost(float(at(scenario, &["time"])), total, 7, "the time");
+        expected(&rows, "detection") + expected(&rows, "store_steps") + number(at(read, &["time"]));
+    almost(number(at(scenario, &["time"])), total, 7, "the time");
     run.done();
 }
 
@@ -341,7 +343,7 @@ fn a_concurrent_host_load_moves_the_binding_to_the_successors_link() {
     assert_eq!(at(scenario, &["binding", "row"]), &text("host_read"));
     assert_eq!(at(scenario, &["binding", "level"]), &text("host"));
     let read = at(scenario, &["steps", "2"]);
-    assert!(float(at(read, &["L_h"])) > float(at(read, &["L_S"])));
+    assert!(number(at(read, &["L_h"])) > number(at(read, &["L_S"])));
     run.done();
 }
 
@@ -386,7 +388,7 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
         ])
     );
     almost(
-        float(at(fresh, &["time"])) - float(at(takeover, &["time"])),
+        number(at(fresh, &["time"])) - number(at(takeover, &["time"])),
         handoff("fresh_host_designation") + measured("fresh_host_attachment"),
         7,
         "the fresh host's added time",
@@ -406,7 +408,7 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
     );
     let requests = handoff("designation_store_requests") + measured("store_requests");
     almost(
-        float(at(fresh, &["rows", "fresh_host_store_load", "value"])),
+        number(at(fresh, &["rows", "fresh_host_store_load", "value"])),
         owner("concurrent_recoveries_per_az") * requests
             / (owner("store_burst_window") * owner("store_request_headroom")),
         7,
@@ -439,7 +441,7 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
     .map(|name| owner(name))
     .sum();
     almost(
-        float(at(cold, &["rows", "replacement_attachments", "value"])),
+        number(at(cold, &["rows", "replacement_attachments", "value"])),
         attached / 27.0,
         7,
         "replacement_attachments",
@@ -499,7 +501,7 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
     });
     let load = at(cold, &["rows", "replacement_store_load"]);
     almost(
-        float(at(load, &["value"])),
+        number(at(load, &["value"])),
         owner("concurrent_volume_losses") * handoff("replacement_store_requests")
             / (owner("store_burst_window") * owner("store_request_headroom")),
         7,
@@ -539,7 +541,7 @@ fn the_fresh_host_path_adds_its_designation_and_attachment_and_the_volume_loss_i
         &Value::Float(0.5)
     );
     almost(
-        float(at(cold, &["rows", "volume_iops_quota", "value"])),
+        number(at(cold, &["rows", "volume_iops_quota", "value"])),
         10.0 * 16000.0 / 1e6,
         7,
         "volume_iops_quota",
@@ -610,7 +612,7 @@ fn the_occupancy_rows_size_attachments_ram_history_store_and_extent_rows_apart()
     ];
     for (name, value) in rows {
         almost(
-            float(at(scenario, &["rows", name, "value"])),
+            number(at(scenario, &["rows", name, "value"])),
             value,
             12,
             name,
@@ -645,7 +647,7 @@ fn an_overloaded_store_and_a_host_without_attachments_read_does_not_fit() {
     });
     let scenario = at(&out, &["scenarios", TAKEOVER]);
     almost(
-        float(at(scenario, &["rows", "store_load", "value"])),
+        number(at(scenario, &["rows", "store_load", "value"])),
         3.75,
         7,
         "store_load",
@@ -716,14 +718,14 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
                     let out = run
                         .evaluate(&sheet, &held, &[])
                         .expect("the difference evaluates");
-                    ups.push(float(at(
+                    ups.push(number(at(
                         &out,
                         &["scenarios", &scenario, "rows", &row, "value"],
                     )));
                 }
-                let numeric = (ups[0] - ups[1]) / (2.0 * h) * value / float(at(entry, &["value"]));
+                let numeric = (ups[0] - ups[1]) / (2.0 * h) * value / number(at(entry, &["value"]));
                 let elasticity = match at(entry, &["elasticity"]) {
-                    Value::Object(elasticity) => elasticity.get(&name).map_or(0.0, float),
+                    Value::Object(elasticity) => elasticity.get(&name).map_or(0.0, number),
                     other => panic!("an elasticity table, not {other:?}"),
                 };
                 almost(elasticity, numeric, 5, &format!("{row} {name}"));
@@ -741,7 +743,7 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
     }
     let takeover = at(&base, &["scenarios", TAKEOVER]);
     let elasticity =
-        |row: &str, name: &str| float(at(takeover, &["rows", row, "elasticity", name]));
+        |row: &str, name: &str| number(at(takeover, &["rows", row, "elasticity", name]));
     almost(
         elasticity("host_read", "concurrent_recoveries_per_host"),
         1.0,
@@ -762,11 +764,11 @@ fn elasticities_match_finite_differences_and_the_scenario_sensitivity_weighs_ste
     );
     let t: Vec<f64> = items(at(takeover, &["steps"]))
         .iter()
-        .map(|step| float(at(step, &["time"])))
+        .map(|step| number(at(step, &["time"])))
         .collect();
     let sum: f64 = t.iter().sum();
     let steps = measured("authority") + measured("coverage");
-    let sensitivity = |name: &str| float(at(takeover, &["sensitivity", name]));
+    let sensitivity = |name: &str| number(at(takeover, &["sensitivity", name]));
     almost(sensitivity("l_data_ratio"), t[2] / sum, 7, "l_data_ratio");
     almost(
         sensitivity("volume_bandwidth"),
@@ -1071,15 +1073,19 @@ mod new {
         let sheet = worksheet(&held);
         run.evaluate(&sheet, &held, &COUNTS)
             .expect("the inputs file of its two members passes");
-        let passing = Placed::of(&DOCUMENT, run.arrangement(0)).document;
-        assert_eq!(keys(&passing), ["receipt", "values"]);
-        let shapes: Vec<Value> = (1..5)
-            .map(|at| Placed::of(&DOCUMENT, run.arrangement(at)).document)
-            .collect();
-        assert_eq!(keys(&shapes[0]), ["receipt", "values", "extra"]);
-        assert_eq!(keys(&shapes[1]), ["receipt"]);
-        assert_eq!(keys(&items(&shapes[2])[0]), ["receipt", "values"]);
-        assert_eq!(keys(&shapes[3]), ["receipt", "value"]);
+        let listed = starts(&run.planted.log).len();
+        assert!(
+            listed > 0,
+            "the passing evaluation lists the worksheet's sources"
+        );
+        run.renew();
+        let passing = run.inputs(0);
+        assert_eq!(keys(passing), ["receipt", "values"]);
+        let shapes: Vec<&Value> = (1..5).map(|at| run.inputs(at)).collect();
+        assert_eq!(keys(shapes[0]), ["receipt", "values", "extra"]);
+        assert_eq!(keys(shapes[1]), ["receipt"]);
+        assert_eq!(keys(&items(shapes[2])[0]), ["receipt", "values"]);
+        assert_eq!(keys(shapes[3]), ["receipt", "value"]);
         for at in 1..5 {
             let refusal = run
                 .evaluate(&sheet, &held, &COUNTS)
@@ -1091,6 +1097,11 @@ mod new {
                 "shape {at}"
             );
         }
+        assert_eq!(
+            starts(&run.planted.log).len(),
+            listed,
+            "a fresh pair lists no source for a refused inputs file"
+        );
         run.done();
     }
 
@@ -1262,7 +1273,7 @@ mod new {
             at(scenario, &["rows", "detection", "value"]),
             at(scenario, &["steps", "0", "time"]),
         ] {
-            assert!(matches!(value, Value::Float(zero) if *zero == 0.0 && zero.is_sign_negative()));
+            assert!(negative_zero(value));
         }
         assert_eq!(
             at(scenario, &["rows", "detection", "status"]),
@@ -1285,12 +1296,12 @@ mod new {
             at(scenario, &["rows", "detection", "value"]),
             &Value::Float(measured("detection"))
         );
-        assert!(float(at(scenario, &["rows", "detection", "elasticity", "huge"])).is_nan());
+        assert!(number(at(scenario, &["rows", "detection", "elasticity", "huge"])).is_nan());
         assert_eq!(
             at(scenario, &["rows", "detection", "elasticity", "detection"]),
             &Value::Float(1.0)
         );
-        assert!(float(at(scenario, &["sensitivity", "huge"])).is_nan());
+        assert!(number(at(scenario, &["sensitivity", "huge"])).is_nan());
         run.done();
     }
 
@@ -1307,7 +1318,7 @@ mod new {
             Value::String(row) => row.to_string(),
             other => panic!("a row, not {other:?}"),
         };
-        let size = float(at(
+        let size = number(at(
             &out,
             &["scenarios", TAKEOVER, "rows", &binding, "value"],
         ));
@@ -1502,19 +1513,13 @@ mod new {
             let (found, opened) = run.watched(worksheet, &held, &COUNTS);
             let found = found.expect_err("a check refuses");
             assert!(sentence(&found).starts_with(refusal), "arm {arm}: {found}");
-            let receipt = file_name(at(
-                &Placed::of(&DOCUMENT, run.arrangement(arm)).document,
-                &["receipt", "path"],
-            ));
+            let receipt = file_name(at(run.inputs(arm), &["receipt", "path"]));
             assert!(!opened.contains(&receipt), "arm {arm} reads no receipt");
         }
         let (out, opened) = run.watched(&sheet, &held, &COUNTS);
         let out = out.expect("a receipt off its digest leaves the values admitted to their checks");
         assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
-        let receipt = file_name(at(
-            &Placed::of(&DOCUMENT, run.arrangement(5)).document,
-            &["receipt", "path"],
-        ));
+        let receipt = file_name(at(run.inputs(5), &["receipt", "path"]));
         assert!(
             opened.contains(&receipt),
             "the control arm reads the receipt"
@@ -1566,7 +1571,7 @@ mod new {
             let row = at(&out, &["scenarios", TAKEOVER, "rows", "detection"]);
             assert_eq!(at(row, &["status"]), &text("conditional"), "{divisor}");
             assert!(
-                float(at(row, &["elasticity", divisor])).is_nan(),
+                number(at(row, &["elasticity", divisor])).is_nan(),
                 "{divisor}"
             );
         }

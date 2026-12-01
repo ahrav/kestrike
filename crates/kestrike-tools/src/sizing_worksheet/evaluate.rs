@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::{
-    Constants, Context, Derived, Expression, LEVELS, admit, calibration_problem, check,
-    check_values, malformed, malformed_inputs, receipt_problem,
+    Constants, Context, Derived, Expression, admit, calibration_problem, check, check_values,
+    malformed, malformed_inputs, receipt_problem,
 };
 use crate::decimal::Decimal;
 use crate::hit_gate::Refusal;
@@ -44,7 +44,16 @@ pub const ESTIMATE: &str = "each measured input enters at the scenario's quantil
 /// `judge_sha256` as the second text of `judges`, `records` with the pin of each record kind, the
 /// document's `receipt` as it stands, `provenance` ([`PROVENANCE`]), `receipt_reasons` (the
 /// receipt's `reasons`, or its problem alone), `open` and `scenarios` in document order. The first
-/// text of `judges` is the measurement frame judge's SHA-256, which the receipt must state.
+/// text of `judges` is the measurement frame judge's SHA-256 and `manifest_sha256` the manifest's;
+/// the receipt must state both, and a receipt that states another digest gives a receipt problem.
+///
+/// A scenario whose steps all score holds `time`, `binding` and, for a finite time, `sensitivity`,
+/// which is null for a time of zero or where a step's largest rows tie; a scenario with a withheld
+/// step holds a null `binding` and `withheld` in their place. `capacity` and `unfit` hold the fit of
+/// the capacity rows whatever the time, and a capacity with an unscored row holds `withheld` in
+/// place of `tightest`. A scored row's elasticity and a scenario's sensitivity can hold a NaN or an
+/// infinity, and a row's value and a step's `L_h`, `L_S` and `time` a negative zero, which
+/// [`crate::hit_gate::render`] writes in the output's text.
 ///
 /// `sources`, `constants` and `counts` go to [`check`], with its conditions: one `Sources` and one
 /// `Constants` for the checkout's root serve the whole evaluation, the root is an absolute, resolved
@@ -59,9 +68,9 @@ pub const ESTIMATE: &str = "each measured input enters at the scenario's quantil
 /// and values`. A row that evaluates to a value that is not finite or is below zero, that rises with
 /// a calibrated input or that falls as a measured input rises gives a refusal of `malformed sizing
 /// worksheet`. The refusals and faults of [`check`], [`check_values`], [`receipt_problem`],
-/// [`calibration_problem`], [`admit`] and [`Expression::derive`] pass through. A fault stands for a
-/// member the evaluation reads that is absent or of another type, a step ratio that is an integer
-/// past the range of a double, a step with no rows, or a scenario whose `steps` list is empty.
+/// [`calibration_problem`], [`admit`], [`Expression::derive`] and [`pin`] pass through, and
+/// [`check`] refuses a scenario with no step and a step with no row. A scored step's ratio that is
+/// an integer past the range of a double gives a fault.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(
     worksheet: &Value,
@@ -161,7 +170,7 @@ fn list<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v [Value], Re
     }
 }
 
-fn name<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
+fn text_of<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
     match value {
         Value::String(name) => Ok(name),
         other => Err(Refusal::fault(text!(what, " ", repr(other), " is no text"))),
@@ -231,8 +240,7 @@ fn evaluate_row(
     context: &mut Context<'_>,
 ) -> Result<Row, Refusal> {
     let row = object(Sheet::entry(sheet.rows, "row", name)?, "a row")?;
-    let expression =
-        Expression::read(self::name(member(row, "value", "a row")?, "a row's value")?)?;
+    let expression = Expression::read(text_of(member(row, "value", "a row")?, "a row's value")?)?;
     let (mut missing, mut conditions, mut env) = (Vec::new(), Vec::new(), BTreeMap::new());
     for input in expression.names() {
         let entry = Sheet::entry(sheet.inputs, "input", &input)?;
@@ -256,16 +264,8 @@ fn evaluate_row(
             status: Status::Unscored,
         });
     }
-    if let Some(assumptions) = row.get("assumptions") {
-        let Value::Array(assumptions) = assumptions else {
-            return Err(Refusal::fault(text!(
-                "row ",
-                name,
-                "'s assumptions are no list"
-            )));
-        };
-        for assumption in assumptions {
-            let assumption = self::name(assumption, "an assumption")?;
+    if row.get("assumptions").is_some() {
+        for assumption in texts_of(list(row, "assumptions", "a row")?, "an assumption")? {
             conditions.push(Sheet::entry(sheet.assumptions, "assumption", assumption)?.clone());
         }
     }
@@ -281,7 +281,7 @@ fn evaluate_row(
         Derived::Overflow => (f64::INFINITY, BTreeMap::new()),
         Derived::Value { value, partials } => (value, partials),
     };
-    scored(name, sheet, value, &partials)?;
+    refuse_unsound(name, sheet, value, &partials)?;
     let mut elasticity = Vec::new();
     for (input, d) in &partials {
         if value != 0.0 && *d != 0.0 {
@@ -303,10 +303,10 @@ fn evaluate_row(
     })
 }
 
-/// `scored` refuses a row whose value is not finite or is below zero, then one whose partial is above
-/// zero in a calibrated input, then one whose partial is below zero in a measured input. A negative
-/// zero value passes the first test, and a NaN partial passes the other two.
-fn scored(
+/// `refuse_unsound` refuses a row whose value is not finite or is below zero, then one whose partial
+/// is above zero in a calibrated input, then one whose partial is below zero in a measured input. A
+/// negative zero value passes the first test, and a NaN partial passes the other two.
+fn refuse_unsound(
     name: &Text,
     sheet: &Sheet<'_>,
     value: f64,
@@ -363,7 +363,8 @@ fn of_kind(
 }
 
 /// `double` reads a number as [`Expression::derive`] reads it: a float as itself, an integer as the
-/// nearest double with ties to even, and a boolean as 1.0 or 0.0.
+/// nearest double with ties to even, and a boolean as 1.0 or 0.0. An integer whose nearest double is
+/// infinite gives a fault here, where `derive` gives `Derived::Overflow`.
 fn double(value: &Value) -> Result<f64, Refusal> {
     let nearest = match value {
         Value::Float(value) => *value,
@@ -424,8 +425,8 @@ fn first_largest(sizes: impl IntoIterator<Item = f64>) -> Option<usize> {
     largest.map(|(at, _)| at)
 }
 
-fn names<'v>(items: &'v [Value], what: &str) -> Result<Vec<&'v Text>, Refusal> {
-    items.iter().map(|item| name(item, what)).collect()
+fn texts_of<'v>(items: &'v [Value], what: &str) -> Result<Vec<&'v Text>, Refusal> {
+    items.iter().map(|item| text_of(item, what)).collect()
 }
 
 fn first_places<'v>(names: impl IntoIterator<Item = &'v Text>) -> Vec<&'v Text> {
@@ -468,12 +469,12 @@ fn evaluate_scenario(
     let capacity = list(fields, "capacity", "a scenario")?;
     let mut order = Vec::new();
     for step in steps {
-        order.extend(names(
+        order.extend(texts_of(
             list(object(step, "a step")?, "rows", "a step")?,
             "a row",
         )?);
     }
-    let capacity_names = names(capacity, "a capacity row")?;
+    let capacity_names = texts_of(capacity, "a capacity row")?;
     order.extend(capacity_names.iter().copied());
     let mut rows: Vec<(Text, Row)> = Vec::new();
     for name in first_places(order) {
@@ -522,15 +523,17 @@ fn evaluate_scenario(
 /// `unique` holds each name of `listed` once, at its first place.
 fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, Value) {
     let mut unfit = Vec::new();
-    for (name, row) in rows.iter_mut() {
-        if !unique.contains(&&*name) || row.status == Status::Unscored {
+    for name in unique {
+        let (_, row) = rows
+            .iter_mut()
+            .find(|entry| entry.0 == **name)
+            .expect("every row of the capacity is evaluated");
+        if row.status == Status::Unscored {
             continue;
         }
         let fits = matches!(row.status, Status::Conditional { value, .. } if value <= 1.0);
         row.out.insert("fits", Value::Bool(fits));
-    }
-    for name in unique {
-        if find(rows, name).out.get("fits") == Some(&Value::Bool(false)) {
+        if !fits {
             unfit.push(Value::String((*name).clone()));
         }
     }
@@ -544,8 +547,8 @@ fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, 
             "tightest",
             tightest.map_or(Value::Null, |at| Value::String(unique[at].clone())),
         );
-        if let Some(tied) = tightest.and_then(|at| tied(unique, &sizes, at)) {
-            capacity.insert("tied", tied);
+        if let Some(ties) = tightest.and_then(|at| tied(unique, &sizes, at)) {
+            capacity.insert("tied", ties);
         }
     } else {
         capacity.insert("withheld", Value::Array(withheld));
@@ -556,17 +559,22 @@ fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, 
 /// `assumptions` maps the scenario's own assumptions, then each row's in the rows' order, to their
 /// texts, each name at its first place.
 fn assumptions(fields: &Object, sheet: &Sheet<'_>, rows: &[(Text, Row)]) -> Result<Value, Refusal> {
-    let mut named = names(list(fields, "assumptions", "a scenario")?, "an assumption")?;
+    let mut named = texts_of(list(fields, "assumptions", "a scenario")?, "an assumption")?;
     for (name, _) in rows {
         let row = object(Sheet::entry(sheet.rows, "row", name)?, "a row")?;
         if row.get("assumptions").is_some() {
-            named.extend(names(list(row, "assumptions", "a row")?, "an assumption")?);
+            named.extend(texts_of(
+                list(row, "assumptions", "a row")?,
+                "an assumption",
+            )?);
         }
     }
     let mut assumptions = Object::new();
     for name in named {
-        let text = Sheet::entry(sheet.assumptions, "assumption", name)?;
-        assumptions.insert(name.clone(), text.clone());
+        if assumptions.get_text(name).is_none() {
+            let text = Sheet::entry(sheet.assumptions, "assumption", name)?;
+            assumptions.insert(name.clone(), text.clone());
+        }
     }
     Ok(Value::Object(assumptions))
 }
@@ -593,25 +601,25 @@ fn evaluate_steps<'s>(
     for step in steps {
         let fields = object(step, "a step")?;
         let listed = list(fields, "rows", "a step")?;
-        let (ratio_name, (ratio, notes)) = match fields.get("ratio") {
+        let (ratio_name, (admitted, notes)) = match fields.get("ratio") {
             None => (None, (Some(Value::Float(1.0)), Vec::new())),
-            Some(ratio) => {
-                let ratio = name(ratio, "a step's ratio")?;
-                let entry = Sheet::entry(sheet.inputs, "input", ratio)?;
-                (Some(ratio), admit(ratio, entry, scenario, context)?)
+            Some(named) => {
+                let named = text_of(named, "a step's ratio")?;
+                let entry = Sheet::entry(sheet.inputs, "input", named)?;
+                (Some(named), admit(named, entry, scenario, context)?)
             }
         };
-        let step_rows = names(listed, "a row")?;
-        let unscored = unscored(rows, &step_rows);
+        let step_rows = texts_of(listed, "a row")?;
+        let unscored_rows = unscored(rows, &step_rows);
         let mut entry = Object::new();
         entry.insert("rows", Value::Array(listed.to_vec()));
-        let ratio = match ratio {
-            Some(ratio) if unscored.is_empty() => ratio,
-            ratio => {
-                if ratio.is_none() {
+        let ratio = match admitted {
+            Some(ratio) if unscored_rows.is_empty() => ratio,
+            admitted => {
+                if admitted.is_none() {
                     withheld.extend(notes.into_iter().map(Value::String));
                 }
-                withheld.extend(unscored);
+                withheld.extend(unscored_rows);
                 entry.insert("binding", Value::Null);
                 entries.push(Value::Object(entry));
                 continue;
@@ -621,22 +629,12 @@ fn evaluate_steps<'s>(
             .iter()
             .map(|name| find(rows, name).size())
             .collect();
-        for (key, level) in ["L_h", "L_S"].into_iter().zip(LEVELS) {
-            let mut at_level = Vec::new();
-            for (name, size) in step_rows.iter().zip(&sizes) {
-                if equal(
-                    member(&find(rows, name).out, "level", "a row")?,
-                    &string(level),
-                ) {
-                    at_level.push(*size);
-                }
-            }
-            let largest = first_largest(at_level.iter().copied()).map(|at| at_level[at]);
-            entry.insert(key, finite(largest));
+        for (key, level) in [("L_h", "host"), ("L_S", "shared")] {
+            entry.insert(key, largest_at(rows, &step_rows, &sizes, level)?);
         }
         let at = first_largest(sizes.iter().copied())
             .ok_or_else(|| Refusal::fault(Text::from("a step holds no row")))?;
-        let tied = tied(&step_rows, &sizes, at);
+        let ties = tied(&step_rows, &sizes, at);
         let time = double(&ratio)? * sizes[at];
         entry.insert("ratio", ratio);
         entry.insert("time", finite(Some(time)));
@@ -645,10 +643,10 @@ fn evaluate_steps<'s>(
             ratio: ratio_name,
             binding: step_rows[at],
             time,
-            tied: tied.is_some(),
+            tied: ties.is_some(),
         });
-        if let Some(tied) = tied {
-            entry.insert("tied", tied);
+        if let Some(ties) = ties {
+            entry.insert("tied", ties);
         }
         if !notes.is_empty() {
             entry.insert(
@@ -663,6 +661,25 @@ fn evaluate_steps<'s>(
         withheld,
         scored,
     })
+}
+
+fn largest_at(
+    rows: &[(Text, Row)],
+    step_rows: &[&Text],
+    sizes: &[f64],
+    level: &str,
+) -> Result<Value, Refusal> {
+    let mut at_level = Vec::new();
+    for (name, size) in step_rows.iter().zip(sizes) {
+        if equal(
+            member(&find(rows, name).out, "level", "a row")?,
+            &string(level),
+        ) {
+            at_level.push(*size);
+        }
+    }
+    let largest = first_largest(at_level.iter().copied()).map(|at| at_level[at]);
+    Ok(finite(largest))
 }
 
 fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result<(), Refusal> {
@@ -688,8 +705,8 @@ fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result
                 .collect(),
         ),
     );
-    if let Some(tied) = tied(&path, &times, longest) {
-        binding.insert("tied", tied);
+    if let Some(ties) = tied(&path, &times, longest) {
+        binding.insert("tied", ties);
     }
     if !total.is_finite() {
         out.insert("time", string("unbounded"));
