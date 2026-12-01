@@ -341,7 +341,7 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     let counts = [
         ("check_fis", 18),
         ("check_gameday_catalog", 200),
-        ("check_gamedays", 214),
+        ("check_gamedays", 217),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -1460,7 +1460,7 @@ fn each_fault_row_faults_where_the_recorded_run_raised() {
             Some(differs) => differs == "fault",
         })
         .collect();
-    assert_eq!(faults.len(), 104);
+    assert_eq!(faults.len(), 105);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
@@ -1527,7 +1527,7 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         .filter(|row| differs(row).as_deref() == Some("fault"))
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 33);
+    assert_eq!(differing.len(), 34);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
@@ -1699,6 +1699,31 @@ fn nested_reads_an_explicit_null_leaf_as_none() {
 }
 
 #[test]
+fn the_catalogs_budgets_are_read_at_the_first_packages_turn_and_a_later_shape_after_an_earlier_refusal()
+ {
+    let refused = row("GD-1 grading an item more");
+    assert_outcome(refused);
+    let unbudgeted =
+        row("the gamedays over the catalog without its budgets beside GD-1 grading an item more");
+    assert_outcome(unbudgeted);
+    assert_eq!(expected(unbudgeted), expected(refused));
+    let refusal = outcome(unbudgeted).expect_err("a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        *refusal.sentence(),
+        "the game-day catalog holds no member budgets"
+    );
+    let later = row(
+        "the gamedays over a package of another mode than its id fixes beside GD-1 grading an item more",
+    );
+    assert_outcome(later);
+    assert_eq!(
+        outcome(later).expect_err("a refusal"),
+        outcome(refused).expect_err("a refusal")
+    );
+}
+
+#[test]
 fn a_recorded_outcome_is_one_value_refusal_fault_or_difference() {
     let row = row("the gamedays over an uncited item whose id is a number");
     assert!(recorded_once(expected(row)));
@@ -1782,7 +1807,7 @@ fn a_refusal_ahead_of_a_later_fault_read_is_the_answer() {
         assert!(faults(beside), "{} faults alone", name(beside));
         paired += 1;
     }
-    assert_eq!(paired, 16);
+    assert_eq!(paired, 17);
 }
 
 #[test]
