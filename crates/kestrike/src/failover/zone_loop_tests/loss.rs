@@ -1791,11 +1791,18 @@ fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
     }
 }
 
-/// On a call that skips the lookups, no judgement reads complete beside an unnamed cache volume the judgement does
-/// not count: one that reads impaired, which the status's count carries, and one that reads unvalued.
+/// On a call that skips the lookups every judgement reads incomplete, and its `others` counts only the volumes the
+/// read records name, which all read available here, so it is 0. That holds beside an unnamed cache volume that
+/// reads impaired, which the status's count carries, beside one that reads unvalued, and beside one that reads
+/// available.
 #[test]
 fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
-    for (listed, counted) in [(impaired(), Some(1)), (unvalued(), Some(0))] {
+    let cases = [
+        (impaired(), Some(1)),
+        (unvalued(), Some(0)),
+        (in_use(), Some(0)),
+    ];
+    for (listed, counted) in cases {
         let mut fixture = roomy_fixture(6, 2);
         provision(&fixture.store, orphan());
         fixture.world.volume(orphan(), listed);
@@ -1804,12 +1811,8 @@ fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
         assert_eq!(view.unnamed, counted, "{listed:?}");
         for number in [1, 2] {
             let judged = judgement(&survey, number);
-            let whole = match counted {
-                Some(1) => !judged.complete || judged.others == 1,
-                _ => !judged.complete,
-            };
             let case = format!("{listed:?}, shard {number}: {judged:?}");
-            assert!(whole, "complete beside an uncounted volume, {case}");
+            assert_eq!((judged.others, judged.complete), (0, false), "{case}");
         }
     }
 }
