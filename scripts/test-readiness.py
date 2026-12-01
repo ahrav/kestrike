@@ -3492,6 +3492,22 @@ class Runbooks(unittest.TestCase):
         with self.subTest("step A1"):
             self.assertIn("`VolumeImpaired` on a row that left `Replacing`", watch)
 
+    def test_a_committed_hold_runbook_releases_a_hold_beside_a_shard_record_of_shared_reach_alone(self):
+        name = "RB-correlated-hold.md"
+        read, release = self.step(name, 2), self.step(name, 4)
+        invariant = read.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        deviation = read.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        proof = release.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        # Before the release, the operator rereads the shard record and confirms `Reach::Shared`.
+        for part, mark in ((invariant, "and the shard record states shared reach (`Reach::Shared`)"),
+                           (deviation, "The shard record states single reach (`Reach::Instance` or "
+                                       "`Reach::Attached`): stop, release nothing and escalate to "
+                                       "`{escalation_owner}`"),
+                           (proof, "the shard record is one generation below the request and states shared "
+                                   "reach, read again now")):
+            with self.subTest(mark):
+                self.assertIn(mark, part)
+
     def test_a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked(self):
         name = "RB-correlated-hold.md"
         kept = self.step(name, "X1").partition("**Evidence:**")[2]
