@@ -14,7 +14,7 @@ use super::sim::{
 use super::sim_tests::{LEN, TWO_MIB, arena, block, pick, submit, token};
 use super::{
     Buffer, BufferArena, Classification, CommandToken, DeviceRange, DeviceStatus, Disk, Operation,
-    PoolKind, QuiesceStatus, RefusalReason, SECTOR,
+    PoolKind, QuiesceStatus, RefusalReason, SECTOR, SubmitRefusal,
 };
 
 const CAPACITY: u64 = 1 << 20;
@@ -916,6 +916,7 @@ fn a_turn_after_a_reset_stop_begins_no_flush_step() {
     assert_eq!(run.control.next_due(), Some(10));
     run.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(run.control.next_due(), None, "a reset ends the step");
     let began = |run: &Run<'_>| {
         (run.control.events().iter())
             .filter(|event| **event == Event::FlushBegan)
@@ -940,6 +941,30 @@ fn a_device_gone_before_a_write_executes_still_flushes_it() {
     );
     run.write(1, block(0));
     run.control.set_gone();
+    run.control.post(token(1));
+    run.control.tick(0);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]), "{}", run.control.describe());
+    run.assert_gate();
+    let mut run = Run::new(
+        &arena,
+        Kind::Reporting,
+        REPORTED.cost,
+        REPORTED.journal_bytes,
+    );
+    run.write(1, block(0));
+    run.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
+    let refused = submit(
+        &mut run.disk,
+        Operation::Write,
+        2,
+        block(1),
+        &run.buffers[0],
+    );
+    assert_eq!(refused.unwrap_err().reason, RefusalReason::DeviceGone);
     run.control.post(token(1));
     run.control.tick(0);
     run.pick();
@@ -1249,4 +1274,38 @@ fn a_turn_after_a_cut_begins_no_flush_step() {
     run.control.tick(0);
     assert_eq!(began(&run), before, "{}", run.control.describe());
     assert_eq!(run.control.next_due(), None);
+}
+
+#[test]
+fn a_scripted_success_status_waits_for_its_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control
+        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0001)));
+    run.control.post(token(1));
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "a scripted success waits for its step"
+    );
+    run.control.advance_to(1000);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    assert!(run.control.events().contains(&Event::Flushed));
+}
+
+#[test]
+fn a_cut_with_no_pick_keeps_the_write_its_ended_step_covers() {
+    let arena = arena();
+    for now in [5, 6] {
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+            run.write(1, block(0));
+            run.control.post(token(1));
+            run.control.advance_to(now);
+            let cut = run.cut(seed).cut;
+            assert!(cut.sectors.is_empty(), "clock {now}, seed {seed}: {cut:?}");
+        }
+    }
 }
