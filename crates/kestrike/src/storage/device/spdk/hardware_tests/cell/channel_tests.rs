@@ -408,6 +408,34 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
+/// When the reply for id 0 arrives after the deadline, `step` reports `Outcome::Error` and `Remote` locally rejects the next call that uses id 0.
+#[test]
+fn a_step_past_its_limit_ends_the_remote_for_a_later_call_of_the_same_id() {
+    let scratch = Scratch::new();
+    let (clock, shift) = shifted();
+    let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = answering(scratch.path(), vec![acked.clone(), acked], move |at| {
+        if at == 1 {
+            shift[0].fetch_add(past, Ordering::Relaxed);
+            std::thread::sleep(SLOW);
+        }
+    });
+    let mut remote = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Error)]);
+    std::thread::sleep(SLOW);
+    let later = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        later.as_ref().is_err_and(|error| error.contains("earlier")),
+        "{later:?}"
+    );
+    drop(remote);
+    assert_eq!(peer.join().unwrap().len(), 2);
+}
+
 /// A reply of the request's own id after the deadline leaves the call timed out, and `Remote` rejects the later call locally.
 #[test]
 fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
