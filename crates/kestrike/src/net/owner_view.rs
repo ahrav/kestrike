@@ -204,11 +204,15 @@ impl OwnerView {
         })
     }
 
+    /// `admitted` is whether the authority admits a read at emission. [`Validity::REPORT`] and the Report age state a
+    /// certified Report. On [`Basis::Record`](crate::storage::Basis::Record) the window holds while reads are
+    /// admitted, so [`Validity::SERVING`] and [`Validity::LIVE`] follow from `admitted` with `REPORT` clear and a
+    /// zero age.
     pub(super) fn body(
         &self,
         token: Token,
         report: AuthorityReport,
-        report_valid: bool,
+        admitted: bool,
     ) -> OwnershipBody<'_> {
         let record = (self.shard.as_ref()).filter(|record| record.shard == token.shard);
         let tenure = record.and_then(|record| {
@@ -227,11 +231,11 @@ impl OwnerView {
         }) && !self.retired
             && record.is_some_and(|r| self.own.as_ref() == Some(&r.active))
             && tenure == Some(tenure_of(token));
-        let reported = current
-            && report.report_age_us.is_some()
-            && report_valid
-            && report.withdrawal.is_none();
-        let serving = reported
+        let standing = current && admitted && report.withdrawal.is_none();
+        let reported = standing && report.report_age_us.is_some();
+        let windowed =
+            reported || (standing && report.basis == Some(crate::storage::Basis::Record));
+        let serving = windowed
             && report.state == crate::failover::serving::State::Serving
             && !report.withheld;
         let flags = if reported { Validity::REPORT } else { 0 }

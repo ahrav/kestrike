@@ -319,9 +319,8 @@ fn cross(owner: &mut Serving<'_, '_, '_>, control: &SimControl, gate: &HostGate,
     panic!("the gate never passed");
 }
 
-fn window_start(owner: &Serving<'_, '_, '_>, world: &World) -> Option<u64> {
-    let age = owner.authority_report().report_age_us?;
-    Some(world.serving() - age)
+fn window_start(owner: &Serving<'_, '_, '_>) -> Option<u64> {
+    owner.serving_window().0
 }
 
 fn expired() -> Option<AuthorityRefusal> {
@@ -382,7 +381,7 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
         let sent_at = renewal.sent_at().expect("the naming read");
         assert!(sent_at >= OFFSET + outage);
         assert_eq!(
-            window_start(&owner, &world),
+            window_start(&owner),
             Some(sent_at),
             "the window opens from the naming read's own sent_at"
         );
@@ -430,7 +429,7 @@ fn from_live_a_read_gap_past_the_window_or_a_failed_read_stops_admission_and_a_n
         advance(&mut owner, &world, PERIOD);
         assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
         let sent_at = renewal.sent_at().expect("the naming read");
-        assert_eq!(window_start(&owner, &world), Some(sent_at));
+        assert_eq!(window_start(&owner), Some(sent_at));
         assert_eq!(owner.authority_report().refusal, None, "admission resumes");
         world.clock.set(world.now() + STEP);
         world.timed.outage.set((world.now(), u64::MAX));
@@ -900,7 +899,7 @@ fn slow_naming_answer() {
             "a confirmation older than the window admits nothing"
         );
         assert_eq!(
-            window_start(&owner, &world),
+            window_start(&owner),
             Some(sent_at),
             "the late answer renews from its own send sample"
         );
@@ -1308,7 +1307,7 @@ fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World), closes: boo
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let sent_at = renewal.sent_at().expect("the naming read");
         assert_eq!(
-            window_start(&owner, &world),
+            window_start(&owner),
             Some(sent_at),
             "Live follows a naming read that opened the window at its own sent_at"
         );
@@ -1820,6 +1819,69 @@ fn from_live_a_view_read_of_a_later_tenure_withdraws_the_record_basis_tenure_and
     });
 }
 
+#[test]
+fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_report() {
+    use crate::net::ownership::Validity;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(sent_at + DELTA), None),
+            "premise: the view's naming read holds the window open"
+        );
+        let authority = owner.authority_report();
+        assert_eq!(
+            (authority.state, authority.refusal),
+            (State::Serving, None),
+            "premise: the tenure serves and admits reads"
+        );
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((Validity::SERVING | Validity::LIVE, 0)),
+            "inside its window the owner asserts SERVING and LIVE, and no certified Report"
+        );
+        world.timed.outage.set((world.now(), u64::MAX));
+        let (failed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert!(failed < sent_at + DELTA, "premise: sent inside the window");
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(failed), Some(failed)),
+            "premise: the failed view closed the window"
+        );
+        assert_eq!(
+            owner.ownership_claim(),
+            Some((0, 0)),
+            "outside its window the owner asserts no validity bit"
+        );
+    });
+}
+
+#[test]
+fn from_live_a_record_basis_authority_report_carries_a_read_age_and_no_report_age() {
+    live_with_duties(|world, owner, duties, control, _| {
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(sent_at + DELTA), None),
+            "premise: the view's naming read holds the window open"
+        );
+        let authority = owner.authority_report();
+        assert_eq!(authority.refusal, None, "premise: reads are admitted");
+        assert_eq!(
+            authority.freshness_age_us,
+            Some(world.serving() - sent_at),
+            "the read age counts from the naming read's send sample"
+        );
+        assert_eq!(
+            authority.report_age_us, None,
+            "a tenure that takes no Report has no Report age"
+        );
+    });
+}
+
 fn warm_tenure<'a>(
     world: &World,
     arena: &'a BufferArena<TestPlatform>,
@@ -1928,7 +1990,7 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
                 rise(owner, control, gate, renewal, world);
                 let sent_at = renewal.sent_at().expect("the naming read");
                 assert_eq!(
-                    window_start(owner, world),
+                    window_start(owner),
                     Some(sent_at),
                     "Live follows a naming read that opened the window at its own sent_at"
                 );

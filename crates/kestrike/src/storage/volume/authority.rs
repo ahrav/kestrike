@@ -257,8 +257,10 @@ pub struct AuthorityReport {
     pub state: State,
     /// The `(g, a)` of the tenure's session.
     pub tenure: (ShardGeneration, ActivatedEpoch),
-    /// Report age uses the serving clock; a missing Report window, a missing clock reading, or a reading below the last deadline sample yields `None`.
+    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the last deadline sample.
     pub report_age_us: Option<u64>,
+    /// What renews the tenure's serving window; `None` before the fencing boundary.
+    pub basis: Option<super::fence::Basis>,
     /// The heartbeat read age: the time since the tenure's freshness clock last refreshed, on the serving clock, with `None` under the same clock conditions as `report_age_us` or before the first refresh. A sender samples it when it builds each heartbeat, after receiving the heartbeat that heartbeat acknowledges.
     pub freshness_age_us: Option<u64>,
     /// The withdrawal cause [`Machine::cause`](crate::failover::serving::Machine::cause) reports.
@@ -627,13 +629,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn authority_report(&self) -> AuthorityReport {
         let a = &self.authority;
         let now = a.reading();
+        let basis = a.machine.basis();
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
             report_age_us: a
                 .machine
                 .window_start()
+                .filter(|_| basis != Some(super::fence::Basis::Record))
                 .and_then(|start| now.map(|now| now.saturating_sub(start))),
+            basis,
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),

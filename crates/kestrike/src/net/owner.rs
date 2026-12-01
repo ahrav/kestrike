@@ -3801,6 +3801,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )
             .is_ok()
     }
+    fn claim<'v>(
+        view: &'v super::owner_view::OwnerView,
+        volume: &Volume<'s, 'a, P, D>,
+        token: crate::failover::serving::Token,
+    ) -> super::ownership::OwnershipBody<'v> {
+        let report = volume.authority_report();
+        let admitted = volume
+            .admit_authority(crate::failover::serving::Operation::Read, Some(token))
+            .is_ok();
+        view.body(token, report, admitted)
+    }
+    /// With a serving token, returns the validity bits and report age in microseconds that an ownership reply would
+    /// carry at call time. Otherwise returns `None`.
+    #[cfg(test)]
+    pub(crate) fn ownership_claim(&self) -> Option<(u8, u64)> {
+        let token = self.volume.serving_token()?;
+        let body = Self::claim(&self.ownership_view, &self.volume, token);
+        Some((body.validity.bits(), body.report_age_us))
+    }
     fn queue_ownership(&mut self, at: usize, reply: OwnershipReply) {
         debug_assert!(self.ownership[at].is_none());
         self.ownership[at] = Some(reply);
@@ -3853,13 +3872,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(_) => return Some(0),
             };
         }
-        let mut body = self.ownership_view.body(
-            token,
-            self.volume.authority_report(),
-            self.volume
-                .admit_authority(crate::failover::serving::Operation::Read, Some(token))
-                .is_ok(),
-        );
+        let mut body = Self::claim(&self.ownership_view, &self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
             return Some(0);
