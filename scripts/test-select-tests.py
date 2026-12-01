@@ -290,6 +290,13 @@ ROW_LINES = {
         "rolling: seed 16 cycles 8: every tenure after a roll held every acknowledged mutation; handoff 1; slot 1; placement 3; early 3; fills 89; removals 86; checks 108; identity 83933b03f36b5d8d",
         "rolling: 16 seeds of 8 rolls; handoff 25; slot 36; placement 37; early 30; fills 1713; removals 1678; checks 1728",
     ],
+    "warm-load-next-generation": [
+        *(f"warm-loads: wl6: root {root}: {name} ended as declared"
+          for root in (1, 2, 4302617955180736441)
+          for name in ("wl6-next-generation-load-refused", "wl6-same-generation-probe-restored",
+                       "wl6-next-generation-judged-restored")),
+        "warm-loads: wl6: 3 histories on 3 roots, each as declared",
+    ],
     "handoff-cycles": [
         "handoff: seed 1 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 4; restarts 4; fills 36; removals 35; checks 108; identity 59d3ea764c62f61e",
         "handoff: seed 2 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 5; restarts 3; fills 33; removals 36; checks 108; identity 2bad465d22292ee2",

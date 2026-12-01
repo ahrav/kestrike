@@ -110,6 +110,36 @@
 //! 20. No INVALIDATE names version 20 of key 2, and the other keys name no
 //! object, so the judgment's rows hold no INVALIDATE and key 2 lies outside
 //! every damage set.
+//!
+//! `wl6-next-generation-load-refused` pairs the first tenure's generation
+//! `g` record from `wl2-fill-before-pass` with a generation `g + 1` reader.
+//! `probing_session` seeds the second store at generation `g + 1` with
+//! `checkpoint` set to `None`, matching the record a flip writes, and with
+//! the first tenure's attempts. It reads, bumps and activates that record.
+//! `probe_generation` requires the activated session's generation to be
+//! `g + 1` and its epoch even, nonzero and at or above the checkpoint's,
+//! then loads the first tenure's record under the `g + 1` session through
+//! `Mixed::probe_warm`, over a copy of the closed incarnation's media. The
+//! next-generation probe marks `STALE_REFUSED` when the load returns
+//! `Unloadable(StaleWrite)`, with an empty set of resident keys.
+//! `probe_judged` checks rows from `judgment_rows`: the publications and
+//! captures, a whole-volume damage row, an activation of the `g + 1`
+//! session with the cut the bumped record names, `None` here, and a
+//! restore row for each key resident in the probe's storage. Because the
+//! activation names `cut = None`, any restore row for the probe violates
+//! `Obligation::History` through the rule `UNNAMED` of the `ORACLE` array.
+//! The script then runs the family's relaunch under the bump of generation
+//! `g`, its look-ups and its judgment. The case constructs the
+//! cross-generation pairing directly, and credit is the constructed
+//! warm-load refusal alone; the obligation record
+//! `a-next-generation-load-restores-nothing-of-a-superseded-record` of
+//! `verification/obligations.json` states this limit. The sibling
+//! `wl6-same-generation-probe-restored` uses a generation `g` session from
+//! the checkpoint's store. The same-generation probe marks `PROBE_OPEN`
+//! when the load returns `Open`, and its activation names the record's cut.
+//! The control `wl6-next-generation-judged-restored` runs the case's steps
+//! with `judge_handed`, which supplies a restore row for key 2 to the
+//! judgment.
 
 use std::rc::Rc;
 
@@ -117,9 +147,10 @@ use crate::failover::records::{Layout, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
 use crate::failover::takeover::tests::with_c;
+use crate::net::ownership::ShardGeneration;
 use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
-    check, preserved,
+    Verdict, check, preserved,
 };
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
@@ -137,7 +168,7 @@ use crate::storage::{
     LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
 };
 
-use super::super::relaunch::loaded_over;
+use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
 use super::*;
@@ -229,6 +260,11 @@ const WRITTEN_COVERS: &str = "the written coverage covers key 2 at 20";
 const REVERSED: &str = "the held entries of key 2's page reversed";
 const SUCCESSOR_FENCED: &str = "the successor fenced the stored pages";
 const KEY_2_ALONE: &str = "key 1 served its exact bytes and the pass staged key 2";
+const NEXT_GENERATION: &str = "the probe's session is next-generation";
+const SAME_GENERATION: &str = "the probe's session is same-generation";
+const STALE_REFUSED: &str = "the probe's load refused StaleWrite";
+const PROBE_OPEN: &str = "the probe's load ended Open";
+const PROBE_JUDGED: &str = "the probe's rows passed the oracle";
 
 /// The keys of the other coverage page the `wl5` burst interleaves, so the
 /// page sort moves entries. With rustc 1.99.0's `sort_unstable_by_key` in
@@ -245,6 +281,7 @@ const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
 const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+const UNNAMED: &str = "a recorded restore from a checkpoint the store did not name";
 
 /// For published key `k` in `1..=4`, `UNRESTORED[k - 1]` is its loss mark.
 /// Key 4 is published only by the `wl3` control's `WIDE` tenure.
@@ -256,7 +293,10 @@ const UNRESTORED: [&str; 4] = [
 ];
 
 /// The obligation each warm-load check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 1] = [(KEPT, Obligation::Restart)];
+pub(super) const CHECKS: [(&str, Obligation); 2] = [
+    (KEPT, Obligation::Restart),
+    (STALE_REFUSED, Obligation::History),
+];
 
 /// The state a warm-load history carries from `arm_warm` to its judgment.
 pub(super) struct Warm {
@@ -306,6 +346,7 @@ pub(super) struct Warm {
     deadline_ns: Option<u64>,
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
+    probe: Option<(u64, Option<CutId>, Vec<u8>)>,
 }
 
 /// One capture pass's progress through staging, its unit writes and their
@@ -396,6 +437,7 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         probed: None,
         deadline_ns: None,
         burst: Vec::new(),
+        probe: None,
     }));
     mark(world, ADMITTED)
 }
@@ -848,12 +890,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
-    let keys: Vec<u8> = warm_state(world).published.iter().map(|p| p.0).collect();
-    let resident = |storage: &Storage<TestPlatform>| {
-        let held = |&&n: &&u8| resident_unit(storage, n).is_some();
-        keys.iter().filter(held).copied().collect::<Vec<_>>()
-    };
-    let probed = world.probe_warm((&record, CAPPED, session), resident);
+    let probed = probe_published(world, (&record, CAPPED, session));
     mark(world, PROBED);
     let (resident, witness) = match probed {
         Some(Ok(resident)) => (resident, LOADED_OPEN),
@@ -864,6 +901,100 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     };
     warm_state(world).probed = Some(resident);
     mark(world, witness)
+}
+
+/// After an `Open` load of `named`, the probe returns the published keys
+/// resident in its storage.
+fn probe_published(
+    world: &mut Mixed<'_, '_, '_>,
+    named: Named<'_>,
+) -> Option<Result<Vec<u8>, MetadataOutcome>> {
+    let keys: Vec<u8> = warm_state(world).published.iter().map(|p| p.0).collect();
+    world.probe_warm(named, |storage| {
+        let held = |&&n: &&u8| resident_unit(storage, n).is_some();
+        keys.iter().filter(held).copied().collect()
+    })
+}
+
+fn probing_session(
+    world: &mut Mixed<'_, '_, '_>,
+    next: bool,
+) -> Option<(ShardRecord, Option<CutId>, Session)> {
+    let warm = warm_state(world);
+    let first = *warm.read.as_ref()?.value();
+    let named = |record: &ShardRecord| record.checkpoint.map(|_| CUT);
+    if !next {
+        let (record, session) = bumped(world)?;
+        return Some((first, named(&record), session));
+    }
+    let generation = ShardGeneration::new(first.generation.get() + 1)?;
+    let seeded = ShardRecord {
+        generation,
+        ..restart_tests::shard_record(first.attempts)
+    };
+    let volume = VolumeRecord {
+        layout: warm.layout,
+        ..with_c()
+    };
+    let mut host = client(&restart_tests::store(seeded, volume));
+    let read = host.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
+    let bumped = host.bump(&read).ok()?;
+    let cut = named(bumped.committed().value());
+    let session = Session::activate(bumped).ok()?;
+    Some((first, cut, session))
+}
+
+fn pairs(reader: u64, written: u64, next: bool) -> bool {
+    let (epoch, checkpoint) = (reader & 0xFFFF_FFFF, written & 0xFFFF_FFFF);
+    reader >> 32 == (written >> 32) + u64::from(next)
+        && epoch & 1 == 0
+        && epoch != 0
+        && epoch >= checkpoint
+}
+
+fn probe_generation(world: &mut Mixed<'_, '_, '_>, next: bool) -> u64 {
+    let probing = probing_session(world, next);
+    probe_under(world, next, probing)
+}
+
+fn probe_under(
+    world: &mut Mixed<'_, '_, '_>,
+    next: bool,
+    probing: Option<(ShardRecord, Option<CutId>, Session)>,
+) -> u64 {
+    let premise = if next {
+        NEXT_GENERATION
+    } else {
+        SAME_GENERATION
+    };
+    let Some((first, cut, session)) = probing else {
+        return premised(world, false, premise);
+    };
+    let reader = session.get();
+    let named = first.checkpoint;
+    let formed = named.is_some_and(|named| pairs(reader, named.session, next));
+    if premised(world, formed, premise) == 0 {
+        return 0;
+    }
+    let layout = warm_state(world).layout;
+    let (resident, witness) = match probe_published(world, (&first, layout, session)) {
+        Some(Ok(resident)) => (resident, PROBE_OPEN),
+        Some(Err(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite))) => {
+            (Vec::new(), STALE_REFUSED)
+        }
+        None | Some(Err(_)) => return premised(world, false, PROBED),
+    };
+    warm_state(world).probe = Some((reader, cut, resident));
+    mark(world, PROBED);
+    mark(world, witness)
+}
+
+fn probe_next_generation(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_generation(world, true)
+}
+
+fn probe_same_generation(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_generation(world, false)
 }
 
 /// The clocks of a load whose physical reading lies `offset_ns` after key
@@ -1137,20 +1268,9 @@ fn restored_judged(world: &mut Mixed<'_, '_, '_>, withheld: Option<u8>) -> u64 {
     };
     let mut failed = None;
     for group in warm.published.chunks(MAX_KEYS) {
-        let mut rows = Script::new();
-        for &(n, label, _) in group {
-            rows.publish(KeyId(n), label, BODY);
-        }
-        for &(n, label, unit) in group {
-            rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
-        }
-        rows.activate(EVIDENCE, Some(tenure), Some(CUT));
-        rows.in_tenure(Some(tenure));
-        for &(n, label, _) in group {
-            if withheld != Some(n) && restored(n) {
-                rows.restore(KeyId(n), label, CUT);
-            }
-        }
+        let rows = judgment_rows(group, tenure, Some(CUT), |n| {
+            withheld != Some(n) && restored(n)
+        });
         let verdict = check(&rows.finish());
         if !verdict.satisfies(&[Obligation::Restart]) {
             failed = Some(verdict.violated());
@@ -1167,6 +1287,71 @@ fn restored_judged(world: &mut Mixed<'_, '_, '_>, withheld: Option<u8>) -> u64 {
         }
     }
     judged(world, failed)
+}
+
+fn judgment_rows(
+    group: &[(u8, Label, u64)],
+    tenure: Tenure,
+    cut: Option<CutId>,
+    restored: impl Fn(u8) -> bool,
+) -> Script {
+    let mut rows = Script::new();
+    for &(n, label, _) in group {
+        rows.publish(KeyId(n), label, BODY);
+    }
+    for &(n, label, unit) in group {
+        rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
+    }
+    if cut.is_none() {
+        rows.damaged(EVIDENCE, None);
+    }
+    rows.activate(EVIDENCE, Some(tenure), cut);
+    rows.in_tenure(Some(tenure));
+    for &(n, label, _) in group {
+        if restored(n) {
+            rows.restore(KeyId(n), label, CUT);
+        }
+    }
+    rows
+}
+
+fn probe_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
+    let warm = warm_state(world);
+    let Some((session, cut, resident)) = warm.probe.take() else {
+        return premised(world, false, PROBED);
+    };
+    let tenure = Tenure {
+        g: session >> 32,
+        a: session & 0xFFFF_FFFF,
+    };
+    let mut failed = None;
+    for group in warm.published.chunks(MAX_KEYS) {
+        let rows = judgment_rows(group, tenure, cut, |n| {
+            handed == Some(n) || resident.contains(&n)
+        });
+        let verdict = check(&rows.finish());
+        let passed = match cut {
+            Some(_) => verdict.satisfies(&[Obligation::Restart]),
+            None => matches!(verdict, Verdict::Pass(_)),
+        };
+        if !passed {
+            failed = Some(verdict.violated());
+            break;
+        }
+    }
+    match failed {
+        None => mark(world, PROBE_JUDGED),
+        failed => judged(world, failed),
+    }
+}
+
+fn judge_probe(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_judged(world, None)
+}
+
+/// The control supplies a restore row for key 2 to the judgment.
+fn judge_handed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_judged(world, Some(2))
 }
 
 /// Records a judgment's verdict: `None` marks the kept check, a violation
@@ -1470,6 +1655,39 @@ const WL2_KEPT_UNRESTORED: [Step; 12] = replaced(
     step("judge-withheld", always, judge_withheld),
 );
 
+const WL6_REFUSED: [Step; 14] = [
+    step("arm", always, arm_warm),
+    step("fill-2", always, fill_2),
+    step("publish-2", fill_written, publish_2),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+    step("open-suffix", always, open_tenure_suffix),
+    step("suffix-landed", suffix_landed, mark_landed),
+    step("close-owner", always, close_first),
+    step("probe-next-generation", relaunchable, probe_next_generation),
+    step("judge-next-generation", always, judge_probe),
+    step("relaunch", relaunchable, relaunch_warm),
+    step("look-up", look_ready, look_up),
+    step("judge-warm", always, judge_warm),
+    JUDGE,
+];
+
+const WL6_SAME: [Step; 14] = replaced(
+    replaced(
+        WL6_REFUSED,
+        "probe-next-generation",
+        step("probe-same-generation", relaunchable, probe_same_generation),
+    ),
+    "judge-next-generation",
+    step("judge-same-generation", always, judge_probe),
+);
+
+const WL6_HANDED: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "judge-next-generation",
+    step("judge-handed-restore", always, judge_handed),
+);
+
 const WL3_CAPPED: [Step; 16] = replaced(
     joined(
         [
@@ -1753,6 +1971,50 @@ const WL5_REVERSED_WITNESSES: &[&str] = &[
 /// The marks the reversed control's run holds before its judgment.
 const REVERSED_PREMISE: &[&str] = &[REVERSED, WRITTEN_COVERS, LOADED_OPEN, KEY_2_ALONE];
 
+const WL6_REFUSED_WITNESSES: &[&str] = &[
+    ADMITTED,
+    KEY_2,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SUFFIX_OPENED,
+    SUFFIX_LANDED,
+    OWNER_CLOSED,
+    NEXT_GENERATION,
+    PROBED,
+    STALE_REFUSED,
+    PROBE_JUDGED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+];
+
+const WL6_SAME_WITNESSES: &[&str] = &[
+    ADMITTED,
+    KEY_2,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SUFFIX_OPENED,
+    SUFFIX_LANDED,
+    OWNER_CLOSED,
+    SAME_GENERATION,
+    PROBED,
+    PROBE_OPEN,
+    PROBE_JUDGED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+];
+
+/// The marks the control's run holds before its judgment on either
+/// outcome of the probe's load.
+const NEXT_PREMISE: &[&str] = &[NEXT_GENERATION, PROBED];
+
+const NEXT_JUDGED: &[Obligation] = &[Obligation::Restart, Obligation::History];
+
 /// The marks the stepped-clock control's run holds once its relaunch step
 /// ended, before its judgment.
 const REWRITTEN_PREMISE: &[&str] = &[
@@ -1802,7 +2064,7 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 14] = [
+pub(super) const WARM_LOADS: [History; 17] = [
     warm_load(
         "wl1-closed-pass-lost",
         &WL1_ATTEMPTED,
@@ -1908,19 +2170,154 @@ pub(super) const WARM_LOADS: [History; 14] = [
         ),
         REVERSED_PREMISE,
     ),
+    warm(relaunching(
+        history(
+            "wl6-next-generation-load-refused",
+            &WL6_REFUSED,
+            WL6_REFUSED_WITNESSES,
+            NEXT_JUDGED,
+            Expect::Pass,
+        ),
+        1,
+    )),
+    warm_load(
+        "wl6-same-generation-probe-restored",
+        &WL6_SAME,
+        WL6_SAME_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        warm(relaunching(
+            history(
+                "wl6-next-generation-judged-restored",
+                &WL6_HANDED,
+                WL6_REFUSED_WITNESSES,
+                NEXT_JUDGED,
+                Expect::Violation(Obligation::History, UNNAMED),
+            ),
+            1,
+        )),
+        NEXT_PREMISE,
+    ),
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::oracle::Obligation;
 
+    use super::super::super::replay::{Replayed, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
-    use super::super::named;
-    use super::super::tests::{ends_as_declared_at, first_failure};
-    use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, WARM_LOADS};
+    use super::super::tests::{ends_as_declared_at, first_failure, recorded};
+    use super::super::{Failure, History, named};
+    use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED, WARM_LOADS, pairs};
 
     /// The roots the seeded tests pin.
-    const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
+    pub(crate) const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
+
+    /// The long-run case prints `wl6` histories in array order.
+    pub(crate) const NEXT_GENERATION_LOADS: [&str; 3] = [
+        "wl6-next-generation-load-refused",
+        "wl6-same-generation-probe-restored",
+        "wl6-next-generation-judged-restored",
+    ];
+
+    /// Runs each `wl6` history under each pinned root. The first list holds
+    /// one line for each run that recorded its declared first failure, ended
+    /// as declared and replayed to an equal digest; the second holds one
+    /// line for each other run, with the failure it recorded.
+    pub(crate) fn next_generation_loads() -> (Vec<String>, Vec<String>) {
+        let (mut declared, mut failed) = (Vec::new(), Vec::new());
+        for root in ROOTS {
+            for name in NEXT_GENERATION_LOADS {
+                let run = format!("warm-loads: wl6: root {root}: {name}");
+                let listed = WARM_LOADS.iter().find(|history| history.name == name);
+                match listed.map(|history| fault(history, root)) {
+                    None => failed.push(format!("{run} is not listed")),
+                    Some(None) => declared.push(format!("{run} ended as declared")),
+                    Some(Some(fault)) => failed.push(format!("{run} {fault}")),
+                }
+            }
+        }
+        (declared, failed)
+    }
+
+    fn fault(history: &History, root: u64) -> Option<String> {
+        let (bytes, loaded) = recorded(history.name, root);
+        let first = first_failure(history.name, root);
+        if first != history.expect.failure() {
+            let ended = match &first {
+                Some(Failure::Violation(obligation, rule)) => {
+                    format!("in a violation of {obligation:?} by the rule \"{rule}\"")
+                }
+                Some(Failure::Unsuccessful(witness)) => {
+                    format!("unsuccessful under \"{witness}\"")
+                }
+                other => format!("with the first failure {other:?}"),
+            };
+            return Some(format!("ended {ended}, declared {:?}", history.expect));
+        }
+        if let Err(ending) = history.ends_as_declared(&loaded) {
+            return Some(format!("recorded a bundle that {ending}"));
+        }
+        match replay(&bytes).map(|replayed| replayed.0) {
+            Ok(Replayed::Reproduced) => None,
+            other => Some(format!("replayed as {other:?}")),
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_other_than_declared_is_reported_with_its_rule() {
+        let control = WARM_LOADS
+            .into_iter()
+            .find(|history| history.name == NEXT_GENERATION_LOADS[2]);
+        let passing = History {
+            expect: Expect::Pass,
+            ..control.expect("the listed control")
+        };
+        let reported = fault(&passing, ROOTS[0]).expect("a fault");
+        let rule = format!("in a violation of History by the rule \"{UNNAMED}\"");
+        assert!(reported.contains(&rule), "{reported}");
+        assert!(reported.ends_with("declared Pass"), "{reported}");
+    }
+
+    #[test]
+    fn the_probe_premise_holds_the_reader_to_its_generation_and_an_activated_epoch() {
+        let written = (1 << 32) | 4;
+        let readers = [
+            ((2 << 32) | 6, true, true),
+            ((2 << 32) | 4, true, true),
+            ((1 << 32) | 6, true, false),
+            ((3 << 32) | 6, true, false),
+            ((2 << 32) | 2, true, false),
+            ((2 << 32) | 5, true, false),
+            (2 << 32, true, false),
+            ((1 << 32) | 6, false, true),
+            ((2 << 32) | 6, false, false),
+        ];
+        for (reader, next, paired) in readers {
+            assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
+        }
+    }
+
+    /// The `wl6` report contains nine lines in root order.
+    #[test]
+    fn the_next_generation_loads_report_one_line_a_history_and_root_and_no_failure() {
+        let (declared, failed) = next_generation_loads();
+        assert_eq!(failed, Vec::<String>::new());
+        let lines = [
+            "root 1: wl6-next-generation-load-refused",
+            "root 1: wl6-same-generation-probe-restored",
+            "root 1: wl6-next-generation-judged-restored",
+            "root 2: wl6-next-generation-load-refused",
+            "root 2: wl6-same-generation-probe-restored",
+            "root 2: wl6-next-generation-judged-restored",
+            "root 4302617955180736441: wl6-next-generation-load-refused",
+            "root 4302617955180736441: wl6-same-generation-probe-restored",
+            "root 4302617955180736441: wl6-next-generation-judged-restored",
+        ];
+        let lines = lines.map(|run| format!("warm-loads: wl6: {run} ended as declared"));
+        assert_eq!(declared, lines);
+    }
 
     /// The family lists each named control once, and each declares its rule
     /// and a premise its run marks before the failure. Each control records
@@ -1939,6 +2336,10 @@ mod tests {
             (
                 "wl4-clock-stepped-back-unserved",
                 Expect::Violation(Obligation::Restart, NEVER_SERVED),
+            ),
+            (
+                "wl6-next-generation-judged-restored",
+                Expect::Violation(Obligation::History, UNNAMED),
             ),
         ];
         for (name, _) in controls {

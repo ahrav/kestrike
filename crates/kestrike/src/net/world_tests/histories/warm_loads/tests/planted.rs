@@ -713,3 +713,55 @@ fn a_covered_warm_successor_holds_a_fresh_invalidate() {
         assert!(passed, "holds at {root}: {terminal:?}");
     }
 }
+
+fn probe_record_changed(
+    world: &mut Mixed<'_, '_, '_>,
+    change: fn(&mut crate::failover::records::NamedCheckpoint),
+) -> u64 {
+    let mut probing = probing_session(world, true);
+    plant_once(world, |_| {
+        let named = probing
+            .as_mut()
+            .and_then(|probing| probing.0.checkpoint.as_mut());
+        named.map(change).is_some()
+    });
+    probe_under(world, true, probing)
+}
+
+fn probe_past_generation(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_record_changed(world, |named| named.session += 1 << 32)
+}
+
+fn probe_below_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_record_changed(world, |named| named.session |= 0xFFFF_FFFE)
+}
+
+static NEXT_PAST_GENERATION: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-past-generation", relaunchable, probe_past_generation),
+);
+
+static NEXT_BELOW_EPOCH: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-below-epoch", relaunchable, probe_below_epoch),
+);
+
+#[test]
+fn a_probe_outside_the_next_generation_premise_ends_the_case_unsuccessful_under_it() {
+    let expect = Expect::Unsuccessful(NEXT_GENERATION);
+    let scripts: [(&str, &'static [Step], bool); 3] = [
+        ("next-past-generation", &NEXT_PAST_GENERATION, true),
+        ("next-below-epoch", &NEXT_BELOW_EPOCH, true),
+        ("next-same-generation", &WL6_SAME, false),
+    ];
+    for (name, script, planted) in scripts {
+        for root in ROOTS {
+            let witnessed = (script, WL6_REFUSED_WITNESSES);
+            let first = run_witnessed(name, witnessed, expect, &[], 1, root);
+            assert_eq!(PLANTED.with(Cell::get), planted, "{name} at {root}");
+            assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
+        }
+    }
+}

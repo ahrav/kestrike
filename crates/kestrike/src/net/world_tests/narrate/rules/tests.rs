@@ -1591,6 +1591,7 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     let forwarded = [
         "a recovered candidate was found without admission",
         "a retained entry outside every damage set was lost on host loss",
+        "a recorded restore from a checkpoint the store did not name",
         "an attempt that did not publish published",
         "an abandonment of an attempt that was not Unknown",
     ];

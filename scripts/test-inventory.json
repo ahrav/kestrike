@@ -1345,6 +1345,28 @@
           ]
         },
         {
+          "id": "warm-load-next-generation",
+          "kind": "campaign",
+          "tests": [
+            "histories::a_next_generation_load_is_refused_on_the_pinned_roots"
+          ],
+          "member": "^warm-loads: wl6: (root [0-9]+: wl6-[a-z0-9-]+) ended as declared$",
+          "members": [
+            "root 1: wl6-next-generation-load-refused",
+            "root 1: wl6-same-generation-probe-restored",
+            "root 1: wl6-next-generation-judged-restored",
+            "root 2: wl6-next-generation-load-refused",
+            "root 2: wl6-same-generation-probe-restored",
+            "root 2: wl6-next-generation-judged-restored",
+            "root 4302617955180736441: wl6-next-generation-load-refused",
+            "root 4302617955180736441: wl6-same-generation-probe-restored",
+            "root 4302617955180736441: wl6-next-generation-judged-restored"
+          ],
+          "witnesses": [
+            "^warm-loads: wl6: 3 histories on 3 roots, each as declared$"
+          ]
+        },
+        {
           "id": "fleet-roots",
           "kind": "campaign",
           "tests": [

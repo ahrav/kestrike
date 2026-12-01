@@ -76,7 +76,7 @@ mod second_gets;
 mod share_charges;
 mod silent_owners;
 mod stalled_uploads;
-mod warm_loads;
+pub(crate) mod warm_loads;
 mod window_grants;
 
 /// The outcome a step returns when it must run again: the history stays at

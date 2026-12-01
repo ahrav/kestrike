@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 61 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -271,6 +271,10 @@ mod cases {
             deeper_composed_bounded_trees_account_every_leaf_and_frontier,
         ),
         (CYCLES, seeded_warm_cycles_pass_on_seeds_1_to_16),
+        (
+            NEXT_GENERATION,
+            a_next_generation_load_is_refused_on_the_pinned_roots,
+        ),
         (FLEET_REPORT, fleet_report),
         (
             "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run",
@@ -326,6 +330,10 @@ mod cases {
     /// The case that runs the seeded warm takeover and restart cycles; ignored, as [`LONG_RUN`] is.
     const CYCLES: &str = "cycles::seeded_warm_cycles_pass_on_seeds_1_to_16";
 
+    /// The long-run lane selects `NEXT_GENERATION` with `--ignored`.
+    const NEXT_GENERATION: &str =
+        "histories::a_next_generation_load_is_refused_on_the_pinned_roots";
+
     const FLEET_REPORT: &str = "fleet::pinned_runs_report_their_digests";
 
     /// The long-run lane selects `FLEET_ROOTS` with `--ignored` to exercise both fleet shapes on roots 1 through 16.
@@ -375,12 +383,13 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 16] = [
+    pub(super) const IGNORED: [&str; 17] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
         DEEPER,
         CYCLES,
+        NEXT_GENERATION,
         FLEET_ROOTS,
         PUBLISHING,
         ROLLING,
@@ -5736,6 +5745,27 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         for line in crate::net::takeover_history_tests::cycles::discovery(1..=16, 32)? {
             println!("{line}");
         }
+        Ok(())
+    }
+
+    /// Each `wl6` warm-load history must reach its declared outcome on all three pinned roots.
+    #[ignore = "the wl6 warm-load histories on the family's 3 pinned roots; the long-run lane runs it with --ignored"]
+    fn a_next_generation_load_is_refused_on_the_pinned_roots() -> Result<(), String> {
+        use crate::net::world_tests::histories::warm_loads::tests::{
+            NEXT_GENERATION_LOADS, ROOTS, next_generation_loads,
+        };
+        let (declared, failed) = next_generation_loads();
+        for line in &declared {
+            println!("{line}");
+        }
+        if !failed.is_empty() {
+            return Err(failed.join("\n"));
+        }
+        println!(
+            "warm-loads: wl6: {} histories on {} roots, each as declared",
+            NEXT_GENERATION_LOADS.len(),
+            ROOTS.len()
+        );
         Ok(())
     }
 
