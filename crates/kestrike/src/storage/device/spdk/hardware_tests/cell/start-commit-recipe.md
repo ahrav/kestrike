@@ -55,8 +55,8 @@ test ! -e Cargo.lock
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test -p kestrike --lib --no-run
 cp Cargo.lock "$kind/Cargo.lock"
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
-  | sed 's/ (.*//' | sort -u > "$kind/closure.txt"
+cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+  | sed -e "s| ($(pwd -P)/| (|" -e 's/ (\*)$//' -e 's/ *$//' | sort -u > "$kind/closure.txt"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -78,8 +78,8 @@ checkout, with `kind` set as above:
 set -e -o pipefail
 cp "$kind/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
-  | sed 's/ (.*//' | sort -u | cmp - "$kind/closure.txt"
+cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+  | sed -e "s| ($(pwd -P)/| (|" -e 's/ (\*)$//' -e 's/ *$//' | sort -u | cmp - "$kind/closure.txt"
 
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib --no-run
@@ -108,12 +108,16 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   stands ahead of its first build. A later build copies the kind's lock file and lets `cargo metadata` adapt
   it once without `--locked`: Cargo keeps every locked version and adds or removes only the packages that
   tree's own manifests ask for. The `cmp` then compares the packages of `kestrike`'s normal, build and dev
-  dependencies, by name and version, with the first build's listing, byte for byte, and the build ends there
-  where they differ. Every Cargo command behind that carries `--locked`, so Cargo refuses a further change of
-  the tree's lock file.
-- A `cmp` that fails means the later tree's manifests change a package of the executable's closure, so that
-  tree cannot be built under the kind's set. Such a candidate is built only by a ruling that names each package
-  that differs.
+  dependencies, each by name, version, source and enabled features, with the first build's listing, byte for
+  byte, and the build ends there where they differ. A line of the listing is a package as `cargo tree` prints
+  it (`{p}`: the name, the version, the source of a package from a path or a Git revision, and the mark of a
+  procedural macro) and its enabled features (`{f}`). The `sed` cuts two things alone: the checkout's own root
+  at the front of a path source, so a crate of the workspace reads alike in every tree, and the mark `(*)` of
+  a package printed before, with the spaces at a line's end. Every Cargo command behind that carries
+  `--locked`, so Cargo refuses a further change of the tree's lock file.
+- A `cmp` that fails means the later tree's manifests change a package of the executable's closure, its source
+  or its features, so that tree cannot be built under the kind's set. Such a candidate is built only by a
+  ruling that names each line that differs.
 - Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
   the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
   records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
