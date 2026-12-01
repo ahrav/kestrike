@@ -120,6 +120,11 @@ fn the_report_writes_its_instance_and_boot_escaped_and_printable_ascii_unchanged
         "{}",
         first(instance, boot)
     );
+    let quoted = first(r#"i\0'1""#, "b");
+    assert!(
+        quoted.starts_with(r#"instance=i\\0\'1\" boot=b address="#),
+        "{quoted}"
+    );
 }
 
 #[test]

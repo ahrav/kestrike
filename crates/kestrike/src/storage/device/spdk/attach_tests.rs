@@ -1797,17 +1797,19 @@ fn an_inspection_s_driver_refuses_a_reservation_command_before_the_native_layer(
     stop(disk, registration);
 }
 
-#[test]
-fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+/// A matching checked read reaches `control`, and a read that differs in instance, boot or binding reaches the
+/// binding refusal with no native call and no lock entry. With `locked`, the test holds the device's lock across the
+/// control and a second round of the differing reads.
+fn checked_reads_refuse_ahead_of(bdf: &str, driver: &str, locked: bool, control: SpdkAttachError) {
     use crate::failover::admission::AdmissionError;
     use crate::storage::Provenance;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.6";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
     let host = setup.host().clone();
-    bind_driver(&host, bdf, "nvme");
+    bind_driver(&host, bdf, driver);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
@@ -1827,16 +1829,11 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
     };
     let (instance, boot) = (mappings.instance.as_str(), mappings.boot.as_str());
     let nvme = mappings.nvme.as_ref().unwrap();
-    assert_eq!(
-        inspected(instance, boot, nvme),
-        (Some(SpdkAttachError::KernelBinding), vec![], false),
-        "the checked read reaches the driver check"
-    );
     let renamed = NvmeBinding {
         volume: "vol-0fedcba9876543210".into(),
         ..nvme.clone()
     };
-    for (name, instance, boot, nvme) in [
+    let differing = [
         ("instance", "i-0fedcba9876543210", boot, nvme),
         (
             "boot",
@@ -1845,84 +1842,52 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
             nvme,
         ),
         ("binding", instance, boot, &renamed),
-    ] {
-        assert_eq!(
-            inspected(instance, boot, nvme),
-            (
-                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
-                vec![],
-                false
-            ),
-            "{name}"
-        );
+    ];
+    let mut held = None;
+    for round in ["unlocked", "locked"] {
+        if round == "locked" {
+            held = locked.then(|| DeviceLock::acquire(&locks, bdf).unwrap());
+            assert_eq!(
+                inspected(instance, boot, nvme),
+                (Some(control.clone()), vec![], false),
+                "the checked read reaches its control"
+            );
+            if !locked {
+                break;
+            }
+        }
+        for (name, instance, boot, nvme) in differing {
+            assert_eq!(
+                inspected(instance, boot, nvme),
+                (
+                    Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                    vec![],
+                    false
+                ),
+                "{name}, {round}"
+            );
+            if round == "unlocked" {
+                assert!(!locks.join(format!("{bdf}.lock")).exists(), "{name}");
+            }
+        }
     }
+    drop(held);
+}
+
+#[test]
+fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+    checked_reads_refuse_ahead_of(
+        "0000:ab:1f.6",
+        "nvme",
+        false,
+        SpdkAttachError::KernelBinding,
+    );
 }
 
 #[test]
 fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_device_lock() {
-    use crate::failover::admission::AdmissionError;
-    use crate::storage::Provenance;
-    let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.7";
-    let mut mappings = setup.lock.mappings().unwrap();
-    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
-    mappings.write(&setup.state.join("mappings")).unwrap();
-    let host = setup.host().clone();
-    bind_driver(&host, bdf, crate::bind::VFIO);
-    let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-    let mut inspected = |instance: &str, boot: &str, nvme: &NvmeBinding| {
-        SCRIPT.take();
-        let provenance = Provenance { instance, boot };
-        let refused = SpdkDisk::<Scripted>::inspect(
-            &host,
-            &setup.lock,
-            &mut registration,
-            CONFIG,
-            provenance,
-            nvme,
-            limits,
-        );
-        (refused.err(), calls(), attached().contains(bdf))
-    };
-    let (instance, boot) = (mappings.instance.as_str(), mappings.boot.as_str());
-    let nvme = mappings.nvme.as_ref().unwrap();
-    assert_eq!(
-        inspected(instance, boot, nvme),
-        (
-            Some(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
-            vec![],
-            false
-        ),
-        "the checked read reaches the held device lock"
-    );
-    let renamed = NvmeBinding {
-        volume: "vol-0fedcba9876543210".into(),
-        ..nvme.clone()
-    };
-    for (name, instance, boot, nvme) in [
-        ("instance", "i-0fedcba9876543210", boot, nvme),
-        (
-            "boot",
-            instance,
-            "6f2a9a1c-0000-4000-8000-000000000002",
-            nvme,
-        ),
-        ("binding", instance, boot, &renamed),
-    ] {
-        assert_eq!(
-            inspected(instance, boot, nvme),
-            (
-                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
-                vec![],
-                false
-            ),
-            "{name}"
-        );
-    }
-    drop(held);
+    let control = SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock);
+    checked_reads_refuse_ahead_of("0000:ab:1f.7", crate::bind::VFIO, true, control);
 }
 
 #[test]

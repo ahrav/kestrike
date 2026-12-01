@@ -589,7 +589,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         };
         assert_eq!(
             after, kept,
-            "{case}: no receipt, no soak store, and a lock file only in a directory the rule accepts"
+            "{case}: no receipt, no soak store, and the lock file the rule's directory or the test's held lock left"
         );
     }
 }

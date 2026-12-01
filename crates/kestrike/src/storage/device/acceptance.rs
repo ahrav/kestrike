@@ -516,6 +516,8 @@ pub struct Provenance<'r> {
     pub boot: &'r str,
 }
 
+/// When provenance is present, the report escapes control and non-ASCII characters in `instance` and `boot` on its
+/// first line.
 pub struct AcceptanceReport<'r> {
     record: &'r DeviceAcceptance,
     provenance: Option<Provenance<'r>>,
