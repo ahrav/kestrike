@@ -622,25 +622,66 @@ fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_
 }
 
 #[test]
-fn a_later_generation_receipt_beside_a_single_reach_shard_alone_starts_no_lookup() {
+fn a_created_receipts_impaired_volume_is_unnamed_beside_single_reach_and_named_beside_shared() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let phase = Phase::Created(volume(9));
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
     for reach in [Reach::Instance, Reach::Attached] {
         let mut cell = Cell::new(HOSTS, 1);
         rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
             reach,
             ..record
         });
-        let seeded = seed_receipt(&cell, Phase::Open);
-        assert!(seeded.request.generation > cell.shard(1).generation);
-        let (surveys, before) = run(&mut cell);
+        seed_receipt(&cell, phase);
+        store_created(&mut cell, phase);
+        cell.fixture.world.volume(volume(9), impaired);
+        let (surveys, _) = run(&mut cell);
         for (tick, survey) in surveys.iter().enumerate() {
-            assert!(!judgement(survey).complete, "{reach:?} tick {tick}");
+            assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
             assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
         }
-        assert_no_writes(&cell, &before, &format!("{reach:?}"));
     }
     let mut shared = Cell::new(HOSTS, 1);
-    seed_receipt(&shared, Phase::Open);
-    assert!(judgement(&shared.tick().0).complete);
+    seed_receipt(&shared, phase);
+    store_created(&mut shared, phase);
+    shared.fixture.world.volume(volume(9), impaired);
+    assert_eq!(unnamed(&shared.survey()), Some(0));
+}
+
+#[test]
+fn a_later_generation_receipt_beside_a_single_reach_shard_alone_starts_no_lookup() {
+    let read_by = |reach: Reach, phase: Option<Phase>| {
+        let mut cell = Cell::new(HOSTS, 1);
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+            reach,
+            ..record
+        });
+        if let Some(phase) = phase {
+            let seeded = seed_receipt(&cell, phase);
+            assert!(seeded.request.generation > cell.shard(1).generation);
+        }
+        cell.fixture.world.log.borrow_mut().clear();
+        let (surveys, before) = run(&mut cell);
+        let context = format!("{reach:?} {phase:?}");
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert!(!judgement(survey).complete, "{context} tick {tick}");
+            assert_no_plan(survey, &format!("{context} tick {tick}"));
+        }
+        assert_no_writes(&cell, &before, &context);
+        reads(&cell)
+    };
+    for reach in [Reach::Instance, Reach::Attached] {
+        let alone = read_by(reach, None);
+        assert!(alone.contains(&Key::Replacement(id(1))), "{reach:?}");
+        for phase in [Phase::Open, Phase::Issued] {
+            assert_eq!(read_by(reach, Some(phase)), alone, "{reach:?} {phase:?}");
+        }
+    }
+    for phase in [Phase::Open, Phase::Issued] {
+        let mut shared = Cell::new(HOSTS, 1);
+        seed_receipt(&shared, phase);
+        assert!(judgement(&shared.tick().0).complete, "{phase:?}");
+    }
 }
 
 #[test]

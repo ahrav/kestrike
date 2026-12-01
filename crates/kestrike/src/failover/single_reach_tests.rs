@@ -1308,8 +1308,10 @@ impl Store for BeforeShardWrite {
     ) -> crate::storage::store::Outcome {
         if *key == Key::Shard(shard()) {
             self.1 -= 1;
-            if self.1 == 0 {
-                self.2.take().map(|then| then());
+            if self.1 == 0
+                && let Some(then) = self.2.take()
+            {
+                then();
             }
         }
         self.0.write(key, write)
@@ -1395,7 +1397,7 @@ fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
 fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() {
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let writer = store.clone();
-    let mut script = fresh_script().on("mint", move || {
+    let script = fresh_script().on("mint", move || {
         let mut other = client(&writer);
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         let session = crate::net::ownership::session_of(read.value().generation.get() as u32, 2);
@@ -1441,7 +1443,11 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         raced.get(),
         "the raced write is the shard's last commit"
     );
-    assert_eq!(fences(&store), before, "every coverage page keeps its fence");
+    assert_eq!(
+        fences(&store),
+        before,
+        "every coverage page keeps its fence"
+    );
     let control = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let writer = control.clone();
     let mut script = fresh_script().on("mint", move || {

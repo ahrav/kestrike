@@ -279,9 +279,8 @@ pub(crate) struct Registry {
     /// medium command had already been submitted.
     pub(crate) admissions: Vec<(usize, bool)>,
     pub(crate) admission_panics: bool,
-    /// If `reach_at_report` is set, `pick_completions` consumes it on the next Report dequeue and calls
-    /// `control.state_single_reach(pair)`.
-    pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
+    /// If `reach_at_report` is set, `pick_completions` consumes it on the next Report dequeue and calls it.
+    pub(crate) reach_at_report: Option<Stating>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
@@ -609,9 +608,9 @@ unsafe impl Disk for Reserving {
                     break;
                 };
                 if matches!(command, ReservationCommand::Report { .. })
-                    && let Some((control, pair)) = registry.reach_at_report.take()
+                    && let Some(Stating(state)) = registry.reach_at_report.take()
                 {
-                    control.state_single_reach(pair);
+                    state();
                 }
                 let status = match registry.fail_after {
                     Some((0, status)) => {
@@ -660,4 +659,12 @@ fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
     let mut table = Registry::default();
     table.log.push(ReservationCommand::Report { not_before: 0 });
     let _ = table.reports_by(own());
+}
+
+pub(crate) struct Stating(pub(crate) Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for Stating {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stating")
+    }
 }

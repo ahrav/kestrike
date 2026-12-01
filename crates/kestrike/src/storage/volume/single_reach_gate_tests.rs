@@ -547,7 +547,13 @@ fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_
         assert!(volume.table.single_reach().is_none());
         {
             let mut registry = registry.borrow_mut();
-            registry.reach_at_report = Some((control.clone(), super::gate_fixture::own()));
+            let stating = control.clone();
+            registry.reach_at_report = Some(super::gate_fixture::Stating(Box::new(move || {
+                stating.state_single_reach(
+                    super::gate_fixture::own(),
+                    crate::failover::records::Reach::Instance,
+                );
+            })));
             registry.budget = None;
         }
         let mut out = Vec::with_capacity(16);
