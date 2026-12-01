@@ -211,7 +211,7 @@ struct Reading {
     matched: bool,
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the metadata is open, and once the metadata ends each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -299,12 +299,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 });
                 None
             }
-            Err(refused) => Some(match refused.refusal {
-                ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted | ReadRefusal::Submit(_) => {
-                    Outcome::Refused
-                }
-                _ => Outcome::Error,
-            }),
+            Err(refused) => Some(unread(refused.refusal)),
         }
     }
 
@@ -476,6 +471,19 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         Outcome::Hit
     } else {
         Outcome::Error
+    }
+}
+
+pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
+    use crate::storage::{Refusal, RefusalReason, SubmitRefusal};
+    match refusal {
+        ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::TableFull { .. }) => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            ..
+        })) => Outcome::Refused,
+        _ => Outcome::Error,
     }
 }
 

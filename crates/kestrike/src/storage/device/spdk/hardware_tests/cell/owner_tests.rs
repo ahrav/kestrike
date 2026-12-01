@@ -3963,3 +3963,64 @@ fn a_store_cleanup_refuses_a_symbolic_link_at_a_store_path_and_keeps_its_target(
         std::fs::remove_file(&link).unwrap();
     }
 }
+
+#[test]
+fn a_get_the_volume_rejects_for_good_reads_error_and_a_full_table_or_queue_reads_refused() {
+    use super::ops::unread;
+    use crate::storage::{ReadRefusal, Refusal, RefusalReason, SubmitRefusal};
+    let device = |reason| {
+        let refusal = SubmitRefusal { reason, code: None };
+        ReadRefusal::Submit(Refusal::Device(refusal))
+    };
+    let pressure = [
+        ReadRefusal::PoolExhausted,
+        ReadRefusal::OpsExhausted,
+        ReadRefusal::Submit(Refusal::TableFull { abandoned: 0 }),
+        device(RefusalReason::QueueFull),
+    ];
+    for refusal in pressure {
+        assert_eq!(unread(refusal), Outcome::Refused);
+    }
+    let faults = [
+        device(RefusalReason::InvalidRange),
+        device(RefusalReason::NotVerified),
+        device(RefusalReason::Unsupported),
+        device(RefusalReason::DeviceGone),
+        ReadRefusal::Submit(Refusal::ForeignArena),
+        ReadRefusal::Submit(Refusal::OutOfCapacity),
+        ReadRefusal::Layout,
+        ReadRefusal::Closed,
+        ReadRefusal::Lost,
+        ReadRefusal::ForeignLease,
+    ];
+    for refusal in faults {
+        assert_eq!(unread(refusal), Outcome::Error);
+    }
+
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let fills = [1, 3, 5].map(|key| request(Op::Fill, key));
+    drive(&mut rig, scratch.path(), &mut tenure, &fills);
+    let control = rig.control().unwrap().clone();
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let invalid = SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    };
+    control.refuse_next(invalid);
+    assert_eq!(ops.start(0, request(Op::Get, 1)), Some(Outcome::Error));
+    let started = [1, 3, 5].map(|key| ops.start(key, request(Op::Get, key)));
+    assert_eq!(
+        started,
+        [None, None, Some(Outcome::Refused)],
+        "two read operations"
+    );
+    let read = drained(&mut ops, || {});
+    assert_eq!(read, [(1, Outcome::Hit), (3, Outcome::Hit)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
