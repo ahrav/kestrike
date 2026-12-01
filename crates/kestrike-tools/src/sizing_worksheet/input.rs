@@ -193,6 +193,15 @@ fn among(
     value: &Value,
     set: &[&'static str],
 ) -> Result<Option<&'static str>, Refusal> {
+    hashable(name, what, value)?;
+    match value {
+        Value::String(spelled) => Ok(set.iter().copied().find(|member| *spelled == *member)),
+        _ => Ok(None),
+    }
+}
+
+/// `hashable` returns a fault naming `what` when `value` is an array or an object.
+fn hashable(name: &Text, what: &str, value: &Value) -> Result<(), Refusal> {
     match value {
         Value::Array(_) | Value::Object(_) => Err(Refusal::fault(text!(
             "input ",
@@ -204,8 +213,7 @@ fn among(
             " ",
             repr(value)
         ))),
-        Value::String(spelled) => Ok(set.iter().copied().find(|member| *spelled == *member)),
-        _ => Ok(None),
+        _ => Ok(()),
     }
 }
 
@@ -264,12 +272,13 @@ fn object<'v>(container: &'v Value, key: &str, what: &str) -> Result<&'v Object,
     }
 }
 
-/// `term` returns `Some` when `key` is a text naming a frame term other than `null` in `table`.
-fn term<'v>(table: &'v Object, key: &Value) -> Option<&'v Value> {
-    let Value::String(key) = key else {
-        return None;
-    };
-    table.get_text(key).filter(|term| **term != Value::Null)
+/// `term` returns the value under `key` in the first of `tables` that holds `key`, or `None` where
+/// that value is `null`.
+fn term<'v>(tables: &[&'v Object], key: &Text) -> Option<&'v Value> {
+    tables
+        .iter()
+        .find_map(|table| table.get_text(key))
+        .filter(|term| **term != Value::Null)
 }
 
 /// `member` returns the member `key` of the frame's term `term` named `name`.
@@ -299,20 +308,20 @@ fn structural(
 ) -> Result<(), Refusal> {
     let name = input.name;
     let value = input.key("value")?;
-    if !(positive(value) && input.text("path")? && input.text("symbol")?) {
+    let anchor = match (input.key("path")?, input.key("symbol")?) {
+        (Value::String(path), Value::String(symbol))
+            if positive(value) && !path.is_empty() && !symbol.is_empty() =>
+        {
+            Some((path, symbol))
+        }
+        _ => None,
+    };
+    let Some((path, symbol)) = anchor else {
         return refused(text!(
             "structural input ",
             name,
             " has no positive value, path or symbol"
         ));
-    }
-    let (Value::String(path), Value::String(symbol)) = (input.key("path")?, input.key("symbol")?)
-    else {
-        return Err(Refusal::fault(text!(
-            "structural input ",
-            name,
-            " names its anchor by no texts"
-        )));
     };
     if let Some(problem) = anchored(sources, constants, path, symbol)? {
         return refused(text!("structural input ", name, ": ", problem));
@@ -376,9 +385,19 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
         object(frame, "stages", "the frame")?,
     );
     let field = input.key("field")?;
-    among(name, "field", field, &[])?;
+    hashable(name, "field", field)?;
+    let no_field = || {
+        refused(text!(
+            "measured input ",
+            name,
+            " is no frame field of its unit, class and stratum"
+        ))
+    };
+    let Value::String(key) = field else {
+        return no_field();
+    };
     let unit = input.key("unit")?;
-    let found = term(stages, field).or_else(|| term(fields, field));
+    let found = term(&[stages, fields], key);
     let mut held = false;
     if let Some(found) = found
         && equal(member(found, field, "unit")?, unit)
@@ -391,27 +410,20 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
             )));
         };
         let class = input.key("class")?;
-        held = match field {
-            Value::String(field) => match classes.get_text(field) {
-                Some(Value::Array(listed)) => listed.iter().any(|listed| same(listed, class)),
-                Some(_) => {
-                    return Err(Refusal::fault(text!(
-                        "the frame's row classes of ",
-                        field,
-                        " are no list"
-                    )));
-                }
-                None => among(name, "class", class, &CLASSES.map(|(class, _)| class))?.is_some(),
-            },
-            _ => false,
+        held = match classes.get_text(key) {
+            Some(Value::Array(listed)) => listed.iter().any(|listed| same(listed, class)),
+            Some(_) => {
+                return Err(Refusal::fault(text!(
+                    "the frame's row classes of ",
+                    key,
+                    " are no list"
+                )));
+            }
+            None => among(name, "class", class, &CLASSES.map(|(class, _)| class))?.is_some(),
         };
     }
     let Some(found) = found.filter(|_| held) else {
-        return refused(text!(
-            "measured input ",
-            name,
-            " is no frame field of its unit, class and stratum"
-        ));
+        return no_field();
     };
     let Value::Array(field_kinds) = member(found, field, "evidence")? else {
         return Err(Refusal::fault(text!(
@@ -428,7 +440,7 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
     let admitted = match kinds {
         Some(kinds) if !kinds.is_empty() => {
             for kind in kinds.iter().chain(field_kinds) {
-                among(name, "evidence kind", kind, &[])?;
+                hashable(name, "evidence kind", kind)?;
             }
             kinds
                 .iter()
@@ -448,16 +460,16 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
         Some(Value::Object(at)) => Some(at),
         Some(_) => None,
     };
-    let headed = |key: &Text| {
-        let Value::Object(header) = &*HEADER else {
-            return false;
-        };
-        match header.get_text(key) {
-            Some(Value::Array(listed)) => kinds
-                .iter()
-                .all(|kind| listed.iter().any(|listed| same(listed, kind))),
-            _ => false,
-        }
+    let Value::Object(header) = &*HEADER else {
+        return Err(Refusal::fault(Text::from(
+            "the frame's header is no object",
+        )));
+    };
+    let headed = |key: &Text| match header.get_text(key) {
+        Some(Value::Array(listed)) => kinds
+            .iter()
+            .all(|kind| listed.iter().any(|listed| same(listed, kind))),
+        _ => false,
     };
     let kept = at.is_some_and(|at| {
         at.iter()
@@ -477,8 +489,12 @@ fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
 fn calibrated(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
     let calibration = object(frame, "calibration", "the frame")?;
     let key = input.key("term")?;
-    among(input.name, "term", key, &[])?;
-    if let Some(found) = term(calibration, key)
+    hashable(input.name, "term", key)?;
+    let found = match key {
+        Value::String(key) => term(&[calibration], key),
+        _ => None,
+    };
+    if let Some(found) = found
         && equal(member(found, key, "unit")?, input.key("unit")?)
     {
         return Ok(());

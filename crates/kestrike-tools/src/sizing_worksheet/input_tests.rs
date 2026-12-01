@@ -241,6 +241,10 @@ fn cut(answer: &Value, upto: Option<&str>) -> String {
     let (Some(upto), Value::Object(refused)) = (upto, answer) else {
         return json::dump(answer);
     };
+    assert!(
+        matches!(refused.get("refused"), Some(Value::String(_))),
+        "a row cut through upto is refused: {answer:?}"
+    );
     let sentence = word(
         refused
             .get("refused")
@@ -261,6 +265,11 @@ fn answers(case: &str) -> usize {
     let mut count = 0;
     for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
         let upto = row.get("upto").map(word);
+        assert!(
+            upto.is_none()
+                || matches!(row.get("differs"), Some(Value::String(named)) if !named.is_empty()),
+            "a row cut through upto names its difference: {row:?}"
+        );
         let found = planted.answer(&mut sources, &call(row));
         assert_eq!(cut(&found, upto), cut(expected(row), upto), "{row:?}");
         count += 1;
@@ -416,6 +425,15 @@ fn a_looked_up_array_or_object_is_a_fault() {
 #[test]
 fn a_frame_without_a_member_a_rule_reads_is_a_fault() {
     answers("a_frame_without_a_member_a_rule_reads_is_a_fault");
+}
+
+#[test]
+fn the_count_of_differences_sees_two_members_in_the_entry_and_in_the_frame() {
+    let entry = call(row("keys break before the unit"));
+    assert_eq!(differences(&entry, &call(row("handoff passes"))), 2);
+    let frame = call(row("a null stage hides a field of its name"));
+    assert_eq!(differences(&frame, &call(row("measured passes"))), 2);
+    assert_eq!(differences(&frame, &frame), 0);
 }
 
 #[test]
