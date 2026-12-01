@@ -1938,7 +1938,7 @@ fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
             REPORTED.journal_bytes,
         );
         run.write(1, block(0));
-        run.control.fault(token(1), fault);
+        run.script(1, fault);
         run.control.post(token(1));
         run.control.tick(0);
         assert!(
@@ -1947,6 +1947,17 @@ fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
             run.control.describe()
         );
         assert_eq!(run.control.next_due(), None, "{fault:?}");
+        run.pick();
+        assert_eq!(run.delivered, tokens(&[1]), "{fault:?}");
+        assert_ne!(
+            run.statuses,
+            [Classification::Success],
+            "{fault:?}: a write that moved no bytes reports a failure"
+        );
+        assert!(
+            run.control.device(0, CAPACITY as usize) == seeded(),
+            "{fault:?} leaves the media as it was"
+        );
     }
 }
 
