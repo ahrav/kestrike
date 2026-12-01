@@ -21,7 +21,7 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probe, Probed, Recorded, Root,
-    Slot, Undecodable, Wide, beside, candidates, decide, encode, probe, warm_gate,
+    Slot, Undecodable, Wide, beside, candidates, decide, encode_in, probe, warm_gate,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -572,9 +572,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let layout = metadata.area.layout();
         let target = if let Some((format, session)) = written {
             let block = &mut buffer.bytes_mut()[..layout.unit as usize];
-            encode(
+            encode_in(
                 self.crc,
-                layout,
+                &metadata.area,
                 format,
                 &Root::reset(
                     session,

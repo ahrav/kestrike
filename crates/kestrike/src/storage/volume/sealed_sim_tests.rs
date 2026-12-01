@@ -7,11 +7,11 @@ use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, stora
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
-use super::super::recovery::delta::{Block, BlockHole, decode};
+use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal, Undecodable, probe,
-    session_at,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
+    Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
 use super::super::volume_fixture::{
@@ -57,6 +57,26 @@ const SLOTS: Slots = Slots {
     slot_units: 2,
     entries: UNIT_ENTRIES as u32,
 };
+
+fn sealed_area() -> Area {
+    use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
+    let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
+    Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
+}
+
+pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
+    let mut block = vec![0; 4096];
+    encode_in(
+        Crc32c::detect(),
+        &sealed_area(),
+        format,
+        root,
+        slot,
+        &mut block,
+    );
+    let at = slot.block() as usize * 4096;
+    store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
+}
 
 pub(super) fn block_at(store: &Media, start: u64) -> Vec<u8> {
     store.borrow()[start as usize..start as usize + IO_UNIT].to_vec()
@@ -106,8 +126,8 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
             crate::storage::TEST_FEED.encode(),
         )
     };
-    place(&store, LAYOUT, FORMAT, &reset(5), Slot::A);
-    place(&store, LAYOUT, FORMAT, &reset(4), Slot::B);
+    place_sectored(&store, FORMAT, &reset(5), Slot::A);
+    place_sectored(&store, FORMAT, &reset(4), Slot::B);
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
     let expected = crate::storage::upcoming_session();
@@ -297,11 +317,13 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         session: session().get(),
         lsn: LSN,
     };
-    let whole = match decode(
+    let mut read = bytes.clone();
+    let whole = match open(
         Crc32c::detect(),
+        BlockWrite::Sealed,
         expected,
         expected.session,
-        &bytes,
+        &mut read,
         Vec::new(),
     ) {
         Ok(_) => true,
@@ -376,17 +398,25 @@ fn the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit() {
 }
 
 pub(super) fn constructed(store: &Media, slot: Slot, edit: impl Fn(&mut [u8]), whole: bool) {
-    place(
-        store,
-        LAYOUT,
-        FORMAT,
-        &Root::reset(
-            3,
-            crate::storage::TEST_CLOCK.encode(),
-            crate::storage::TEST_FEED.encode(),
-        ),
-        slot,
+    constructed_as(BlockWrite::Sealed, store, slot, edit, whole);
+}
+
+fn constructed_as(
+    write: BlockWrite,
+    store: &Media,
+    slot: Slot,
+    edit: impl Fn(&mut [u8]),
+    whole: bool,
+) {
+    let root = Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
     );
+    match write {
+        BlockWrite::Sealed => place_sectored(store, FORMAT, &root, slot),
+        BlockWrite::Atomic => place(store, LAYOUT, FORMAT, &root, slot),
+    }
     let at = slot.block() as usize * 4096;
     let block = &mut store.borrow_mut()[at..at + 4096];
     edit(block);
@@ -484,11 +514,11 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
         ),
     ];
     for (edit, beside_valid, alone) in edits {
-        let valid = |store: &Media| constructed(store, Slot::B, |_| {}, false);
-        {
+        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
+            let valid = |store: &Media| constructed_as(write, store, Slot::B, |_| {}, false);
             let _facts = OneBlock::hold(BlockWrite::Sealed);
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, false);
+            constructed_as(write, &store, Slot::A, edit, false);
             valid(&store);
             assert_eq!(
                 cold(&store),
@@ -496,15 +526,15 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
                 "a torn root recovers"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, false);
-            constructed(&store, Slot::B, edit, false);
+            constructed_as(write, &store, Slot::A, edit, false);
+            constructed_as(write, &store, Slot::B, edit, false);
             assert_eq!(
                 cold(&store),
                 (MetadataOutcome::Unformatted, 0),
                 "two torn roots"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, true);
+            constructed_as(write, &store, Slot::A, edit, true);
             valid(&store);
             assert_eq!(
                 cold(&store),
@@ -512,12 +542,12 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
                 "a whole root beside a valid one"
             );
             let store = media(MEDIA);
-            constructed(&store, Slot::A, edit, true);
+            constructed_as(write, &store, Slot::A, edit, true);
             assert_eq!(cold(&store), (alone, 0), "a whole root alone");
         }
         let store = media(MEDIA);
-        constructed(&store, Slot::A, edit, false);
-        valid(&store);
+        constructed_as(BlockWrite::Atomic, &store, Slot::A, edit, false);
+        constructed_as(BlockWrite::Atomic, &store, Slot::B, |_| {}, false);
         let atomic = match beside_valid {
             MetadataOutcome::FormatMismatch => beside_valid,
             _ => MetadataOutcome::Unsupported {

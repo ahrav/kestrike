@@ -97,6 +97,7 @@ impl Medium {
             entries: 0,
         };
         patch(
+            crate::storage::device::BlockWrite::Atomic,
             (Crc32c::detect(), shard(), SESSION),
             (&layout, &limits()),
             cut,

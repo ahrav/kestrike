@@ -47,7 +47,7 @@ use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
 
 use super::IO_UNIT;
-use super::device::DeviceRange;
+use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::CaptureEntry;
@@ -444,7 +444,7 @@ impl StagedCheckpoint {
     /// `Reserve` when no slot can be reserved, `Memory` when `budget` or the allocator cannot hold the units, `Encode`
     /// when an entry cannot be encoded.
     pub fn new(
-        crc: Crc32c,
+        crc: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         (checkpoint, entries): (Checkpoint, &[CaptureEntry]),
         budget: &EngineBudget,
@@ -471,7 +471,7 @@ impl StagedCheckpoint {
     ///
     /// When `cut` holds another row count than the reservation was placed for.
     pub fn encode(
-        crc: Crc32c,
+        crc: (Crc32c, BlockWrite),
         reservation: Reservation,
         (cut, kept): (&Cut, &mut Units),
         budget: &EngineBudget,
@@ -503,7 +503,7 @@ impl StagedCheckpoint {
     /// The units of `members` as checkpoint `checkpoint` in a slot of `slot_units` units, in the buffers of `kept`
     /// first, checked with the kept buffers against `budget`, and their unverified flags.
     fn encoded<M: Members + ?Sized>(
-        crc: Crc32c,
+        crc: (Crc32c, BlockWrite),
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
         (slot_units, budget): (u32, &EngineBudget),
@@ -539,7 +539,7 @@ impl StagedCheckpoint {
     }
 
     fn stage<M: Members + ?Sized>(
-        crc: Crc32c,
+        crc: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
@@ -1274,7 +1274,16 @@ impl SlotReader {
         limits: (LoadLimits, &EngineBudget),
         routing: (KeyHasher, usize),
     ) -> Result<Self, ReaderRefusal> {
-        Self::with_read_len(crc, layout, shard, named, reader, limits, routing, READ_LEN)
+        Self::with_read_len(
+            (crc, BlockWrite::Atomic),
+            layout,
+            shard,
+            named,
+            reader,
+            limits,
+            routing,
+            READ_LEN,
+        )
     }
 
     /// A reader of `named`'s slot under `layout` and of the suffixes of `ancestry` from `cut` for the reader session
@@ -1297,7 +1306,7 @@ impl SlotReader {
         reason = "the reader takes the record's manifest, the tenure's limits and the index routing it serves"
     )]
     pub fn with_read_len(
-        crc: Crc32c,
+        (crc, write): (Crc32c, BlockWrite),
         layout: &Layout,
         shard: Shard,
         (named, cut, ancestry): (NamedCheckpoint, u64, &[Suffix]),
@@ -1348,7 +1357,7 @@ impl SlotReader {
             capture: named.capture,
         };
         let decode = SlotDecode::new(
-            crc,
+            (crc, write),
             checkpoint,
             named.units,
             reader,

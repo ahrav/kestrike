@@ -94,7 +94,7 @@ fn checkpointed(
         capture: 9,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), dev.volume.metadata.area.block_write()),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -1536,7 +1536,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
         let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
         let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let reader = super::super::super::checkpoint::SlotReader::with_read_len(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
             shard(),
             (named, 0, ancestry),
@@ -1576,7 +1576,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     assert_eq!(planned.read_len, read_len);
     let index = storage.index().unwrap();
     let mut reader = super::super::super::checkpoint::SlotReader::with_read_len(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &layout,
         shard(),
         (named, 0, &[]),

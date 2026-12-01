@@ -556,6 +556,15 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn require_suffix(&self) -> Result<(), CaptureError> {
         self.with_suffix(super::recovery::suffix::SuffixLog::require)
     }
+
+    pub(crate) fn block_write(&self) -> super::device::BlockWrite {
+        let words = self.pool().journal_words();
+        match words.sectored.load(Ordering::Acquire) {
+            true => super::device::BlockWrite::Sealed,
+            false => super::device::BlockWrite::Atomic,
+        }
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///
@@ -568,6 +577,7 @@ impl<P: Platform> Storage<P> {
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
+        capture.suffix.seals(self.block_write());
         let result = f(&mut capture.suffix);
         pool.suffix_wake(&capture.suffix);
         Ok(result)

@@ -85,6 +85,25 @@ pub(crate) fn packed_at<'a>(
     units
 }
 
+pub(crate) fn packed_sectored(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let crc = Crc32c::detect();
+    let sealed = crate::storage::device::BlockWrite::Sealed;
+    let mut packer = Packer::under(sealed);
+    for (seq, record) in (0..).zip(records) {
+        let (kind, body) = record.body().unwrap();
+        push(&mut packer, seq, (kind, &body));
+    }
+    packer.seal();
+    let mut units = Vec::new();
+    while let Some(payload) = packer.sealed.pop_front() {
+        let lsn = first + units.len() as u64;
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, sealed, block(lsn), &payload, &mut unit);
+        units.push(unit);
+    }
+    units
+}
+
 pub(crate) fn unpacked(first: u64, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<(u64, Record)> {
     let crc = Crc32c::detect();
     let mut assembler = Assembler::default();
@@ -192,9 +211,9 @@ fn a_record_wider_than_a_block_spans_consecutive_blocks_and_its_placement_names_
     let mut packer = Packer::default();
     let short = Record::Insert(wide(0, 0, 1));
     let (short_kind, short_body) = short.body().unwrap();
-    assert_eq!(Packer::plan(0, short_body.len()), Some((0, 1)));
+    assert_eq!(Packer::plan(room(), 0, short_body.len()), Some((0, 1)));
     push(&mut packer, 0, (short_kind, &short_body));
-    let placed = Packer::plan(packer.open.len(), body.len()).unwrap();
+    let placed = Packer::plan(room(), packer.open.len(), body.len()).unwrap();
     assert!(placed.0 >= 4 && placed.1 >= 5);
     push(&mut packer, 1, (kind, &body));
     packer.seal();

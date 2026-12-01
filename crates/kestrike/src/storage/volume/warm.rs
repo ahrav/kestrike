@@ -1319,7 +1319,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let reader = SlotReader::with_read_len(
-            self.crc,
+            (self.crc, self.metadata.area.block_write()),
             &source.layout,
             source.shard,
             (source.named, source.cut, source.ancestry.as_slice()),

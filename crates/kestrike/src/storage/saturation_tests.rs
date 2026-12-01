@@ -77,7 +77,7 @@ fn stage_refusal(possible: &mut PossiblyNamed, capture: u32) -> StageRefusal {
         capture,
     };
     StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         possible,
         (checkpoint, &entries(50)),
         &EngineBudget::unlimited(),
@@ -420,7 +420,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         capture: counter,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &captured),
         &EngineBudget::unlimited(),
@@ -808,13 +808,25 @@ fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
         })
         .find(|record| {
             let len = len(record);
-            Packer::plan(open, len).unwrap().0 == 1 && Packer::plan(0, len).unwrap().0 == 0
+            Packer::plan(crate::storage::recovery::delta::room(), open, len)
+                .unwrap()
+                .0
+                == 1
+                && Packer::plan(crate::storage::recovery::delta::room(), 0, len)
+                    .unwrap()
+                    .0
+                    == 0
         })
         .expect("a record that fits a block alone and spills past the open one");
     let state = format!("{log:?}");
     assert_eq!(log.append(0, &spilling), Err(SuffixRefusal::Queue));
     assert_eq!(format!("{log:?}"), state, "the refusal changes nothing");
-    assert_eq!(Packer::plan(open, len(&small)).unwrap().0, 0);
+    assert_eq!(
+        Packer::plan(crate::storage::recovery::delta::room(), open, len(&small))
+            .unwrap()
+            .0,
+        0
+    );
     log.append(0, &small).unwrap();
     assert_eq!(
         log.queued().0,

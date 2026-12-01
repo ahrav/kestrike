@@ -776,6 +776,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let metadata_units = storage.pool().descriptor().geometry.metadata_units();
         let area =
             Area::new(profile, metadata_units, facts.block_write).map_err(AttachError::Metadata)?;
+        let sectored = area.block_write() == super::super::device::BlockWrite::Sealed;
+        let words = storage.pool().journal_words();
+        words.sectored.store(sectored, Ordering::Release);
         let (commands, retries) = (storage.metadata_commands, storage.metadata_retries);
         if commands == 0 || retries == 0 {
             return Err(AttachError::ZeroMetadataField);

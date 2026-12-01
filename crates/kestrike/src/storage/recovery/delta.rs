@@ -18,6 +18,7 @@ use std::borrow::Cow;
 pub use crate::failover::records::delta_blocks as blocks;
 use crate::net::ownership::Shard;
 
+use super::super::device::BlockWrite;
 use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::record::{
@@ -28,6 +29,7 @@ use super::capture::CaptureEntry;
 pub use super::checkpoint::UNIT_LEN;
 use super::checkpoint::layout;
 use super::load_guard::entry_in_bounds;
+use super::sector::{self, WriteId};
 
 /// The bytes before a part's body.
 pub const PART_HEADER: usize = 16;
@@ -40,6 +42,12 @@ pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
     key[..8].copy_from_slice(b"IMGCKDL1");
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
+    key
+}
+
+pub fn sectored_key(shard: Shard) -> [u8; 32] {
+    let mut key = key(shard);
+    key[..8].copy_from_slice(b"IMGCKDS1");
     key
 }
 
@@ -58,6 +66,20 @@ impl Block {
             allocation: self.lsn,
             session: self.session,
             version: self.lsn,
+        }
+    }
+
+    fn sectored(self) -> RecordIdentity {
+        RecordIdentity {
+            key: sectored_key(self.shard),
+            ..self.identity()
+        }
+    }
+
+    fn write(self) -> WriteId {
+        WriteId {
+            session: self.session,
+            sequence: self.lsn,
         }
     }
 }
@@ -295,8 +317,9 @@ pub fn span(bits: u64) -> (u64, u64) {
 }
 
 /// Packs records into block payloads in push order; a payload seals once a part cannot hold one more body byte.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Packer {
+    room: usize,
     /// The open payload, empty until a part opens it, and the sealed payloads, oldest first.
     pub(super) open: Vec<u8>,
     pub(super) sealed: std::collections::VecDeque<Vec<u8>>,
@@ -314,38 +337,71 @@ const ROOM: usize = UNIT_LEN - header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as
 // A payload of `ROOM` bytes takes the header `ROOM` was derived from, so the two fill the unit.
 const _: () = assert!(header_bytes(ROOM as u64, UNIT_LEN as u64) as usize + ROOM == UNIT_LEN);
 
-/// The most body bytes of a part that opens an empty payload.
-const PART_ROOM: usize = ROOM - PARTS_AT - PART_HEADER;
+const SECTORED_ROOM: usize = sector::room(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize);
 
 /// The payload bytes of one block.
 pub const fn room() -> usize {
     ROOM
 }
 
+/// The payload bytes of one block under `write`.
+pub const fn room_under(write: BlockWrite) -> usize {
+    match write {
+        BlockWrite::Atomic => ROOM,
+        BlockWrite::Sealed => SECTORED_ROOM,
+    }
+}
+
+impl Default for Packer {
+    fn default() -> Self {
+        Self::under(BlockWrite::Atomic)
+    }
+}
+
 impl Packer {
+    pub fn under(write: BlockWrite) -> Self {
+        Self {
+            room: room_under(write),
+            open: Vec::new(),
+            sealed: std::collections::VecDeque::new(),
+            spares: Vec::new(),
+            spill: Vec::new(),
+        }
+    }
+
+    pub(super) fn room(&self) -> usize {
+        self.room
+    }
+
+    pub(super) fn empty(&self) -> bool {
+        self.open.is_empty() && self.sealed.is_empty()
+    }
+
     /// The body bytes a part opened in a payload of `open` bytes holds, at least one; `None` when the payload has
     /// room for no body byte after a part header and seals first.
-    fn part_room(open: usize) -> Option<usize> {
-        let free = ROOM - open.max(PARTS_AT);
+    fn part_room(room: usize, open: usize) -> Option<usize> {
+        let free = room - open.max(PARTS_AT);
         (free > PART_HEADER).then(|| free - PART_HEADER)
     }
 
     /// Where a body of `len` bytes would land if pushed onto an open payload of `open` bytes: its last part lies
     /// `last` blocks after that block, in `parts` parts; `None` when the parts exceed `u16::MAX`. A body of more
     /// than one part fills the first part's block, and every later part opens the next one.
-    pub fn plan(open: usize, len: usize) -> Option<(usize, u16)> {
-        let (sealed, first) = match Self::part_room(open) {
+    pub fn plan(room: usize, open: usize, len: usize) -> Option<(usize, u16)> {
+        let part_room = room - PARTS_AT - PART_HEADER;
+        let (sealed, first) = match Self::part_room(room, open) {
             Some(first) => (0, first),
-            None => (1, PART_ROOM),
+            None => (1, part_room),
         };
-        let later = len.saturating_sub(first).div_ceil(PART_ROOM);
+        let later = len.saturating_sub(first).div_ceil(part_room);
         Some((sealed + later, u16::try_from(1 + later).ok()?))
     }
 
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
     /// the record's `len` body bytes.
     pub fn push(&mut self, seq: u64, (kind, len): (u8, usize), fill: impl FnOnce(&mut Vec<u8>)) {
-        let planned = Self::plan(self.open.len(), len);
+        let room = self.room;
+        let planned = Self::plan(room, self.open.len(), len);
         let (_, count) = planned.expect("a body of at most u16::MAX extents fits u16::MAX parts");
         let first = self.part(seq, kind, (0, count));
         if count == 1 {
@@ -358,17 +414,17 @@ impl Packer {
             let mut body = std::mem::take(&mut self.spill);
             body.clear();
             fill(&mut body);
-            let (head, rest) = body.split_at(ROOM - self.open.len());
+            let (head, rest) = body.split_at(room - self.open.len());
             self.open.extend_from_slice(head);
             self.close(first);
-            for (index, part) in (1..count).zip(rest.chunks(PART_ROOM)) {
+            for (index, part) in (1..count).zip(rest.chunks(room - PARTS_AT - PART_HEADER)) {
                 let at = self.part(seq, kind, (index, count));
                 self.open.extend_from_slice(part);
                 self.close(at);
             }
             self.spill = body;
         }
-        if Self::part_room(self.open.len()).is_none() {
+        if Self::part_room(room, self.open.len()).is_none() {
             self.seal();
         }
     }
@@ -377,12 +433,12 @@ impl Packer {
     /// with room for no body byte, starts an empty payload at `seq`, and writes the part's header with a zero
     /// length, which [`close`](Self::close) fills in.
     fn part(&mut self, seq: u64, kind: u8, (index, count): (u16, u16)) -> usize {
-        if Self::part_room(self.open.len()).is_none() {
+        if Self::part_room(self.room, self.open.len()).is_none() {
             self.seal();
         }
         if self.open.is_empty() {
             self.open = self.spares.pop().unwrap_or_default();
-            self.open.reserve_exact(ROOM);
+            self.open.reserve_exact(self.room);
             self.open.extend_from_slice(&seq.to_le_bytes());
             self.open.extend_from_slice(&[0; PARTS_AT - 8]);
         }
@@ -405,7 +461,7 @@ impl Packer {
     /// Closes the open payload when it holds a part.
     pub fn seal(&mut self) {
         if !self.open.is_empty() {
-            self.open.resize(ROOM, 0);
+            self.open.resize(self.room, 0);
             self.sealed.push_back(std::mem::take(&mut self.open));
         }
     }
@@ -426,6 +482,30 @@ pub fn seal_into(crc: Crc32c, block: Block, payload: &[u8], unit: &mut [u8; UNIT
     body[..payload.len()].copy_from_slice(payload);
     body[payload.len()..].fill(0);
     let (identity, first) = (block.identity(), ExtentPosition::FIRST);
+    encode_header(crc, &layout, &identity, first, &mut unit[..]).expect("a unit holds its block");
+}
+
+pub fn seal_under(
+    crc: Crc32c,
+    write: BlockWrite,
+    block: Block,
+    payload: &[u8],
+    unit: &mut [u8; UNIT_LEN],
+) {
+    if write == BlockWrite::Atomic {
+        return seal_into(crc, block, payload, unit);
+    }
+    assert!(
+        payload.len() <= SECTORED_ROOM,
+        "a sealed block holds its payload"
+    );
+    let (_, layout) = layout();
+    let body = &mut unit[layout.header_bytes()..];
+    body[..payload.len()].copy_from_slice(payload);
+    body[payload.len()..].fill(0);
+    sector::spread(unit, layout.header_bytes());
+    sector::stamp(unit, block.write());
+    let (identity, first) = (block.sectored(), ExtentPosition::FIRST);
     encode_header(crc, &layout, &identity, first, &mut unit[..]).expect("a unit holds its block");
 }
 
@@ -478,7 +558,7 @@ pub fn decode<'a>(
     expected: Block,
     reader: u64,
     bytes: &'a [u8],
-    mut parts: Decoded<'a>,
+    parts: Decoded<'a>,
 ) -> Result<Decoded<'a>, BlockHole> {
     let (config, layout) = layout();
     if bytes.len() != UNIT_LEN {
@@ -500,6 +580,49 @@ pub fn decode<'a>(
     if !skips && crc.checksum(payload) != verified.chunk_crc(0) {
         return Err(BlockHole::Chunk);
     }
+    parts_of(payload, parts)
+}
+
+pub fn open<'a>(
+    crc: Crc32c,
+    write: BlockWrite,
+    expected: Block,
+    reader: u64,
+    bytes: &'a mut [u8],
+    parts: Decoded<'a>,
+) -> Result<Decoded<'a>, BlockHole> {
+    if write == BlockWrite::Atomic {
+        return decode(crc, expected, reader, bytes, parts);
+    }
+    let (config, layout) = layout();
+    let Ok(unit) = <&mut [u8; UNIT_LEN]>::try_from(bytes) else {
+        return Err(BlockHole::Unread);
+    };
+    let header = ExpectedHeader {
+        identity: expected.sectored(),
+        reader,
+        position: ExtentPosition::FIRST,
+        len_units: 1,
+        lengths: Some((0, layout.body_len())),
+    };
+    let verified = verify_header(crc, &config, &unit[..], &header).map_err(BlockHole::Header)?;
+    #[cfg(test)]
+    let skips = super::block::planted(super::block::Plant::DeltaSkipsChunk);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && crc.checksum(&unit[layout.header_bytes()..]) != verified.chunk_crc(0) {
+        return Err(BlockHole::Chunk);
+    }
+    if !sector::stamped(&unit[..], expected.write()) {
+        return Err(BlockHole::Chunk);
+    }
+    sector::gather(unit, layout.header_bytes());
+    let unit: &'a [u8; UNIT_LEN] = unit;
+    let start = layout.header_bytes();
+    parts_of(&unit[start..start + SECTORED_ROOM], parts)
+}
+
+fn parts_of<'a>(payload: &'a [u8], mut parts: Decoded<'a>) -> Result<Decoded<'a>, BlockHole> {
     let total = usize::from(u16_at(payload, 8));
     parts.clear();
     let mut at = PARTS_AT;
