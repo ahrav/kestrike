@@ -310,13 +310,31 @@ fn tenure_on(
         session,
         capture: 9,
     };
-    let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::unlimited(),
-    )
-    .unwrap();
+    let mut cut = super::super::super::checkpoint::Cut::new();
+    for entry in &entries {
+        cut.push(entry, &EngineBudget::unlimited()).unwrap();
+    }
+    cut.save(Vec::new());
+    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+    let encode = super::super::checkpoint::Encode {
+        reservation,
+        cut,
+        input: 0,
+        budget: EngineBudget::unlimited(),
+        kept: Vec::new(),
+    };
+    let encoded = inline(|| {
+        dev.volume
+            .encode(encode)
+            .expect("the volume admits the encode");
+        (0..1000)
+            .find_map(|_| dev.volume.take_encoded())
+            .expect("the encode lands")
+    });
+    let mut stage = encoded
+        .expect("the encode runs")
+        .staged
+        .expect("the stage encodes");
     for unit in 0..stage.units().len() as u32 {
         dev.volume
             .stage_unit_write(&possible, &mut stage, unit)
@@ -419,7 +437,7 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -445,6 +463,20 @@ pub(crate) struct Appended {
 pub(crate) fn append_suffix(
     store: &Shared,
     start: u64,
+    records: &[SuffixRecord],
+    certify: bool,
+) -> Appended {
+    append_suffix_as(
+        store,
+        (start, crate::storage::device::BlockWrite::Atomic),
+        records,
+        certify,
+    )
+}
+
+pub(crate) fn append_suffix_as(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
     records: &[SuffixRecord],
     certify: bool,
 ) -> Appended {
@@ -489,6 +521,7 @@ pub(crate) fn append_suffix(
         uncertified: 1 << 40,
     };
     let mut log = SuffixLog::default();
+    log.seals(write);
     assert!(log.open(
         (Crc32c::detect(), shard()),
         (limits, &layout()),
@@ -579,7 +612,7 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint,
         named.units,
         named.session,
@@ -658,6 +691,14 @@ pub(crate) type Manifest = (
 /// The checkpoint `source` names, the one a warm load from it restores.
 pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
     source.named
+}
+
+pub(crate) fn carrying(
+    mut authority: crate::storage::ServingAuthority,
+    source: super::WarmSource,
+) -> crate::storage::ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
 }
 
 /// The shard record's manifest: generation, volume, checkpoint, cut and ancestry.

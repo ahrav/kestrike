@@ -63,6 +63,16 @@ fn successive_soak_runs_take_increasing_sessions() {
     );
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore { dir, owner };
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let item = store.read(&key).unwrap().unwrap();
+    assert_eq!(item.value.len(), crate::failover::records::SHARD_LEN);
+    let record = ShardRecord::decode(&item.value).unwrap();
+    assert_eq!(
+        (record.reach, record.label, record.binding),
+        (Reach::Shared, None, None)
+    );
     assert!(
         volume_session(&mut lock, "vol-0b")
             .unwrap_err()
@@ -147,6 +157,27 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
     });
     assert!(error.contains("owner"), "{error}");
     assert!(error.contains(RESTORE), "{error}");
+}
+
+/// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,
+/// reports the reach and the format step, and the record keeps its bytes.
+#[test]
+fn a_single_reach_shard_record_refuses_without_a_bump() {
+    for (name, reach) in [("instance", Reach::Instance), ("attached", Reach::Attached)] {
+        let error = refusal_after_rewrite(name, |value| {
+            let record = ShardRecord {
+                reach,
+                ..ShardRecord::decode(value).unwrap()
+            };
+            let encoded = record
+                .encoded(&Key::Shard(Shard::new(SHARD).unwrap()))
+                .unwrap();
+            assert_eq!(ShardRecord::decode(&encoded).unwrap().reach, reach);
+            encoded
+        });
+        assert!(error.contains(&format!("{reach:?} reach")), "{error}");
+        assert!(error.contains(FORMAT), "{error}");
+    }
 }
 
 /// A shard record in the version-1 layout, the same fields with `beat` in place of the cut, namespace and
@@ -354,6 +385,35 @@ fn a_state_directory_under_a_shared_parent_refuses_before_the_store() {
     drop(lock);
     remove(&state);
     fs::remove_dir(&parent).unwrap();
+}
+
+#[test]
+fn a_volume_id_that_does_not_parse_refuses_before_the_store_directory_is_created() {
+    let state = state("volume-id");
+    let mut lock = lock(&state);
+    let store = |state: &Path| {
+        fs::symlink_metadata(state.join(STORE_DIR))
+            .map(|meta| meta.is_dir())
+            .map_err(|error| error.kind())
+    };
+    let mut wrong = Vec::new();
+    for volume in ["", "vol-", "vol-0G", "vol0a", "vol-0123456789abcdef01"] {
+        let refused = volume_session(&mut lock, volume).map(|session| session.get());
+        let left = store(&state);
+        if refused != Err("soak store: the mappings' volume ID".to_owned())
+            || left != Err(io::ErrorKind::NotFound)
+        {
+            wrong.push(format!(
+                "{volume:?}: {refused:?}, the store path reads {left:?}"
+            ));
+        }
+    }
+    let first = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    let made = store(&state);
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((first, made), (Ok(2), Ok(true)));
 }
 
 /// A FIFO, a symbolic link or a file past the load limit in the watermark's place refuses the run, the FIFO

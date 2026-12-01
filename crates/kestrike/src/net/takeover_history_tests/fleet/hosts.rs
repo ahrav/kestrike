@@ -251,10 +251,13 @@ pub(crate) enum Scenario {
     Cycles,
     /// s3's volume holds the metadata prefix of an earlier build's layout under a whole `0x8003` root, and its record
     /// names the boot checkpoint when `warm` and no checkpoint otherwise. The boot restart of s3 refuses the volume's
-    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once the loop's status names
-    /// the request, the operator serves it through RB-retirement exit B ([`Action::Retire`]): a spare on the named
-    /// standby's host, the flip to it and the refused volume's retirement, after which the standby's fresh activation
-    /// formats the spare and serves s3 from a cold start.
+    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once that process raised its
+    /// request (the cell's count of flip requests), the operator serves it through RB-retirement exit B
+    /// ([`Action::Retire`]): a spare on the named standby's host, the flip to it and the refused volume's retirement,
+    /// after which the standby's fresh activation formats the spare and serves s3 from a cold start. The operator
+    /// reads the host's request and not the zone loop's status: the fleet publishes no entry for a bring-up that
+    /// parked with `Retire`, so the loop names no blocker for s3, and no run of this scenario exercises the loop's
+    /// reading of a `foreign-format` entry, which `failover::zone_loop`'s survey test holds.
     EarlierFormat {
         warm: bool,
     },
@@ -739,7 +742,7 @@ impl Scenario {
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
             Self::Cycles => verdict != "untouched shards",
-            Self::Wave { .. } | Self::WaveCase(_) => {
+            Self::Wave { .. } | Self::WaveCase(_) | Self::EarlierFormat { .. } => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
             Self::PlannedHandoff | Self::PlannedHandoffEnded | Self::HandoffFault(_) => {
@@ -1262,7 +1265,7 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the latest turn passed to the agent: its shard, volume, process id and phase.
+    /// Each process status the latest turn passed to the agent: its shard, volume, run and phase.
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -2574,14 +2577,23 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)]
         }
         Scenario::EarlierFormat { .. } => {
-            // The operator served s3's request, and the named standby's fresh activation of the spare activated.
+            // The operator served s3's request, and one tenure started the spare cold, on the named standby's host:
+            // the shard's first recovery is on that host, under a tenure the activation log names there. The earlier
+            // volume serves no tenure, so the first recovery is that of the first tenure that served the spare, the
+            // tenure the cold start counts (`Fleet::risen`). The activation log alone names a bring-up that started,
+            // before its load.
             let shard = FAULTED as u32 + 1;
             let standby = report.shards[FAULTED].standby;
             let served = (volumes.served_retirements.iter())
                 .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
-            let activated =
-                (report.shards[FAULTED].activated.iter()).any(|&(_, host)| host == standby);
-            vec![(served, RETIREMENT), (served && activated, SPARE_SERVED)]
+            let cold = volumes.cold.contains(&shard);
+            let activated = &report.shards[FAULTED].activated;
+            let recovered = (report.shards[FAULTED].recoveries.first())
+                .is_some_and(|r| r.host == standby && activated.contains(&(r.tenure, r.host)));
+            vec![
+                (served, RETIREMENT),
+                (served && cold && recovered, SPARE_SERVED),
+            ]
         }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
@@ -3584,8 +3596,9 @@ impl<'c> Fleet<'c> {
 
     /// The volumes attached to `member`'s instance that it serves through no bound tenure. In a reconciler scenario
     /// they are the zone double's attachment listings that name the instance, outside the volumes the host serves; a
-    /// volume the zone double does not list is not attached. A host scenario attaches no volume after seeding, so its
-    /// count is the seeded attaches of the cells the host does not serve.
+    /// volume the zone double does not list is not attached, and the read stops on a missing double of the member's
+    /// zone. A host scenario attaches no volume after seeding, so its count is the seeded attaches of the cells the
+    /// host does not serve.
     pub(super) fn attached_unbound(&self, member: usize, live: &Live<'_>) -> Option<u64> {
         let of = self.topology.members[member];
         let served: Vec<crate::failover::records::VolumeId> = (0..self.cells.len())
@@ -3598,7 +3611,7 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| cell.attached().contains(&member));
             return Some(unbound.count() as u64);
         }
-        let double = self.zones.iter().find(|double| double.zone == of.zone)?;
+        let double = &self.zones[self.double_at(of.zone)];
         let unbound = (double.volumes.iter())
             .filter(|listed| !served.contains(&listed.volume))
             .filter(|listed| {
@@ -3668,7 +3681,7 @@ impl<'c> Fleet<'c> {
     /// - a standby wait, for each shard the host waits on as standby and does not hold, on a volume no other process
     ///   of the host publishes ([`Cell::waiting`](super::Cell) names the waiting process and its target): the status
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
-    ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
+    ///   host), its report entry included, with this process's run, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
     ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
     ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
@@ -4631,7 +4644,8 @@ impl<'c> Fleet<'c> {
     /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
     /// incarnation of an activation's hold (`Held::activation`), whichever kind it reports, is the activation's
     /// retry ([`Fleet::fresh_due`]) while the record names the installed replacement active and the member's host
-    /// owner, and a restart otherwise. The process and device holds belong to the incarnation that returned
+    /// owner, as every version committed since the hold's boundary did ([`Fleet::fresh_unbroken`]), and a restart
+    /// otherwise. The process and device holds belong to the incarnation that returned
     /// `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a
     /// retry).
     pub(super) fn rerun_held(&mut self, at: usize) {
@@ -4643,13 +4657,16 @@ impl<'c> Fleet<'c> {
         let record = self.record_now(at);
         for (member, activation) in held {
             // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
-            // record names that replacement active and the member's host owner. An activation's hold stands only
-            // over the replacement its activation installed: a replacement's first activation sets the placement's
-            // volume and clears the cell's holds.
+            // record names that replacement active and the member's host owner and no version since the hold's
+            // boundary named another owner: a marker behind such a version stands for no retry
+            // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
+            // replacement its activation installed: a replacement's first activation sets the placement's volume
+            // and clears the cell's holds.
             let volume = self.cells[at].placement.volume;
             let fresh = activation
                 && record.active == volume
-                && self.member_of(record.owner) == Some(member);
+                && self.member_of(record.owner) == Some(member)
+                && self.fresh_unbroken(at, member);
             if fresh {
                 self.mark_fresh(at, (ended, volume, member));
                 continue;

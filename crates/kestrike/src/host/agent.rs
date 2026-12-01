@@ -754,8 +754,7 @@ impl Agent {
     /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
     /// included, clears the volume's latch. A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches. `receive` calls this before it replaces the volume's
-    /// kept status.
+    /// sync every final held status the agent takes latches.
     fn latch(&mut self, status: &Status) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));

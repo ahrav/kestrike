@@ -149,6 +149,16 @@ fn storage_on(
     storage_edited(payload_bytes, shares, record, body_cap, |_| {})
 }
 
+pub(super) fn storage_of(payload_units: usize) -> Storage<TestPlatform> {
+    storage_on(
+        payload_units * IO_UNIT,
+        (2, 2, 0),
+        RecordConfig { chunk_len: CHUNK },
+        BODY_CAP,
+    )
+    .expect("valid")
+}
+
 /// The default storage of `read_ops` read records whose volume configuration `edit` changes before validation.
 pub(super) fn storage_changed(
     read_ops: u32,
@@ -1473,7 +1483,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             depth: 2
         })
     );
-    let far = storage_reading_ahead_by(2, MAX_READ_AHEAD + 1);
+    let far = storage_changed(2, |volume| volume.read_ahead = MAX_READ_AHEAD + 1).expect("valid");
     assert_eq!(
         refuse(&far, DEPTH, TICK),
         Some(AttachError::ReadAheadOutOfRange {

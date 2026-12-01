@@ -201,7 +201,7 @@ const SHALLOW: Bounds = Bounds {
 };
 
 /// The nightly bound: the specification's two faults and four time
-/// advances at depth 6, with about 0.75 GB of stored forms. Distinct states
+/// advances at depth 6, with about 0.8 GB of stored forms. Distinct states
 /// grow about sixfold per level.
 const NIGHTLY: Bounds = Bounds {
     name: "serve-search-nightly",
@@ -255,7 +255,7 @@ const SEEDED: Bounds = Bounds {
 /// makes the first due and the poll stages the refusals. Depth 7 is the
 /// shallowest whose lookahead needs all of [`PRESSED_BOUND`]: a duplicate
 /// of a GET that sent its first fragment requeues its START and that
-/// fragment ahead of the due one. The search stores about 0.8 GB of
+/// fragment ahead of the due one. The search stores about 0.7 GB of
 /// canonical forms.
 const PRESSED: Bounds = Bounds {
     name: "serve-search-pressed",
@@ -398,11 +398,13 @@ where
 /// its peer's pacer holds a token for every frame of a batch, so no reply,
 /// START or other request's frame staged ahead of it on that peer exhausts
 /// them; and the shaper is unshaped with no refused frame waiting. ACK,
-/// grant, chunk, refill and device waits fall outside these premises. The
-/// core commands no read beyond the client's grant, so under this driver a
-/// delivered fragment lies inside it. The searched configuration's pacer
-/// and shaper never bind within the declared bounds, so the premise test
-/// is what checks those two premises.
+/// grant, chunk, refill and device waits fall outside these premises. A
+/// read runs ahead of the client's grant while the request has a free
+/// buffer, so a delivered fragment can lie outside the grant, where it
+/// waits for an ACK; the driver's grant is the core's, since the state
+/// admits a valid ACK only once the core can take it. The searched
+/// configuration's pacer and shaper never bind within the declared bounds,
+/// so the premise test is what checks those two premises.
 fn staging_due<C>(node: &Node<C>, lane: usize) -> bool {
     let Some(live) = node.world.live[lane] else {
         return false;
@@ -738,10 +740,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (15_914, 34_745, 56);
+const SHALLOW_TOTALS: (usize, u64, usize) = (12_662, 24_439, 50);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (135_549, 314_557, 69);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (111_755, 231_391, 64);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1098,8 +1100,10 @@ fn a_live_request_released_before_its_end_fails_the_staging_monitor() {
 /// A valid ACK reports a receipt and a cumulative grant independently, so
 /// the alphabet offers every receipt from the last one reported through the
 /// fragments sent, paired with every grant from the current one through the
-/// manifest's count; a receipt without a wider grant releases a passed
-/// chunk while the next fragment stays uncommanded.
+/// manifest's count. A receipt without a wider grant leaves the next
+/// fragment outside the grant: its read is commanded and its chunk
+/// delivered, and the fragment waits. The same receipt with a wider grant
+/// makes that fragment due.
 #[test]
 fn valid_acks_vary_receipt_and_grant_independently() {
     let sent_one = scripted(&[Action::Get(2), Action::Chunk(2), Action::Poll]);
@@ -1122,15 +1126,21 @@ fn valid_acks_vary_receipt_and_grant_independently() {
     apply(&mut received, Action::Ack(2, 1, 1, 0), owned);
     assert_eq!(received.core.report().stale_acks, 0, "the core accepted it");
     assert!(
-        !received.core.wants_grant(live.id),
-        "the client granted one fragment and received it, so the read stays uncommanded"
+        received.core.wants_grant(live.id),
+        "a free buffer commands the next read although the grant stops below its fragment"
     );
-    assert!(!staging_due(&received, 2));
+    apply(&mut received, Action::Chunk(2), owned);
+    assert!(
+        !staging_due(&received, 2),
+        "the delivered fragment lies outside the grant of one"
+    );
     let mut widened = sent_one.clone();
     apply(&mut widened, Action::Ack(2, 1, 2, 0), owned);
+    assert_eq!(widened.core.report().stale_acks, 0, "the core accepted it");
+    apply(&mut widened, Action::Chunk(2), owned);
     assert!(
-        widened.core.wants_grant(live.id),
-        "a wider grant commands the next read"
+        staging_due(&widened, 2) && stages(&widened, 2, owned, Staging::Quiet),
+        "the wider grant makes the delivered fragment due, and the next poll stages it"
     );
     assert_ne!(canonical(&received), canonical(&widened));
 }
@@ -1257,11 +1267,11 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (74_174, 180_783, 87);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (66_055, 154_134, 88);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (32_630, 80_121, 72);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (27_736, 64_325, 73);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
@@ -1565,11 +1575,11 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (123_737, 343_388, 60);
+const PRESSED_TOTALS: (usize, u64, usize) = (92_379, 235_169, 54);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.
-const PRESSED_ACTIVATIONS: u64 = 1000;
+const PRESSED_ACTIVATIONS: u64 = 880;
 const _: () = assert!(PRESSED_ACTIVATIONS > 0, "a vacuous monitor earns nothing");
 
 /// Runs [`PRESSED`] under `plant` and returns its report; a lookahead that

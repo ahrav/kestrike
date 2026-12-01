@@ -7,7 +7,7 @@
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
 use crate::failover::retire::Target;
-use crate::failover::{fresh, restart};
+use crate::failover::{fresh, restart, single_reach};
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,8 @@ pub enum Exit {
     /// holds again until the named standby's takeover, the fresh-host attach or an operator ends it. The hint licenses
     /// no write or session. A tenure whose fencer kept a command outstanding, and a bring-up whose bootstrap or replay
     /// ended short of `Live` with no flip request, a deposing status included, hold at the tenure's own `(g, owner,
-    /// E)`.
+    /// E)`, except a bring-up over a volume another build formatted whose authority stands, which parks
+    /// [`Exit::Retire`].
     Held { recovery: Target },
     /// A later tenure of the shard exists: a sequence's records name another owner or another active volume, a
     /// coverage page holds a later activated session's fence, or a serving tenure's authority observed one
@@ -41,9 +42,10 @@ pub enum Exit {
     /// A sequence refused with a flip request: on observed evidence, exhausted counters or a retained host-local
     /// refusal, or a fresh first acquisition's refusal that requests its spare's flip. A bring-up whose authority
     /// withdrew with a flip request also ends `Retire`, and so do a bring-up whose volume another build formatted
-    /// (`MetadataOutcome::ForeignFormat`), at the tenure's own `(g, owner, E)`, and a serving tenure that withdrew
-    /// on a retirement trigger. `target` is the `(g, owner, E)` the request names. The process
-    /// parks with the volume retained; no automatic step serves the request.
+    /// (`MetadataOutcome::ForeignFormat`) while its authority stands, neither withdrawn nor closed, at the tenure's
+    /// own `(g, owner, E)`, and a serving tenure that withdrew on a retirement trigger. `target` is the
+    /// `(g, owner, E)` the request names. The process parks with the volume retained; no automatic step serves the
+    /// request.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
     /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
@@ -143,4 +145,5 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
+    SingleReach(single_reach::SingleReachCheck),
 }

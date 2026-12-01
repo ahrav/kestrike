@@ -1073,10 +1073,13 @@ fn host_side_labels_give_their_shard_its_blocker() {
         entry.withdrawal = Some(Withdrawal::Unheld);
     });
     assert_eq!(unheld, at(None));
+    // The report decoder takes the `unverified` label only beside a withdrawn or closed serving machine.
     let unverified = |entry: &mut VolumeEntry| {
         entry.phase = Some(OwnerPhase::Held);
+        entry.serving = Some(crate::failover::serving::State::Withdrawn);
         entry.withdrawal = Some(Withdrawal::Unverified);
     };
+    assert!(owner_entry(1, unverified).1.encode().is_ok());
     assert_eq!(protected(unverified), at(None));
     UNVERIFIED_AS_DEVICE.set(true);
     let planted = protected(unverified);
@@ -1197,17 +1200,18 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
 }
 
 /// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
-/// volume's retirement while its serving machine stands: the shard reads `RetirementRequested` and the plan has no
-/// step, as for a flip request. The same label on an entry whose machine withdrew with no flip request, or closed,
-/// requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in `host::serve`). An entry of `unsupported`, a
-/// root whose version field was damaged, requests nothing.
+/// volume's retirement while it carries a serving state other than `Withdrawn` or `Closed`: the shard reads
+/// `RetirementRequested` and the plan has no step, as for a flip request. The same label on an entry whose machine
+/// withdrew with no flip request, or closed, requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in
+/// `host::serve`), and so does the label on an entry with no serving state, which no serving machine stands behind.
+/// An entry of `unsupported`, a root whose version field was damaged, requests nothing.
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
     use crate::failover::serving::State;
     let foreign = Metadata::ForeignFormat;
     for (metadata, serving, retires) in [
-        (foreign, None, true),
+        (foreign, None, false),
         (foreign, Some(State::PreBoundary), true),
         (foreign, Some(State::Recovering), true),
         (foreign, Some(State::Serving), true),
@@ -5316,7 +5320,11 @@ fn an_unverified_held_entry_lets_the_standby_be_designated() {
             .entries
             .last_mut()
             .unwrap();
+        // The report decoder takes the `unverified` label only beside a withdrawn or closed serving machine; the
+        // entry with no label keeps no serving state.
+        former.serving = label.map(|_| crate::failover::serving::State::Withdrawn);
         former.withdrawal = label;
+        assert!(former.encode().is_ok(), "{label:?}");
         scene.census = census_of(&[(scene.shards[0].record, 12)]);
         (scene.plan(), Target::of(&scene.shards[0].record))
     };

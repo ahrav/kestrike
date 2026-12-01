@@ -60,6 +60,9 @@ pub(crate) fn record() -> ShardRecord {
 
         ancestry: Default::default(),
         standby: None,
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
@@ -2903,10 +2906,9 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
 }
 
-/// The maximal shard record, which names a standby, commits. The longest volume record that names no shard commits
-/// at its 947 bytes, and its successor that names a shard commits at the volume record's maximum. A successor of the
-/// full chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps
-/// the stored record, and a store whose limit is one byte short of the shard record rejects the write.
+/// The longest `Shared` shard record, which names a standby, and the maximal volume record commit; a successor of
+/// the full chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
+/// stored record; and a store whose limit is one byte short of the shard record rejects the write.
 #[test]
 fn records_at_their_caps_commit_under_the_item_limit() {
     use crate::failover::attachments::InstanceId;
@@ -4616,4 +4618,296 @@ fn a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor() {
         store.clone().read(&key).is_ok(),
         "the denied write's arm was withdrawn"
     );
+}
+
+fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        reach,
+        ..record()
+    }
+}
+
+fn single_reach_store(reach: crate::failover::records::Reach) -> Shared {
+    let store = Shared::new();
+    let shared = single_reach(crate::failover::records::Reach::Shared);
+    client(&store).create_shard(shared).unwrap();
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord { reach, ..record });
+    store
+}
+
+/// A plain replace of a single-reach record that changes its reach, its label or its binding refuses `Tenure`
+/// before any request, and the bump keeps all three as read.
+#[test]
+fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = single_reach_store(reach);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let current = *read.value();
+        assert_eq!(current.reach, reach);
+        let commits = store.0.borrow().commit_count(&key);
+        let label = Label {
+            state: LabelState::Pending,
+            id: FormatId([7; 16]),
+        };
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new([9; 8]),
+        };
+        let changed = [
+            ShardRecord {
+                reach: Reach::Shared,
+                ..current
+            },
+            ShardRecord {
+                label: Some(label),
+                ..current
+            },
+            ShardRecord {
+                binding: Some(binding),
+                ..current
+            },
+        ];
+        for next in changed {
+            refuses_by_rule(
+                &store,
+                &mut owner,
+                &read,
+                next,
+                SuccessorRule::Tenure,
+                Client::replace,
+            );
+        }
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            label: Some(label),
+            binding: Some(binding),
+            ..record
+        });
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let bumped = owner.bump(&read).unwrap();
+        let kept = *bumped.committed().value();
+        assert_eq!(
+            (kept.reach, kept.label, kept.binding, kept.attempts),
+            (reach, Some(label), Some(binding), 1)
+        );
+    }
+}
+
+/// A single-reach record with a standby or a spare, and a `Shared` record with a label, refuse `Codec(Field)` at
+/// the create before any request.
+#[test]
+fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Instance)
+    };
+    let spared = ShardRecord {
+        reach: Reach::Attached,
+        ..record()
+    };
+    let labelled = ShardRecord {
+        label: Some(Label {
+            state: LabelState::Committed,
+            id: FormatId([3; 16]),
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    let bound = ShardRecord {
+        binding: Some(TenureBinding {
+            instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new([4; 8]),
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    for value in [designated, spared, labelled, bound] {
+        let store = Shared::new();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            client(&store).create_shard(value).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{value:?}"
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), 0);
+    }
+}
+
+#[test]
+fn a_zero_label_id_refuses_flag_at_both_creates_before_any_request() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let label = Label {
+                state,
+                id: FormatId([0; 16]),
+            };
+            let value = ShardRecord {
+                label: Some(label),
+                ..single_reach(reach)
+            };
+            for (at, create) in creates.into_iter().enumerate() {
+                let store = Shared::new();
+                store.schedule(Arm::Unavailable);
+                assert_eq!(
+                    create(&mut client(&store), value).map(drop),
+                    Err(StoreError::Codec(CodecError::Flag)),
+                    "{reach:?} {state:?} {at}"
+                );
+                unused_arm(&store);
+                let held = store.0.borrow();
+                let commits: usize = held.keys().map(|key| held.commit_count(key)).sum();
+                assert_eq!(commits, 0, "{reach:?} {state:?} {at}");
+            }
+        }
+    }
+}
+
+/// Over a single-reach record the designation refuses `Codec(Field)`, the takeover `Stale` and the flip `NoSpare`,
+/// each before any request.
+#[test]
+fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
+    use crate::failover::flip::FlipRefusal;
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = single_reach_store(reach);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let read = owner.bump(&read).unwrap().committed().clone();
+        let target = Target::of(read.value());
+        let commits = store.0.borrow().commit_count(&key);
+        let standby = Host::new(SPARE).unwrap();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            owner.designate(&read, target, standby).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{reach:?}: a designation encodes a format-4 record that refuses"
+        );
+        assert!(matches!(
+            owner.take_over(&read, target, standby),
+            Err(StoreError::Stale(_))
+        ));
+        assert_eq!(
+            owner.flip(&read).map(drop),
+            Err(StoreError::Flip(FlipRefusal::NoSpare))
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+    }
+}
+
+/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
+/// first store request.
+#[test]
+fn a_create_commits_only_a_format_inside_the_declared_write_range() {
+    use crate::failover::records::Reach;
+    use crate::failover::rollout::{Family, FormatSet};
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let key = Key::Shard(shard());
+    let (lowest, highest) = FormatSet::current().versions(Family::ShardRecord).writes;
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Shared)
+    };
+    let records = [
+        (2, single_reach(Reach::Shared)),
+        (3, designated),
+        (4, single_reach(Reach::Instance)),
+        (4, single_reach(Reach::Attached)),
+    ];
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for (version, record) in records {
+        let encoded = record.encode();
+        assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
+        let declared = (lowest..=highest).contains(&u32::from(version));
+        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if !declared {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let commits = {
+                let held = store.0.borrow();
+                held.keys().map(|key| held.commit_count(key)).sum::<usize>()
+            };
+            if declared {
+                assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(stored.value, encoded, "{version} {at}");
+            } else {
+                assert_eq!(
+                    created.map(drop),
+                    Err(StoreError::Codec(CodecError::Version)),
+                    "{version} {at}: {:?}",
+                    record.reach
+                );
+                unused_arm(&store);
+                assert_eq!(commits, 0, "{version} {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_composition_s_declared_write_range_bounds_its_creates() {
+    use crate::failover::records::Reach;
+    let record = single_reach(Reach::Instance);
+    let store = Shared::new();
+    store.schedule(Arm::Unavailable);
+    let mut shipped = client(&store);
+    assert_eq!(
+        shipped.create_shard(record).map(drop),
+        Err(StoreError::Codec(CodecError::Version)),
+        "a format-4 create is refused under the range 2 to 3"
+    );
+    unused_arm(&store);
+    let store = Shared::new();
+    let mut declared = client(&store)
+        .with_shard_writes(2..=4)
+        .expect("a readable range");
+    assert_eq!(
+        declared.create_shard(record).map(Read::into_value),
+        Ok(record),
+        "a composition that declares 2 to 4 creates a single-reach record"
+    );
+    let store = Shared::new();
+    let mut narrow = client(&store)
+        .with_shard_writes(4..=4)
+        .expect("a readable range");
+    assert_eq!(
+        narrow.create_shard(single_reach(Reach::Shared)).map(drop),
+        Err(StoreError::Codec(CodecError::Version)),
+        "a create below the declared range is refused"
+    );
+    let (high, low) = (3, 2);
+    for range in [1..=3, 2..=5, high..=low] {
+        assert_eq!(
+            client(&Shared::new())
+                .with_shard_writes(range.clone())
+                .map(drop),
+            Err(CodecError::Version),
+            "{range:?}"
+        );
+    }
 }

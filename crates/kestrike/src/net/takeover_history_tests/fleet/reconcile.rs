@@ -586,28 +586,48 @@ fn written(write: &Write) -> &[u8] {
     }
 }
 
-/// The attach entry `write` adds to the volume record `before` holds: its volume and instance, `None` for a write
-/// that adds none or a value that does not decode.
-fn recorded_attach(before: Option<&Item>, write: &Write) -> Option<(VolumeId, InstanceId)> {
-    use crate::failover::records::{EventKind, Record};
-    let after = VolumeRecord::decode(written(write)).ok()?;
-    let earlier = before.and_then(|item| VolumeRecord::decode(&item.value).ok());
+/// The instance of the attach entry `write` adds to `volume`'s record, which `before` holds, both values decoding as
+/// records of `volume`: `None` for a write that adds none, and for a prior value that decodes as no record of
+/// `volume`, which is no record the write adds an entry to.
+fn recorded_attach(before: Option<&Item>, write: &Write, volume: VolumeId) -> Option<InstanceId> {
+    use crate::failover::records::EventKind;
+    let record = |bytes: &[u8]| {
+        VolumeRecord::decode(bytes)
+            .ok()
+            .filter(|record| record.volume == volume)
+    };
+    let after = record(written(write))?;
+    let earlier = match before {
+        None => None,
+        Some(item) => Some(record(&item.value)?),
+    };
     let seen = |seq: u32| {
         (earlier.iter()).any(|record| record.events.iter().any(|event| event.seq == seq))
     };
     let added =
         (after.events.iter()).find(|event| event.kind == EventKind::Attach && !seen(event.seq))?;
-    Some((after.volume, added.instance?))
+    added.instance
 }
 
-/// Whether `write` names a standby on the shard record that `before`, the current record, does not name.
-fn designates(before: Option<&Item>, write: &Write) -> bool {
-    use crate::failover::records::Record;
-    let Ok(after) = ShardRecord::decode(written(write)) else {
+/// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
+/// decoding as records of `shard`; a prior value that decodes as no record of `shard` makes no designation.
+fn designates(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
+    let record = |bytes: &[u8]| {
+        ShardRecord::decode(bytes)
+            .ok()
+            .filter(|record| record.shard == shard)
+    };
+    let Some(after) = record(written(write)) else {
         return false;
     };
-    let earlier = before.and_then(|item| ShardRecord::decode(&item.value).ok());
-    after.standby.is_some() && after.standby != earlier.and_then(|record| record.standby)
+    let earlier = match before {
+        None => None,
+        Some(item) => match record(&item.value) {
+            Some(prior) => prior.standby,
+            None => return false,
+        },
+    };
+    after.standby.is_some() && after.standby != earlier
 }
 
 fn moved_to(
@@ -651,7 +671,9 @@ pub(crate) struct Effected {
     pub(crate) taken: Option<(usize, usize)>,
     pub(crate) dead: bool,
     pub(crate) condition: u32,
-    /// The volume and instance of each attach entry a write of this incarnation added while an `Attach` aim stood.
+    /// The volume and instance of each attach entry a write of this incarnation added while an `Attach` aim stood. A
+    /// write the store refused lists none; a write with an unknown reply lists its entry, since it can commit inside
+    /// its request or apply inside a later one.
     pub(crate) recorded: Vec<(VolumeId, InstanceId)>,
     /// The attach entries this incarnation's writes moved to `Ended` by a commit inside their own request, a commit
     /// with an unknown reply included, each read against the version the commit replaced. A write the store holds
@@ -762,15 +784,15 @@ impl Store for Crashing {
         let shared = &self.store.inner;
         let current = |store: &Shared| store.0.borrow().current(key).cloned();
         let before = current(shared);
+        let added = match (self.effects.borrow().aim, key) {
+            (Some((Aim::Attach(_), _)), Key::Volume(volume)) => {
+                recorded_attach(before.as_ref(), write, *volume).map(|instance| (*volume, instance))
+            }
+            _ => None,
+        };
         let arm = {
             let mut effects = self.effects.borrow_mut();
             effects.writes += 1;
-            if matches!(effects.aim, Some((Aim::Attach(_), _)))
-                && matches!(key, Key::Volume(_))
-                && let Some(added) = recorded_attach(before.as_ref(), write)
-            {
-                effects.recorded.push(added);
-            }
             let spare = matches!(key, Key::Volume(volume) if !effects.known.contains(volume));
             let aimed = match &mut effects.aim {
                 Some((Aim::Write(at, skip), arm)) if at == key => Some((Some(skip), *arm)),
@@ -783,12 +805,12 @@ impl Store for Crashing {
                 }
                 Some((Aim::AttachRecord(volume), arm))
                     if *key == Key::Volume(*volume)
-                        && recorded_attach(before.as_ref(), write).is_some() =>
+                        && recorded_attach(before.as_ref(), write, *volume).is_some() =>
                 {
                     Some((None, *arm))
                 }
                 Some((Aim::Designation(shard), arm))
-                    if *key == Key::Shard(*shard) && designates(before.as_ref(), write) =>
+                    if *key == Key::Shard(*shard) && designates(before.as_ref(), write, *shard) =>
                 {
                     Some((None, *arm))
                 }
@@ -822,6 +844,9 @@ impl Store for Crashing {
             None => self.store.write(key, write),
         };
         let mut effects = self.effects.borrow_mut();
+        if !matches!(outcome, Written::NotCommitted(_)) {
+            effects.recorded.extend(added);
+        }
         let condition = Written::NotCommitted(StoreRefusal::Condition);
         let census = matches!(key, Key::Standbys(_));
         effects.condition += u32::from(census && outcome == condition);
@@ -1197,15 +1222,14 @@ impl Fleet<'_> {
         (sent.iter()).any(|(volume, of)| volumes.contains(volume) && *of == instance)
     }
 
-    /// Whether the zone double lists `member`'s instance running with healthy checks.
-    fn listed_healthy(&self, member: usize) -> bool {
+    /// Whether the zone double lists `member`'s instance running with healthy checks. The read stops on a missing
+    /// double of the member's zone.
+    pub(super) fn listed_healthy(&self, member: usize) -> bool {
         use crate::failover::zone_loop::evidence::StatusCheck;
         let Some(of) = self.topology.members.get(member) else {
             return false;
         };
-        let Some(double) = self.zones.iter().find(|double| double.zone == of.zone) else {
-            return false;
-        };
+        let double = &self.zones[self.double_at(of.zone)];
         (double.instances.iter()).any(|listed| {
             listed.instance == of.instance
                 && listed.state == InstanceState::Running
@@ -1555,7 +1579,6 @@ impl Fleet<'_> {
         let mut ready: Vec<usize> = (0..self.reconcilers.len())
             .filter(|&r| self.reconcilers[r].status == Status::Running)
             .collect();
-        let running = ready.len();
         ready.retain(|&r| !self.deferred(r));
         let waited = ready.is_empty();
         let mut order = Vec::new();
@@ -1636,7 +1659,7 @@ impl Fleet<'_> {
         // zone double listed its instance running with healthy checks.
         let member = super::hosts::SILENT_MEMBER;
         let paused = (self.hosts.get(member)).is_some_and(|host| host.up == Up::Paused);
-        let silent = running > 0 && paused && self.listed_healthy(member);
+        let silent = !waited && paused && self.listed_healthy(member);
         self.recon.paused_ticks += u32::from(silent);
     }
 
@@ -1917,8 +1940,6 @@ impl Fleet<'_> {
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
         }
-        let round = self.round - self.host_start;
-        self.recon.held_by(r, &status, round);
         self.retire_lost();
         let warm = !status.holds.warm_up;
         let booted = if self.covers(zone) {
@@ -2397,12 +2418,13 @@ impl Fleet<'_> {
     }
 
     /// Logs reconciler `r`'s actuation of `survey`: `outcomes` are its steps' results and `detaches` the detach
-    /// requests its zone double logged during that actuation. Each outcome enters [`ReconLog::outcomes`] as one row
-    /// under the round and the reconciler's actor. A `Detach` step enters the reclaim log only with its
-    /// request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed write of the actor's
-    /// incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read active for the shard,
-    /// which is the volume those steps write, whatever the step's verdict and whatever volume the shard record names
-    /// after the actuation.
+    /// requests its zone double logged during that actuation. The survey's status enters the log under `r`: its cap
+    /// warning as `r`'s latest and its zone host hold in `r`'s count, at the round of the actuation. Each outcome
+    /// enters [`ReconLog::outcomes`] as one row under the round and the reconciler's actor. A `Detach` step enters the
+    /// reclaim log only with its request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed
+    /// write of the actor's incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read
+    /// active for the shard, which is the volume those steps write, whatever the step's verdict and whatever volume the
+    /// shard record names after the actuation.
     fn logged(
         &mut self,
         r: usize,
@@ -2432,6 +2454,7 @@ impl Fleet<'_> {
             }
         }
         self.recon.cap_below_by(r, status);
+        self.recon.held_by(r, status, round);
         let (ended, gone) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (

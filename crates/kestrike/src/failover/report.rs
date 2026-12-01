@@ -434,7 +434,8 @@ labels! {
     /// The attach's metadata outcome, one label per top-level variant of [`MetadataOutcome`].
     Metadata, METADATA, [
         Bootstrapping, Unformatted, Open, SlotUnreadable, Unsupported, FormatMismatch, TiedRoots, StaleSession,
-        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable, ForeignFormat,
+        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable, ForeignFormat, OtherDevice,
+        BlankDevice,
     ]
 }
 
@@ -1030,6 +1031,8 @@ impl From<&MetadataOutcome> for Metadata {
             MetadataOutcome::Collided => Self::Collided,
             MetadataOutcome::Unloadable(_) => Self::Unloadable,
             MetadataOutcome::ForeignFormat { .. } => Self::ForeignFormat,
+            MetadataOutcome::OtherDevice => Self::OtherDevice,
+            MetadataOutcome::BlankDevice => Self::BlankDevice,
         }
     }
 }
@@ -1214,6 +1217,7 @@ const READINESS: &[Readiness] = &Readiness::ALL_STATES;
 listed! {
     LOAD_REFUSALS, LoadRefusal, [
         Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
+        OtherEncoding,
     ]
 }
 

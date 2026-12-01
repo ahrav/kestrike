@@ -17,7 +17,7 @@ use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect::stop;
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
-    scripted_device_commanded,
+    scripted_connect_host_id, scripted_device_commanded,
 };
 use crate::storage::{
     CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
@@ -64,6 +64,8 @@ struct Ran {
     stopped: bool,
     printed: Result<(), String>,
     calls: Vec<Call>,
+    /// The extended host identifier the connect's options carried.
+    host_id: Option<[u8; 16]>,
     commanded: bool,
     maps: usize,
     state: (Vec<std::ffi::OsString>, Vec<std::ffi::OsString>),
@@ -119,6 +121,7 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn Sink) -> Ran {
         stopped: stepped.watchdog.is_some(),
         printed: stepped.printed,
         calls: calls(),
+        host_id: scripted_connect_host_id(),
         commanded: scripted_device_commanded(),
         maps: maps(),
         state: (before, entries(&setup.state)),
@@ -157,6 +160,8 @@ fn stopped_after_the_flush(at_flush: &[Call], ran: &Ran) {
 
 const INSTANCE: &str = "instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001";
 
+const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
+
 const PAIR: &str = "host_id=unset";
 
 const EBS_MODEL: &str =
@@ -174,15 +179,20 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
                 ),
                 EBS_MODEL,
                 PAIR,
-                "S1 completion-without-volatile-cache volatile_write_cache=false",
-                "S2 identify-atomic-unit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
-                "S4 control-plane-listing reading=nothing-at-attach",
+                "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+                "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
                 "verdict=accepted",
                 "",
             ]
             .join("\n");
             assert_eq!(out, expected);
+            assert_eq!(
+                ran.host_id,
+                Some([0; 16]),
+                "the record's host_id=unset line is the connect's"
+            );
             assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
             assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
             stopped_after_the_flush(&at_flush, &ran);
@@ -203,68 +213,123 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
-fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
+fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_s4_s_label_at_open() {
     child(
-        "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse",
+        "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_s4_s_label_at_open",
         || {
             let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\"";
+            let reach =
+                format!("extended_host_id=false reservations=false share_fits=true {FACTS}");
+            let limit =
+                "limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open";
             let cases = [
                 (
                     1,
                     "kind=nvme serial=AWS1F2E3D4C5B6A79801",
                     format!("{instance_model} pci=1d0f:cd01 sector_size=512"),
-                    "completion-without-volatile-cache volatile_write_cache=false",
-                    "no-mechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
-                    "extended_host_id=false reservations=false",
+                    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                    "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+                    format!("Mechanism::SingleReach {reach}"),
+                    "instance",
+                    (Judged::Accepted, true),
                 ),
                 (
                     2,
                     "kind=hdd serial=AWS1F2E3D4C5B6A79802",
                     format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
-                    "derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
-                    "derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
-                    "extended_host_id=false reservations=false",
+                    "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                    "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
+                    format!("Mechanism::SingleReach {reach}"),
+                    "instance",
+                    (Judged::Refused, true),
                 ),
                 (
                     3,
                     "kind=hdd serial=vol0123456789abcdef0",
                     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
-                    "completion-without-volatile-cache volatile_write_cache=false",
-                    "identify-atomic-unit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                    "extended_host_id=false reservations=false",
+                    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                    "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+                    "SupplyRefusal::NoMechanism extended_host_id=false reservations=false share_fits=true".to_owned(),
+                    "volume",
+                    (Judged::Refused, false),
                 ),
             ];
-            for (row, kind, model, durable, atomic, ownership) in cases {
+            for (row, kind, model, durable, atomic, ownership, state, ended) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
+                let verdict = if ended.0 == Judged::Accepted {
+                    "accepted"
+                } else {
+                    "refused"
+                };
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
                     PAIR.to_owned(),
                     format!("S1 {durable}"),
                     format!("S2 {atomic}"),
-                    format!("S3 no-mechanism {ownership} share_fits=true"),
-                    "S4 no-mechanism reading=nothing-at-attach".to_owned(),
-                    "verdict=refused".to_owned(),
+                    format!("S3 {ownership}"),
+                    format!(
+                        "S4 Mechanism::LabelAtOpen reading=label-at-open state={state} {limit}"
+                    ),
+                    format!("verdict={verdict}"),
                     String::new(),
                 ]
                 .join("\n");
                 assert_eq!(out, expected, "row {row}");
+                assert_eq!(
+                    ran.host_id,
+                    Some([0; 16]),
+                    "row {row}: the record's host_id=unset line is the connect's"
+                );
                 assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
-                assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
-                assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
-                let unissued = [Call::GetFeature, Call::AllocQpair];
-                assert!(
-                    !ran.commanded && !unissued.iter().any(|call| ran.calls.contains(call)),
-                    "{:?}",
+                assert_eq!((ran.judged, ran.stopped), ended, "row {row}");
+                assert_eq!(
+                    ran.calls.last(),
+                    Some(&Call::Detach),
+                    "row {row}: {:?}",
                     ran.calls
                 );
+                assert!(
+                    !ran.calls.contains(&Call::GetFeature),
+                    "row {row}: {:?}",
+                    ran.calls
+                );
+                assert_eq!(
+                    ran.calls.contains(&Call::AllocQpair),
+                    ended.1,
+                    "row {row}: an unsupplied record detaches ahead of the queue pair: {:?}",
+                    ran.calls
+                );
+                assert!(!ran.commanded, "row {row}: {:?}", ran.calls);
                 assert_eq!(ran.maps, 0, "row {row}: the registration is never mapped");
                 assert_eq!(
                     ran.state.0, ran.state.1,
                     "row {row}: no soak store and no receipt"
                 );
             }
+        },
+    );
+}
+
+#[test]
+fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops() {
+    child(
+        "an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops",
+        || {
+            let (out, ran, _) = printing(1, Live::Recorded, "0000:5c:1b.4");
+            let s3 = out.lines().find(|line| line.starts_with("S3 ")).unwrap();
+            assert_eq!(
+                s3,
+                format!(
+                    "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
+                )
+            );
+            assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
+            assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
         },
     );
 }
@@ -277,7 +342,7 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
             let (out, ran, _) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1c.0");
             assert_eq!(
                 out,
-                "kestrike-soak: attach: identity part=serial read=\"vol0fedcba9876543210\"\n"
+                "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"\n"
             );
             assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
@@ -406,10 +471,10 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
                 ),
                 EBS_MODEL,
                 PAIR,
-                "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
-                "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-                "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
-                "S4 control-plane-listing reading=nothing-at-attach",
+                "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+                "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
                 "verdict=refused",
                 "",
             ]
@@ -548,7 +613,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
                 "{:?}",
                 attached.calls
             );
-            let unsupplied = run(1, Live::Recorded, "0000:5c:1d.2", &mut Closed);
+            let unsupplied = run(3, Live::Recorded, "0000:5c:1d.2", &mut Closed);
             assert_eq!(unsupplied.printed, refusal);
             assert_eq!(
                 (unsupplied.judged, unsupplied.stopped),
@@ -626,7 +691,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
             let rolled_back = Arc::new(AtomicBool::new(false));
             let detached = Arc::clone(&rolled_back);
             let stepping = std::thread::spawn(move || {
-                let setup = recorded_attach(1, Live::DetachRefused, BDF);
+                let setup = recorded_attach(3, Live::DetachRefused, BDF);
                 on_detach(Box::new(move || detached.store(true, Ordering::SeqCst)));
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
@@ -999,7 +1064,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
         "a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards",
         || {
             for (function, rewritten) in ["instance", "boot"].into_iter().enumerate() {
-                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:17.{function}"));
+                let setup = recorded_attach(3, Live::Recorded, &format!("0000:5c:17.{function}"));
                 let Recorded {
                     instance,
                     boot,
@@ -1025,7 +1090,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                 );
                 let out = String::from_utf8(out).unwrap();
                 let first = format!(
-                    "instance={instance} boot={boot} address={} kind=nvme",
+                    "instance={instance} boot={boot} address={} kind=hdd",
                     nvme.bdf
                 );
                 assert!(out.starts_with(&first), "{rewritten}: {out}");
@@ -1507,7 +1572,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 attached.calls
             );
             let (mut out, _unsupplied_release, _) = blocking(BOUND, limit);
-            let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
+            let unsupplied = run(3, Live::Recorded, "0000:5c:1b.2", &mut out);
             assert_eq!(unsupplied.printed, Err(LATE.to_owned()));
             assert_eq!(
                 (unsupplied.judged, unsupplied.stopped),

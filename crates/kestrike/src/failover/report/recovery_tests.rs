@@ -900,6 +900,51 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
     assert_eq!(status.recovery(0).kind, Some(RecoveryKind::Restart));
 }
 
+#[test]
+fn each_single_reach_check_reports_its_label_and_store_class() {
+    use crate::failover::single_reach::tests::{VARIANTS, single_exit_samples, variant};
+    use crate::failover::single_reach::{Refused, SingleReachCheck as C};
+    let mut seen = std::collections::BTreeSet::new();
+    for (check, _) in single_exit_samples() {
+        let (label, store) = match &check {
+            C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
+            C::Deposed => (RecoveryCheck::Deposed, None),
+            C::Reach(_) => (RecoveryCheck::Records, None),
+            C::Fresh => (RecoveryCheck::Fresh, None),
+            C::Restart => (RecoveryCheck::Restart, None),
+            C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),
+            C::Exhausted(_) => (RecoveryCheck::Exhausted, None),
+            C::SuffixOnly => (RecoveryCheck::SuffixOnly, None),
+            C::Origin => (RecoveryCheck::Origin, None),
+            C::Local(_) => (RecoveryCheck::Local, None),
+            C::Persist(_) => (RecoveryCheck::Persist, None),
+            C::EnrollRefused(_) => (RecoveryCheck::EnrollRefused, None),
+            C::EnrollWrite(_) => (RecoveryCheck::EnrollWrite, Some(StoreClass::Unknown)),
+            C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) => {
+                (RecoveryCheck::Driver, None)
+            }
+            C::Ready(_) | C::Mint => (RecoveryCheck::Ready, None),
+            C::Bump(_) => (RecoveryCheck::Bump, Some(StoreClass::Unknown)),
+            C::Confirm(_) => (RecoveryCheck::Confirm, Some(StoreClass::Unknown)),
+            C::Superseded => (RecoveryCheck::Superseded, None),
+            C::Named => (RecoveryCheck::Named, None),
+            C::Coverage(_) => (RecoveryCheck::Coverage, None),
+        };
+        let refused = Refused {
+            check: check.clone(),
+            recovery: None,
+        };
+        let refusal = RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop);
+        assert_eq!((refusal.check, refusal.store), (label, store), "{check:?}");
+        seen.insert(variant(&check));
+    }
+    assert_eq!(
+        seen,
+        (0..VARIANTS).collect(),
+        "the samples hold every variant of SingleReachCheck"
+    );
+}
+
 /// A restart refused at a check other than a step of the lineage arm reads `kind = restart`. The arm refuses under
 /// such a check at its bump, at an attach the volume record ended before the preempt, at a deposition and at the
 /// coverage fencing after Report #2, and each reads as it does for a restart that took the self preempt: a refused

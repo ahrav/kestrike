@@ -51,6 +51,7 @@ pub mod inputs;
 pub mod lane;
 pub mod link;
 pub mod recover;
+pub mod renewal;
 pub mod serve;
 
 pub use agent::Agent;
@@ -61,9 +62,10 @@ pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Ended, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status, recover, role,
-    stand_by, survey,
+    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status,
+    recover, role, stand_by, survey,
 };
+pub use renewal::Renewal;
 pub use serve::{
     Attachment, BringUp, Custody, Endpoint, Served, Teardown, Unbrought, bring_up, serve, teardown,
     wait,
@@ -77,6 +79,8 @@ mod exit_tests;
 mod fencer_tests;
 #[cfg(test)]
 mod inputs_tests;
+#[cfg(test)]
+mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]
