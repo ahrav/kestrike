@@ -635,8 +635,20 @@ The code tells a volume of another format from a damaged one by the root pair:
   unformatted end stands. A sealed cold attach so makes five root-area reads ahead of its first write, and more
   where a header records a longer unit. A read of those that fails or comes short ends
   `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and `beside` in `storage/recovery/root.rs`).
-  Those positions stop at byte 16384, so beside a torn slot A the slot B of a layout whose unit is 32,768 bytes
-  or more is not read, and a whole root there does not hold the attach.
+- Beside a torn slot A whose header records a unit `U` above 16,384 bytes that the read at the recorded length
+  admits (a whole number of 4096-byte blocks of at most 262,144 bytes), the attach reads one more position after
+  those three, before it writes: the block at byte `U` at length `U`, where a layout of the earlier encoding
+  version `0x8003` puts slot B. A whole root there refuses as a whole root at the three positions does, with no
+  write, also beside a valid sealed root at byte 4096 and behind a format request. A block there without the
+  magic, with another recorded unit or with a failed crc changes nothing: the RESET or the unformatted end
+  stands. A read there that fails, comes short or would end past the device's usable capacity ends
+  `MetadataOutcome::SlotUnreadable { slot }` at slot B with no write, and a valid sealed root at byte 4096 does
+  not change that. The attach reads byte `U` only after slot A's read at its recorded length completed with a
+  failed crc (`candidates` in `storage/recovery/root.rs`). Two limits stay. A slot A header that lost its magic
+  names no byte `U`, so an intact slot B at 32,768 bytes or more does not hold the attach then. The read at byte
+  `U` ends by byte 524,288: on a device whose usable capacity ends inside that span the attach ends
+  `SlotUnreadable` where the first 4096 bytes at byte `U` end past the device's end, or hold the magic and that
+  unit.
 - A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
   longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
   attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
