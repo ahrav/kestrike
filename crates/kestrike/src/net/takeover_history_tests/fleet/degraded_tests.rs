@@ -1478,10 +1478,12 @@ fn a_request_a_dead_incarnation_refuses_counts_as_passed_and_does_not_reach_the_
 /// and the volume record enrolls no pair of H4. After `enroll_stuck_us` the loop ends the attach, and on its next
 /// tick it reads the volume record once for its witness and requests the detach of H4's instance, which the zone
 /// double takes with no order break: the ended entry pins no pair. The loop then plans the release of the entry on
-/// every tick to the end of the run and designates H0 for s4, and every shard ends served with an enrolled standby.
-/// Every tick sends on each record exactly the requests of its survey and of its steps, the detach among them. The
-/// tick that detaches allows the volume record one read for the detach beside its survey's and its reservation's,
-/// and one more read of that record passes the tick's bound by no row.
+/// each tick, designates H0 for s4 while the release waits, and releases the entry once, on the tick that holds two
+/// listings a settle time apart with the attach gone, and every shard ends served with an enrolled standby.
+/// Every tick sends on each record exactly the requests of its survey and of its steps other than a waiting
+/// release, the detach and each release that runs among them. The tick that detaches allows the volume record one
+/// read for the detach beside its survey's and its reservation's, and one more read of that record passes the
+/// tick's bound by no row.
 pub(super) fn a_store_outage_of_an_attached_host_holds_its_enrollment_and_the_loop_detaches_its_instance_on(
     root: u64,
     bound: &'static str,

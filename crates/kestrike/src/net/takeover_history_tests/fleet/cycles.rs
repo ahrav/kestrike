@@ -2053,10 +2053,7 @@ fn controls(report: &Report) -> Result<(), String> {
             ));
         }
     }
-    // A round that did not fire, a drawn round the log lacks, a dropped reconciler loop beyond the drawn crashes, a
-    // boundary short of the count, an untouched-shards check that read unrun for another reason, a workload short of
-    // a hold or a span, a persistence site credited while no crash window held an INVALIDATE, a crash with no window
-    // and a crash with its window beyond the drawn host crashes each read unrun by their own witness.
+    // Each row of `unreached` alters a copy of the whole report and reads unrun by the witness beside it.
     let whole = |edit: &dyn Fn(&mut Report)| {
         let mut report = report.clone();
         edit(&mut report);
