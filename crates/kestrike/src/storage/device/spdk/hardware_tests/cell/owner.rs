@@ -1211,12 +1211,20 @@ pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
 
 fn state_owner(dir: &Path) -> Result<u32, Cut> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(dir);
+    let user = std::fs::metadata("/proc/self");
+    let user = user.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
+    state_owned(dir, user.uid()).map(|()| user.uid())
+}
+
+/// `state_owned` checks the final path component itself, so it rejects a symlink even when the target is a private directory.
+pub(super) fn state_owned(dir: &Path, user: u32) -> Result<(), Cut> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(dir);
     let meta = meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
-    if !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o777 != 0o700 {
         return Err(Cut::new("the state directory is no private directory"));
     }
-    Ok(meta.uid())
+    Ok(())
 }
 
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {

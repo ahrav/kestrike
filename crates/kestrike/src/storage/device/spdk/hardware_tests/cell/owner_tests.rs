@@ -4120,23 +4120,54 @@ fn a_store_cleanup_refuses_a_symbolic_link_at_a_store_path_and_keeps_its_target(
 }
 
 #[test]
-fn a_get_the_volume_rejects_for_good_reads_error_and_a_full_table_or_queue_reads_refused() {
+fn a_store_cleanup_refuses_a_state_directory_behind_a_symbolic_link_or_of_another_user() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    private(&dir);
+    let store = dir.join(crate::soak::STORE_DIR);
+    private(&store);
+    put(&store.join("watermark"), b"kept").unwrap();
+    let line = "a standing owner file\n";
+    state::publish(&dir, state::OWNER, line.as_bytes()).unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let user = std::fs::metadata("/proc/self").unwrap().uid();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let cuts = [
+        ("admission", owner::admit_store(&link)),
+        ("removal", owner::remove_store(&link)),
+        ("zeroing", zero(&mut rig, &link, &shape())),
+        ("another user", owner::state_owned(&dir, user + 1)),
+    ];
+    for (row, cut) in cuts {
+        let refused = Err(Cut::new("the state directory is no private directory"));
+        assert_eq!(cut, refused, "{row}");
+    }
+    assert_eq!(owner::state_owned(&dir, user), Ok(()));
+    assert_eq!((rig.stops, rig.attached()), (0, false));
+    let standing = state::read(&dir, state::OWNER).unwrap();
+    assert_eq!(standing.as_deref(), Some(line));
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+}
+
+/// `unread` classifies refusals that reach the caller: an exhausted buffer pool or read-operation table is `Refused`, and every other refusal is `Error`. A full device queue on first submission leaves the get pending.
+#[test]
+fn a_get_the_volume_rejects_for_good_reads_error_and_a_get_behind_a_full_queue_waits() {
     use super::ops::unread;
     use crate::storage::{ReadRefusal, Refusal, RefusalReason, SubmitRefusal};
     let device = |reason| {
         let refusal = SubmitRefusal { reason, code: None };
         ReadRefusal::Submit(Refusal::Device(refusal))
     };
-    let pressure = [
-        ReadRefusal::PoolExhausted,
-        ReadRefusal::OpsExhausted,
-        ReadRefusal::Submit(Refusal::TableFull { abandoned: 0 }),
-        device(RefusalReason::QueueFull),
-    ];
+    let pressure = [ReadRefusal::PoolExhausted, ReadRefusal::OpsExhausted];
     for refusal in pressure {
         assert_eq!(unread(refusal), Outcome::Refused);
     }
     let faults = [
+        ReadRefusal::Submit(Refusal::TableFull { abandoned: 0 }),
+        device(RefusalReason::QueueFull),
         device(RefusalReason::InvalidRange),
         device(RefusalReason::NotVerified),
         device(RefusalReason::Unsupported),
@@ -4160,14 +4191,13 @@ fn a_get_the_volume_rejects_for_good_reads_error_and_a_full_table_or_queue_reads
     let fills = [1, 3, 5].map(|key| request(Op::Fill, key));
     drive(&mut rig, scratch.path(), &mut tenure, &fills);
     let control = rig.control().unwrap().clone();
+    let waited = tenure.volume().report().reads_waited;
     let classes = shape().classes;
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    let invalid = SubmitRefusal {
-        reason: RefusalReason::InvalidRange,
-        code: None,
-    };
-    control.refuse_next(invalid);
+    let refusal = |reason| SubmitRefusal { reason, code: None };
+    control.refuse_next(refusal(RefusalReason::InvalidRange));
     assert_eq!(ops.start(0, request(Op::Get, 1)), Some(Outcome::Error));
+    control.refuse_next(refusal(RefusalReason::QueueFull));
     let started = [1, 3, 5].map(|key| ops.start(key, request(Op::Get, key)));
     assert_eq!(
         started,
@@ -4177,6 +4207,7 @@ fn a_get_the_volume_rejects_for_good_reads_error_and_a_full_table_or_queue_reads
     let read = drained(&mut ops, || {});
     assert_eq!(read, [(1, Outcome::Hit), (3, Outcome::Hit)]);
     drop(ops);
+    assert_eq!(tenure.volume().report().reads_waited, waited + 1);
     stop(&mut rig, tenure).unwrap();
 }
 
