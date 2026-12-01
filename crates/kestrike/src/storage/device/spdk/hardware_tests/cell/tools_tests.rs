@@ -160,7 +160,7 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let inputs = inputs(scratch.path());
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
-    let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let digest = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let rows = workload.tape_rows();
     assert_eq!(rows, [8, 9, 8]);
     let row = std::mem::size_of::<super::timed::Row>() as u64;
@@ -185,7 +185,7 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
 fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let digest = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let mut lines = TAPE.splitn(3, '\n');
     let (header, section, rows) = (
         lines.next().unwrap(),
@@ -215,7 +215,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let tape = Tape::parse(TAPE).unwrap();
-    let digest = tape.header.workload_sha256;
+    let digest = tape.header().workload_sha256.clone();
     let header = TAPE.lines().next().unwrap();
     let rows = u64::MAX / 2;
     let golden = scratch.path().join("golden");

@@ -415,7 +415,7 @@ fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_it
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.interrupt = Some((2, 3));
     let cut = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
-    assert_eq!(cut.cut.as_deref(), Some("clock"));
+    assert_eq!(cut.cut, Some(Cut::new("clock")));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], bench.draws.len()), (&order[..], 1));
     let first = bench.draws[0].sessions.clone();
@@ -491,7 +491,8 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, no_mappings));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
-    assert_eq!(ran.cut.as_deref(), Some("the soak store refuses a session"));
+    let refused = Cut::new("the soak store refuses a session");
+    assert_eq!(ran.cut, Some(refused));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], ran.opens.len()), (&order[..], 2));
     assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));

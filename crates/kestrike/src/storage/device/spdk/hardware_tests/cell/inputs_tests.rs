@@ -401,36 +401,38 @@ fn a_tape_of_other_rows_than_the_workloads_is_refused() {
         .collect();
     let whole = taped(&load, 3, &hits, &saturation);
     assert_eq!(workload.sized(&plan, &whole), Ok(plan.clone()));
-    let refused = |change: &dyn Fn(&mut Tape)| {
-        let mut tape = whole.clone();
-        change(&mut tape);
+    type Rows<'r> = &'r [(u64, usize)];
+    let refused = |load: &[usize], rate: u64, open: Rows<'_>, saturation: Rows<'_>| {
+        let tape = taped(load, rate, open, saturation);
         workload.sized(&plan, &tape).unwrap_err()
     };
     let dimensions = "the tape: sections of";
-    assert!(refused(&|tape| tape.load.truncate(7)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.open.truncate(8)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.open.push(tape.open[0])).starts_with(dimensions));
-    assert!(refused(&|tape| tape.saturation.truncate(7)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.rate = 4).starts_with(dimensions));
-    let load = "the tape: load row 2 ";
-    assert!(refused(&|tape| tape.load[2].request.key = 3).starts_with(load));
-    assert!(refused(&|tape| tape.load[2].request.class = 2).starts_with(load));
-    let open = "the tape: open row 4 ";
-    assert!(refused(&|tape| tape.open[4].request.key = 9).starts_with(open));
-    assert!(refused(&|tape| tape.open[4].request.class = 0).starts_with(open));
-    assert!(refused(&|tape| tape.open[4].request.class = 2).starts_with(open));
-    let new = |tape: &mut Tape, at: usize, class: usize| {
-        (tape.open[at].request.key, tape.open[at].request.class) = (8, class);
+    assert!(refused(&load[..7], 3, &hits, &[(6, 1); 7]).starts_with(dimensions));
+    assert!(refused(&load, 3, &hits[..8], &saturation).starts_with(dimensions));
+    let longer = [&hits[..], &hits[..1]].concat();
+    assert!(refused(&load, 3, &longer, &saturation).starts_with(dimensions));
+    assert!(refused(&load, 4, &hits, &saturation).starts_with(dimensions));
+    let mut unweighted = load;
+    unweighted[2] = 2;
+    let row = "the tape: load row 2 ";
+    assert!(refused(&unweighted, 3, &hits, &saturation).starts_with(row));
+    let opened = |changes: &[(usize, (u64, usize))]| {
+        let mut open = hits.clone();
+        for (at, row) in changes {
+            open[*at] = *row;
+        }
+        refused(&load, 3, &open, &saturation)
     };
-    assert!(refused(&|tape| new(tape, 4, 2)).starts_with(open));
-    let again = |tape: &mut Tape| {
-        new(tape, 2, 0);
-        new(tape, 4, 0);
-    };
-    assert!(refused(&again).starts_with(open));
-    let saturation = "the tape: saturation row 5 ";
-    assert!(refused(&|tape| tape.saturation[5].request.key = 8).starts_with(saturation));
-    assert!(refused(&|tape| tape.saturation[5].request.class = 0).starts_with(saturation));
+    let row = "the tape: open row 4 ";
+    assert_eq!(hits[4], (4, 1));
+    for other in [(9, 1), (4, 0), (4, 2), (8, 2)] {
+        assert!(opened(&[(4, other)]).starts_with(row), "{other:?}");
+    }
+    assert!(opened(&[(2, (8, 0)), (4, (8, 0))]).starts_with(row));
+    let mut unfilled = saturation;
+    unfilled[5] = (7, 0);
+    let row = "the tape: saturation row 5 ";
+    assert!(refused(&load, 3, &hits, &unfilled).starts_with(row));
 }
 
 #[test]

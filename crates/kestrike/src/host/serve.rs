@@ -21,8 +21,9 @@
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
 //!   format, and the remedy is the volume's retirement to the spare. An authority that withdrew with no flip request,
 //!   or closed, holds, and the tenure that next attaches the volume raises the request. A root whose version field
-//!   is damaged reads `Unsupported` and a slot that fails its identity reads `Unloadable`; each holds, since neither
-//!   shows the format.
+//!   is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a whole root of
+//!   another version included, and a slot that fails its identity reads `Unloadable`; each holds, since none shows
+//!   the format.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
@@ -512,10 +513,13 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   tenure withdrawn and polling while the authority is open, until an owner poll reads a shard record naming the
 ///   tenure beside a volume record that admits every deferred pair, as an enrolled pair or a pair under an ended
 ///   attach's key, or beside a conclusive Report that lists none of the deferred pairs still pending once the
-///   poll's volume record, if it read one, drops the pairs it admits ([`Owner::lapse_verified`]); the tenure then reruns ([`Rerun::Withdrawn`]), as it does once closed. The poll's
-///   `Retire` verdict ends it through the rows above, and so does a `Deposed` verdict when a cause named a later
-///   tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure named finds no exit
-///   here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
+///   poll's volume record, if it read one, drops the pairs it admits ([`Owner::lapse_verified`]). The poll takes
+///   that Report only when its reads were sent at or after the Report's submission and less than one serving window
+///   past it, and only when the Report was submitted after the last Report the lapse judged and after every later
+///   conclusive Report that listed a deferred pair. The tenure then reruns ([`Rerun::Withdrawn`]), as it does once
+///   closed. The poll's `Retire` verdict ends it through the rows above, and so does a `Deposed` verdict when a
+///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
+///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
 /// - every other withdrawal, and a closed authority with no cause, reruns ([`Rerun::Withdrawn`]). A deposing
 ///   command status is one: the Report that judges its holder is the next incarnation's first.

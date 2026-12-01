@@ -569,7 +569,7 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     symlink("/bin/false", &link).unwrap();
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
-    let workload = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let workload = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let tape = taped(
         (&inputs, &held),
         ("made", &workload),

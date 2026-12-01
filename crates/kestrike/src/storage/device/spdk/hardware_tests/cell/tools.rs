@@ -356,7 +356,7 @@ pub(crate) fn taped(
         return Err(format!("measure-tape exited {code}"));
     }
     let tape = Tape::read(BufReader::new((&stage).take(budget)), rows)?;
-    let header = &tape.header;
+    let header = &tape.header();
     if header.workload_sha256 != workload_sha256
         || header.kind != kind
         || header.seed != inputs.seed

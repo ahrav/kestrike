@@ -36,6 +36,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
+    pub(crate) facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>,
+    pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
@@ -62,12 +64,18 @@ impl<'a> Sim<'a> {
             quiesce: None,
             contained: 0,
             driver_refused: None,
+            facts: None,
+            fault: None,
             budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
         }
+    }
+
+    pub(crate) fn sessions(&self) -> u32 {
+        self.attempts
     }
 
     pub(crate) fn control(&self) -> Option<&SimControl> {
@@ -83,10 +91,17 @@ impl<'a> Sim<'a> {
         let capacity = self.media.borrow().len() as u64;
         let config = SimConfig {
             capacity,
+            max_transfer: BUFFER_BYTES,
             ..config_for(7)
         };
-        let facts = facts_for(capacity, BUFFER_BYTES);
-        let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        let facts = match self.facts {
+            Some(facts_of) => facts_of(capacity),
+            None => Some(facts_for(capacity, BUFFER_BYTES)),
+        };
+        let (disk, control) = match facts {
+            Some(facts) => sim_attached(config, Rc::clone(&self.media), facts),
+            None => crate::storage::device::sim::sim_over(config, Rc::clone(&self.media)),
+        };
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
@@ -197,6 +212,12 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn service(&mut self) {
         if let Some(control) = &self.control {
+            if let Some(fault) = self.fault {
+                let stage = crate::storage::device::sim::Stage::Execute;
+                for token in control.ready(stage) {
+                    control.fault(token, fault);
+                }
+            }
             control.tick(64);
         }
     }

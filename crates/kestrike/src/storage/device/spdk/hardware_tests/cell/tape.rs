@@ -44,11 +44,11 @@ fn quoted(text: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tape {
-    pub(crate) header: Header,
-    pub(crate) load: Vec<Row>,
-    pub(crate) open: Vec<Row>,
-    pub(crate) rate: u64,
-    pub(crate) saturation: Vec<Row>,
+    header: Header,
+    load: Vec<Row>,
+    open: Vec<Row>,
+    rate: u64,
+    saturation: Vec<Row>,
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -238,5 +238,25 @@ impl Tape {
                 saturation,
             }),
         }
+    }
+
+    pub(crate) fn header(&self) -> &Header {
+        &self.header
+    }
+
+    pub(crate) fn load(&self) -> &[Row] {
+        &self.load
+    }
+
+    pub(crate) fn open(&self) -> &[Row] {
+        &self.open
+    }
+
+    pub(crate) fn rate(&self) -> u64 {
+        self.rate
+    }
+
+    pub(crate) fn saturation(&self) -> &[Row] {
+        &self.saturation
     }
 }

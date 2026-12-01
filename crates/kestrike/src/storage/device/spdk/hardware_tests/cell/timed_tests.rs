@@ -66,18 +66,17 @@ impl Ops for Scripted {
             let outcome = match request.op {
                 Op::Get if self.filled.contains(&request.key) => Outcome::Hit,
                 Op::Get => Outcome::Miss,
-                Op::Fill | Op::Invalidate => {
+                Op::Fill => {
                     self.filled.push(request.key);
+                    Outcome::Acked
+                }
+                Op::Invalidate => {
+                    self.filled.retain(|&key| key != request.key);
                     Outcome::Acked
                 }
             };
             ended.push((id, outcome));
         }
-    }
-
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.poll();
-        self.settle(ended);
     }
 }
 
@@ -153,7 +152,8 @@ fn bounds(concurrency: usize) -> Bounds {
         concurrency: NonZeroUsize::new(concurrency).expect("a slot"),
         cut_us: 1_000_000,
         cut: "limit",
-        filling: None,
+        phase: "load",
+        filling: false,
     }
 }
 
@@ -361,8 +361,8 @@ impl Ops for Inline<'_> {
         Some(Outcome::Refused)
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.log.push("step");
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.log.push("settle");
         ended.extend(self.pending.drain(..).map(|id| (id, Outcome::Acked)));
     }
 }
@@ -440,6 +440,7 @@ struct Replying<'c, F> {
     now: &'c Cell<u64>,
     reply: F,
     pending: Vec<(u64, Op)>,
+    polls: u32,
 }
 
 impl<F: FnMut(u64, Request) -> Option<Outcome>> Ops for Replying<'_, F> {
@@ -451,7 +452,11 @@ impl<F: FnMut(u64, Request) -> Option<Outcome>> Ops for Replying<'_, F> {
         outcome
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn poll(&mut self) {
+        self.polls += 1;
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         ended.extend(self.pending.drain(..).map(|(id, op)| match op {
             Op::Get => (id, Outcome::Hit),
             Op::Fill | Op::Invalidate => (id, Outcome::Acked),
@@ -477,11 +482,22 @@ fn replied_under(
     jump: Option<(u32, u64)>,
     reply: impl FnMut(u64, Request) -> Option<Outcome>,
 ) -> (Result<u64, String>, Vec<Sample>) {
+    let (ended, samples, _) = replied_polling(bounds, until_us, jump, reply);
+    (ended, samples)
+}
+
+fn replied_polling(
+    bounds: Bounds,
+    until_us: u64,
+    jump: Option<(u32, u64)>,
+    reply: impl FnMut(u64, Request) -> Option<Outcome>,
+) -> (Result<u64, String>, Vec<Sample>, u32) {
     let now = Cell::new(0);
     let mut ops = Replying {
         now: &now,
         reply,
         pending: Vec::new(),
+        polls: 0,
     };
     let (mut samples, mut readings) = (Vec::new(), 0);
     let mut clock = || {
@@ -500,7 +516,7 @@ fn replied_under(
         bounds,
         &mut kept(&mut samples),
     );
-    (ended.map_err(|cut| cut.what), samples)
+    (ended.map_err(|cut| cut.what), samples, ops.polls)
 }
 
 #[test]
@@ -582,7 +598,7 @@ fn a_fill_queued_behind_a_miss_starts_ahead_of_a_row_with_no_usable_offset() {
 
 #[test]
 fn an_outcome_at_once_read_at_the_cut_is_recorded_and_names_the_deadline() {
-    for filling in [None, Some("load")] {
+    for filling in [false, true] {
         let cut = Bounds {
             cut_us: 1_040,
             filling,
@@ -644,7 +660,7 @@ fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
 #[test]
 fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
     let filling = Bounds {
-        filling: Some("load"),
+        filling: true,
         ..bounds(2)
     };
     let closed = Mode::Closed;
@@ -700,16 +716,16 @@ fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass
 
     let (samples, log) = inline(&[0, 7, 7, 7, 7, 7, 7]);
     assert_eq!(samples.len(), 7);
-    assert_eq!(log[..4], ["start", "start", "step", "start"]);
+    assert_eq!(log[..4], ["start", "start", "settle", "start"]);
     assert_eq!((samples[1].key, samples[1].outcome), (0, Outcome::Acked));
 
     let (samples, log) = inline_in(&[0, 7], Mode::Cycle { until_us: 9_000 });
     assert!(samples.len() > 4);
     for (at, word) in log[..9].iter().enumerate() {
         assert_eq!(
-            *word == "step",
+            *word == "settle",
             at % 3 == 2,
-            "a step behind each two starts: {log:?}"
+            "a settling behind each two starts: {log:?}"
         );
     }
     let acked = samples.iter().position(|sample| sample.key == 0);
@@ -818,7 +834,7 @@ impl Ops for Paired {
         None
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let outcome = |key| match key {
             7 => Outcome::Refused,
             8 => Outcome::Error,
@@ -833,7 +849,7 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
     let rows = [row(None, Op::Fill, 7), row(None, Op::Fill, 1)];
     for (cut_us, named) in [(1_000_000, "load: fill of key 7 refused"), (1_070, "limit")] {
         let filling = Bounds {
-            filling: Some("load"),
+            filling: true,
             cut_us,
             ..bounds(2)
         };
@@ -1010,6 +1026,19 @@ fn an_empty_step_that_reaches_the_barren_second_at_the_cycle_s_end_is_cut() {
     assert_eq!(ended, Ok(190), "a streak short of its second closes");
     assert_eq!(samples.len(), 4);
 
+    let issue = Some((polled + 1, since_us + 999_990));
+    let (ended, samples) = replied_under(long, until_us, issue, hit_then_refused);
+    assert_eq!(
+        ended,
+        Ok(190),
+        "a streak short of its second at the issue reading"
+    );
+    assert_eq!(samples.len(), 4);
+    let issue = Some((polled + 1, since_us + 1_000_000));
+    let (ended, samples) = replied_under(long, until_us, issue, hit_then_refused);
+    assert_eq!(ended, Err("starts-refused".to_owned()));
+    assert_eq!(samples.len(), 4);
+
     let whole = Some((polled, since_us + 1_000_000));
     let (ended, samples) = replied_under(long, until_us, whole, hit_then_refused);
     assert_eq!(ended, Err("starts-refused".to_owned()));
@@ -1108,4 +1137,332 @@ fn a_cycle_whose_last_outcome_reaches_its_end_takes_no_reading_behind_it() {
     assert_eq!(ended, Ok(40));
     assert_eq!(samples.len(), 1);
     assert_eq!((samples[0].start_us, samples[0].end_us), (30, 40));
+}
+
+#[test]
+fn a_cycle_drained_at_the_reading_ahead_of_its_poll_closes_at_its_last_operation_with_no_poll() {
+    let hit = |_, _| Some(Outcome::Hit);
+    let under = |cut_us| Bounds {
+        cut_us,
+        ..bounds(1)
+    };
+    let (ended, samples, polls) = replied_polling(under(55), 45, None, hit);
+    assert_eq!((ended, polls), (Ok(40), 0));
+    assert_eq!(samples.len(), 1);
+    assert_eq!((samples[0].start_us, samples[0].end_us), (30, 40));
+
+    let (ended, samples, polls) = replied_polling(under(50), 45, None, hit);
+    assert_eq!((ended, polls), (Err("limit".to_owned()), 0));
+    assert_eq!(samples.len(), 1);
+}
+
+#[test]
+fn a_streak_that_reaches_its_second_at_a_reading_behind_a_poll_or_at_a_start_is_cut() {
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(1)
+    };
+    let late_hit = |at: u64, _: Request| match at < 1_000_000 {
+        true => Some(Outcome::Refused),
+        false => Some(Outcome::Hit),
+    };
+    for (reading, named) in [
+        (5, "ahead of the poll"),
+        (6, "behind the poll"),
+        (7, "at the issue"),
+        (8, "at the start"),
+    ] {
+        let jump = Some((reading, 1_000_050));
+        let (ended, samples) = replied_under(long, 1_000_200, jump, late_hit);
+        assert_eq!(ended, Err("starts-refused".to_owned()), "{named}");
+        let read: Vec<_> = (samples.iter())
+            .map(|sample| (sample.outcome, sample.start_us, sample.end_us))
+            .collect();
+        assert_eq!(read, [(Outcome::Refused, 30, 40)], "{named}");
+    }
+
+    let short = Some((6, 1_000_010));
+    let (ended, samples) = replied_under(long, 1_000_200, short, late_hit);
+    assert!(ended.is_ok(), "{ended:?}");
+    let hits = (samples.iter()).filter(|sample| sample.outcome == Outcome::Hit);
+    assert!(hits.count() > 0);
+}
+
+#[test]
+fn a_refusal_whose_end_reaches_the_streak_s_second_is_cut_ahead_of_a_hit_in_the_same_pass() {
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(2)
+    };
+    let jump = Some((12, 1_000_075));
+    let (ended, samples) = replied_under(long, 1_000_200, jump, |at, _| match at {
+        ..1_000_000 => Some(Outcome::Refused),
+        _ => Some(Outcome::Hit),
+    });
+    assert_eq!(ended, Err("starts-refused".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.outcome, sample.end_us))
+        .collect();
+    let refused = |end_us| (Outcome::Refused, end_us);
+    assert_eq!(read, [refused(40), refused(70), refused(1_000_075)]);
+}
+
+#[test]
+fn a_reading_under_the_one_before_it_is_the_clock_cut() {
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(1)
+    };
+    let back = Some((6, 5));
+    let refused = |_, _| Some(Outcome::Refused);
+    let (ended, samples) = replied_under(long, 5_000_000, back, refused);
+    assert_eq!(ended, Err("clock".to_owned()));
+    assert_eq!(samples.len(), 1);
+    assert_eq!((samples[0].start_us, samples[0].end_us), (30, 40));
+
+    let now = Cell::new(0);
+    let mut ops = Replying {
+        now: &now,
+        reply: |_, _| Some(Outcome::Hit),
+        pending: Vec::new(),
+        polls: 0,
+    };
+    let mut readings = [90, 100, 99, 110].into_iter();
+    let mut clock = || readings.next();
+    let mut samples = Vec::new();
+    let open = Mode::Open {
+        begin_us: 0,
+        until_us: None,
+    };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&[row(Some(100), Op::Get, 7)], &CLASSES),
+        open,
+        long,
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), Err("clock".to_owned()));
+    assert!(samples.is_empty());
+
+    let mut equal = [90, 100, 100, 100].into_iter();
+    let mut clock = || equal.next();
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&[row(Some(100), Op::Get, 7)], &CLASSES),
+        open,
+        long,
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), Ok(100));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.intended_us, sample.start_us, sample.end_us))
+        .collect();
+    assert_eq!(read, [(100, 100, 100)]);
+}
+
+#[test]
+fn a_poll_that_carries_the_clock_past_the_cut_while_a_get_ends_returns_the_cut_with_its_row() {
+    let mut ops = Scripted::new(1, &[5]);
+    ops.step_us = 100;
+    ops.now.set(50);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+    let mut clock = || Some(now.get());
+    let cut = Bounds {
+        cut_us: 100,
+        ..bounds(1)
+    };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&[row(None, Op::Get, 5)], &CLASSES),
+        Mode::Closed,
+        cut,
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), Err("limit".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.outcome, sample.start_us, sample.end_us))
+        .collect();
+    assert_eq!(read, [(Outcome::Hit, 50, 150)]);
+
+    let mut ops = Scripted::new(1, &[]);
+    ops.step_us = 100;
+    assert_eq!(ops.start(0, row(None, Op::Get, 5).request), None);
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    assert_eq!((ended, ops.now.get()), (vec![(0, Outcome::Miss)], 100));
+}
+
+#[test]
+fn a_fill_of_a_filling_loop_that_ends_in_error_names_itself_at_a_settling_and_at_a_start() {
+    let rows = [row(None, Op::Fill, 8), row(None, Op::Fill, 1)];
+    let filling = Bounds {
+        filling: true,
+        ..bounds(2)
+    };
+    let (mut now, mut samples) = (1_000, Vec::new());
+    let mut clock = || {
+        now += 10;
+        Some(now)
+    };
+    let ended = run(
+        &mut Paired(Vec::new()),
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        filling,
+        &mut kept(&mut samples),
+    );
+    let named = Err("load: fill of key 8 error".to_owned());
+    assert_eq!(ended.map_err(|cut| cut.what), named);
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.key, sample.outcome))
+        .collect();
+    assert_eq!(read, [(8, Outcome::Error), (1, Outcome::Acked)]);
+
+    let at = Cell::new(0);
+    let mut ops = Replying {
+        now: &at,
+        reply: |_, request: Request| (request.key == 8).then_some(Outcome::Error),
+        pending: Vec::new(),
+        polls: 0,
+    };
+    let mut clock = || {
+        at.set(at.get() + 10);
+        Some(at.get())
+    };
+    let mut samples = Vec::new();
+    let rows = [row(None, Op::Fill, 1), row(None, Op::Fill, 8)];
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        filling,
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), named);
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.key, sample.outcome))
+        .collect();
+    assert_eq!(read, [(8, Outcome::Error)]);
+    assert_eq!(ops.polls, 0);
+}
+
+#[test]
+fn a_start_reading_behind_a_preparation_that_reaches_the_cut_or_the_mode_s_end_starts_no_row() {
+    let ran = |mode: Mode, cut_us: u64| {
+        let mut ops = Scripted::new(1, &[]);
+        ops.prepare_us = 100;
+        ops.now.set(90);
+        let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+        let mut clock = || Some(now.get());
+        let cut = Bounds {
+            cut_us,
+            ..bounds(1)
+        };
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&[row(Some(0), Op::Fill, 1)], &CLASSES),
+            mode,
+            cut,
+            &mut kept(&mut samples),
+        );
+        let prepared = ops.now.get();
+        let ended = ended.map_err(|cut| cut.what);
+        (ended, samples.len(), ops.most, prepared)
+    };
+    let replay = |until_us| Mode::Open {
+        begin_us: 0,
+        until_us,
+    };
+    let limit = Err("limit".to_owned());
+    assert_eq!(ran(Mode::Closed, 190), (limit.clone(), 0, 0, 190));
+    assert_eq!(ran(replay(None), 190), (limit, 0, 0, 190));
+    let until = Mode::Cycle { until_us: 190 };
+    assert_eq!(ran(until, 1_000), (Ok(190), 0, 0, 190));
+    assert_eq!(ran(replay(Some(190)), 1_000), (Ok(190), 0, 0, 190));
+
+    let (ended, rows, most, _) = ran(Mode::Closed, 191);
+    assert_eq!((ended.is_ok(), rows, most), (true, 1, 1));
+    let (ended, rows, most, _) = ran(replay(Some(191)), 1_000);
+    assert_eq!((ended.is_ok(), rows, most), (true, 1, 1));
+}
+
+#[test]
+fn a_scripted_invalidation_removes_its_key_so_the_next_get_misses() {
+    let rows = [
+        row(None, Op::Fill, 1),
+        row(None, Op::Get, 1),
+        row(None, Op::Invalidate, 1),
+        row(None, Op::Get, 1),
+    ];
+    let (ended, samples, _) = ran(&rows, Mode::Closed, bounds(1), &[]);
+    assert_eq!(ended, Ok(()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.outcome))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Op::Fill, Outcome::Acked),
+            (Op::Get, Outcome::Hit),
+            (Op::Invalidate, Outcome::Acked),
+            (Op::Get, Outcome::Miss),
+            (Op::Fill, Outcome::Acked),
+        ]
+    );
+}
+
+#[test]
+fn a_replay_that_reaches_its_cutoff_with_a_row_due_a_second_before_it_unstarted_is_cut() {
+    let until_us = 3_000_000;
+    let ran = |offsets: &[u64], first_us: u64| {
+        let mut ops = Scripted::new(1, &[5]);
+        ops.step_us = 4_000_000;
+        ops.now.set(first_us);
+        let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+        let mut clock = || Some(now.get());
+        let rows: Vec<Row> = (offsets.iter())
+            .map(|&offset| row(Some(offset), Op::Get, 5))
+            .collect();
+        let replay = Mode::Open {
+            begin_us: 0,
+            until_us: Some(until_us),
+        };
+        let long = Bounds {
+            cut_us: 10_000_000,
+            phase: "restart",
+            ..bounds(1)
+        };
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&rows, &CLASSES),
+            replay,
+            long,
+            &mut kept(&mut samples),
+        );
+        (ended.map_err(|cut| cut.what), samples.len())
+    };
+    let behind = |rows: u32| {
+        Err(format!(
+            "replay-behind: restart reached its cutoff {until_us} with {rows} rows unstarted that were due a second or more before it"
+        ))
+    };
+    assert_eq!(ran(&[0, 1_000_000], 0), (behind(1), 1));
+    assert_eq!(ran(&[0, 2_000_000], 0), (behind(1), 1));
+    assert_eq!(
+        ran(&[0, 1_000_000, 2_000_000, 2_000_001], 0),
+        (behind(2), 1)
+    );
+    assert_eq!(ran(&[0, 2_000_001], 0), (Ok(4_000_000), 1));
+    assert_eq!(ran(&[0, 2_500_000], 0), (Ok(4_000_000), 1));
+    assert_eq!(ran(&[0, 3_000_000], 0), (Ok(4_000_000), 1));
+
+    assert_eq!(ran(&[0, 500_000, 2_500_000], until_us), (behind(2), 0));
+    assert_eq!(ran(&[2_500_000], until_us), (Ok(until_us), 0));
 }

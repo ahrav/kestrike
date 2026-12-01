@@ -534,11 +534,11 @@ impl Workload {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
         let rows = self.open_rows();
-        let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
-        if counts != [population, rows, population] || tape.rate != self.requests_per_second {
+        let counts = [tape.load(), tape.open(), tape.saturation()].map(|rows| rows.len() as u64);
+        if counts != [population, rows, population] || tape.rate() != self.requests_per_second {
             return Err(format!(
                 "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
-                tape.rate,
+                tape.rate(),
                 [population, rows, population],
                 self.requests_per_second
             ));
@@ -548,7 +548,7 @@ impl Workload {
         };
         let fills =
             |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
-        if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
+        if let Some(at) = tape.load().iter().enumerate().position(|row| !fills(row)) {
             return Err(format!(
                 "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
@@ -556,11 +556,11 @@ impl Workload {
         let filled = |request: &Request| {
             let row = usize::try_from(request.key)
                 .ok()
-                .and_then(|at| tape.load.get(at));
+                .and_then(|at| tape.load().get(at));
             row.is_some_and(|row| row.request.class == request.class)
         };
         let mut keys = population;
-        for (at, row) in tape.open.iter().enumerate() {
+        for (at, row) in tape.open().iter().enumerate() {
             let new = row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
@@ -571,7 +571,11 @@ impl Workload {
                 ));
             }
         }
-        if let Some(at) = tape.saturation.iter().position(|row| !filled(&row.request)) {
+        if let Some(at) = tape
+            .saturation()
+            .iter()
+            .position(|row| !filled(&row.request))
+        {
             return Err(format!(
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
@@ -582,7 +586,7 @@ impl Workload {
         };
         let (offered, charges) = room(&shape)?;
         let charged = |row: &Row| u128::from(charges[row.request.class]);
-        let need: u128 = tape.load.iter().map(charged).sum();
+        let need: u128 = tape.load().iter().map(charged).sum();
         if need > u128::from(offered) {
             return Err(format!(
                 "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"

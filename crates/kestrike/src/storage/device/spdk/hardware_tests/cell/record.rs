@@ -93,7 +93,7 @@ pub(crate) fn ended(
 ) -> Ended {
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => ran.cut.clone(),
+        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
