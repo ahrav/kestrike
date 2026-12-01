@@ -87,26 +87,21 @@ pub enum Mechanism {
     Sealed,
     /// S3: NVMe reservations under extended host identifiers.
     NvmeReservations,
+    /// S3: exactly one host can reach the device.
+    SingleReach,
     /// S4: the control plane's listing of the volume.
     ControlPlaneListing,
 }
 
-impl Mechanism {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
-            Self::IdentifyAtomicUnit => "identify-atomic-unit",
-            Self::Sealed => "sealed",
-            Self::NvmeReservations => "nvme-reservations",
-            Self::ControlPlaneListing => "control-plane-listing",
-        }
-    }
+const REACH_FACTS: &str =
+    "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
+impl Mechanism {
     pub const fn supply(self) -> Supply {
         match self {
             Self::CompletionWithoutVolatileCache => Supply::Durable,
             Self::IdentifyAtomicUnit | Self::Sealed => Supply::Atomic,
-            Self::NvmeReservations => Supply::Ownership,
+            Self::NvmeReservations | Self::SingleReach => Supply::Ownership,
             Self::ControlPlaneListing => Supply::Loss,
         }
     }
@@ -119,7 +114,7 @@ impl Mechanism {
             )
             | (Self::IdentifyAtomicUnit | Self::Sealed, Some(refusal)) => Some(refusal),
             (Self::CompletionWithoutVolatileCache | Self::IdentifyAtomicUnit | Self::Sealed, _)
-            | (Self::NvmeReservations | Self::ControlPlaneListing, _) => None,
+            | (Self::NvmeReservations | Self::SingleReach | Self::ControlPlaneListing, _) => None,
         };
         match refused {
             Some(refusal) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),
@@ -147,11 +142,8 @@ pub enum SupplyVerdict {
 impl fmt::Display for SupplyVerdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Accepted(mechanism) => f.write_str(mechanism.code()),
-            Self::Refused(SupplyRefusal::NoMechanism) => f.write_str("no-mechanism"),
-            Self::Refused(SupplyRefusal::Derive(refusal)) => {
-                write!(f, "derive refusal={refusal}")
-            }
+            Self::Accepted(mechanism) => write!(f, "Mechanism::{mechanism:?}"),
+            Self::Refused(refusal) => crate::storage::OpenReason::Supply(*refusal).fmt(f),
         }
     }
 }
@@ -255,7 +247,7 @@ impl AcceptedIdentity {
 }
 
 /// Each kind's mechanism for S1 to S4, indexed by [`Supply::index`].
-const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
+fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -266,10 +258,38 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
         DeviceKind::Nvme | DeviceKind::Hdd => [
             Some(Mechanism::CompletionWithoutVolatileCache),
             Some(Mechanism::IdentifyAtomicUnit),
-            None,
-            None,
+            Some(Mechanism::SingleReach),
+            (assumed(kind)).then_some(Mechanism::ControlPlaneListing),
         ],
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASSUMED: std::cell::Cell<Option<DeviceKind>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn assumed(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some(kind)
+}
+
+#[cfg(not(test))]
+const fn assumed(_: DeviceKind) -> bool {
+    false
+}
+
+/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn assume_supplies(kind: DeviceKind) -> impl Drop {
+    struct Assumed(Option<DeviceKind>);
+    impl Drop for Assumed {
+        fn drop(&mut self) {
+            ASSUMED.set(self.0);
+        }
+    }
+    Assumed(ASSUMED.replace(Some(kind)))
 }
 
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
@@ -277,6 +297,17 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
 /// unit below [`UNIT_BYTES`] bytes.
 pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
+}
+
+/// The extended host identifier in the options of a connect to a device of `kind`: `own`'s where the kind's S3
+/// mechanism is NVMe reservations, and zero for every other kind. The driver's connect and the record's pair line
+/// both take it from here.
+pub(super) fn connect_host_id(kind: DeviceKind, own: Pair) -> [u8; 16] {
+    if mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations) {
+        own.exhid.bytes()
+    } else {
+        [0; 16]
+    }
 }
 
 /// The S2 mechanism of `kind` for a derived unit below [`UNIT_BYTES`] bytes,
@@ -388,12 +419,14 @@ impl DeviceAcceptance {
         });
         let refusal = derived.err();
         let verdict = |supply: Supply| {
+            let assumed = assumed(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
             });
             match mechanism {
                 None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -495,7 +528,8 @@ impl DeviceAcceptance {
 }
 
 /// `instance` and `boot` identify the mappings file the attach read; `own`
-/// is the pair the controller used to connect.
+/// is the pair the caller gave the attach. The report prints `own`'s key beside
+/// the host identifier `connect_host_id` gives a connect of the record's kind.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'r> {
     pub instance: &'r str,
@@ -544,7 +578,7 @@ impl fmt::Display for AcceptanceReport<'_> {
         )?;
         if let Some(Provenance { own, .. }) = self.provenance {
             f.write_str("host_id=")?;
-            for byte in own.exhid.bytes() {
+            for byte in connect_host_id(record.kind, own) {
                 write!(f, "{byte:02x}")?;
             }
             writeln!(f, " key={:016x}", own.key.encode())?;
@@ -554,7 +588,12 @@ impl fmt::Display for AcceptanceReport<'_> {
         };
         slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
         slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
-        slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
+            let (verdict, reading) = (record.ownership.verdict, &record.ownership.reading);
+            writeln!(f, "S3 {verdict} {reading} {REACH_FACTS}")?;
+        } else {
+            slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        }
         slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
         let verdict = if record.accepted() {
             "accepted"

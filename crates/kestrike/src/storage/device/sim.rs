@@ -627,6 +627,16 @@ struct Core {
     attached: bool,
     /// The profile derived from the scripted facts at construction; `None` for a factless device and for facts the derivation refuses.
     profile: Option<PersistenceProfile>,
+    reach: Reach,
+    statement_reads: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Unstated,
+    Withheld(crate::failover::evidence::Pair),
+    Admitted(crate::failover::evidence::Pair),
+    Lapsed,
 }
 
 /// The disk half, owned by the code under test, with the attach facts it reports.
@@ -755,6 +765,8 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         attempts: None,
         attached: false,
         profile: None,
+        reach: Reach::Unstated,
+        statement_reads: 0,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1077,6 +1089,8 @@ impl Core {
         let model = |reason| (SubmitRefusal { reason, code: None }, Origin::Model);
         let refused = if self.gone {
             Some(model(RefusalReason::DeviceGone))
+        } else if matches!(self.reach, Reach::Withheld(_) | Reach::Lapsed) {
+            Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
             self.gone = scripted.reason == RefusalReason::DeviceGone;
             Some((scripted, Origin::Script))
@@ -1475,8 +1489,25 @@ unsafe impl Disk for SimDisk {
         self.0.borrow_mut().calls += 1;
     }
 
-    fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {
-        self.0.borrow_mut().calls += 1;
+    fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+        let mut core = self.0.borrow_mut();
+        core.calls += 1;
+        if let Reach::Withheld(own) = core.reach
+            && gate.own() == own
+        {
+            core.reach = Reach::Admitted(own);
+        }
+    }
+
+    fn single_reach(&self) -> Option<super::SingleReach<'_>> {
+        let mut core = self.0.borrow_mut();
+        core.statement_reads += 1;
+        match core.reach {
+            Reach::Withheld(own) | Reach::Admitted(own) if !core.gone => {
+                Some(super::SingleReach::stated(own))
+            }
+            _ => None,
+        }
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
@@ -1486,6 +1517,10 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.reach = match core.reach {
+            Reach::Withheld(_) | Reach::Lapsed => Reach::Lapsed,
+            Reach::Unstated | Reach::Admitted(_) => Reach::Unstated,
+        };
         match core.quiesce {
             QuiesceMode::AllReturned => QuiesceStatus::Pending,
             QuiesceMode::Unproven => {
@@ -2069,6 +2104,16 @@ impl SimControl {
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
         self.0.borrow_mut().gone = true;
+    }
+
+    /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes
+    /// a scripted refusal.
+    pub(crate) fn state_single_reach(&self, own: crate::failover::evidence::Pair) {
+        self.0.borrow_mut().reach = Reach::Withheld(own);
+    }
+
+    pub(crate) fn statement_reads(&self) -> usize {
+        self.0.borrow().statement_reads
     }
 
     /// # Panics

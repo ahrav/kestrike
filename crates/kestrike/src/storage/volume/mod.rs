@@ -86,6 +86,8 @@ mod ended_read_sweep_tests;
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
+pub(crate) use fence::gated;
+#[cfg(test)]
 mod fenced_invalidation_tests;
 #[cfg(test)]
 pub(crate) mod gate_fixture;
@@ -127,6 +129,9 @@ mod metadata_tests;
 pub(crate) use metadata::{PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
+mod open;
+pub(crate) use open::Coded;
+pub use open::OpenReason;
 mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
@@ -184,6 +189,8 @@ mod sealed_older_root_tests;
 mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
+#[cfg(test)]
+mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]

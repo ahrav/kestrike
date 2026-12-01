@@ -66,22 +66,49 @@ const ACCEPTED_S1: SupplyVerdict = ACCEPTED[0];
 const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
 const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
+const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
+
+const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
+
 #[test]
-fn no_mechanism_is_s3_and_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
+fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
+    let facts = facts(EBS);
+    let s3 = |ownership: Option<Mechanism>| {
+        let row = [
+            Some(Mechanism::CompletionWithoutVolatileCache),
+            Some(Mechanism::IdentifyAtomicUnit),
+            ownership,
+            Some(Mechanism::ControlPlaneListing),
+        ];
+        let record = under(row, &facts);
+        let text = record.to_string();
+        let line = text.lines().find(|line| line.starts_with("S3 ")).unwrap();
+        (line.to_owned(), record.ownership().reading().to_string())
+    };
+    let (line, reading) = s3(Some(Mechanism::SingleReach));
+    assert_eq!(line, format!("S3 Mechanism::SingleReach {reading} {FACTS}"));
+    let (line, reading) = s3(None);
+    assert_eq!(line, format!("S3 SupplyRefusal::NoMechanism {reading}"));
+    let (line, reading) = s3(Some(Mechanism::NvmeReservations));
+    assert_eq!(line, format!("S3 Mechanism::NvmeReservations {reading}"));
+}
+
+#[test]
+fn no_mechanism_is_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         assert_eq!(
             SUPPLIES.map(|supply| mechanism(kind, supply)),
             [
                 Some(Mechanism::CompletionWithoutVolatileCache),
                 Some(Mechanism::IdentifyAtomicUnit),
-                None,
+                Some(Mechanism::SingleReach),
                 None,
             ]
         );
         let record = form(kind, EBS);
         assert_eq!(
             record.verdicts(),
-            [ACCEPTED_S1, ACCEPTED_S2, NO_MECHANISM, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, NO_MECHANISM],
             "{kind}"
         );
         assert!(record.unsupplied(), "{kind}");
@@ -186,7 +213,11 @@ fn reserving(fields: Fields) -> AttachFacts {
 fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
     assert_eq!(
         KINDS.map(|kind| mechanism(kind, Supply::Ownership)),
-        [Some(Mechanism::NvmeReservations), None, None]
+        [
+            Some(Mechanism::NvmeReservations),
+            Some(Mechanism::SingleReach),
+            Some(Mechanism::SingleReach)
+        ]
     );
     let ownership = |facts: &AttachFacts| {
         let record = record(DeviceKind::Ebs, facts, true);
@@ -282,10 +313,10 @@ fn derive_refuses_s1_and_s2_on_an_ineligible_device_and_s2_alone_on_refused_atom
     assert_eq!(
         lines[2..],
         [
-            "S1 completion-without-volatile-cache volatile_write_cache=false",
-            "S2 derive refusal=atomics-units-disagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
-            "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
-            "S4 control-plane-listing reading=nothing-at-attach",
+            "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+            "S2 AtomicsRefusal::UnitsDisagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+            "S3 Mechanism::NvmeReservations extended_host_id=false reservations=false share_fits=true",
+            "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
             "verdict=refused",
         ]
     );
@@ -337,10 +368,10 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                     (DeviceKind::Ebs, None) => [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]],
                     (DeviceKind::Ebs, Some(_)) => ACCEPTED,
                     (DeviceKind::Nvme | DeviceKind::Hdd, None) => {
-                        [ineligible, ineligible, NO_MECHANISM, NO_MECHANISM]
+                        [ineligible, ineligible, SINGLE_REACH, NO_MECHANISM]
                     }
                     (DeviceKind::Nvme | DeviceKind::Hdd, Some(_)) => {
-                        [ACCEPTED_S1, ACCEPTED_S2, NO_MECHANISM, NO_MECHANISM]
+                        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, NO_MECHANISM]
                     }
                 };
                 assert_eq!(record.verdicts(), expected, "{kind}");
@@ -672,7 +703,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                     SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
                 ],
                 DeviceKind::Nvme | DeviceKind::Hdd => {
-                    [local[0], local[1], NO_MECHANISM, NO_MECHANISM]
+                    [local[0], local[1], SINGLE_REACH, NO_MECHANISM]
                 }
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
@@ -712,11 +743,16 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
 
 /// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
 /// closing `)` as pattern context, including any guard expression. In a match arm, pattern context runs from
-/// the arm's start to its guard's `if`, or to its `=>` when it has no guard.
+/// the arm's start to its guard's `if`, or to its `=>` when it has no guard. `patterns` marks every token inside
+/// `coded!(...)` as pattern context because the listed variants supply match-arm patterns.
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
-    for open in (2..tokens.len()).filter(|&at| tokens[at - 2..=at] == ["matches", "!", "("]) {
-        let (mut depth, mut pattern) = (1, false);
+    for open in (2..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["!", "("]) {
+        let (mut depth, mut pattern) = match tokens[open - 2] {
+            "matches" => (1, false),
+            "coded" => (1, true),
+            _ => continue,
+        };
         for at in open + 1..tokens.len() {
             depth += i32::from(matches!(tokens[at], "(" | "[" | "{"));
             depth -= i32::from(matches!(tokens[at], ")" | "]" | "}"));
@@ -775,20 +811,20 @@ fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading(
     let expected = [
         identity,
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
-        "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
-        "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-        "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
-        "S4 control-plane-listing reading=nothing-at-attach",
+        "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+        "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 Mechanism::NvmeReservations extended_host_id=false reservations=false share_fits=true",
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
         "verdict=refused",
     ];
     assert_eq!(cached.to_string(), expected.join("\n"));
     let malformed = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
-    let refusal = "derive refusal=ineligible-malformed-sector-size exponent=8";
+    let refusal = "ProfileRefusal::Malformed malformed=SectorSize(8)";
     let slots = [
         format!("S1 {refusal} undecodable=sector-size exponent=8"),
         format!("S2 {refusal} undecodable=sector-size exponent=8"),
-        "S3 nvme-reservations undecodable=sector-size exponent=8".to_owned(),
-        "S4 control-plane-listing reading=nothing-at-attach".to_owned(),
+        "S3 Mechanism::NvmeReservations undecodable=sector-size exponent=8".to_owned(),
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach".to_owned(),
         "verdict=refused".to_owned(),
     ];
     let text = malformed.to_string();
@@ -796,71 +832,71 @@ fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading(
 }
 
 #[test]
-fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
+fn every_derive_refusal_writes_the_code_of_its_inner_refusal_with_its_fields() {
     let cases = [
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Incomplete),
-            "ineligible-incomplete",
+            "ProfileRefusal::Incomplete",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::Text)),
-            "ineligible-malformed-text",
+            "ProfileRefusal::Malformed malformed=Text",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::LbaFormat {
                 index: 3,
                 last: 1,
             })),
-            "ineligible-malformed-lba-format index=3 last=1",
+            "ProfileRefusal::Malformed malformed=LbaFormat { index: 3, last: 1 }",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Mismatch),
-            "ineligible-mismatch",
+            "ProfileRefusal::Mismatch",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitsDisagree {
                 standard: 8,
                 vendor: 16,
             }),
-            "atomics-units-disagree standard=8 vendor=16",
+            "AtomicsRefusal::UnitsDisagree standard=8 vendor=16",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::BoundaryOffset {
                 offset: 16,
                 period: 32,
             }),
-            "atomics-boundary-offset offset=16 period=32",
+            "AtomicsRefusal::BoundaryOffset offset=16 period=32",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::SectorSize { sector_size: 8192 }),
-            "atomics-sector-size sector_size=8192",
+            "AtomicsRefusal::SectorSize sector_size=8192",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitExceedsCommand {
                 unit_bytes: 1 << 20,
                 command: 1 << 18,
             }),
-            "atomics-unit-exceeds-command unit_bytes=1048576 command=262144",
+            "AtomicsRefusal::UnitExceedsCommand unit_bytes=1048576 command=262144",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitNotGranularityPower {
                 unit: 24,
                 granularity: 8,
             }),
-            "atomics-unit-not-granularity-power unit=24 granularity=8",
+            "AtomicsRefusal::UnitNotGranularityPower unit=24 granularity=8",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::StripeNotPowerOfTwo { stripe: 3 }),
-            "atomics-stripe-not-power-of-two stripe=3",
+            "AtomicsRefusal::StripeNotPowerOfTwo stripe=3",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::NoQualifyingRange),
-            "atomics-no-qualifying-range",
+            "AtomicsRefusal::NoQualifyingRange",
         ),
     ];
     for (refusal, text) in cases {
         let verdict = SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
-        assert_eq!(verdict.to_string(), format!("derive refusal={text}"));
+        assert_eq!(verdict.to_string(), text);
     }
 }
 
@@ -948,6 +984,11 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         ),
         (
             "impl A { fn b(&self) -> u8 { match self.r() { r if r == R::NoMechanism => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
+        ("coded!(SupplyRefusal: NoMechanism; wraps Derive);", vec![]),
+        (
+            "impl A { fn b(&self) -> V { refused!(R::NoMechanism) } }",
             vec!["A::b"],
         ),
     ] {

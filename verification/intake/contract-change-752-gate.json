@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-752-gate",
+  "kind": "contract-change",
+  "pull_request": 752,
+  "changed": "The invariant of the obligation record attach-gate-precedes-every-medium-command gains the single-reach arm: on a driver that states single reach alone the gate passes once with no reservation command and the simulated disk refuses every read and write until that admission; a driver that states both reservation limits and single reach, or neither, ends Unfenced(Unsupported) with zero medium commands. Its transition names the kinds: the reservation cases on the reserving fixture of the ebs arm, the single-reach cases on the simulated disk stating single reach, the arm of nvme and hdd.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-gate-precedes-every-medium-command",
+    "reason": "The record's invariant states the extended contract, and its tests add the single-reach gate cases of storage::volume::single_reach_gate_tests; the baseline gate tests it lists pass unedited."
+  }
+}

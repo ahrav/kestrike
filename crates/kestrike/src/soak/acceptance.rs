@@ -16,7 +16,7 @@ use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{Inspected, attach_or_hold};
 use crate::storage::{
-    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, Provenance,
+    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance,
     ReservationLimits, SpdkAttachError, SpdkDisk,
 };
 
@@ -179,7 +179,8 @@ pub(super) fn step<N: Native>(
         }
         Err(SpdkAttachError::Mappings) => return Ok(refused(Err(UNREAD.to_owned()))),
         Err(error) => {
-            let printed = printed(out, &format_args!("kestrike-soak: attach: {error}"));
+            let reason = OpenReason::Driver(error);
+            let printed = printed(out, &format_args!("kestrike-soak: attach: {reason}"));
             return Ok(refused(printed));
         }
     };
