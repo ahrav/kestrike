@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::mem::MaybeUninit;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +94,10 @@ fn finishing(
 ) -> impl FnOnce(&Watchdog) -> Result<(), crate::native::Unfinished> + '_ {
     move |watchdog| {
         env.finish_with(watchdog, |finalizer| {
+            assert!(
+                watchdog.running(),
+                "{finalizer:?} ran with the watchdog's deadline ended"
+            );
             log.borrow_mut().push(format!("{finalizer:?}"));
         })
     }
@@ -237,27 +242,45 @@ const PAIR: &str = "host_id=unset";
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
 
+fn accepted_ebs(bdf: &str) -> String {
+    [
+        &format!("{INSTANCE} address={bdf} kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        EBS_MODEL,
+        PAIR,
+        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+        "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
+        "verdict=accepted",
+        "",
+    ]
+    .join("\n")
+}
+
+fn refused_nvme(provenance: &str, bdf: &str) -> String {
+    [
+        &format!("{provenance} address={bdf} kind=nvme serial=AWS1F2E3D4C5B6A79801 nsid=1"),
+        "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736",
+        PAIR,
+        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+        "S2 SupplyRefusal::NoMechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+        &format!(
+            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
+        ),
+        "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach",
+        "verdict=refused",
+        "",
+    ]
+    .join("\n")
+}
+
 #[test]
 fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver() {
     child(
         "the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver",
         || {
             let (out, ran, at_flush) = printing(0, Live::Recorded, "0000:5c:1a.0");
-            let expected = [
-                &format!(
-                    "{INSTANCE} address=0000:5c:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"
-                ),
-                EBS_MODEL,
-                PAIR,
-                "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-                "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
-                "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
-                "verdict=accepted",
-                "",
-            ]
-            .join("\n");
-            assert_eq!(out, expected);
+            assert_eq!(out, accepted_ebs("0000:5c:1a.0"));
             assert_eq!(
                 ran.host_id,
                 Some([0; 16]),
@@ -279,6 +302,7 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
+            assert_eq!(exit_status(ran.outcome), (0, None));
         },
     );
 }
@@ -351,6 +375,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     ran.state.0, ran.state.1,
                     "row {row}: no soak store and no receipt"
                 );
+                assert_eq!(exit_status(ran.outcome), (1, None), "row {row}");
             }
         },
     );
@@ -375,6 +400,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
             assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert_eq!(exit_status(ran.outcome), (0, None));
         },
     );
 }
@@ -400,8 +426,25 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
 
 /// Raises SIGTERM on this thread, under the guard the case installed.
 fn terminate() {
+    let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `term` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and `kept`
+    // is writable storage for one `sigset_t`.
+    unsafe {
+        let mut term: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut term);
+        libc::sigaddset(&mut term, libc::SIGTERM);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &term, kept.as_mut_ptr()),
+            0
+        );
+    }
     // SAFETY: `raise` takes no pointer, and the installed guard's handler makes one atomic store.
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    // SAFETY: `kept` is the storage `pthread_sigmask` filled on this thread, and a null old mask is valid.
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, kept.as_ptr(), std::ptr::null_mut()) },
+        0
+    );
 }
 
 /// A step that met a SIGTERM: nothing printed, the teardown in its order, status 2 with the mode's line.
@@ -486,7 +529,11 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
                     "row {row}: the request landed"
                 );
                 let text = String::from_utf8(out.0).unwrap();
-                assert_eq!(text.lines().next(), Some(ran.first_line.as_str()));
+                let whole = match row {
+                    0 => accepted_ebs(bdf),
+                    _ => refused_nvme(INSTANCE, bdf),
+                };
+                assert_eq!(text, whole, "row {row}: the sink took the record once");
                 assert!(text.ends_with(&format!("{verdict}\n")), "row {row}: {text}");
                 assert_eq!(ran.printed, Ok(()), "row {row}");
                 assert_eq!(ran.log, TORN, "row {row}");
@@ -702,6 +749,7 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
+            assert_eq!(exit_status(ran.outcome), (1, None));
         },
     );
 }
@@ -750,7 +798,11 @@ fn a_record_whose_flush_fails_is_an_output_error_and_the_driver_still_stops() {
         || {
             let mut out = Unflushed(Vec::new());
             let ran = run(0, Live::Recorded, "0000:5c:1a.1", &mut out);
-            assert!(out.0.ends_with(b"verdict=accepted\n"), "{:?}", out.0);
+            assert_eq!(
+                String::from_utf8(out.0).unwrap(),
+                accepted_ebs("0000:5c:1a.1"),
+                "the sink took the record once"
+            );
             assert_eq!(
                 ran.printed,
                 Err("standard output: no storage space".to_owned())
@@ -812,6 +864,10 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
         || {
             let attached = run(0, Live::Recorded, "0000:5c:1d.1", &mut Closed);
             let refusal = Err("standard output: broken pipe".to_owned());
+            let line = (
+                2,
+                Some("kestrike-soak: standard output: broken pipe".to_owned()),
+            );
             assert_eq!(attached.printed, refusal);
             assert_eq!((attached.judged, attached.armed), (Judged::Accepted, true));
             assert_eq!(
@@ -820,6 +876,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
                 "{:?}",
                 attached.calls
             );
+            assert_eq!(exit_status(attached.outcome), line);
             let unsupplied = run(1, Live::Recorded, "0000:5c:1d.2", &mut Closed);
             assert_eq!(unsupplied.printed, refusal);
             assert_eq!(
@@ -833,6 +890,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
                 "{:?}",
                 unsupplied.calls
             );
+            assert_eq!(exit_status(unsupplied.outcome), line);
         },
     );
 }
@@ -965,8 +1023,14 @@ fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
     fn failed<T>(text: &str) -> Result<T, String> {
         Err(text.to_owned())
     }
-    let finished = |_: &Watchdog| Ok(());
-    let unfinished = |_: &Watchdog| Err("finish");
+    let finished = |watchdog: &Watchdog| {
+        assert!(watchdog.running(), "the finish ran with the deadline ended");
+        Ok(())
+    };
+    let unfinished = |watchdog: &Watchdog| {
+        assert!(watchdog.running(), "the finish ran with the deadline ended");
+        Err("finish")
+    };
     let unreleased = || panic!("an unfinished environment released its arena");
     let cases = [
         (Ok(()), Ok(()), Ok(Judged::Accepted)),
@@ -1205,16 +1269,20 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                 assert_eq!(ended.judged, Judged::Refused, "row {row}, {name}");
                 assert_eq!(ended.log, TORN, "row {row}, {name}");
                 assert_eq!(ended.printed, Err(CHANGED.to_owned()), "row {row}, {name}");
+                assert_eq!(
+                    exit_status(ended.outcome),
+                    (2, Some(format!("kestrike-soak: {CHANGED}"))),
+                    "row {row}, {name}"
+                );
             }
         },
     );
 }
 
 #[test]
-fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it_holds_afterwards()
-{
+fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_with_status_2() {
     child(
-        "a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it_holds_afterwards",
+        "a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_with_status_2",
         || {
             let changes: [(&str, Differ); 2] = [
                 ("capacity", |nvme| nvme.capacity += 512),
@@ -1232,12 +1300,10 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it
                     boot: &boot,
                 };
                 let path = setup.state.join("mappings");
-                let first = setup.lock.mappings().unwrap();
-                let mut other = first.clone();
+                let mut other = setup.lock.mappings().unwrap();
                 change(other.nvme.as_mut().unwrap());
                 other.write(&path).unwrap();
                 assert_eq!(setup.lock.mappings().unwrap(), other, "{name}");
-                on_detach(Box::new(move || first.write(&path).unwrap()));
                 let (out, ended) = stepping(&setup, provenance, &nvme);
                 assert!(out.is_empty(), "{name}: the step printed {out:?}");
                 assert_eq!(ended.log, TORN, "{name}");
@@ -1318,12 +1384,12 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     "{rewritten}: the detach rewrote the file"
                 );
                 let out = String::from_utf8(out).unwrap();
-                let first = format!(
-                    "instance={instance} boot={boot} address={} kind=nvme",
-                    nvme.bdf
+                let checked = format!("instance={instance} boot={boot}");
+                assert_eq!(
+                    out,
+                    refused_nvme(&checked, &nvme.bdf),
+                    "{rewritten}: the sink took the record once"
                 );
-                assert!(out.starts_with(&first), "{rewritten}: {out}");
-                assert_eq!(out.lines().last(), Some("verdict=refused"), "{rewritten}");
                 assert_eq!(exit_status(ended.outcome), (1, None), "{rewritten}");
             }
         },
@@ -1862,6 +1928,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
         "a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops",
         || {
             let limit = Duration::from_secs(60);
+            let line = (2, Some(format!("kestrike-soak: {LATE}")));
             let (mut out, _attached_release, _) = blocking(BOUND, limit);
             let stepping = Instant::now();
             let attached = run(0, Live::Recorded, "0000:5c:1b.1", &mut out);
@@ -1874,6 +1941,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 "{:?}",
                 attached.calls
             );
+            assert_eq!(exit_status(attached.outcome), line);
             let (mut out, _unsupplied_release, _) = blocking(BOUND, limit);
             let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
             assert_eq!(unsupplied.printed, Err(LATE.to_owned()));
@@ -1888,6 +1956,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 "{:?}",
                 unsupplied.calls
             );
+            assert_eq!(exit_status(unsupplied.outcome), line);
             let (mut out, _coded_release, _) = blocking(BOUND, limit);
             let serial = Live::Serial("vol0fedcba9876543210");
             let coding = Instant::now();
@@ -1897,6 +1966,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             assert_eq!(coded.judged, Judged::Refused);
             assert_eq!(coded.log, TORN);
             assert_eq!(coded.calls.last(), Some(&Call::Detach), "{:?}", coded.calls);
+            assert_eq!(exit_status(coded.outcome), line);
             let setup = recorded_attach(0, Live::DetachRefused, "0000:5c:1b.3");
             let mappings = setup.lock.mappings().unwrap();
             let provenance = Provenance {
