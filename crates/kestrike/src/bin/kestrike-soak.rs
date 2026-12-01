@@ -8,7 +8,7 @@
 //!     kestrike-soak
 //! ```
 //!
-//! The command exits 0 when the soak drained with no failure, 1 when it
+//! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a
 //! composition error, a stop, unregistration or detach error, or a drain,
@@ -23,14 +23,27 @@
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
+//!
+//! ```text
+//! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
+//! ```
+//!
+//! The device acceptance mode exits 0 when the driver attaches and its
+//! record accepts every supply, 1 when the attach or a supply is refused,
+//! and 2 for a usage or composition error.
 
 use std::env::VarError;
-use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kestrike::soak::{BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, open_receipt, soak_bound};
+use kestrike::soak::{
+    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
+    names_mappings, open_receipt, soak_bound,
+};
+
+const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
 fn number(name: &str, default: u64) -> Option<u64> {
     match std::env::var(name) {
@@ -40,7 +53,40 @@ fn number(name: &str, default: u64) -> Option<u64> {
     }
 }
 
+fn allow_no_iommu() -> bool {
+    allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU"))
+}
+
+fn complain(line: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+fn acceptance() -> ExitCode {
+    let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
+        .filter(|mappings| names_mappings(Path::new(mappings)))
+    else {
+        complain(ACCEPTANCE_USAGE);
+        return ExitCode::from(2);
+    };
+    let (status, error) = exit_status(device_acceptance(mappings.as_ref(), allow_no_iommu()));
+    if let Some(error) = error {
+        complain(error);
+    }
+    ExitCode::from(status)
+}
+
 fn main() -> ExitCode {
+    match std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE") {
+        None => soak(),
+        Some(value) if value == "1" => acceptance(),
+        Some(_) => {
+            complain(ACCEPTANCE_USAGE);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn soak() -> ExitCode {
     let (Some(mappings), Some(receipt_path), Some(seconds), Some(seed)) = (
         std::env::var_os("KESTRIKE_MAPPINGS"),
         std::env::var_os("KESTRIKE_SOAK_RECEIPT"),
@@ -52,13 +98,13 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    if Path::new(&mappings).file_name() != Some(OsStr::new("mappings")) {
+    if !names_mappings(Path::new(&mappings)) {
         eprintln!("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
         return ExitCode::from(2);
     }
     let bound = BoundConfig {
         run: Duration::from_secs(seconds),
-        allow_no_iommu: std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1"),
+        allow_no_iommu: allow_no_iommu(),
         ..SMOKE_BOUND
     };
     let file = |state: &Path| open_receipt(Path::new(&receipt_path), state);

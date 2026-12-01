@@ -750,6 +750,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
 pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     rig: &mut R,
     tenure: Tenure<'_, 'a, R::Disk>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
@@ -757,7 +758,7 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
         layout,
         ..
     } = tenure;
-    let written = checkpoint(rig, &dir, layout, &mut volume);
+    let written = checkpoint(rig, (&dir, layout), &mut volume, admit);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -767,9 +768,9 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
 
 fn checkpoint<'a, R: CellRig<'a>>(
     rig: &mut R,
-    dir: &Path,
-    layout: Layout,
+    (dir, layout): (&Path, Layout),
     volume: &mut RigVolume<'_, 'a, R::Disk>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
     let storage = volume.storage();
@@ -799,6 +800,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
+        admit()?;
         volume
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
@@ -839,7 +841,12 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
 }
 
 /// `zero` removes the owner file before it attaches the driver, so a zeroing that stops at any later step leaves a device whose next open is cold.
-pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
+pub(crate) fn zero<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    shape: &Shape,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
     let end = shape.prefix().map_err(Cut::new)?;
     let cap = rig.cap();
@@ -848,6 +855,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     }
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
+    admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
@@ -866,6 +874,10 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     let (mut at, mut out) = (0, Vec::with_capacity(4));
     let mut fault = (span == 0).then(|| "zero span".to_owned());
     while at < end && fault.is_none() {
+        if let Err(cut) = admit() {
+            fault = Some(cut.what);
+            break;
+        }
         let len = span.min(end - at);
         let mut write = || -> Result<(), String> {
             let mut buffer = (arena.acquire(PoolKind::ReceiveWrite))
