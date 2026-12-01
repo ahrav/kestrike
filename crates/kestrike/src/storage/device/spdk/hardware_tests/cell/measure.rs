@@ -609,13 +609,17 @@ pub(crate) fn tenures<T>(
     let (lock, env) = bound(of.state, of.binding).map_err(|refused| refused.code)?;
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
-        return Err(match unbound(env) {
-            Ok(()) => why,
-            Err(unfinished) => format!("{why}; {unfinished}"),
-        });
+        return Err(joined(why, unbound(env)));
     }
     let ended = driven(of, io, (lock, env), custody, run, last);
     custody_ended(of.state, of.boot, early, ended)
+}
+
+fn joined(what: String, ended: Result<(), String>) -> String {
+    match ended {
+        Ok(()) => what,
+        Err(unfinished) => format!("{what}; {unfinished}"),
+    }
 }
 
 fn driven<T>(
@@ -640,14 +644,8 @@ fn driven<T>(
             )
         });
     let unzeroed = |what: String, env: Environment| {
-        let what = match settle_store(of.state, aside.get(), false) {
-            Ok(()) => what,
-            Err(kept) => format!("{what}; {}", kept.what),
-        };
-        match unbound(env) {
-            Ok(()) => what,
-            Err(unfinished) => format!("{what}; {unfinished}"),
-        }
+        let settled = settle_store(of.state, aside.get(), false).map_err(|kept| kept.what);
+        joined(joined(what, settled), unbound(env))
     };
     let authorities = match sessions {
         Ok(authorities) => authorities,

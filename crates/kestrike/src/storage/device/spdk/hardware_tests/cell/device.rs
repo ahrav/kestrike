@@ -112,11 +112,7 @@ pub(crate) fn authorities(
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
-        .map_err(|error| format!("watchdog {:?}", error.kind()))?;
-    env.finish(&watchdog)
-        .inspect_err(|error| noted("environment", error))
-        .map_err(|_| "the environment stayed unfinished".to_owned())?;
+    unbound(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {
