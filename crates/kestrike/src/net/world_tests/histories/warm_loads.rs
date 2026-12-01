@@ -346,7 +346,13 @@ pub(super) struct Warm {
     deadline_ns: Option<u64>,
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
-    probe: Option<(u64, Option<CutId>, Vec<u8>)>,
+    probe: Option<Probe>,
+}
+
+struct Probe {
+    session: u64,
+    cut: Option<CutId>,
+    resident: Vec<u8>,
 }
 
 /// One capture pass's progress through staging, its unit writes and their
@@ -984,7 +990,11 @@ fn probe_under(
         }
         None | Some(Err(_)) => return premised(world, false, PROBED),
     };
-    warm_state(world).probe = Some((reader, cut, resident));
+    warm_state(world).probe = Some(Probe {
+        session: reader,
+        cut,
+        resident,
+    });
     mark(world, PROBED);
     mark(world, witness)
 }
@@ -1317,7 +1327,12 @@ fn judgment_rows(
 
 fn probe_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
     let warm = warm_state(world);
-    let Some((session, cut, resident)) = warm.probe.take() else {
+    let Some(Probe {
+        session,
+        cut,
+        resident,
+    }) = warm.probe.take()
+    else {
         return premised(world, false, PROBED);
     };
     let tenure = Tenure {
@@ -2297,6 +2312,7 @@ pub(crate) mod tests {
         for (reader, next, paired) in readers {
             assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
         }
+        assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
     }
 
     /// The `wl6` report contains nine lines in root order.
