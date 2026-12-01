@@ -365,7 +365,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::RecoveryBlock,
-            one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
+            (
+                crate::storage::RECOVERY_BLOCK_VERSION.into(),
+                crate::storage::RECOVERY_SEALED_VERSION.into(),
+            ),
         ),
         (
             Family::Watermark,
@@ -392,9 +395,13 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
+        let writes = match family {
+            Family::RecoveryBlock => one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
+            _ => range,
+        };
         assert_eq!(
             (versions.reads, versions.writes),
-            (range, range),
+            (range, writes),
             "{family:?}"
         );
     }
@@ -407,7 +414,7 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
     for family in versioned {
         let mut rows = Family::ALL.map(|at| current.versions(at));
         let row = &mut rows[family.position()];
-        let next = row.writes.1 + 1;
+        let next = row.reads.1.max(row.writes.1) + 1;
         *row = Versions {
             reads: (row.reads.0, next),
             writes: (next, next),

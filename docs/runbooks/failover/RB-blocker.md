@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -571,8 +571,8 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
 `foreign-format` or `unsupported`, or `entries.metadata` `unloadable` with `entries.load_refusal` `stale-write` on a
 volume an earlier build formatted, and the blocker `RetirementRequested` in `status.json` for a shard whose owner
 entry reads `foreign-format` (index id `RB-unsupported-volume`, which no alarm row names). The section rests on the
-root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on this tree) and on the root area of
-`failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes either changes what step M1 reads.
+root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on this tree), on the sealed root's encoding
+`SECTORED` beside it (`0x8005`), and on the root area of `failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes either changes what step M1 reads.
 
 What it means: the volume was formatted by a build of another root encoding, its device reports a persistence unit
 this build does not admit, or a root block's version field is damaged. The host will not format the volume, and no
@@ -751,7 +751,7 @@ While the remedy is open, the operator does not:
 - **Expected invariant:** one of four readings. A volume of another format: `entries.metadata` `foreign-format`,
   `entries.readiness` `withheld`, `entries.recovery.outcome` `completed`, and `entries.ended` `retire` once the
   incarnation's end is published; the shard row reads `RetirementRequested`; the version, where it can be read, is
-  `0x8003` for a volume an earlier build formatted. A damaged root: `entries.metadata` `unsupported`,
+  `0x8003` for a volume an earlier build formatted, or `0x8005` for a sealed root on a device admitted as atomic. A damaged root: `entries.metadata` `unsupported`,
   `entries.readiness` `withheld` and `entries.flip` false, and `entries.ended` `held`. A warm load over a volume
   an earlier build formatted whose roots show no format: `entries.metadata` `unloadable`, `entries.load_refusal`
   `stale-write`, on a volume last served by a build whose `recovery block` version differs from this build's. A
@@ -759,8 +759,11 @@ While the remedy is open, the operator does not:
   `Layout`, with a unit above 16384 bytes.
 - **Timeout:** none.
 - **Deviation:** `entries.metadata` reads another label: return to step 3. The entry reads `serving` on a later
-  report: the refusal came from an earlier attach; record it and stop. A `foreign-format` entry whose version, where
-  it can be read, is above this build's `VERSION`: the volume is a newer build's; do not take step M3 while a
+  report: the refusal came from an earlier attach; record it and stop. A `foreign-format` entry whose version reads
+  `0x8005` (`SECTORED`): the root is this build's other encoding, the sealed root that this build writes on a device
+  admitted as sealed blocks, on a device whose attach now admits it as atomic; the volume is no newer build's, and
+  step M2 lists it with the other `foreign-format` entries. A `foreign-format` entry whose version, where it can be
+  read, is above this build's `VERSION` and is not `0x8005`: the volume is a newer build's; do not take step M3 while a
   rollback is open, and escalate to `{escalation_owner}`. An entry that reads `unsupported` or `unloadable` with
   `stale-write` on a volume last served by a build of this build's `recovery block` version: the cause is damage to
   this build's own format; `unsupported` names a root block's version field, and `unloadable` a slot, which the
