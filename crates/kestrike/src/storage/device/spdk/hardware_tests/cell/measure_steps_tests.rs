@@ -1040,3 +1040,69 @@ fn a_seal_without_the_owner_lock_leaves_another_commands_record_and_prints_exit_
     assert!(!dir.join("cell-record.tmp").exists() && !dir.join("cell-samples").exists());
     drop(other);
 }
+
+struct Failing {
+    room: usize,
+    flush: bool,
+    taken: Vec<u8>,
+}
+
+impl io::Write for Failing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let fits = bytes.len().min(self.room);
+        if fits == 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.room -= fits;
+        self.taken.extend_from_slice(&bytes[..fits]);
+        Ok(fits)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.flush {
+            true => Err(io::ErrorKind::StorageFull.into()),
+            false => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let ran = whole(&scratch);
+    let lines = vec![
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
+    ];
+    let first = format!("\n{}\n", lines[0]);
+    let judge = || Ok(lines.clone());
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((end.exit, end.measures.len()), (0, 2));
+    let synced = format!("{}\n", end.record);
+    let mut all = Vec::new();
+    assert_eq!(finished(&inputs, end.clone(), true, &mut all), 0);
+    assert!(all.starts_with(first.as_bytes()) && all.len() > 2 * first.len());
+    for (room, flush) in [
+        (0, false),
+        (first.len(), false),
+        (all.len() - 1, false),
+        (usize::MAX, true),
+    ] {
+        std::fs::remove_file(dir.join("cell-record")).unwrap();
+        let mut out = Failing {
+            room,
+            flush,
+            taken: Vec::new(),
+        };
+        let exit = finished(&inputs, end.clone(), true, &mut out);
+        assert_eq!(exit, 1, "{room} {flush}");
+        let record = std::fs::read_to_string(dir.join("cell-record")).unwrap();
+        assert_eq!(record, synced);
+        let printed = match flush {
+            true => first.len(),
+            false => room,
+        };
+        assert_eq!(out.taken, all[..printed]);
+    }
+}

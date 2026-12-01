@@ -53,8 +53,8 @@ fn load() -> Option<String> {
         .flatten()
 }
 
-fn tagged(out: &mut impl Write, tag: &str, text: &str) {
-    let _ = write!(out, "\n{tag} {text}\n").and_then(|()| out.flush());
+fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
+    write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
 }
 
 fn usage(why: &str) -> i32 {
@@ -702,12 +702,20 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
 
 pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut impl Write) -> i32 {
     let ended = sealed(inputs, ended, locked);
-    for measure in &ended.measures {
-        let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
-        tagged(out, tag, text);
+    let printed = (ended.measures.iter())
+        .try_for_each(|measure| {
+            let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
+            tagged(out, tag, text)
+        })
+        .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
+    match printed {
+        Ok(()) => ended.exit,
+        Err(error) => {
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "measure: standard output: {:?}", error.kind());
+            1
+        }
     }
-    tagged(out, "RECORD", &ended.record.to_string());
-    ended.exit
 }
 
 pub(crate) fn published(
