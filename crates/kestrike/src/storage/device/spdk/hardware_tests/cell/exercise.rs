@@ -545,7 +545,7 @@ pub(crate) fn check(
         "ok": failed.is_none(),
         "open": open.open.word(),
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
-        "format_version": crate::storage::recovery::BLOCK_VERSION,
+        "format_version": open.format_version,
         "first_hit_ms": since(first_us).map(|us| us / 1_000),
         "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
     }))

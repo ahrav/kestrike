@@ -61,6 +61,7 @@ fn opening(open: Opened, session: u64) -> Opening {
         owner_file: false,
         run: "made-run-1".to_owned(),
         cycle: 4,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
     }
 }
 
@@ -152,6 +153,15 @@ fn the_pattern_is_a_function_of_its_seed_and_key() {
         assert!((0..KEYS).all(|key| only.class(key) == class), "{weights:?}");
     }
     assert_ne!(pattern.content(3, 1), pattern.content(3, 2));
+    let class = pattern.class(3);
+    let sibling = (0..KEYS)
+        .find(|&key| key != 3 && pattern.class(key) == class)
+        .unwrap();
+    assert_ne!(
+        pattern.content(3, 1),
+        pattern.content(sibling, 1),
+        "two keys of one class at one version"
+    );
     let other = Pattern::new(SEED + 1, KEYS, classes(), &[1, 3]).unwrap();
     assert_ne!(pattern.content(3, 1), other.content(3, 1));
     let most = 1u64 << 24;
@@ -868,7 +878,11 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     for (word, event) in words {
         assert_eq!(Event::parse(word), event, "{word:?}");
     }
-    let line = "{\"cycle\":4,\"form\":1,\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
+    let line = format!(
+        "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"form\":1,\"format_version\":{},\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}}\n",
+        crate::storage::recovery::BLOCK_VERSION
+    );
+    let line = line.as_str();
     let open = Opening::parse(line).unwrap();
     assert_eq!(open, opening(Opened::Cold, session(3, 2)));
     let refused = line
@@ -898,6 +912,19 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         line.replace("\"open\":\"cold\"", "\"open\":\"warm\",\"open\":\"cold\""),
         line.replace(",", ", "),
         refused.replace("\"refused\"", "\"cold\""),
+        line.replace("\"fixture\"", "\"shipped\""),
+        line.replace("\"harness\"", "\"saved\""),
+        line.replace("\"authority\":\"fixture\",", ""),
+        line.replace(
+            &format!(
+                "\"format_version\":{}",
+                crate::storage::recovery::BLOCK_VERSION
+            ),
+            &format!(
+                "\"format_version\":{}",
+                crate::storage::recovery::BLOCK_VERSION + 1
+            ),
+        ),
         line.trim_end().to_owned(),
     ] {
         assert_eq!(Opening::parse(&other), None, "{other}");

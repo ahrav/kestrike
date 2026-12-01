@@ -1458,6 +1458,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         owner_file,
         run: base.run.clone(),
         cycle: base.cycle,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [

@@ -39,6 +39,7 @@ pub(crate) struct Opening {
     pub(crate) owner_file: bool,
     pub(crate) run: String,
     pub(crate) cycle: u64,
+    pub(crate) format_version: u16,
 }
 
 impl Opening {
@@ -50,6 +51,12 @@ impl Opening {
         }
         let object = value.as_object()?;
         if object.get("form")?.as_u64()? != FORM {
+            return None;
+        }
+        let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
+        let word = |key: &str| object.get(key).and_then(|value| value.as_str());
+        let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
+        if format_version != crate::storage::recovery::BLOCK_VERSION || !made {
             return None;
         }
         let number = |key: &str| match object.get(key)? {
@@ -79,6 +86,7 @@ impl Opening {
             owner_file: object.get("owner_file")?.as_bool()?,
             run: object.get("run")?.as_str()?.to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
+            format_version,
         })
     }
 }
