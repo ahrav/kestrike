@@ -48,7 +48,7 @@ pub(crate) const DRIFT_DERIVED: &str = "control calibration-drift derived 'stabl
                                         campaign driver declares, which no judge on this revision \
                                         derives from their evidence";
 
-fn parsed(text: &str) -> Value {
+pub(crate) fn parsed(text: &str) -> Value {
     json::parse(text).unwrap_or_else(|error| panic!("{text} is JSON: {error:?}"))
 }
 
@@ -57,6 +57,20 @@ fn text(value: &Value) -> Text {
         Value::String(text) => text.clone(),
         other => panic!("a text, not {other:?}"),
     }
+}
+
+/// The id of a campaign of [`COMMIT`] under `patch` over `records`, with the `commit` and
+/// `patch_sha256` of `baseline` where one is given.
+pub(crate) fn campaign_id_of(records: &Records, patch: &str, baseline: Option<&Value>) -> Text {
+    let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
+    let pair = baseline.map(|b| [at(b, "commit"), at(b, "patch_sha256")].map(text));
+    campaign_id(
+        [&digests[0], &digests[1], &digests[2]],
+        &Text::from(COMMIT),
+        &Text::from(patch),
+        pair.as_ref().map(|[commit, patch]| [commit, patch]),
+    )
+    .expect("the id's parts are UTF-8")
 }
 
 /// The hit gate's passing result on the main revision [`BASE`], with no bound run.
@@ -72,12 +86,6 @@ pub(crate) fn deciding() -> Object {
     readers.insert(H, word(PASS));
     readers.insert(TAIL, word(PASS));
     readers
-}
-
-pub(crate) fn number(
-    value: impl Fn(&str, char, usize, usize) -> f64,
-) -> impl Fn(&str, char, usize, usize) -> Value {
-    move |set, arm, i, slot| Value::Float(value(set, arm, i, slot))
 }
 
 /// A comparison campaign over a [`Campaign`] of `records`: a `contrast`, a calibration on host
@@ -119,7 +127,8 @@ impl Comparison {
     /// # Panics
     ///
     /// `with` panics when the frame of `records` and the committed frame have different SHA-256
-    /// digests.
+    /// digests, and when the campaign's scratch directory already holds an evidence file the
+    /// builder of blocks creates.
     pub(crate) fn with(records: &Records, contrast: &str, baseline: &str, patch: &str) -> Self {
         let frame = committed().0.get(RecordKind::Frame);
         assert_eq!(
@@ -136,17 +145,7 @@ impl Comparison {
                 r#"{{"commit": "{baseline}", "patch_sha256": "{PATCH}"}}"#
             ))
         });
-        let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
-        let pair = baseline
-            .as_ref()
-            .map(|b| [at(b, "commit"), at(b, "patch_sha256")].map(text));
-        let id = campaign_id(
-            [&digests[0], &digests[1], &digests[2]],
-            &Text::from(COMMIT),
-            &Text::from(patch),
-            pair.as_ref().map(|[commit, patch]| [commit, patch]),
-        )
-        .expect("the id's parts are UTF-8");
+        let id = campaign_id_of(records, patch, baseline.as_ref());
         let directory: &'static Path = Box::leak(campaign.dir().to_path_buf().into_boxed_path());
         let mut builder = measure_support::Comparison::new(
             directory,
@@ -158,7 +157,7 @@ impl Comparison {
         );
         let part = builder.campaign_mut().clone();
         let fields = campaign.fields();
-        for key in ["contrast", "revision", "baseline"] {
+        for key in ["contrast", "baseline"] {
             if let Some(member) = part.get(key) {
                 fields.insert(key, member.clone());
             }
@@ -183,11 +182,13 @@ impl Comparison {
     }
 
     /// `blocks` adds `n` blocks of `kind`, `cls` and `posture` through the builder, which schedules
-    /// them under the campaign id the builder took in [`Comparison::with`].
+    /// them under the campaign id and decides their cold class by the contrast the builder took in
+    /// [`Comparison::with`].
     ///
     /// # Panics
     ///
-    /// `blocks` panics where the campaign's `campaign` member differs from that id.
+    /// `blocks` panics where the campaign's `campaign` or `contrast` member differs from the
+    /// builder's.
     pub(crate) fn blocks(
         &mut self,
         kind: &str,
@@ -200,6 +201,12 @@ impl Comparison {
             at(&self.campaign.value, "campaign"),
             &self.seed,
             "the blocks are scheduled under the campaign's id"
+        );
+        let contrast = self.campaign.fields().get("contrast").cloned();
+        assert_eq!(
+            contrast.as_ref(),
+            self.builder.campaign_mut().get("contrast"),
+            "the blocks take the campaign's contrast"
         );
         self.builder.blocks(kind, n, value, cls, posture);
         let Some(Value::Array(added)) = self.builder.campaign_mut().get_mut("blocks") else {
@@ -219,11 +226,15 @@ impl Comparison {
         }
     }
 
-    /// `cite` writes `receipt`, by default [`cited_receipt`], to `cited.json` in the layout of
-    /// Python's `json.dumps`, sets the campaign's `target` to that file and the cell [`TARGET`],
-    /// and returns the bytes written.
+    /// `cite` writes `receipt`, or [`cited_receipt`] for `None` or an empty object, to
+    /// `cited.json` in the layout of Python's `json.dumps`, sets the campaign's `target` to that
+    /// file and the cell [`TARGET`], and returns the bytes written.
     pub(crate) fn cite(&mut self, receipt: Option<&Value>) -> Vec<u8> {
-        let receipt = receipt.cloned().unwrap_or_else(cited_receipt);
+        let receipt = match receipt {
+            Some(Value::Object(members)) if members.is_empty() => cited_receipt(),
+            Some(receipt) => receipt.clone(),
+            None => cited_receipt(),
+        };
         let data = json::line(&receipt).into_bytes();
         let mut target = Object::new();
         target.insert("receipt", self.campaign.file("cited.json", &data));
