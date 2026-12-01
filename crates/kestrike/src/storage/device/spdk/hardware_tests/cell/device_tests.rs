@@ -3,6 +3,7 @@ use super::device::{arena, authorities};
 use super::owner::{Refused, Shape};
 use super::owner_tests::{Scratch, shape};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::{Fail, Op};
 
 #[test]
 fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
@@ -68,5 +69,17 @@ fn a_refused_session_draw_and_a_refused_arena_are_values() {
     let refused = arena(&oversized, TestPlatform::heap(4096)).err();
     let named = Refused::new("arena concurrency: the buffer pools");
     assert_eq!(refused, Some(named));
+    let platform = TestPlatform::heap(4096);
+    let log = platform.log();
+    let op = Op::MapHuge(crate::storage::os::HugepageSize::TwoMiB);
+    platform.fail_at(Fail {
+        op,
+        ordinal: 1,
+        code: crate::storage::os::OsCode(libc::ENOMEM),
+        region: None,
+    });
+    let unmapped = arena(&shape(), platform).err().unwrap();
+    assert!(unmapped.code.starts_with("arena "), "{}", unmapped.code);
+    assert_eq!(log.calls(op).len(), 1);
     assert!(arena(&shape(), TestPlatform::heap(4096)).is_ok());
 }
