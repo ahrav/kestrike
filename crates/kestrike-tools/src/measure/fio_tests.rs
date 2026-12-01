@@ -2176,6 +2176,8 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
         }
     }
     let busy = latency(OUTPUT, "read", "read", "max", 962_000);
+    let busy = latency(&busy, "read", "read", "min", 500_000);
+    let busy = latency(&busy, "read", "read", "mean", "700000.000000");
     for (total, held) in [(2005u128, true), (2020, true), (2021, false)] {
         let output = whole(&busy, "read", "job_runtime", total);
         let output = member(&output, "read", "read", "runtime", total + 1);
@@ -2186,6 +2188,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
         }
     }
     let busy = latency(FLUSHED, "write-rate", "write", "max", 887_000);
+    let busy = latency(&busy, "write-rate", "write", "mean", "850000.000000");
     let busy = latency(&busy, "write-rate", "sync", "max", 6_198_000);
     for (total, held) in [(1009u128, true), (1017, true), (1018, false)] {
         let output = whole(&busy, "write-rate", "job_runtime", total);
@@ -2544,8 +2547,8 @@ fn an_output_that_raises_both_runtimes_and_the_longest_request_alone_is_refused(
     );
     assert_eq!(
         Refusal::Longest("read", "read", 9, 2, "3.500000".to_owned(), 1).to_string(),
-        "job read: read.lat_ns.max of 9 is above what its N of 2, its mean of 3.500000 and its \
-         min of 1 allow"
+        "job read: read.lat_ns.max of 9 does not agree with its N of 2, its mean of 3.500000 and \
+         its min of 1"
     );
 }
 
@@ -2572,6 +2575,58 @@ fn a_latency_maximum_is_held_to_its_count_its_mean_and_its_minimum_plus_1_ns_a_s
     assert_eq!(
         refused(&beyond),
         Refusal::Longest("write", "write", 3_883_010, 1, mean, 3_883_008)
+    );
+}
+
+#[test]
+fn a_latency_summary_whose_minimum_mean_and_maximum_are_out_of_order_is_refused() {
+    let read = |max: u128, mean: &str, min: u128| {
+        Refusal::Longest("read", "read", max, 6, mean.to_owned(), min)
+    };
+    for max in [0u128, 1_439_564] {
+        let lowered = latency(OUTPUT, "read", "read", "max", max);
+        assert_eq!(
+            refused(&lowered),
+            read(max, "1673123.833333", 1_439_565),
+            "a maximum of {max} below the minimum"
+        );
+    }
+    let level = level(OUTPUT, "read", "read", 2_000_000);
+    for (mean, held) in [
+        ("2000000.000000", true),
+        ("1999999.000000", true),
+        ("1999998.999999", false),
+        ("1999998.000000", false),
+        ("2000001.000000", true),
+        ("2000001.000001", false),
+        ("2000002.000000", false),
+    ] {
+        let output = latency(&level, "read", "read", "mean", mean);
+        let judged = judge(&made(), output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "a mean of {mean}: {judged:?}"),
+            false => assert_eq!(judged, Err(read(2_000_000, mean, 2_000_000))),
+        }
+    }
+    let under = latency(&level, "read", "read", "max", 1_999_999);
+    assert_eq!(
+        refused(&under),
+        read(1_999_999, "2000000.000000", 2_000_000),
+        "a maximum 1 ns below the minimum and the mean"
+    );
+    let workload = flushed_mixed();
+    let lowered = latency(FLUSHED, "write-rate", "sync", "max", 796_540);
+    let mean = "1033585.783420".to_owned();
+    assert_eq!(
+        judge(&workload, lowered.as_bytes()),
+        Err(Refusal::Longest(
+            "write-rate",
+            "sync",
+            796_540,
+            965,
+            mean,
+            796_541
+        ))
     );
 }
 

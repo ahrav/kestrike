@@ -351,8 +351,6 @@ pub enum Refusal {
     Error(&'static str),
     Options(&'static str),
     Percentile(&'static str, &'static str),
-    /// `Longest` records the job, the side, `max`, `N`, the `mean` text and `min` when the side's
-    /// `lat_ns.max` exceeds the bound that its other three figures give.
     Longest(&'static str, &'static str, u128, u128, String, u128),
     /// `Table` records the job and the entry count of a table of fewest terms whose reservation
     /// failed.
@@ -434,8 +432,8 @@ impl fmt::Display for Refusal {
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
             Refusal::Longest(job, side, max, count, mean, min) => write!(
                 f,
-                "job {job}: {side}.lat_ns.max of {max} is above what its N of {count}, its mean \
-                 of {mean} and its min of {min} allow"
+                "job {job}: {side}.lat_ns.max of {max} does not agree with its N of {count}, its \
+                 mean of {mean} and its min of {min}"
             ),
             Refusal::Table(job, entries) => write!(
                 f,
@@ -631,9 +629,13 @@ fn allowed(max: u128, count: u128, mean: Option<u128>, min: u128) -> bool {
         return max == 0;
     };
     let within = || {
-        let most = count.checked_mul(mean?.checked_add(MEAN_SCALE)?)?;
+        let raised = mean?.checked_add(MEAN_SCALE)?;
+        let ordered = min <= max
+            && min.checked_mul(MEAN_SCALE)? <= raised
+            && mean? <= max.checked_add(1)?.checked_mul(MEAN_SCALE)?;
+        let most = count.checked_mul(raised)?;
         let held = max.checked_add(others.checked_mul(min)?)?;
-        Some(held.checked_mul(MEAN_SCALE)? <= most)
+        Some(ordered && held.checked_mul(MEAN_SCALE)? <= most)
     };
     within().unwrap_or(false)
 }

@@ -540,7 +540,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              more than 4,194,304 entries",
             "The table holds (D - 1) * E + 1 entries",
             "Every split of two sizes is taken.",
-            "reports a lat_ns.max above N times the mean less N - 1 times the min of the same lat_ns",
+            "reports a lat_ns whose min is above its max, whose mean is more than 1 ns below its min \
+             or above its max",
+            "or whose max is above N times the mean less N - 1 times the min",
             "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
             "lat_ns.mean is read in the six decimals that fio prints",
             "whose undriven side reports a request or a latency sample",

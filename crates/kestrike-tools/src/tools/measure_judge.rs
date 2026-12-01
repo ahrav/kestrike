@@ -52,9 +52,10 @@ refused. measure-judge fio refuses, each by one rule:
 - a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
   driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
   seconds;
-- a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns.max above N times
-  the mean less N - 1 times the min of the same lat_ns, plus 1 ns a sample for the rounding of the
-  mean, or above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints;
+- a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
+  its max, whose mean is more than 1 ns below its min or above its max, or whose max is above N
+  times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the mean, or
+  above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints;
 - a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
