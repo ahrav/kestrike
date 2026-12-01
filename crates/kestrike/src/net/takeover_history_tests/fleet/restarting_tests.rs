@@ -793,29 +793,30 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
         alter(&mut altered);
         judged(&altered)
     };
-    // The rerun dropped from the log, and the tenure it activated with it.
-    assert_eq!(
-        rule(|r| {
-            r.degraded.restarts.incarnations.truncate(1);
-            retotal(r);
-            let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
-            let mut seen = false;
-            (r.evidence.activations)
-                .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
-        }),
-        Some(oracles::RESTART_RERUN)
-    );
-    assert_eq!(
-        rule(|r| {
-            let round = r.degraded.restarts.incarnations[1].round;
-            r.degraded.restarts.boots.push(round);
-        }),
-        Some(oracles::RESTART_RERUN)
-    );
-    assert_eq!(
-        rule(|r| r.hosts.refused_reruns = 0),
-        Some(oracles::RESTART_RERUN)
-    );
+    // Each alteration of the rerun fails the rerun rule at its own clause, which the failure's place names.
+    let place = |alter: fn(&mut Report)| {
+        let mut altered = report.clone();
+        alter(&mut altered);
+        rerun_place(&altered)
+    };
+    // The rerun dropped from the log, with the tenure it activated and the fleet's count of it: the cell has no
+    // store window, and the refused incarnation has no next one.
+    let dropped = place(|r| {
+        r.degraded.restarts.incarnations.truncate(1);
+        r.hosts.refused_reruns = 0;
+        retotal(r);
+        let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+        let mut seen = false;
+        (r.evidence.activations)
+            .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+    });
+    assert!(dropped.ends_with("no next incarnation"), "{dropped}");
+    let returned = place(|r| {
+        let round = r.degraded.restarts.incarnations[1].round;
+        r.degraded.restarts.boots.push(round);
+    });
+    assert!(returned.starts_with("returns at rounds"), "{returned}");
+    assert_eq!(place(|r| r.hosts.refused_reruns = 0), "0 reruns of 1");
     assert_eq!(
         rule(|r| r.degraded.restarts.incarnations[0].commands.push("report")),
         Some(oracles::RESTART_DEVICE)
@@ -855,6 +856,82 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
         }),
         unreached
     );
+    // The witness the host rules read (`hosts::expected`) is missing from an altered report that every rule of the
+    // cell passes.
+    let missing = |alter: fn(&mut Report)| {
+        let mut altered = report.clone();
+        alter(&mut altered);
+        (judged(&altered), unrun(&altered))
+    };
+    let unwitnessed = (None, Some(hosts::RERUN_AFTER_REFUSED_RECORDS));
+    // The rerun served a tenure the shard activated by its arm run whole: no rule of this cell reads a served
+    // tenure against the activations, so with the rerun's activation removed the report passes every rule and lacks
+    // the witness. The rerun logged with no reservation command fails the minted rule first, and the witness read
+    // from the list is unreached.
+    let unactivated: fn(&mut Report) = |r| {
+        let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+        let mut seen = false;
+        (r.evidence.activations)
+            .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+    };
+    assert_eq!(missing(unactivated), unwitnessed);
+    assert_eq!(
+        witness(|r| r.degraded.restarts.incarnations[1].commands.clear()),
+        unreached
+    );
+    // The refusal is the failed step-1 read's: of the unavailable class and holding nothing, after the two reads of
+    // the volume record and the two of the shard record that the role read and step 1 send, with no write and no
+    // request of another key. Each alteration breaks one of these and no rule of the cell: a refusal with no store
+    // class, one that holds the boot tenure, and one read of either record fewer.
+    let refusal: [fn(&mut Report); 4] = [
+        |r| {
+            let Ending::Refused { store, .. } = &mut r.degraded.restarts.incarnations[0].ending
+            else {
+                panic!("a refused restart");
+            };
+            *store = None;
+        },
+        |r| {
+            let mut activations = r.evidence.activations.iter();
+            let boot = activations.find(|(shard, ..)| shard.get() == SHARD);
+            let boot = boot.map(|(_, tenure, _)| *tenure).expect("the boot tenure");
+            let Ending::Refused { held, .. } = &mut r.degraded.restarts.incarnations[0].ending
+            else {
+                panic!("a refused restart");
+            };
+            *held = Some(boot);
+        },
+        |r| {
+            let volume = Key::Volume(r.degraded.restarts.incarnations[0].volume);
+            send_fewer(r, 0, volume);
+        },
+        |r| {
+            let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+            send_fewer(r, 0, Key::Shard(s3));
+        },
+    ];
+    assert_eq!(refusal.map(missing), [unwitnessed; 4]);
+    // A restart refused at its step-1 record read sent its role read and step 1's reads: at most two reads of the
+    // volume record and two of the shard record, on those keys and with no write. A third read of the volume
+    // record, a write of the shard record and a read of a coverage page, each within a whole restart's intended
+    // operations and counted in the whole-run counts, fail the request bound, and the witness read from the list
+    // is unreached by the write and by the page read.
+    let beyond: [fn(&mut Report); 3] = [
+        |r| {
+            let volume = Key::Volume(r.degraded.restarts.incarnations[0].volume);
+            send_more(r, 0, volume, (1, 0));
+        },
+        |r| {
+            let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+            send_more(r, 0, Key::Shard(s3), (0, 1));
+        },
+        |r| {
+            let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+            send_more(r, 0, Key::Page(s3, 0), (1, 0));
+        },
+    ];
+    assert_eq!(beyond.map(rule), [Some(oracles::RESTART_BOUND); 3]);
+    assert_eq!([beyond[1], beyond[2]].map(witness), [unreached; 2]);
 }
 
 /// The live control of the record-read cell, run by the scheduled aggregate on root 1: with each rerun of a refused
@@ -868,6 +945,7 @@ pub(super) fn record_read_control_on(root: u64) {
         0,
     );
     assert_eq!(judged(&report), Some(oracles::RESTART_RERUN));
+    assert!(rerun_place(&report).ends_with("no next incarnation"));
     let [refused] = incarnations(&report) else {
         panic!("one refused restart: {:?}", incarnations(&report));
     };
@@ -1166,7 +1244,7 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
         }),
         Some(oracles::RESTART_UNRECOVERED)
     );
-    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
+    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
     assert_eq!(oracles::RESTART_RERUN, rerun);
     let place = |alter: fn(&mut Report)| {
         let mut report = outage.clone();
@@ -1302,11 +1380,60 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     let last = *thrice.degraded.restarts.boots.last().expect("a return");
     thrice.degraded.restarts.boots.push(last + 1);
     assert!(rerun_place(&thrice).starts_with("returns at rounds"));
+    // Both returns at or before the first restart: the second return logged at the first's round. The first return
+    // stands in its place, so the report fails by the second return's place alone.
+    let mut merged = committed.clone();
+    merged.degraded.restarts.boots[1] = merged.degraded.restarts.boots[0];
+    assert!(rerun_place(&merged).starts_with("returns at rounds"));
     // Two returns in one round: the first return logged at the second's round, after the first restart.
     let mut doubled = committed;
     doubled.degraded.restarts.boots[0] = doubled.degraded.restarts.boots[1];
     assert!(rerun_place(&doubled).starts_with("returns at rounds"));
     let latency = passing(&Config::restart(1, Cell::Latency));
+    // A last incarnation that a failed record read ended has no next one in any cell whose store window healed, at
+    // whatever round the read failed. The cell's one restart is logged in the heal's round as ended by its role
+    // read's one stopped read of the volume record, with H3's return in that round, the tenure it activated removed
+    // and the request counts of the window and of the whole run summed again.
+    let mut unread = latency.clone();
+    let healed = window(&latency).healed().expect("a heal");
+    let of = &mut unread.degraded.restarts.incarnations[0];
+    let (actor, volume) = (of.actor, Key::Volume(of.volume));
+    (of.round, of.to, of.returned) = (healed, of.from, None);
+    of.ending = Ending::Unread {
+        store: StoreClass::Unavailable,
+    };
+    of.commands.clear();
+    let stopped = crate::storage::store::sim::Sent {
+        reads: 1,
+        writes: 0,
+        stopped: 1,
+    };
+    of.sent = vec![(volume, stopped)];
+    unread.degraded.restarts.boots = vec![healed];
+    let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let mut seen = false;
+    (unread.evidence.activations)
+        .retain(|(of, ..)| *of != shard || !std::mem::replace(&mut seen, true));
+    retotal(&mut unread);
+    let faulted = (unread.degraded.windows.iter_mut()).find(|window| window.reach.holds(actor));
+    let faulted = faulted.expect("the restart cell's store window");
+    let super::faults::Close::Healed {
+        counts,
+        after: Some(after),
+        ..
+    } = &mut faulted.close
+    else {
+        unreachable!("a closed first recovery window");
+    };
+    // The owner actor sent nothing inside the fault, and the one stopped read in the first recovery window.
+    for snapshot in [&mut *counts, &mut *after] {
+        snapshot.retain(|(of, _), _| *of != actor);
+        let fired = faulted.at_fire.iter().filter(|((of, _), _)| *of == actor);
+        snapshot.extend(fired.map(|(at, sent)| (*at, *sent)));
+    }
+    let read = after.entry((actor, volume)).or_default();
+    (read.reads, read.stopped) = (read.reads + 1, read.stopped + 1);
+    assert!(rerun_place(&unread).ends_with("no next incarnation"));
     // The cell's window heals its episode's rounds after it fired: a heal one round earlier, with the counts kept, is
     // another episode than the script's.
     let mut early = latency.clone();
@@ -1803,8 +1930,11 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 /// as a wait, or with the record one attempt above the one it read or with the retake's returned target, a
 /// reservation command on the refused attempt's row of the host log and the taken attempt's row with no command, a
 /// third attempt in the host log, a repeated takeover whose tenure the shard never activated, one logged in the round
-/// of the standby wait, a third takeover in the incarnation log alone, a returned target that names another host or
-/// generation, that tenure activated twice and a second activation of a tenure another incarnation returned each fail
+/// of the standby wait, a third takeover in the incarnation log alone, under the retake's host and process or under
+/// another host and another process, a fourth incarnation of the shard that is no takeover and returns no tenure,
+/// after the retake in its process or under another host and process, a returned target that names another host or
+/// generation, a retake whose tenure, returned target and activation stand one generation above the boot tenure's,
+/// that tenure activated twice and a second activation of a tenure another incarnation returned each fail
 /// [`oracles::TAKEOVER_RETAKEN`], and a repeated takeover whose bring-up opened no session lacks the witness.
 /// Each clause of the retake also fails alone: a retake from another record whose tenure is one attempt above that
 /// record and one whose tenure is two attempts above the record it read fail the retake rule, and a retake logged
@@ -1815,7 +1945,7 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 /// number other than the hosts' count of addressed witnesses.
 fn retake_altered(report: &Report) {
     use super::restarting::Takeover;
-    let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+    let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
     assert_eq!(oracles::TAKEOVER_RETAKEN, text);
     let cell = Takeover::Unknown { commit: false };
     let witnesses = oracles::takeover_witnesses(report, cell);
@@ -1970,25 +2100,56 @@ fn retake_altered(report: &Report) {
         }),
         Some(oracles::TAKEOVER_RETAKEN)
     );
-    // A third takeover of s2 under another host and another process: the standby wait, logged as a takeover that
-    // H1's owner process ran and sent nothing in, with the request totals and the host's attempt rows unchanged.
-    assert_eq!(
-        rule(&|r| {
-            let incarnations = &mut r.degraded.restarts.incarnations;
-            let mut foreign = incarnations[wait].clone();
-            foreign.takeover = true;
-            foreign.host = r.shards[1].owner.get();
-            foreign.actor = super::restarting::owner_actor(1);
-            foreign.sent.clear();
-            foreign.commands.clear();
-            assert_ne!((foreign.host, foreign.actor), {
-                let of = &incarnations[wait];
-                (of.host, of.actor)
-            });
-            incarnations.push(foreign);
-        }),
-        Some(oracles::TAKEOVER_RETAKEN)
-    );
+    // The first word of the place at which an altered report fails the retake rule, which names the clause.
+    let clause = |alter: &dyn Fn(&mut Report)| {
+        let mut altered = report.clone();
+        alter(&mut altered);
+        match oracles::degraded(&altered) {
+            Some(Verdict::Fail(rule, at)) if rule == oracles::TAKEOVER_RETAKEN => {
+                at.split(' ').next().map(str::to_owned)
+            }
+            _ => None,
+        }
+    };
+    // An incarnation of s2 under another host and another process: the standby wait, logged as one that H1's owner
+    // process ran on H1 and sent nothing in, with the request totals and the host's attempt rows unchanged. It is
+    // outside the incarnations of H5's process, so the count of the shard's incarnations over the whole log alone
+    // fails it: logged as a third takeover, and logged as no takeover.
+    let foreign = |r: &mut Report, takeover: bool| {
+        let h1 = r.config.shape.host_of(1).expect("H1").get();
+        let incarnations = &mut r.degraded.restarts.incarnations;
+        let mut foreign = incarnations[wait].clone();
+        foreign.takeover = takeover;
+        foreign.host = h1;
+        foreign.actor = super::restarting::owner_actor(1);
+        foreign.sent.clear();
+        foreign.commands.clear();
+        assert_ne!((foreign.host, foreign.actor), {
+            let of = &incarnations[wait];
+            (of.host, of.actor)
+        });
+        incarnations.push(foreign);
+    };
+    // A fourth incarnation of s2 in H5's process after the retake that is no takeover and returns no tenure: the
+    // standby wait, logged one round after the retake as a wait under no record that names its host, with no
+    // request.
+    let unnamed = |r: &mut Report| {
+        let incarnations = &mut r.degraded.restarts.incarnations;
+        let mut after = incarnations[wait].clone();
+        after.round = incarnations[retake].round + 1;
+        after.ending = Ending::Unnamed;
+        after.standby = None;
+        after.sent.clear();
+        after.commands.clear();
+        incarnations.push(after);
+    };
+    let fourth = [
+        clause(&|r| foreign(r, true)),
+        clause(&|r| foreign(r, false)),
+        clause(&unnamed),
+    ];
+    let fourth = fourth.each_ref().map(|at| at.as_deref());
+    assert_eq!(fourth, [Some("incarnations"); 3]);
     // The target the retake returned names another host, or another generation, than the tenure it served.
     let other = (report.evidence.activations.iter())
         .map(|(_, _, host)| *host)
@@ -2008,6 +2169,25 @@ fn retake_altered(report: &Report) {
             let next = target.generation.get() + 1;
             target.generation =
                 crate::net::ownership::ShardGeneration::new(next).expect("a generation");
+        }),
+        Some(oracles::TAKEOVER_RETAKEN)
+    );
+    // The retake keeps the boot tenure's generation: with its tenure, the target it returned and the shard's
+    // activation of that tenure all one generation above, the target still names the tenure and the activation is
+    // still the retake's, and the generation alone fails the rule.
+    assert_eq!(
+        rule(&|r| {
+            let of = &mut r.degraded.restarts.incarnations[retake];
+            let Ending::Tenure { tenure, .. } = &mut of.ending else {
+                panic!("the retake serves");
+            };
+            tenure.g += 1;
+            let above = crate::net::ownership::ShardGeneration::new(tenure.g);
+            let target = of.returned.as_mut().expect("the retake's target");
+            target.generation = above.expect("a generation");
+            let mut activations = r.evidence.activations.iter_mut();
+            let last = activations.rfind(|(of, ..)| *of == shard);
+            last.expect("the retake's activation").1.g += 1;
         }),
         Some(oracles::TAKEOVER_RETAKEN)
     );
@@ -2741,10 +2921,10 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         Cell::Outage,
         hosts::FIRST_RESTART_REQUEST
     ));
-    // The delayed restart no longer runs one round after the incarnation the failed read ended, so the rerun rule
-    // fails the report as well.
+    // The takeover `delay` logs for H3's process in the restart's old round is an incarnation of the restarting
+    // process for s3, and every such incarnation is a restart, so the rerun rule fails the report at that clause.
     let delayed = altered(&outage, &|r| delay(r, last));
-    assert_eq!(judged(&delayed), Some(oracles::RESTART_RERUN));
+    assert!(rerun_place(&delayed).ends_with("ran as a takeover"));
     assert!(!witnessed(
         &delayed,
         Cell::Outage,
@@ -3898,6 +4078,144 @@ fn an_incarnation_after_the_second_return_of_a_superseded_restart_fails_the_reru
     }
 }
 
+/// A return of the host after an incarnation a failed record read ended makes the next incarnation the return's
+/// restart and no rerun: the fleet drops the queued rerun and counts none. In the cell whose unknown bump did not
+/// commit and in the lost-write cell, an incarnation that a failed role read ended with no request, logged one
+/// round before the held restart with the first return in its round, the second return in the held restart's round
+/// and one rerun counted, fails the rerun rule at that pair.
+#[test]
+fn a_return_between_a_failed_record_read_and_the_next_incarnation_fails_the_rerun_rule() {
+    for cell in [Cell::Unknown { commit: false }, Cell::LostWrite] {
+        let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+        assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
+        assert_eq!(report.hosts.refused_reruns, 0, "{cell:?}");
+        let at = own_at(&report)[0];
+        let mut unread = incarnations(&report)[at].clone();
+        let held = unread.round;
+        unread.round = held - 1;
+        unread.ending = Ending::Unread {
+            store: StoreClass::Unavailable,
+        };
+        (unread.to, unread.returned, unread.standby) = (unread.from, None, None);
+        unread.sent.clear();
+        unread.commands.clear();
+        report.degraded.restarts.incarnations.insert(at, unread);
+        report.degraded.restarts.boots = vec![held - 1, held];
+        report.hosts.refused_reruns = 1;
+        let place = rerun_place(&report);
+        let returned = format!("a return before the next at round {held}");
+        assert!(place.ends_with(&returned), "{cell:?}: {place}");
+    }
+}
+
+/// The bound of an incarnation refused at its step-1 record read holds for a takeover as for a restart: two reads
+/// of the shard record, where a takeover's arm run whole reads it four times. The takeover whose compare-and-swap
+/// committed with an unknown reply, logged as refused at its step-1 record read with that write out of its log and
+/// of the whole-run counts, passes the cell's judgment with its two reads of each record and fails the request
+/// bound with a third read of the shard record.
+#[test]
+fn a_takeover_refused_at_its_step_one_record_read_is_bounded_at_two_reads_of_its_shard_record() {
+    use super::restarting::Takeover;
+    let report = passing(&Config::takeover(1, Takeover::Unknown { commit: true }));
+    let at = incarnations(&report).iter().position(|of| {
+        let unknown = Some(StoreClass::Unknown);
+        of.takeover && matches!(of.ending, Ending::Refused { store, .. } if store == unknown)
+    });
+    let at = at.expect("the takeover whose reply was unknown");
+    let record = Key::Shard(crate::net::ownership::Shard::new(TAKEN).expect("s2"));
+    let mut refused = report.clone();
+    refused.degraded.restarts.incarnations[at].ending = Ending::Refused {
+        check: Some(RecoveryCheck::Records),
+        store: Some(StoreClass::Unavailable),
+        held: None,
+    };
+    count_more(&mut refused, at, record, &|sent| sent.writes -= 1);
+    assert_eq!(
+        records_sent(&refused, &incarnations(&refused)[at]),
+        [(2, 0), (2, 0)]
+    );
+    assert_eq!(judged(&refused), None);
+    send_more(&mut refused, at, record, (1, 0));
+    assert_eq!(judged(&refused), Some(oracles::TAKEOVER_BOUND));
+}
+
+/// The bound of a step-1 refusal is of an incarnation refused at `RecoveryCheck::Records` that logged no reservation
+/// command. `Restart::admit`'s reread of the volume record and a takeover's rereads after its compare-and-swap
+/// refuse with the same check, each behind a Report that returned, so a refused incarnation that logged a command
+/// is bounded as a whole arm. The outage cell's serving restart, logged as refused at that check, passes the bound
+/// with its Report #1 and three reads of the volume record, and with its whole command log, its four reads and its
+/// bump; a fifth read of the volume record fails it, and so does the third read with no command logged. The
+/// takeover whose compare-and-swap committed, logged as refused at that check, fails the bound by its write with no
+/// command logged, passes it with a Report logged and a third read of the volume record, and fails it with a
+/// fifth.
+#[test]
+fn a_records_refusal_that_logged_a_report_is_bounded_as_a_whole_arm() {
+    use super::restarting::Takeover;
+    let refused = Ending::Refused {
+        check: Some(RecoveryCheck::Records),
+        store: Some(StoreClass::Unavailable),
+        held: None,
+    };
+    let over =
+        |report: &Report, of: &Incarnation| oracles::restart_over(report, of).map(|(key, _)| key);
+    let reads = |of: &mut Incarnation, key: Key, reads: u64| {
+        let row = of.sent.iter_mut().find(|(held, _)| *held == key);
+        row.expect("the incarnation's requests of the key").1.reads = reads;
+    };
+    let writes = |of: &mut Incarnation, key: Key, writes: u64| {
+        let row = of.sent.iter_mut().find(|(held, _)| *held == key);
+        row.expect("the incarnation's requests of the key").1.writes = writes;
+    };
+
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let mut restart = (*restarts(&outage).last().expect("a restart")).clone();
+    assert_eq!(restart.commands, ["report", "preempt", "report"]);
+    assert_eq!(records_sent(&outage, &restart), [(4, 0), (2, 1)]);
+    let volume = Key::Volume(restart.volume);
+    let record = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
+    restart.ending = refused.clone();
+    // Refused at `admit`'s reread after Report #2: the whole arm's requests, and one read past them.
+    assert_eq!(over(&outage, &restart), None);
+    reads(&mut restart, volume, 5);
+    assert_eq!(over(&outage, &restart), Some(volume));
+    // Refused at `admit`'s reread after Report #1: the third read of the volume record, ahead of the bump and of
+    // the coverage fencing.
+    restart.commands.truncate(1);
+    restart
+        .sent
+        .retain(|(key, _)| [volume, record].contains(key));
+    reads(&mut restart, volume, 3);
+    writes(&mut restart, record, 0);
+    assert_eq!(over(&outage, &restart), None);
+    // With no command logged the refusal stood at step 1, and the third read is past its bound.
+    restart.commands.clear();
+    assert_eq!(over(&outage, &restart), Some(volume));
+    reads(&mut restart, volume, 2);
+    assert_eq!(over(&outage, &restart), None);
+
+    let committed = passing(&Config::takeover(1, Takeover::Unknown { commit: true }));
+    let unknown = Some(StoreClass::Unknown);
+    let mut all = incarnations(&committed).iter();
+    let takeover = all.find(|of| {
+        of.takeover && matches!(of.ending, Ending::Refused { store, .. } if store == unknown)
+    });
+    let mut takeover = takeover
+        .expect("the takeover whose reply was unknown")
+        .clone();
+    assert!(takeover.commands.is_empty(), "{:?}", takeover.commands);
+    assert_eq!(records_sent(&committed, &takeover), [(2, 0), (2, 1)]);
+    let volume = Key::Volume(takeover.volume);
+    let record = Key::Shard(crate::net::ownership::Shard::new(TAKEN).expect("s2"));
+    takeover.ending = refused;
+    assert_eq!(over(&committed, &takeover), Some(record));
+    // Refused at the reread after Report #1, which follows the compare-and-swap.
+    takeover.commands.push("report");
+    reads(&mut takeover, volume, 3);
+    assert_eq!(over(&committed, &takeover), None);
+    reads(&mut takeover, volume, 5);
+    assert_eq!(over(&committed, &takeover), Some(volume));
+}
+
 /// The incarnations around the uncommitted takeover bind each target they return: the refused takeover returning a
 /// standby target and the serving retake returning one each fail the retake rule, and the standby wait changing the
 /// record's attempt count or returning an owner target fails the unknown-takeover rule.
@@ -3944,10 +4262,26 @@ fn each_incarnation_of_the_retake_returns_only_the_targets_its_ending_names() {
 
 /// The judgment reads a store window against the script the run played: the restart outage cell's legal report,
 /// read as a run whose profile removes its crash episode, with the window numbered as that run's driver numbers it,
-/// passes, and numbered at the removed episode's place fails the unscripted rule.
+/// passes, and numbered at the removed episode's place fails the unscripted rule. The flag beside the played script
+/// (`Config::script`) reports a removed aimed reconciler read and nothing else: it is false under each plant that
+/// removes the crash episode, true under `ReconcilerReadUnaimed` at the cell the read aims at, and false at another
+/// cell, whose script keeps the read.
 #[test]
 fn a_window_is_read_against_the_episodes_the_run_played() {
     let report = passing(&Config::restart(1, Cell::Outage));
+    for plant in [Plant::NoCrashEpisode, Plant::FaultUnarmed] {
+        let (script, unaimed) = report.config.hostile(plant, 0).script();
+        assert!(script.len() < report.config.script().0.len(), "{plant:?}");
+        assert!(!unaimed, "{plant:?}");
+    }
+    let aimed = Config::reconciler_read(1, true);
+    let unaimed = |at: u32| {
+        let (script, unaimed) = aimed.hostile(Plant::ReconcilerReadUnaimed, at).script();
+        (script.len(), unaimed)
+    };
+    assert_eq!((aimed.script().0.len(), aimed.script().1), (1, false));
+    assert_eq!(unaimed(0), (0, true));
+    assert_eq!(unaimed(1), (1, false));
     let played = |episode: usize| {
         let mut unarmed = report.clone();
         unarmed.config = unarmed.config.hostile(Plant::FaultUnarmed, 0);
