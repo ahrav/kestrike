@@ -401,6 +401,7 @@ pub(crate) fn staged_by<R>(
             },
             endpoint,
             &mut budget,
+            None,
             || rounds.round(),
         )
     })

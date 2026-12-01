@@ -9,7 +9,7 @@ use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
 use crate::failover::planned::{Deadline, ExitKind};
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{NamedCheckpoint, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
@@ -1693,6 +1693,9 @@ enum Unreconciled {
     OlderCut,
     /// The view names no checkpoint, as one read before the read's Publish named it.
     NoCheckpoint,
+    /// The view names an older checkpoint than the read at the read's cut, as one read before a Publish over an idle
+    /// suffix.
+    OlderCheckpoint,
     /// The duties hold no read, as after a store refusal.
     NoRead,
     /// A Confirm that settles the set is owed.
@@ -1746,6 +1749,16 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
                             });
                             duties.read = read.clone();
                         }
+                        Unreconciled::OlderCheckpoint => {
+                            roll.viewed = Some(ShardRecord {
+                                checkpoint: viewed.checkpoint.map(|named| NamedCheckpoint {
+                                    capture: named.capture.wrapping_sub(1),
+                                    ..named
+                                }),
+                                ..viewed
+                            });
+                            duties.read = read.clone();
+                        }
                         Unreconciled::NoRead => {}
                         Unreconciled::Settling => {
                             duties.read = read.clone();
@@ -1784,7 +1797,11 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
 /// duties' read, the record the roll's certify writes over.
 #[test]
 fn a_due_roll_over_a_stale_view_starts_no_roll() {
-    due_roll_unreconciled(&[Unreconciled::OlderCut, Unreconciled::NoCheckpoint]);
+    due_roll_unreconciled(&[
+        Unreconciled::OlderCut,
+        Unreconciled::NoCheckpoint,
+        Unreconciled::OlderCheckpoint,
+    ]);
 }
 
 /// ROLL-START's reconciled read: a due roll starts no roll while the duties hold no read or owe a Confirm that
