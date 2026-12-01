@@ -85,7 +85,7 @@ pub(crate) fn ceased(
     let unit = unit_name(base, ordinal);
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
     units.stop(&unit)?;
-    while units.active(&prefix(base))?.contains(&unit) {
+    while (units.active(&prefix(base))?.iter()).any(|live| live.unit == unit) {
         if !clock().is_some_and(|now| now < limit) {
             return Err(format!("the unit {unit} stayed active past the limit"));
         }
@@ -334,7 +334,10 @@ fn start_command(var: Var<'_>) -> i32 {
     let listed = renewed(&mut units, base.limit_s).and_then(|_| units.active(&prefix(base)));
     match listed {
         Ok(live) if live.is_empty() => {}
-        Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
+        Ok(live) => {
+            let live = super::units::named(&live);
+            return usage(&format!("the unit {live} is still active"));
+        }
         Err(error) => return failed(&error),
     }
     let (device, lock) = match held(base, &host) {

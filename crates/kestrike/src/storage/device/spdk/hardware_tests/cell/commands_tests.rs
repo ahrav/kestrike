@@ -11,7 +11,7 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::rules::Event;
 use super::state;
-use super::units::Units;
+use super::units::{Live, Stopped, Units};
 
 struct Fake {
     live: Vec<String>,
@@ -20,8 +20,13 @@ struct Fake {
 }
 
 impl Units for Fake {
-    fn active(&mut self, _: &str) -> Result<Vec<String>, String> {
-        let shown = self.live.clone();
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        let shown = (self.live.iter())
+            .map(|unit| Live {
+                unit: unit.clone(),
+                state: Some("active".to_owned()),
+            })
+            .collect();
         match self.lingering.checked_sub(1) {
             Some(left) => self.lingering = left,
             None => (self.live).retain(|unit| !self.stopped.contains(unit)),
@@ -29,13 +34,9 @@ impl Units for Fake {
         Ok(shown)
     }
 
-    fn run(&mut self, _: &[String]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn stop(&mut self, unit: &str) -> Result<(), String> {
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
         self.stopped.push(unit.to_owned());
-        Ok(())
+        Ok(Stopped::Ended)
     }
 }
 
