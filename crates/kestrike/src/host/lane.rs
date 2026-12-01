@@ -233,7 +233,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             sent_at,
         } => {
             let volume = client.read::<VolumeRecord>(Key::Volume(volume));
-            let shard = client.read::<ShardRecord>(Key::Shard(shard));
+            let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), sent_at);
             Done::View {
                 sent_at,
                 volume,
