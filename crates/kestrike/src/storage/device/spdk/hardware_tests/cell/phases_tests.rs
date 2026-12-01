@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Plan, Ran, five_phases};
+use super::phases::{Bench, Plan, Ran, Runner, Stretch, five_phases};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
@@ -191,6 +191,20 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 }
 
+impl<'a> Bench<'a> for Watched<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
 pub(crate) struct Watch {
     pub(crate) ran: Ran,
     starts: u32,
@@ -268,11 +282,11 @@ struct Row {
 }
 
 #[derive(Debug, Default)]
-struct Phase {
-    name: String,
-    begin_us: u64,
-    command_us: Option<u64>,
-    end_us: Option<u64>,
+pub(crate) struct Phase {
+    pub(crate) name: String,
+    pub(crate) begin_us: u64,
+    pub(crate) command_us: Option<u64>,
+    pub(crate) end_us: Option<u64>,
     rows: Vec<Row>,
 }
 
@@ -301,7 +315,7 @@ fn numbered(line: &str) -> String {
 }
 
 /// The first line, each header and phase line with its numbers masked, and the phases with their rows, once every row holds the seven columns in their types and words with `intended_us <= start_us <= end_us <=` its phase's `end_us`.
-fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
+pub(crate) fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
     let body = text.strip_suffix('\n').expect("a last line feed");
     let mut lines = body.split('\n');
     let first = lines.next().unwrap().to_owned();

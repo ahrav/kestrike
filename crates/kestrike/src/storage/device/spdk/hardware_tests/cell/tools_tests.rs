@@ -1,7 +1,9 @@
 //! `relayed` preserves the judge's printed `MEASURE` lines byte for byte.
 
 use std::ffi::OsStr;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
@@ -11,7 +13,10 @@ use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
-use super::tools::{Output, relayed, taped, tool, turn};
+use super::tools::{
+    IMAGE_BYTES, Output, Tools, Unpinned, anonymous, imaged, memory_file, relayed, sha256_of,
+    sha256_through, taped, tool, turn,
+};
 
 fn staged(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
@@ -343,4 +348,181 @@ fn a_line_outside_the_judges_form_is_refused() {
     let other = line("made.refill-time", "4.000000", "4.000000", "4.000000");
     let two = format!("{valid}\n{other}\n");
     assert_eq!(relayed(&two, "made"), Ok(vec![valid, other]));
+}
+
+fn digest_of(path: &str) -> String {
+    sha256_of(&std::fs::read(path).unwrap())
+}
+
+fn image_digest(tools: &Tools) -> String {
+    let mut image = tools.image();
+    image.seek(SeekFrom::Start(0)).unwrap();
+    sha256_through(image).unwrap()
+}
+
+/// Every descriptor of this process on the inode of `tools`'s image, by its `/proc/self/fd` path.
+fn descriptors_of(tools: &Tools) -> Vec<std::path::PathBuf> {
+    let image = tools.image().metadata().unwrap();
+    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let same = |path: &std::path::PathBuf| {
+        std::fs::metadata(path)
+            .is_ok_and(|meta| (meta.dev(), meta.ino()) == (image.dev(), image.ino()))
+    };
+    (held.map(|entry| entry.unwrap().path()))
+        .filter(same)
+        .collect()
+}
+
+/// The tools file is rewritten in place behind the image's digest and ahead of the child's start, rewritten once more inside the child's life, and restored before the child ends. The child reads its own executable as the hashed bytes both times, and the operator's file reads restored behind it.
+#[test]
+fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_hashed_bytes() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    inputs.tools = file.clone();
+    let held = Tools::pinned(&file).unwrap();
+    let (shell, other) = (digest_of("/bin/sh"), digest_of("/bin/false"));
+    assert_ne!(shell, other);
+    assert_eq!(held.sha256(), shell);
+
+    std::fs::write(&file, std::fs::read("/bin/false").unwrap()).unwrap();
+    assert!(held.unchanged().is_err());
+    let path = file.display();
+    let body = format!(
+        "sha256sum < /proc/$$/exe; cat /bin/sh > {path}; cat /bin/false > {path}; \
+         sha256sum < {path}; sha256sum < /proc/$$/exe; cat /bin/sh > {path}"
+    );
+    stand_in(&inputs, &body);
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let (code, text) = tool(
+        (&inputs, &held),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock(), u64::MAX),
+    )
+    .unwrap();
+    let printed: Vec<&str> = (text.lines())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(printed, [shell.as_str(), other.as_str(), shell.as_str()]);
+    assert_eq!(held.unchanged(), Ok(()));
+    assert_eq!(image_digest(&held), shell);
+    assert_eq!(held.sha256(), shell);
+}
+
+/// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.
+#[test]
+fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
+    let held = Tools::pinned(std::path::Path::new("/bin/sh")).unwrap();
+    let shell = digest_of("/bin/sh");
+    let len = held.image().metadata().unwrap().len();
+    assert_eq!(len, std::fs::metadata("/bin/sh").unwrap().len());
+    let denied = |written: io::Result<()>| {
+        written.err().map(|error| error.kind()) == Some(io::ErrorKind::PermissionDenied)
+    };
+    let attempts = |mut image: &File| {
+        [
+            image.write_all(b"other bytes"),
+            image.write_all_at(b"other bytes", 0),
+            image.write_all_at(b"other bytes", len),
+            image.set_len(0),
+            image.set_len(len - 1),
+            image.set_len(len + 1),
+        ]
+    };
+    for written in attempts(held.image()) {
+        assert!(denied(written));
+    }
+    let descriptors = descriptors_of(&held);
+    assert_eq!(descriptors.len(), 1, "{descriptors:?}");
+    for path in descriptors {
+        let second = OpenOptions::new().read(true).write(true).open(&path);
+        for written in attempts(&second.unwrap()) {
+            assert!(denied(written));
+        }
+        let truncating = OpenOptions::new().write(true).truncate(true).open(&path);
+        assert!(denied(truncating.map(drop)));
+    }
+    assert_eq!(held.image().metadata().unwrap().len(), len);
+    assert_eq!(
+        (image_digest(&held), held.sha256()),
+        (shell.clone(), &*shell)
+    );
+}
+
+/// A kernel that refuses the memory file, or a memory file that refuses its seals, is a named refusal of the image and no tools; a kernel without the execute flag is asked once more without it; a file with no ELF magic or above the image's bound is refused.
+#[test]
+fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
+    let source = File::open("/bin/sh").unwrap();
+    let image = |refused: String| Err(Unpinned::Image(refused));
+    let calls = std::cell::RefCell::new(Vec::new());
+    let refusing = |code: i32| {
+        let calls = &calls;
+        move |flags: libc::c_uint| -> io::Result<File> {
+            calls.borrow_mut().push(flags);
+            Err(io::Error::from_raw_os_error(code))
+        }
+    };
+    let plain = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    for (code, kind, asked) in [
+        (libc::ENOSYS, "Unsupported", vec![plain | libc::MFD_EXEC]),
+        (
+            libc::EACCES,
+            "PermissionDenied",
+            vec![plain | libc::MFD_EXEC],
+        ),
+        (
+            libc::EINVAL,
+            "InvalidInput",
+            vec![plain | libc::MFD_EXEC, plain],
+        ),
+    ] {
+        calls.borrow_mut().clear();
+        let refused = imaged(&source, refusing(code)).map(|(_, digest)| digest);
+        let named = format!("the tools image: memfd_create: {kind}");
+        assert_eq!((refused, calls.take()), (image(named), asked));
+    }
+    let older = |flags: libc::c_uint| match flags & libc::MFD_EXEC {
+        0 => anonymous(flags),
+        _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    };
+    let (kept, digest) = imaged(&source, older).unwrap();
+    assert_eq!(digest, digest_of("/bin/sh"));
+    assert!(kept.metadata().unwrap().mode() & 0o111 != 0);
+
+    let unsealable = |flags: libc::c_uint| anonymous(flags & !libc::MFD_ALLOW_SEALING);
+    let refused = imaged(&source, unsealable).map(|(_, digest)| digest);
+    let named = "the tools image: seal: PermissionDenied".to_owned();
+    assert_eq!(refused, image(named));
+    let unwritable = |_| File::open("/dev/null");
+    let refused = imaged(&source, unwritable).map(|(_, digest)| digest);
+    assert!(
+        matches!(&refused, Err(Unpinned::Image(named)) if named.starts_with("the tools image: copy: ")),
+        "{refused:?}"
+    );
+
+    let scratch = Scratch::new();
+    let script = scratch.path().join("script");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(Tools::pinned(&script).err(), Some(Unpinned::File));
+    let sparse = scratch.path().join("sparse");
+    let above = File::create(&sparse).unwrap();
+    above.write_all_at(b"\x7fELF", 0).unwrap();
+    above.set_len(IMAGE_BYTES + 1).unwrap();
+    std::fs::set_permissions(&sparse, PermissionsExt::from_mode(0o755)).unwrap();
+    let named = format!("the tools image: the binary is above {IMAGE_BYTES} bytes");
+    assert_eq!(Tools::pinned(&sparse).err(), Some(Unpinned::Image(named)));
+    above.set_len(4).unwrap();
+    let small = Tools::pinned(&sparse).unwrap();
+    assert_eq!(small.sha256(), sha256_of(b"\x7fELF"));
+    assert_eq!(
+        memory_file(anonymous)
+            .map(|file| file.metadata().unwrap().len())
+            .ok(),
+        Some(0)
+    );
 }

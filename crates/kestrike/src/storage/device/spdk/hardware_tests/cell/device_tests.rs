@@ -1,18 +1,29 @@
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
-use super::device::{allows_no_iommu, arena, attachable, authorities, drawn};
+use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn};
 use super::measure::{Device, Standing, advanced, as_admitted};
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Refused, Shape, keep_store, recover_store, remove_store, settle_store, store_absent,
+    Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
+    store_absent,
 };
 use super::owner_tests::{Scratch, shape};
+use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
+use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
+use super::sim::Sim;
+use super::state;
+use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
+use crate::storage::{BufferArena, ServingAuthority};
 
 pub(crate) struct BuildScratch(PathBuf);
 
@@ -174,6 +185,318 @@ fn a_refused_session_draw_and_a_refused_arena_are_values() {
     assert!(unmapped.code.starts_with("arena "), "{}", unmapped.code);
     assert_eq!(log.calls(op).len(), 1);
     assert!(arena(&shape(), TestPlatform::heap(4096)).is_ok());
+}
+
+const FIRST_US: u64 = 5_000_000;
+const STEP_US: u64 = 250;
+const MARKER: u8 = 0xA5;
+
+fn numbers(drawn: &VecDeque<Result<ServingAuthority, Refused>>) -> Vec<u64> {
+    (drawn.iter())
+        .map(|drawn| {
+            drawn
+                .as_ref()
+                .map_or(0, |authority| authority.session().get())
+        })
+        .collect()
+}
+
+/// The clock advances `now` by `STEP_US` on each successful reading. `left == Some(0)` makes the clock return `None` before advancing `now`.
+fn ticking<'c>(
+    now: &'c Cell<u64>,
+    left: &'c Cell<Option<u32>>,
+) -> impl FnMut() -> Option<u64> + 'c {
+    move || {
+        match left.get() {
+            Some(0) => return None,
+            Some(readings) => left.set(Some(readings - 1)),
+            None => {}
+        }
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    }
+}
+
+/// `Draw` holds the state `Stored::draw` reads before `damage` runs and the session numbers held after `Sessions::draw` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Draw {
+    opens: usize,
+    /// The state directory held no soak store.
+    store_absent: bool,
+    /// Every byte of the metadata prefix read zero and the state directory held no owner file.
+    zeroed: bool,
+    /// The rig held no attached driver.
+    idle: bool,
+    /// The clock's last reading.
+    at_us: u64,
+    sessions: Vec<u64>,
+}
+
+type Damage = fn(&Path);
+
+/// `Stored` draws from the soak store of the state directory through [`Sessions`] and hands the simulated rig the sessions of the last draw for each stretch.
+struct Stored<'a, 'b> {
+    sim: Sim<'a>,
+    sessions: Sessions<'b>,
+    dir: &'b Path,
+    prefix: usize,
+    stretches: Vec<Stretch>,
+    draws: Vec<Draw>,
+    /// `damage.1` runs over the state directory in the draw of ordinal `damage.0`, before `Sessions::draw`.
+    damage: Option<(usize, Damage)>,
+    /// `over` sets `left` to `interrupt.1` readings before it runs the stretch of ordinal `interrupt.0`.
+    interrupt: Option<(usize, u32)>,
+    left: &'b Cell<Option<u32>>,
+    now: &'b Cell<u64>,
+}
+
+impl<'a, 'b> Stored<'a, 'b> {
+    fn new(
+        arena: &'a BufferArena<crate::storage::owner_fixture::TestPlatform>,
+        plan: &Plan,
+        lock: &'b mut OwnerLock,
+        dir: &'b Path,
+        (now, left): (&'b Cell<u64>, &'b Cell<Option<u32>>),
+    ) -> Self {
+        Self {
+            sim: Sim::new(arena, plan.shape.bytes),
+            sessions: Sessions::new(lock, dir),
+            dir,
+            prefix: usize::try_from(plan.shape.prefix().unwrap()).unwrap(),
+            stretches: Vec::new(),
+            draws: Vec::new(),
+            damage: None,
+            interrupt: None,
+            left,
+            now,
+        }
+    }
+
+    fn zeroed(&self) -> bool {
+        let owner = state::read(self.dir, state::OWNER).unwrap();
+        let prefix = &self.sim.media.borrow()[..self.prefix];
+        owner.is_none() && prefix.iter().all(|&byte| byte == 0)
+    }
+}
+
+impl<'a> Bench<'a> for Stored<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        if let Some((_, readings)) = (self.interrupt).filter(|(at, _)| *at == self.stretches.len())
+        {
+            self.left.set(Some(readings));
+        }
+        self.stretches.push(stretch);
+        self.sim.drawn = Some(std::mem::take(&mut self.sessions.drawn));
+        let ended = run.stretch(&mut self.sim, stretch);
+        self.sessions.drawn = self.sim.drawn.take().unwrap_or_default();
+        ended
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        let standing = Draw {
+            opens,
+            store_absent: store_absent(self.dir).unwrap(),
+            zeroed: self.zeroed(),
+            idle: !self.sim.attached(),
+            at_us: self.now.get(),
+            sessions: Vec::new(),
+        };
+        if let Some((_, damage)) = (self.damage).filter(|(at, _)| *at == self.draws.len()) {
+            damage(self.dir);
+        }
+        let drawn = self.sessions.draw(opens);
+        self.draws.push(Draw {
+            sessions: numbers(&self.sessions.drawn),
+            ..standing
+        });
+        drawn
+    }
+}
+
+fn behind_zero(opens: usize, sessions: &[u64]) -> Draw {
+    Draw {
+        opens,
+        store_absent: true,
+        zeroed: true,
+        idle: true,
+        at_us: 0,
+        sessions: sessions.to_vec(),
+    }
+}
+
+fn standings(draws: &[Draw]) -> Vec<Draw> {
+    let untimed = |draw: &Draw| Draw {
+        at_us: 0,
+        ..draw.clone()
+    };
+    draws.iter().map(untimed).collect()
+}
+
+fn leftovers(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut left: Vec<String> = (names.filter(|name| name.starts_with("soak-store"))).collect();
+    left.sort();
+    left
+}
+
+/// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
+fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
+    Record::sample().write(scratch.path());
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let earlier = numbers(&authorities(&mut lock, 3));
+    assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
+    state::publish(scratch.path(), state::OWNER, b"an earlier owner file\n").unwrap();
+    (lock, earlier)
+}
+
+/// A run draws twice, each time with no store standing, the metadata prefix and the owner file gone and no driver attached: directly behind a zeroing that ran to its end. Each draw starts the sessions of a fresh store, the load's and the restart's opens take sessions of the first draw, the refill's open takes one of the second, and the store that stands behind the run gives the session that follows the second draw's.
+#[test]
+fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its_session() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
+    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+    assert!(!bench.zeroed() && !store_absent(dir).unwrap());
+    let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    assert_eq!(ran.cut, None);
+    let order = [
+        Stretch::Zero,
+        Stretch::Serve,
+        Stretch::Zero,
+        Stretch::Refill,
+    ];
+    assert_eq!(bench.stretches, order);
+    let first = &bench.draws[0].sessions;
+    assert_eq!((first.len(), &first[..3]), (4, &earlier[..]));
+    assert!(first[2] < first[3]);
+    let expected = [behind_zero(2, first), behind_zero(1, &first[..2])];
+    assert_eq!(standings(&bench.draws), expected);
+    let (_, _, phases) = form(ran.samples.text());
+    let names: Vec<&str> = phases.iter().map(|phase| phase.name.as_str()).collect();
+    assert_eq!(names, ["load", "steady", "saturation", "restart", "refill"]);
+    let (load, restart, refill) = (&phases[0], &phases[3], &phases[4]);
+    assert!(bench.draws[0].at_us < load.begin_us);
+    assert!(
+        restart
+            .end_us
+            .is_some_and(|end_us| end_us < bench.draws[1].at_us)
+    );
+    assert!(bench.draws[1].at_us < refill.begin_us);
+    let taken: Vec<u64> = (ran.opens.iter())
+        .map(|open| open.session.unwrap())
+        .collect();
+    assert_eq!(taken.len(), 3);
+    assert_eq!((taken[0], taken[2]), (first[0], first[0]));
+    assert!(taken[0] < taken[1] && first.contains(&taken[1]));
+    let draws = bench.draws.clone();
+    drop(bench);
+    assert_eq!(numbers(&authorities(&mut lock, 1)), [draws[0].sessions[2]]);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
+/// A second zeroing that the clock cuts behind its first write keeps the store, which still gives a session above every session of the run's opens. The next run over the same medium and state directory zeroes first, draws from a fresh store behind that zeroing, and opens cold with no owner file under the first session of that draw.
+#[test]
+fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_its_own_zeroing() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
+    bench.interrupt = Some((2, 3));
+    let cut = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    assert_eq!(cut.cut.as_deref(), Some("clock"));
+    let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
+    assert_eq!((&bench.stretches[..], bench.draws.len()), (&order[..], 1));
+    let first = bench.draws[0].sessions.clone();
+    assert_eq!(standings(&bench.draws), [behind_zero(2, &first)]);
+    let span = super::owner::BUFFER_BYTES as usize;
+    assert!(span < bench.prefix);
+    let written = bench.sim.media.borrow()[..bench.prefix].to_vec();
+    assert!(written[..span].iter().all(|&byte| byte == 0));
+    assert!(written[span..].iter().any(|&byte| byte != 0));
+    assert!(!bench.sim.attached() && !store_absent(dir).unwrap());
+    let media = Rc::clone(&bench.sim.media);
+    drop(bench);
+    let last = (cut.opens.iter()).filter_map(|open| open.session).max();
+    let next = numbers(&authorities(&mut lock, 1));
+    assert!(last.is_some_and(|last| first.contains(&last) && last < next[0]));
+    assert!(first[3] < next[0]);
+
+    left.set(None);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
+    bench.sim.media = media;
+    let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    assert_eq!(ran.cut, None);
+    assert_eq!(&first[..3], &earlier[..]);
+    let expected = [behind_zero(2, &first), behind_zero(1, &first[..2])];
+    assert_eq!(standings(&bench.draws), expected);
+    let load = &ran.opens[0];
+    assert_eq!(
+        (load.open, load.owner_file, load.fallback),
+        (Opened::Cold, false, false)
+    );
+    assert_eq!(load.session, Some(first[0]));
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
+fn unreadable_watermark(dir: &Path) {
+    let store = dir.join("soak-store");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    std::fs::write(store.join("watermark"), b"no watermark\n").unwrap();
+}
+
+fn no_mappings(dir: &Path) {
+    std::fs::remove_file(super::binding::mappings_path(dir)).unwrap();
+}
+
+/// A store that refuses the draw behind the second zeroing is moved aside once, the draw is made again from a fresh store, and the store moved aside is removed: the refill opens under the first session of a fresh store. Where the second draw is refused too, the run is cut by name with no open behind that zeroing, and nothing but the fresh store's directory entry is left.
+#[test]
+fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
+ {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
+    bench.damage = Some((1, unreadable_watermark));
+    let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    assert_eq!(ran.cut, None);
+    let expected = [
+        behind_zero(2, &bench.draws[0].sessions),
+        behind_zero(1, &earlier[..2]),
+    ];
+    assert_eq!(standings(&bench.draws), expected);
+    assert_eq!(ran.opens[2].session, Some(earlier[0]));
+    assert!(!dir.join(KEPT).exists());
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    drop(bench);
+    assert_eq!(numbers(&authorities(&mut lock, 1)), [earlier[2]]);
+
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
+    bench.damage = Some((1, no_mappings));
+    let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    assert_eq!(ran.cut.as_deref(), Some("the soak store refuses a session"));
+    let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
+    assert_eq!((&bench.stretches[..], ran.opens.len()), (&order[..], 2));
+    assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));
+    assert!(bench.zeroed() && store_absent(dir).unwrap());
+    assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
 #[test]
