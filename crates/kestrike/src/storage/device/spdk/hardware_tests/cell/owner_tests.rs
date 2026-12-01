@@ -1939,6 +1939,12 @@ fn an_owner_file_whose_checkpoint_lies_outside_the_layout_opens_cold_as_the_fall
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
     let file = clean_stop(&mut rig, tenure).unwrap();
+    let storages = Storages::default();
+    let (warm, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    stop(&mut rig, tenure).unwrap();
+    let one = warm.session.unwrap() - file.session;
+    let mut last = warm.session.unwrap();
     let layout = shape().layout().unwrap();
     let named = file.captured.named;
     let entries = file.captured.entries;
@@ -1975,6 +1981,7 @@ fn an_owner_file_whose_checkpoint_lies_outside_the_layout_opens_cold_as_the_fall
         }
         .line();
         state::publish(scratch.path(), state::OWNER, line.as_bytes()).unwrap();
+        let stops = rig.stops;
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
         assert_eq!(
@@ -1982,6 +1989,11 @@ fn an_owner_file_whose_checkpoint_lies_outside_the_layout_opens_cold_as_the_fall
             (Opened::Cold, "OwnerFile", true),
             "{captured:?}"
         );
+        let session = record.session.unwrap();
+        assert_eq!(session - last, one, "one session drawn: {captured:?}");
+        assert_eq!(tenure.volume.session(), session);
+        assert_eq!((rig.stops, rig.attached()), (stops, true), "one attach");
+        last = session;
         assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
     }
