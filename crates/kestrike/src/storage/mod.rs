@@ -579,6 +579,8 @@ mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequence_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_reserve_abort_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;

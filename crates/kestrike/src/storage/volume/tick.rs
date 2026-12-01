@@ -921,7 +921,7 @@ fn verify<'a>(
                 }
                 command.end = command.chunks_end(&claimed);
                 *next_chunk = command.end;
-                // Commands submitted ahead in this extent before the header verified each start at the previous command's end window, so their chunks follow in order; commands ahead in the next extent wait for its own header.
+                // Commands submitted ahead in this extent before the header verified each start at the previous command's end window, so their chunks follow in order; a command ahead in a later extent waits for that extent's own header.
                 let mut end = command.end;
                 let extent = command.extent;
                 for ahead in ahead

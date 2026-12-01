@@ -2915,7 +2915,7 @@
       "id": "serve-search-due-get-stages-within-k-under-reply-pressure",
       "property": "blotter issue 966 u10-p-serve-ready-request-stages-within-k",
       "transition": "the finite ServeCore search at a batch of two from the fresh core at depth 7, no fault and no advance, where the staging lookahead polls a copy six times and before each poll the other peer queues every refusal the full table draws",
-      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within six polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 952 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
+      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within six polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 880 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
       "job": "search-nightly",
       "tests": ["net::serve_search_tests::the_pressed_search_exhausts_its_bound"],
       "controls": [

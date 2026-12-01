@@ -261,7 +261,7 @@ class JudgeTlc(unittest.TestCase):
         self.assertEqual((report["code"], report["reason"], receipt["executed"]), (0, None, sorted(CASES)))
         self.assertEqual(report["unreached"], {
             "tla/Recovery.tla": "recovery: the span report failed: RuntimeError('x')",
-            "tla/Lifecycle.tla": "live-drain: the span report failed: RuntimeError('x')",
+            "tla/Lifecycle.tla": "get-seven-ahead: the span report failed: RuntimeError('x')",
             "tla/Identity.tla": "identity: the span report failed: RuntimeError('x')"})
         self.assertEqual(report["unreached_read"], {"cases": 0, "span_lines": 0})
 
@@ -438,7 +438,7 @@ class JudgeTlc(unittest.TestCase):
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`."""
         bounds = receipt["bounds"]["cases"]
         kills = [name for name, case in CASES.items() if CHECK.killing(case)]
-        self.assertEqual(len(kills), 51)
+        self.assertEqual(len(kills), 52)
         for name in kills:
             self.assertTrue(bounds[name].get("baseline") and bounds[name].get("mutated"), name)
         self.assertEqual(bounds["publish-missing-range"]["baseline"], "put")
@@ -1076,12 +1076,12 @@ class StaticContract(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_the_committed_tree_meets_the_contract_with_every_kill_case(self):
-        """The committed registry, cases and models pass, and the kill rules cover all 51 kill cases, the identity
+        """The committed registry, cases and models pass, and the kill rules cover all 52 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
         `ResultHasAdmission`, among them."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
-        self.assertEqual(len(basis), 51)
+        self.assertEqual(len(basis), 52)
         self.assertEqual(basis["admit-over-share"], {"baseline": "identity-share-of-one", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-put-cap"], {"baseline": "identity-put-caps", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-peer-put-cap"], {"baseline": "identity-peer-put-cap", "mutated": ["Admit", "Refuse"]})
