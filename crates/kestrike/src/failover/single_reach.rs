@@ -60,8 +60,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Label, Lineage, Reach, Record, ShardRecord,
-    TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Label, Layout, Lineage, Reach, Record,
+    ShardRecord, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -196,7 +196,7 @@ impl Restart<'_> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(refuse(SingleReachCheck::SuffixOnly));
         }
-        if !possible(&record) {
+        if !possible(&record, &volume.layout) {
             return Err(refuse(SingleReachCheck::Named));
         }
         page_cap(&record).map_err(refuse)?;
@@ -232,12 +232,11 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
-/// A checkpoint the record names is possible when it holds at least one unit and its capturing session is of the
-/// record's generation with an even epoch in `2..=2E`. A record that names no checkpoint passes.
-fn possible(record: &ShardRecord) -> bool {
+fn possible(record: &ShardRecord, layout: &Layout) -> bool {
     record.checkpoint.is_none_or(|named| {
         let epoch = u64::from(named.session as u32);
-        named.units >= 1
+        named.slot < layout.slots
+            && (1..=layout.slot_units).contains(&named.units)
             && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)

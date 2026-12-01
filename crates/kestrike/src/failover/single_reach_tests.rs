@@ -1127,6 +1127,53 @@ fn a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect() 
 }
 
 #[test]
+fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_its_connect() {
+    use crate::net::ownership::session_of;
+    let base = single(restart_fixture::shard_record(3), instance());
+    let layout = restart_fixture::volume_record().layout;
+    let generation = base.generation.get() as u32;
+    let named = |base: ShardRecord, slot, units| ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot,
+            units,
+            session: session_of(generation, 2),
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    for (slot, units) in [(layout.slots, 1), (layout.slots - 1, layout.slot_units + 1)] {
+        let at = format!("slot {slot}, {units} units");
+        let check =
+            refused_before_device(named(base, slot, units), restart_fixture::volume_record());
+        assert_eq!(check, SingleReachCheck::Named, "{at}");
+        let shared = named(restart_fixture::shard_record(3), slot, units);
+        let store = restart_fixture::store(shared, restart_fixture::volume_record());
+        let mut card = restart_fixture::Card::new();
+        let reserved = restart_fixture::restart()
+            .run(&mut client(&store), &restart_fixture::sample(), &mut card)
+            .unwrap_or_else(|refused| panic!("{at}: the reservation restart {refused:?}"));
+        assert_eq!(
+            shard_now(&store).attempts,
+            4,
+            "{at}: the reservation bump ran"
+        );
+        assert!(reserved.warm().is_some(), "{at}");
+    }
+    let (slot, units) = (layout.slots - 1, layout.slot_units);
+    let store = restart_store(named(base, slot, units));
+    let mut script = restart_script();
+    let (restarted, _) =
+        restarted(&store, &mut script).expect("the last slot at the slot's unit count reaches FB");
+    assert_eq!(script.calls(), ["start", "ready", "mint"]);
+    assert_eq!(shard_now(&store).attempts, 4, "the bump ran");
+    assert!(
+        restarted.warm().is_some(),
+        "the checkpoint is the warm source"
+    );
+}
+
+#[test]
 fn an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure()
  {
     let record = single(fresh_fixture::shard_record(0), instance());
