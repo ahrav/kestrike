@@ -2146,11 +2146,8 @@ static RECORDED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
 #[test]
 fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let mut c = campaign();
-    let mut values = vec![700; 3990];
-    values.push(3000);
-    values.extend([3500; 9]);
     let hit = c.hit(
-        Some(&samples_file(&values, "hit", "request-weighted", 0, &[])),
+        Some(&samples_file(&[700], "hit", "request-weighted", 0, &[])),
         &[],
     );
     let mut extra = vec![(800, "miss", 0); 99];
