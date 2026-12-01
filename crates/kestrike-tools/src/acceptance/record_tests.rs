@@ -1011,3 +1011,153 @@ fn an_edit_of_another_shape_panics() {
         assert!(panics(|| drop(edited(&edits))), "{edits:?} panics");
     }
 }
+
+/// Checks at `json::MAX_DEPTH` use a thread stack of this many bytes.
+const DEEP_STACK: usize = 2 << 20;
+
+fn on_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(DEEP_STACK)
+            .spawn_scoped(scope, work)
+            .expect("the thread starts")
+            .join()
+            .expect("the work returns")
+    })
+}
+
+fn nested_one(levels: usize) -> String {
+    format!("{}1{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// `check_citation` includes the entire `json::MAX_DEPTH`-level citation in its refusal. For a
+/// record at `json::MAX_DEPTH`, `check_citation` returns the entire judge and `check_class` walks
+/// it. The calling thread builds and drops each fixture, so the thread of [`DEEP_STACK`] bytes runs
+/// the checks alone.
+#[test]
+fn the_checks_run_on_values_at_the_nesting_bound() {
+    let levels = json::MAX_DEPTH;
+    let cite = json::parse(&nested_one(levels)).expect("JSON");
+    let refusal_sentence = format!(
+        "malformed acceptance record: class host-loss cites {}, which names no source and item",
+        nested_one(levels)
+    );
+    let judge = json::parse(&nested_one(levels - 3)).expect("JSON");
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["record", "sources", "comparisons", "judge"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        judge.clone(),
+    ])]);
+    let record = object(&record);
+    let class = object(member_of(record, "classes", &Text::from("host-loss")));
+    let (name, kind, column) = (
+        Text::from("host-loss"),
+        Text::from("hardware"),
+        Text::from("retention"),
+    );
+    let comparison = json::parse(r#""comparisons:s_membership/recovery""#).expect("JSON");
+    let (refused, returned, walked) = on_deep_stack(|| {
+        let refused = check_citation(&name, class, &kind, &column, &cite, record, &ctx);
+        let returned = check_citation(&name, class, &kind, &column, &comparison, record, &ctx);
+        let walked = check_class(&name, member_of(record, "classes", &name), record, &ctx);
+        (refused, returned, walked)
+    });
+    let refusal = refused.expect_err("a nested citation is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(refusal.sentence().to_str(), Some(refusal_sentence.as_str()));
+    let (returned_judge, item) = returned.expect("the comparison citation passes");
+    assert!(crate::python::equal(&returned_judge, &judge));
+    assert_eq!(item, "s_membership/recovery");
+    assert_eq!(walked, Ok(()));
+}
+
+fn text_value(word: &str) -> Value {
+    Value::String(Text::from(word))
+}
+
+/// `source_bytes` returns the bytes `check_source` requests and the resulting `owner`. The catalog
+/// record's `property` contains `"#120 "` followed by a string of `padding` copies of `x`.
+/// `source_bytes` constructs the context and `owner` before counting allocations.
+fn source_bytes(source: &str, record_id: &str, padding: usize) -> (usize, Object) {
+    let property = Value::Array(vec![
+        text_value("#120 "),
+        Value::String(Text::from("x".repeat(padding).as_str())),
+    ]);
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["ctx", "catalog", record_id, "property"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        property,
+    ])]);
+    let record = object(&record);
+    let name = Text::from(source);
+    let held = member_of(record, "sources", &name);
+    let mut owner = Object::new();
+    let (result, bytes) =
+        crate::heap::asked(|| check_source(&name, held, record, &ctx, &mut owner));
+    assert_eq!(result, Ok(()), "{source} passes");
+    (bytes, owner)
+}
+
+/// For model and simulation sources, increasing `property` padding from one byte to one mebibyte
+/// preserves `owner`. `check_source` requests fewer than 64 KiB above the one-byte baseline.
+#[test]
+fn a_source_of_another_kind_than_store_leaves_the_property_unwritten() {
+    for (source, record_id) in [
+        ("components", "join-capture-cut-durable-suffix-model"),
+        (
+            "cycles",
+            "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
+        ),
+    ] {
+        let (short, short_owner) = source_bytes(source, record_id, 1);
+        let (long, long_owner) = source_bytes(source, record_id, 1 << 20);
+        assert_eq!(short_owner, long_owner, "{source} leaves one owner");
+        assert!(
+            long.saturating_sub(short) < 64 << 10,
+            "{source} asks {long} bytes beside {short}"
+        );
+    }
+}
+
+/// `class_bytes` returns the number of bytes `check_class` requests for `host-loss` when the
+/// comparisons source's judge contains `width` copies of `1`. `class_bytes` builds the record and
+/// context before the count starts.
+fn class_bytes(width: usize) -> usize {
+    let judge = Value::Array(vec![json::parse("1").expect("JSON"); width]);
+    let (record, ctx) = edited(&[Value::Array(vec![
+        text_value("set"),
+        Value::Array(
+            ["record", "sources", "comparisons", "judge"]
+                .map(text_value)
+                .to_vec(),
+        ),
+        judge,
+    ])]);
+    let record = object(&record);
+    let name = Text::from("host-loss");
+    let class = member_of(record, "classes", &name);
+    let (result, bytes) = crate::heap::asked(|| check_class(&name, class, record, &ctx));
+    assert_eq!(result, Ok(()), "host-loss passes beside a judge of {width}");
+    bytes
+}
+
+/// A judge of 100,000 numbers, cited by each of the class's comparison citations, adds less than
+/// `(100_000 * size_of::<Value>()) / 16` bytes to `check_class`'s allocation requests relative to a
+/// one-element judge.
+#[test]
+fn a_class_borrows_the_judge_of_each_citation() {
+    let (narrow, wide) = (class_bytes(1), class_bytes(100_000));
+    let one_copy = 100_000 * std::mem::size_of::<Value>();
+    assert!(
+        wide.saturating_sub(narrow) < one_copy / 16,
+        "the wide judge asks {wide} bytes beside {narrow}"
+    );
+}
