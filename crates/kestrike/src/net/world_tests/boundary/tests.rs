@@ -185,17 +185,87 @@ fn withheld_transmits_return_on_their_nic_events() {
     );
 }
 
+/// The owner's false-positive count at each turn of `ran`.
+fn false_positives(ran: &Ran) -> Vec<u64> {
+    ran.seen.iter().map(|seen| seen.false_positives).collect()
+}
+
+/// The first turn whose count is one, where `counts` holds one or more
+/// zeros followed by one or more ones.
+fn collision_turn(counts: &[u64]) -> Option<usize> {
+    let rise = counts.iter().position(|&count| count != 0)?;
+    (rise > 0 && counts[rise..].iter().all(|&count| count == 1)).then_some(rise)
+}
+
 /// Whether the GET client's read of a key nothing was published under met
-/// a fingerprint collision: the owner's false-positive count crossed from
-/// zero to one between two turns and stayed there, and the read ended
+/// a fingerprint collision: the owner's false-positive count rose once from
+/// zero to one and stayed there ([`collision_turn`]), and the read ended
 /// `Missing` with no byte.
 fn collided(ran: &Ran) -> bool {
-    let crossed = ran
-        .seen
-        .windows(2)
-        .any(|pair| pair[0].false_positives == 0 && pair[1].false_positives == 1);
-    let last = ran.seen.last().map(|seen| seen.false_positives);
-    crossed && last == Some(1) && ran.get == Some((Some(Outcome::Missing), true))
+    collision_turn(&false_positives(ran)).is_some()
+        && ran.get == Some((Some(Outcome::Missing), true))
+}
+
+/// Each error begins with `{label}: `.
+fn collision_run(root: u64, plan: Option<super::super::Plan>, label: &str) -> Result<Ran, String> {
+    let (profile, own, goal) = named("boundary-collision", root)
+        .ok_or_else(|| format!("{label}: the catalog lacks the scenario"))?;
+    let plan = plan.unwrap_or(own);
+    let chooser = profile.recorder(&sites_for(&plan));
+    let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
+    if let Some(first) = first {
+        return Err(format!("{label}: first failure {first:?}"));
+    }
+    if ran.report.end != End::Done {
+        return Err(format!(
+            "{label}: the scenario reached no goal: the run ended {:?}",
+            ran.report.end
+        ));
+    }
+    if ran.get != Some((Some(Outcome::Missing), true)) {
+        return Err(format!(
+            "{label}: the read of the stranger key ended {:?}",
+            ran.get
+        ));
+    }
+    if ran.audit != Verdict::Pass {
+        return Err(format!("{label}: the audit judged {:?}", ran.audit));
+    }
+    Ok(ran)
+}
+
+/// `ran` witnesses a fingerprint collision when the publication was
+/// collected before the read of the stranger key was issued and the
+/// false-positive count rose from zero to one ([`collision_turn`]) at or
+/// after that issue.
+///
+/// # Errors
+///
+/// Each error begins with `root {root}: `.
+fn witnessed(ran: &Ran, root: u64) -> Result<(), String> {
+    let counts = false_positives(ran);
+    let Some(counted) = collision_turn(&counts) else {
+        return Err(format!(
+            "root {root}: no collision formed: false positives {:?} to {:?}, at most {:?}",
+            counts.first(),
+            counts.last(),
+            counts.iter().max()
+        ));
+    };
+    let published = upload_code(UploadOutcome::Published);
+    let collected = ran.first(ActionKind::PutOutcome, |outcome| outcome == published);
+    let issued = ran.first(ActionKind::Get, |outcome| outcome > 0);
+    if !matches!((collected, issued), (Some(collected), Some(issued)) if collected < issued) {
+        return Err(format!(
+            "root {root}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
+        ));
+    }
+    if !matches!(issued, Some(issued) if issued <= counted) {
+        return Err(format!(
+            "root {root}: the false positive was counted at turn {counted}, the read issued at turn {issued:?}"
+        ));
+    }
+    Ok(())
 }
 
 /// A read of an unpublished key on the resident object's fingerprint ends
@@ -204,76 +274,26 @@ fn collided(ran: &Ran) -> bool {
 ///
 /// # Errors
 ///
-/// A run failure yields an error naming the root and the first failure.
-/// Each root must reach `Done`, read `Missing` with no byte, move its
-/// false-positive count from 0 to 1 at or after the read's issue and hold
-/// it there, issue the read after the publication's collection, and pass
-/// its audit; root 1 with the keys apart must reach `Done`, read `Missing`
-/// and pass its audit at a false-positive count of 0.
+/// Errors of the keys-apart run begin with `root 1 with the keys apart`;
+/// every other error begins with `root {root}: `.
 #[allow(dead_code, reason = "the simulation worker's long-run case calls it")]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
-    const NAME: &str = "boundary-collision";
     const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
-    let published = upload_code(UploadOutcome::Published);
-    let judged = |root: u64, plan: Option<super::super::Plan>| {
-        let (profile, own, goal) = named(NAME, root).ok_or("the catalog lacks the scenario")?;
-        let plan = plan.unwrap_or(own);
-        let chooser = profile.recorder(&sites_for(&plan));
-        let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
-        if let Some(first) = first {
-            return Err(format!("root {root}: first failure {first:?}"));
-        }
-        if ran.report.end != End::Done {
-            return Err(format!(
-                "root {root}: the scenario reached no goal: the run ended {:?}",
-                ran.report.end
-            ));
-        }
-        if ran.get != Some((Some(Outcome::Missing), true)) {
-            return Err(format!(
-                "root {root}: the read of the stranger key ended {:?}",
-                ran.get
-            ));
-        }
-        if ran.audit != Verdict::Pass {
-            return Err(format!("root {root}: the audit judged {:?}", ran.audit));
-        }
-        Ok::<_, String>(ran)
-    };
+    const APART: &str = "root 1 with the keys apart";
     let mut lines = Vec::new();
     for root in ROOTS {
-        let ran = judged(root, None)?;
-        if !collided(&ran) {
-            let count = |seen: Option<&super::super::Seen>| seen.map(|seen| seen.false_positives);
-            return Err(format!(
-                "root {root}: no collision formed: false positives {:?} to {:?}",
-                count(ran.seen.first()),
-                count(ran.seen.last())
-            ));
-        }
-        let collected = ran.first(ActionKind::PutOutcome, |outcome| outcome == published);
-        let issued = ran.first(ActionKind::Get, |outcome| outcome > 0);
-        if !matches!((collected, issued), (Some(collected), Some(issued)) if collected < issued) {
-            return Err(format!(
-                "root {root}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
-            ));
-        }
-        let counted = ran.seen.iter().position(|seen| seen.false_positives == 1);
-        if !matches!((issued, counted), (Some(issued), Some(counted)) if issued <= counted) {
-            return Err(format!(
-                "root {root}: the false positive was counted at turn {counted:?}, the read issued at turn {issued:?}"
-            ));
-        }
+        let ran = collision_run(root, None, &format!("root {root}"))?;
+        witnessed(&ran, root)?;
         lines.push(format!(
             "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
         ));
     }
-    let apart = judged(1, Some(collision_plan(false)))?;
+    let apart = collision_run(1, Some(collision_plan(false)), APART)?;
     if apart.seen.is_empty() {
-        return Err("root 1 with the keys apart: the run recorded no turn".into());
+        return Err(format!("{APART}: the run recorded no turn"));
     }
     if apart.seen.iter().any(|seen| seen.false_positives != 0) {
-        return Err("root 1 with the keys apart: a false positive was counted".into());
+        return Err(format!("{APART}: a false positive was counted"));
     }
     lines.push(format!(
         "boundary: collision: {} roots; root 1 with the keys apart ended Missing with no false positive",
@@ -303,6 +323,29 @@ fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
     assert!(
         !collided(&apart),
         "a run with no collision fails the witness"
+    );
+}
+
+/// A collision requires at least one zero before the first one, and a
+/// count of one on every later turn.
+#[test]
+fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
+    assert_eq!(collision_turn(&[0, 0, 0, 1, 1, 1]), Some(3));
+    for counts in [&[0, 0, 0, 1, 0, 1][..], &[0, 1, 2], &[1, 1], &[0, 0], &[]] {
+        assert_eq!(collision_turn(counts), None, "{counts:?}");
+    }
+}
+
+#[test]
+fn the_collision_witness_refuses_a_run_with_the_keys_apart() {
+    let label = format!("root {ROOT}");
+    let ran = collision_run(ROOT, None, &label).unwrap();
+    assert_eq!(witnessed(&ran, ROOT), Ok(()));
+    let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
+    let refused = witnessed(&apart, ROOT).unwrap_err();
+    assert!(
+        refused.starts_with(&format!("root {ROOT}: no collision formed")),
+        "{refused}"
     );
 }
 
