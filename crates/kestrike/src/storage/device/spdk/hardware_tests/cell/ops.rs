@@ -277,12 +277,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 });
                 None
             }
-            Err(refused) => Some(match refused.refusal {
-                ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted | ReadRefusal::Submit(_) => {
-                    Outcome::Refused
-                }
-                _ => Outcome::Error,
-            }),
+            Err(refused) => Some(unread(refused.refusal)),
         }
     }
 
@@ -454,6 +449,19 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         Outcome::Hit
     } else {
         Outcome::Error
+    }
+}
+
+pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
+    use crate::storage::{Refusal, RefusalReason, SubmitRefusal};
+    match refusal {
+        ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::TableFull { .. }) => Outcome::Refused,
+        ReadRefusal::Submit(Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            ..
+        })) => Outcome::Refused,
+        _ => Outcome::Error,
     }
 }
 
