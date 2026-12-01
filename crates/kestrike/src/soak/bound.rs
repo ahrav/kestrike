@@ -126,22 +126,27 @@ pub(super) fn operator_inputs(
     if !matches!(recorded(), Some(Exclusion::SingleReach(_))) {
         return baseline.map(Some);
     }
-    operator_reservations(|name| match name {
-        "KESTRIKE_N_RESV" => Ok("2".to_owned()),
-        "KESTRIKE_T_PA" => Ok("1".to_owned()),
-        name => read(name),
-    })
-    .map(|_| None)
-    .map_err(|error| match error {
-        OperatorInputError::Invalid("KESTRIKE_T_REPORT or KESTRIKE_T_PA") => {
-            OperatorInputError::Invalid("KESTRIKE_T_REPORT")
-        }
-        error => error,
-    })
+    single_reach_inputs(&read).map(|()| None)
+}
+
+fn single_reach_inputs(read: Read<'_>) -> Result<(), OperatorInputError> {
+    let registrants = count(read, "KESTRIKE_N_REG")?;
+    let report = number(read, "KESTRIKE_T_REPORT")?;
+    let limits = ReservationLimits::new(registrants, 2, report, 1).map_err(|error| {
+        OperatorInputError::Invalid(match error {
+            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
+            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
+            crate::storage::ReservationLimitsError::Deadline => "KESTRIKE_T_REPORT",
+        })
+    })?;
+    match limits.report_bytes() as usize > HUGEPAGE.bytes() {
+        true => Err(OperatorInputError::Invalid("KESTRIKE_N_REG")),
+        false => Ok(()),
+    }
 }
 
 pub(super) fn recorded_exclusion(mappings: &Path) -> Option<Exclusion> {
-    let nvme = crate::bind::Mappings::read(mappings).ok()?.nvme?;
+    let nvme = crate::bind::Mappings::read_regular(mappings).ok()?.nvme?;
     exclusion(nvme.kind.name(), nvme.pci)
 }
 
@@ -518,8 +523,11 @@ pub fn soak_bound<W: Write>(
         mut client,
         read,
     } = opened;
-    let mut records = Renewal::new(&mut client);
-    records.enroll((reach != Reach::Shared).then_some(read));
+    let mut records = (reach != Reach::Shared).then(|| {
+        let mut records = Renewal::new(&mut client);
+        records.enroll(Some(read));
+        records
+    });
     let limits = reservations.filter(|_| reach == Reach::Shared);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
@@ -575,7 +583,7 @@ pub fn soak_bound<W: Write>(
         registration,
         disk,
         config,
-        (serving, session, Some(&mut records)),
+        (serving, session, records.as_mut()),
         &bound,
         receipt,
     )?;

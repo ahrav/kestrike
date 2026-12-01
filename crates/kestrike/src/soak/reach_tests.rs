@@ -100,6 +100,15 @@ fn run_over(
     window: u64,
     drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
 ) -> Result<Run, String> {
+    run_with(lock, device, (window, None), drive)
+}
+
+fn run_with(
+    lock: &mut OwnerLock,
+    device: &Media,
+    (window, looped): (u64, Option<std::time::Duration>),
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<Run, String> {
     let _gated = crate::storage::gated();
     let Opened {
         session,
@@ -143,10 +152,27 @@ fn run_over(
         now,
     };
     drive(&mut scene, lock);
-    let soak = scene.soak;
-    let (witnesses, windows) = (soak.witnesses(), soak.windows());
+    let Scene { soak, records, .. } = scene;
     let (readiness, format) = (soak.readiness(), soak.format_id());
-    let ended = soak.close();
+    let (ended, witnesses, windows) = match looped {
+        Some(run) => {
+            let ended = super::bound::soaked(soak, run, Some(records));
+            let cuts = String::from_utf8_lossy(&ended.receipt)
+                .lines()
+                .filter(|line| line.contains("\"cut\""))
+                .count();
+            let served = lifecycle(&ended.receipt).contains("served: true");
+            let witnesses = Witnesses {
+                served,
+                ..Witnesses::default()
+            };
+            (ended, witnesses, cuts as u64)
+        }
+        None => {
+            let (witnesses, windows) = (soak.witnesses(), soak.windows());
+            (soak.close(), witnesses, windows)
+        }
+    };
     let record = shard_now(lock);
     Ok(Run {
         failure: ended.failure,
@@ -564,4 +590,58 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
         Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
         "a file that records no kind ends with the baseline's refusal"
     );
+}
+
+/// The shipped loop hands its store handle to each step: a run of the loop over a blank single-reach disk serves
+/// and drains, and the same loop with the record read planted out ends `NeverServing`.
+#[test]
+fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
+    let looped = Some(std::time::Duration::from_millis(200));
+    let (state, mut lock) = scratch("reach-loop");
+    let run = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(run.witnesses.served, "{run:?}");
+    assert!(code(&run.line, "opened fresh"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert!(run.windows >= 8, "the loop cut many windows: {run:?}");
+    let planted = Unrenewed::planted();
+    let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
+    drop(planted);
+    assert_eq!(
+        unread.failure,
+        Some(SoakFailure::NeverServing),
+        "{unread:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+/// Tenancies drawn ahead of their opens each take their session at the open, so each names the shard record its
+/// own bump left and a second draw standing beside the first supersedes nothing.
+#[test]
+fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let draws = [(); 2].map(|()| super::draw(&mut setup.lock, own()));
+    for (at, draw) in draws.into_iter().enumerate() {
+        let tenancy = draw.take();
+        let record = shard_now(&setup.lock);
+        let records = tenancy.records.expect("a single-reach store handle");
+        let read = records.enrolled().expect("the bump's read");
+        assert_eq!(record.attempts as usize, at + 1);
+        assert_eq!(read.value(), &record, "draw {at} holds the current record");
+        assert_eq!(
+            tenancy.authority.session().target().attempts,
+            record.attempts,
+            "draw {at} names the record its own bump left"
+        );
+    }
 }

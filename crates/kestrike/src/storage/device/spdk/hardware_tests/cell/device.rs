@@ -61,6 +61,7 @@ pub(crate) fn no_iommu_allowed() -> bool {
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
     let drawn = authorities(lock, 1).pop_front()?.ok()?;
+    let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take())).ok()?;
     Some(drawn.authority.session().get())
 }
 
@@ -112,15 +113,14 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
         .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
-/// Draws `count` fixture authorities in session order; a draw the store refuses unwinds inside `tenure_authority` and reads `Refused` with the code `store`.
 pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
-) -> VecDeque<Result<crate::soak::Tenancy, Refused>> {
+) -> VecDeque<Result<crate::soak::Draw, Refused>> {
     (0..count)
         .map(|_| {
             let pair = pair()?;
-            catch_unwind(AssertUnwindSafe(|| crate::soak::tenancy(&mut lock.0, pair)))
+            catch_unwind(AssertUnwindSafe(|| crate::soak::draw(&mut lock.0, pair)))
                 .map_err(|_| Refused::new("store"))
         })
         .collect()
@@ -157,7 +157,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<crate::soak::Tenancy, Refused>>,
+    pub(crate) authorities: VecDeque<Result<crate::soak::Draw, Refused>>,
     pub(crate) records: Option<crate::soak::Records>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
@@ -311,6 +311,8 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        let drawn =
+            catch_unwind(AssertUnwindSafe(|| drawn.take())).map_err(|_| Refused::new("store"))?;
         self.records = drawn.records;
         Ok(drawn.authority)
     }

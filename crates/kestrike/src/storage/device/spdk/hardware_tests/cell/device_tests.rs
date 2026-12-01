@@ -187,7 +187,7 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
         let drawn = authorities(lock, count).into_iter();
         drawn
-            .map(|draw| draw.unwrap().authority.session().get())
+            .map(|draw| draw.unwrap().take().authority.session().get())
             .collect()
     };
     let ahead = sessions(&mut lock, 6);

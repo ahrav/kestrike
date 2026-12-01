@@ -327,8 +327,13 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
 fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
-    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
+    VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
+    open_in(dir, owner, volume, reach)
+}
+
+fn open_in(dir: PathBuf, owner: u32, volume: &str, reach: Reach) -> Result<Opened, String> {
+    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let store = LocalStore {
         dir: dir.clone(),
         owner,
@@ -450,36 +455,83 @@ const TENANCY_WINDOW_US: u64 = 10_000_000;
 const TENANCY_PERIOD_US: u64 = 1_000_000;
 
 #[cfg(test)]
-pub(crate) fn tenancy(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Tenancy {
+pub(crate) enum Draw {
+    Drawn(Box<Tenancy>),
+    Deferred {
+        dir: PathBuf,
+        owner: u32,
+        volume: String,
+        reach: Reach,
+        own: crate::failover::evidence::Pair,
+    },
+}
+
+#[cfg(test)]
+impl Draw {
+    pub(crate) fn take(self) -> Tenancy {
+        let (opened, own) = match self {
+            Self::Drawn(tenancy) => return *tenancy,
+            Self::Deferred {
+                dir,
+                owner,
+                volume,
+                reach,
+                own,
+            } => (open_in(dir, owner, &volume, reach).unwrap(), own),
+        };
+        let Opened {
+            session,
+            client,
+            read,
+        } = opened;
+        let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
+        records.enroll(Some(read));
+        let bounds =
+            crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)
+                .expect("a window above the period and the deadline");
+        let clock = Box::new(crate::storage::BootClock::default());
+        let authority = super::bound::tenure(bounds, session, own, clock, Some(&records));
+        Tenancy {
+            authority,
+            records: Some(records),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()
         .unwrap()
         .nvme
         .expect("the mappings record a volume");
-    let Opened {
-        session,
-        client,
-        read,
-    } = open(lock, &nvme).unwrap();
-    if read.value().reach == Reach::Shared {
+    let reach = reach(&nvme);
+    if reach == Reach::Shared {
         let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let session = open(lock, &nvme).unwrap().session;
         let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
-        return Tenancy {
+        return Draw::Drawn(Box::new(Tenancy {
             authority,
             records: None,
-        };
+        }));
     }
-    let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
-    records.enroll(Some(read));
-    let bounds =
-        crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)
-            .expect("a window above the period and the deadline");
-    let clock = Box::new(crate::storage::BootClock::default());
-    let authority = super::bound::tenure(bounds, session, own, clock, Some(&records));
-    Tenancy {
-        authority,
-        records: Some(records),
+    assert!(
+        attaches_kind(nvme.kind, nvme.pci),
+        "the driver attaches the recorded kind"
+    );
+    let (dir, owner) = store_dir(lock).unwrap();
+    Draw::Deferred {
+        dir,
+        owner,
+        volume: nvme.volume,
+        reach,
+        own,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn tenancy(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Tenancy {
+    draw(lock, own).take()
 }
 
 /// The fixture authority of [`tenure_authority`] whose machine serves the pair of the state directory's local
