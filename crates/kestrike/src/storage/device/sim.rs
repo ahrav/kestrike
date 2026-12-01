@@ -2544,12 +2544,21 @@ impl SimControl {
         core.quiesce = mode;
     }
 
-    pub(crate) fn land_attempt(&self, attempt: &Attempt) {
+    /// # Errors
+    ///
+    /// When `fits` rejects the attempt's range, `land_attempt` returns a `ScriptKind::Damage` refusal and leaves the media unchanged.
+    pub(crate) fn land_attempt(&self, attempt: &Attempt) -> Result<(), ScriptRefusal> {
         let mut core = self.0.borrow_mut();
+        core.fits(attempt.start, attempt.bytes.len() as u64)
+            .map_err(|reason| ScriptRefusal {
+                kind: ScriptKind::Damage,
+                reason,
+            })?;
         attempt.land(&core.store);
         if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(usize::try_from(attempt.start).unwrap(), attempt.bytes.len());
         }
+        Ok(())
     }
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {

@@ -1605,11 +1605,55 @@ fn a_cut_keeps_the_bytes_of_an_attempt_landed_after_a_journaled_write() {
             start: 0,
             bytes: vec![0x3C; LEN as usize],
         };
-        run.control.land_attempt(&replay);
+        run.control.land_attempt(&replay).unwrap();
         let cut = run.control.cut(seed);
         assert!(cut.sectors.is_empty(), "seed {seed}: {cut:?}");
         assert!(run.control.device(0, LEN as usize) == replay.bytes);
     }
+}
+
+#[test]
+fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
+    use super::sim::{Attempt, ScriptKind, ScriptReason, ScriptRefusal};
+    let arena = arena();
+    let sector = SECTOR as u64;
+    let store = media(CAPACITY + sector);
+    let run = Run::over(
+        &arena,
+        Kind::Hiding,
+        0,
+        REPORTED.journal_bytes,
+        Rc::clone(&store),
+    );
+    let edge = CAPACITY - sector;
+    let inside = Attempt {
+        start: edge,
+        bytes: vec![0xC3; SECTOR],
+    };
+    assert_eq!(run.control.land_attempt(&inside), Ok(()));
+    let past = Attempt {
+        start: edge,
+        bytes: vec![0x3C; 2 * SECTOR],
+    };
+    assert_eq!(
+        run.control.land_attempt(&past),
+        Err(ScriptRefusal {
+            kind: ScriptKind::Damage,
+            reason: ScriptReason::OutOfBounds {
+                start: edge,
+                len: 2 * sector,
+            },
+        })
+    );
+    let media = store.borrow();
+    assert!(
+        media[edge as usize..CAPACITY as usize] == [0xC3; SECTOR],
+        "the attempt at the edge landed and the refused one left it"
+    );
+    assert!(
+        media[CAPACITY as usize..] == [0; SECTOR],
+        "the refusal leaves the media past the capacity as it was"
+    );
 }
 
 #[test]
