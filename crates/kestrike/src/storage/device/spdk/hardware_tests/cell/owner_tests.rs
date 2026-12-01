@@ -3,8 +3,8 @@
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
-    BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, RETIRING, Refused, Shape, Storages,
-    Tenure, clean_stop, open, remove_store_with, stop, zero,
+    self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, RETIRING, Refused, Shape,
+    Storages, Tenure, open, remove_store_with, stop,
 };
 use super::sim::Sim;
 use super::state;
@@ -40,6 +40,17 @@ impl Drop for Scratch {
 
 const SEED: u64 = 6;
 const KEYS: u64 = 12;
+
+fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &std::path::Path, shape: &Shape) -> Result<(), Cut> {
+    owner::zero(rig, dir, shape, &mut || Ok(()))
+}
+
+fn clean_stop<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+) -> Result<OwnerFile, Cut> {
+    owner::clean_stop(rig, tenure, &mut || Ok(()))
+}
 
 fn scripted<T>(
     outcomes: Vec<(RecordStep, Scripted)>,
@@ -3060,4 +3071,125 @@ fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
     let one = sessions[1] - sessions[0];
     assert_eq!(record.session.unwrap() - sessions[1], one);
     stop(&mut rig, tenure).unwrap();
+}
+
+/// A gate that admits its first `passes` calls and then returns the cut `limit`.
+fn admitting(passes: u32) -> impl FnMut() -> Result<(), Cut> {
+    let mut calls = 0;
+    move || {
+        calls += 1;
+        match calls > passes {
+            true => Err(Cut::new("limit")),
+            false => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    let store = dir.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    let turns = |marks: &[Mark]| -> Vec<Mark> {
+        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
+        marks.iter().filter(turn).copied().collect()
+    };
+
+    state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        owner::zero(rig, dir, &shape(), &mut admitting(0))
+    });
+    assert_eq!(zeroed, Err(Cut::new("limit")));
+    assert_eq!(turns(&marks), [], "{marks:?}");
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert!(
+        rig.media.borrow()[..prefix]
+            .iter()
+            .all(|&byte| byte == 0xA5)
+    );
+
+    let stops = rig.stops;
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        owner::zero(rig, dir, &shape(), &mut admitting(2))
+    });
+    assert_eq!(zeroed, Err(Cut::new("limit")));
+    let stopped = Mark::Stop {
+        store: true,
+        writes: 1,
+    };
+    assert_eq!(turns(&marks), [Mark::Driver { owner: false }, stopped]);
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    let written = (rig.media.borrow()[..prefix].iter())
+        .position(|&byte| byte != 0)
+        .unwrap();
+    assert!(
+        written > 0 && written < prefix,
+        "one span of {prefix} bytes"
+    );
+    assert!(
+        rig.media.borrow()[written..prefix]
+            .iter()
+            .all(|&byte| byte == 0xA5)
+    );
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| zero(rig, dir, &shape()));
+    zeroed.unwrap();
+    let [_, Mark::Stop { writes, .. }] = turns(&marks)[..] else {
+        panic!("{marks:?}");
+    };
+    assert_eq!(writes, prefix.div_ceil(written));
+    assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner_file() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let small = |key| Request {
+        class: 0,
+        ..request(Op::Fill, key)
+    };
+    let fills: Vec<Request> = (0..shape().keys).map(small).collect();
+    let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
+    let mut whole = None;
+    for passes in [u32::MAX, 0, 1] {
+        zero(&mut rig, dir, &shape()).unwrap();
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, dir, &storages);
+        let acked = drive(&mut rig, dir, &mut tenure, &fills);
+        assert_eq!(acked, vec![Outcome::Acked; fills.len()]);
+        let (before, stops) = (accepted(&rig), rig.stops);
+        let (stopped, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+            owner::clean_stop(rig, tenure, &mut admitting(passes))
+        });
+        let taken = (marks.iter()).find_map(|mark| match mark {
+            Mark::Stop { writes, .. } => Some(*writes - before),
+            _ => None,
+        });
+        let wrote = taken.unwrap_or_else(|| panic!("no driver stop: {marks:?}"));
+        assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+        let Some((units, all)) = whole else {
+            let file = stopped.unwrap();
+            assert!(file.captured.named.units >= 2, "{file:?}");
+            whole = Some((file.captured.named.units as usize, wrote));
+            continue;
+        };
+        assert_eq!(stopped, Err(Cut::new("limit")), "{passes} passes");
+        assert_eq!(wrote * units, all * passes as usize, "{passes} passes");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, dir, &storages);
+        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+        stop(&mut rig, tenure).unwrap();
+    }
 }
