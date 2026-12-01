@@ -46,7 +46,8 @@ use crate::storage::warm_sim::{
     wide_storage,
 };
 use crate::storage::warm_sim::{
-    block_unit, live_only_insert, region, shard_store_with, suffix_block, tenure_replacing,
+    block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
+    tenure_replacing,
 };
 use crate::storage::{
     CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD, EngineBudget,
@@ -2542,7 +2543,7 @@ fn a_newer_view_naming_a_foreign_checkpoint_stops_the_open_before_a_unit_write()
     });
 }
 
-/// How the capture mutex stands when the reopen's placement takes it.
+/// How the capture mutex and the storage stand when the reopen's placement takes the mutex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtPlacement {
     /// Another holder has the mutex.
@@ -2551,21 +2552,26 @@ enum AtPlacement {
     Poisoned,
     /// The owner closed.
     Closed,
+    /// The capture holds the mark of the close's drain: the placement succeeds and the start after it refuses
+    /// `Drained`.
+    Drained,
 }
 
 /// What a capture start owed with the log reopen still due did, read directly after its turn: whether it refused every
-/// later start, whether it released the kept unit buffers, and what the planned pass it served was told.
+/// later start, whether it released the kept unit buffers, what the planned pass it served was told, and whether it
+/// counted a refused start.
 #[derive(Debug, PartialEq, Eq)]
 struct Placed {
     refused_later: bool,
     released: bool,
     planned: Option<crate::failover::planned::Published>,
     asked: bool,
+    counted: bool,
 }
 
 /// Serves a capturing tenure to its first Publish, which leaves it kept unit buffers. Once the pass is idle, the
 /// duties owe the log reopen, a publication and a planned capture start, and the capture's turn runs with the mutex
-/// as `at` says. Returns what that turn did.
+/// and the storage as `at` says. Returns what that turn did.
 fn placement_under(at: AtPlacement) -> Placed {
     use super::roll::Asked;
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -2597,6 +2603,7 @@ fn placement_under(at: AtPlacement) -> Placed {
                 let capture = duties.capture.as_mut().unwrap();
                 (capture.publish_due, capture.start_at) = (true, 0);
                 duties.rolling.as_mut().unwrap().capture = Some(Asked::Start);
+                let refused = duties.capture.as_ref().unwrap().refused;
                 match at {
                     AtPlacement::Busy => {
                         let exit = storage.with_suffix(|_| duties.capture(owner, now));
@@ -2616,6 +2623,10 @@ fn placement_under(at: AtPlacement) -> Placed {
                         owner.close(now);
                         assert_eq!(duties.capture(owner, now), None);
                     }
+                    AtPlacement::Drained => {
+                        assert!(mark_drained(storage), "the capture mutex is free");
+                        assert_eq!(duties.capture(owner, now), None);
+                    }
                 }
                 let capture = duties.capture.as_ref().unwrap();
                 assert!(matches!(capture.pass, Pass::Idle), "{at:?}: a pass started");
@@ -2625,6 +2636,7 @@ fn placement_under(at: AtPlacement) -> Placed {
                     released: capture.kept.is_empty(),
                     planned: roll.published,
                     asked: roll.capture == Some(Asked::Start),
+                    counted: capture.refused != refused,
                 });
                 None
             },
@@ -2647,6 +2659,7 @@ fn a_poisoned_capture_at_the_reopen_s_placement_refuses_every_later_start() {
             released: true,
             planned: Some(crate::failover::planned::Published::Refused),
             asked: false,
+            counted: false,
         }
     );
 }
@@ -2662,6 +2675,23 @@ fn a_closed_owner_at_the_reopen_s_placement_refuses_every_later_start() {
             released: true,
             planned: Some(crate::failover::planned::Published::Refused),
             asked: false,
+            counted: false,
+        }
+    );
+}
+
+/// Terminal: a start the storage refuses `Drained`, as it does once the close's drain ended a mapping, refuses every
+/// later start, releases the kept unit buffers, tells the planned pass `Refused` and counts no refused start.
+#[test]
+fn a_drained_storage_at_the_start_refuses_every_later_start() {
+    assert_eq!(
+        placement_under(AtPlacement::Drained),
+        Placed {
+            refused_later: true,
+            released: true,
+            planned: Some(crate::failover::planned::Published::Refused),
+            asked: false,
+            counted: false,
         }
     );
 }
@@ -2677,6 +2707,7 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
             released: false,
             planned: None,
             asked: true,
+            counted: false,
         }
     );
 }
