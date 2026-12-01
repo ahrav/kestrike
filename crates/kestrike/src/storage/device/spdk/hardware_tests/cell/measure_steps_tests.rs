@@ -932,7 +932,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     let plant = |text: &str| {
         std::fs::create_dir(&store).unwrap();
         std::fs::write(store.join("watermark"), text).unwrap();
-        std::fs::write(store.join("volume-vol0abc"), text).unwrap();
+        std::fs::write(store.join("volume-vol-0123456789abcdef0"), text).unwrap();
     };
     let read = |name: &str| std::fs::read_to_string(store.join(name)).ok();
     let old = Some("the old watermark\n".to_owned());
@@ -949,7 +949,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
         Ok(())
     );
     assert_eq!(
-        (read("watermark"), read("volume-vol0abc")),
+        (read("watermark"), read("volume-vol-0123456789abcdef0")),
         (old.clone(), old.clone())
     );
     assert!(!kept.exists());
@@ -977,7 +977,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
         Ok(())
     );
     assert_eq!(
-        (read("watermark"), read("volume-vol0abc")),
+        (read("watermark"), read("volume-vol-0123456789abcdef0")),
         (old.clone(), old)
     );
     assert!(!kept.exists() && !dir.join("soak-store.removed").exists());
@@ -1013,7 +1013,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert!(kept.is_dir());
     assert_eq!(recover_store(dir).map_err(|cut| cut.what), Ok(()));
     assert_eq!(
-        (read("watermark"), read("volume-vol0abc")),
+        (read("watermark"), read("volume-vol-0123456789abcdef0")),
         (earlier.clone(), earlier)
     );
     assert!(!kept.exists() && !dir.join("soak-store.removed").exists());
