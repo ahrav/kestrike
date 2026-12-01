@@ -39,7 +39,9 @@ pub const JUDGES: [(&str, &[&str]); 3] = [
     ("comparison", &["hardware"]),
 ];
 
-/// `JOBS` maps each evidence kind to the set of catalog jobs whose records supply that evidence.
+/// The evidence kinds `model` and `simulation`, each with the set of catalog jobs whose records
+/// supply it. A record of an obligation source of another kind passes where its job is no `model`
+/// job.
 pub const JOBS: [(&str, &[&str]); 2] = [
     ("model", &["quint"]),
     ("simulation", &["workspace", "long-run"]),
@@ -48,12 +50,15 @@ pub const JOBS: [(&str, &[&str]); 2] = [
 /// The issue that owns store evidence.
 pub const STORE: &str = "#123";
 
-/// The keys of every source, a set.
+/// The keys every source holds, a set. An `obligation` source holds `records` beside them, and a
+/// `model` obligation source `families` too.
 pub const SOURCE_KEYS: [&str; 6] = ["issue", "kind", "judge", "evidence", "classes", "columns"];
 
 /// The keys of a class, a set.
 pub const CLASS_KEYS: [&str; 6] = ["frame", "cold", "package", "meaning", "evidence", "unrun"];
 
+/// Each issue with the evidence kind it is quoted under, a set. [`check_source`] reads the issue of
+/// each pair.
 pub const ISSUES: [(&str, &str); 7] = [
     ("blotter issue 1193", "simulation"),
     ("#122", "model"),
@@ -155,7 +160,7 @@ fn refused(message: impl FnOnce() -> Text) -> Result<(), Refusal> {
     refuse(false, message)
 }
 
-fn fault(what: &Text, key: &Text) -> Refusal {
+fn fault(what: &str, key: &Text) -> Refusal {
     Refusal::fault(text!(
         "the acceptance check reads member ",
         key.repr(),
@@ -167,7 +172,7 @@ fn fault(what: &Text, key: &Text) -> Refusal {
 
 /// `value[key]` of a decoded value: the member of an object, and a fault where the object lacks the
 /// key or the value is no object.
-fn member<'v>(value: &'v Value, key: &Text, what: &Text) -> Result<&'v Value, Refusal> {
+fn member<'v>(value: &'v Value, key: &Text, what: &str) -> Result<&'v Value, Refusal> {
     match value {
         Value::Object(object) => object.get_text(key).ok_or_else(|| fault(what, key)),
         _ => Err(fault(what, key)),
@@ -175,7 +180,10 @@ fn member<'v>(value: &'v Value, key: &Text, what: &Text) -> Result<&'v Value, Re
 }
 
 fn at<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, Refusal> {
-    member(value, &Text::from(key), &Text::from(what))
+    match value {
+        Value::Object(object) => field(object, key, what),
+        _ => Err(fault(what, &Text::from(key))),
+    }
 }
 
 /// The object a lookup with a default reads, and a fault for a value of another kind.
@@ -205,11 +213,11 @@ fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
 /// `set_of` returns the members `iterated(value)` yields, and a fault when `iterated(value)` yields
 /// `None` or [`hashable`] refuses a member.
 fn set_of<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
-    let members = members(value, what)?;
-    for item in members.iter() {
-        hashable(item, what)?;
+    let items = members(value, what)?;
+    for item in items.iter() {
+        hashable(item, &format!("a member of {what}"))?;
     }
-    Ok(members)
+    Ok(items)
 }
 
 fn members<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
@@ -227,22 +235,34 @@ fn holds(members: &[Value], value: &Value) -> bool {
 }
 
 /// `needle in haystack`: a key of an object, a member of an array by [`same`], or a substring of a
-/// text. An object haystack requires a hashable needle and a text haystack a text needle; a haystack
-/// of another kind, or a needle that breaks either requirement, returns a fault.
+/// text. An array or object needle in an object haystack, a non-text needle in a text haystack, and
+/// a haystack of another kind each return a fault; `what` names the haystack.
 fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
     match (haystack, needle) {
-        (Value::Object(object), _) => {
-            hashable(needle, what)?;
-            Ok(matches!(needle, Value::String(key) if object.get_text(key).is_some()))
-        }
+        (Value::Object(_), Value::Array(_) | Value::Object(_)) => Err(Refusal::fault(text!(
+            "the acceptance check looks up an array or an object among the keys of ",
+            what
+        ))),
+        (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
+        (Value::Object(_), _) => Ok(false),
         (Value::Array(items), _) => Ok(holds(items, needle)),
         (Value::String(text), Value::String(needle)) => Ok(text.contains(needle)),
+        (Value::String(_), _) => Err(Refusal::fault(text!(
+            "the acceptance check searches the text ",
+            what,
+            " for a value that is no text"
+        ))),
         _ => Err(Refusal::fault(text!(
             "the acceptance check searches ",
             what,
-            ", which holds no member of that kind"
+            ", which is no text, array or object"
         ))),
     }
+}
+
+fn among_classes(frame_class: &Value, ctx: &Context) -> Result<bool, Refusal> {
+    hashable(frame_class, "a class's frame class")?;
+    Ok(ctx.classes.iter().any(|&at| is(frame_class, at)))
 }
 
 fn is(value: &Value, word: &str) -> bool {
@@ -262,30 +282,31 @@ fn keys_are(object: &Object, keys: &[&str]) -> bool {
 }
 
 fn texts_in(value: &Value, names: &[&str]) -> bool {
-    mf::texts(value)
-        && strings(value)
+    texts_of(value).is_some_and(|items| {
+        items
             .iter()
             .all(|item| names.iter().any(|&name| **item == name))
+    })
 }
 
-/// `strings` returns an array's text members in input order and an empty vector for other inputs.
-fn strings(value: &Value) -> Vec<&Text> {
+/// `texts_of` returns the members of `value` where [`mf::texts`] holds of it, in input order.
+fn texts_of(value: &Value) -> Option<Vec<&Text>> {
     match value {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(text) => Some(text),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+        Value::Array(items) if mf::texts(value) => Some(
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(text) => Some(text),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
 fn field<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v Value, Refusal> {
-    object
-        .get(key)
-        .ok_or_else(|| fault(&Text::from(what), &Text::from(key)))
+    object.get(key).ok_or_else(|| fault(what, &Text::from(key)))
 }
 
 fn cold(class: &Object) -> Result<bool, Refusal> {
@@ -295,7 +316,12 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
 /// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
 /// than `#122`; the rules over Quint cases run for a `model` source alone. Each record id the source
-/// names enters `owner` under `name` on first encounter, before the rules over that record run.
+/// names enters `owner` under `name` on first encounter, before the rules over that record run, and
+/// stays there after a refusal or a fault: `owner` is one map across the calls of a whole check.
+///
+/// The checks write and compare values by recursion over their nesting, so every value a call reads
+/// must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`](crate::json::MAX_DEPTH)
+/// levels; this holds of [`check_citation`] and [`check_class`] too.
 pub fn check_source(
     name: &Text,
     source: &Value,
@@ -342,14 +368,17 @@ pub fn check_source(
         },
     )?;
     let classes = held("classes");
-    let credited = mf::texts(classes) && {
-        let named = set_of(
-            field(record, "classes", "the record")?,
-            "the record's classes",
-        )?;
-        strings(classes)
-            .into_iter()
-            .all(|class| holds(&named, &Value::String(class.clone())))
+    let credited = match texts_of(classes) {
+        Some(classes) => {
+            let named = set_of(
+                field(record, "classes", "the record")?,
+                "the record's classes",
+            )?;
+            classes
+                .into_iter()
+                .all(|class| holds(&named, &Value::String(class.clone())))
+        }
+        None => false,
     };
     refuse(credited, || text!("source ", name, " classes"))?;
     refuse(texts_in(held("columns"), &COLUMNS), || {
@@ -393,33 +422,31 @@ fn obligation(
     let records = s
         .get("records")
         .expect("keys_are holds records in an obligation source");
-    refuse(mf::texts(records), || {
-        text!("source ", name, " records are no distinct non-empty list")
-    })?;
-    let ids = strings(records);
+    let Some(ids) = texts_of(records) else {
+        return refused(|| text!("source ", name, " records are no distinct non-empty list"));
+    };
     refuse(
         ids.iter().all(|id| ctx.catalog.get_text(id).is_some()),
         || text!("source ", name, " names an unknown record"),
     )?;
     let mut entries = Vec::with_capacity(ids.len());
     for id in &ids {
-        let first = match owner.get_text(id) {
-            Some(held) => equal(held, &Value::String(name.clone())),
-            None => {
-                owner.insert((*id).clone(), Value::String(name.clone()));
-                true
+        match owner.get_text(id) {
+            Some(held) if !equal(held, &Value::String(name.clone())) => {
+                let held = str_of(held);
+                return refused(|| {
+                    text!("record ", id, " belongs to sources ", held, " and ", name)
+                });
             }
-        };
-        refuse(first, || {
-            let held = owner.get_text(id).map(str_of).unwrap_or_default();
-            text!("record ", id, " belongs to sources ", held, " and ", name)
-        })?;
+            Some(_) => {}
+            None => owner.insert((*id).clone(), Value::String(name.clone())),
+        }
         let Value::Object(entry) = ctx
             .catalog
             .get_text(id)
             .expect("every id names a catalog record")
         else {
-            return Err(fault(&Text::from("a catalog record"), &Text::from("job")));
+            return Err(fault("a catalog record", &Text::from("job")));
         };
         let job = field(entry, "job", "a catalog record")?;
         hashable(job, "the job of a catalog record")?;
@@ -441,9 +468,13 @@ fn obligation(
                 " evidence"
             )
         })?;
-        let property = entry.get("property").map(str_of).unwrap_or_default();
         refuse(
-            !is(kind, "store") || property.starts_with(&text!(STORE, " ")),
+            !is(kind, "store")
+                || entry
+                    .get("property")
+                    .map(str_of)
+                    .unwrap_or_default()
+                    .starts_with(&text!(STORE, " ")),
             || {
                 text!(
                     "record ",
@@ -459,48 +490,59 @@ fn obligation(
     if !is(kind, "model") {
         return Ok(());
     }
+    model_families(name, s, entries, &cases)
+}
+
+fn model_families(
+    name: &Text,
+    s: &Object,
+    entries: Vec<&Object>,
+    cases: &[Value],
+) -> Result<(), Refusal> {
     let mut named: Vec<Value> = Vec::new();
     for entry in entries {
-        let mut tests =
-            set_of(field(entry, "tests", "a catalog record")?, "its tests")?.into_owned();
+        let tests = members(
+            field(entry, "tests", "a catalog record")?,
+            "a catalog record's tests",
+        )?;
         let controls = members(
             field(entry, "controls", "a catalog record")?,
             "a catalog record's controls",
         )?;
+        let mut read: Vec<&Value> = tests.iter().collect();
         for control in controls.iter() {
-            let test = at(control, "test", "a control of a catalog record")?;
-            hashable(test, "the test of a control")?;
-            tests.push(test.clone());
+            read.push(at(control, "test", "a control of a catalog record")?);
         }
-        for test in tests {
-            if !holds(&named, &test) {
-                named.push(test);
+        for test in read {
+            hashable(test, "a case a catalog record names")?;
+            if !holds(&named, test) {
+                named.push(test.clone());
             }
         }
     }
     let families = s
         .get("families")
         .expect("keys_are holds families in a model source");
-    refuse(mf::texts(families), || {
-        text!("source ", name, " families are no distinct non-empty list")
-    })?;
-    refuse(named.iter().all(|test| holds(&cases, test)), || {
+    let Some(families) = texts_of(families) else {
+        return refused(|| text!("source ", name, " families are no distinct non-empty list"));
+    };
+    refuse(named.iter().all(|test| holds(cases, test)), || {
         text!("source ", name, " names a case expected.json lacks")
     })?;
-    for family in strings(families) {
-        let mut members = Vec::new();
-        for case in cases.iter() {
+    for family in families {
+        let mut family_cases = Vec::new();
+        for case in cases {
             let Value::String(case) = case else {
                 return Err(Refusal::fault(Text::from(
                     "the acceptance check reads a Quint case that is no text as a family member",
                 )));
             };
             if case.starts_with(family) {
-                members.push(case);
+                family_cases.push(case);
             }
         }
-        let covered = !members.is_empty()
-            && members
+        let covered = !family_cases.is_empty()
+            && family_cases
                 .iter()
                 .all(|&case| holds(&named, &Value::String(case.clone())));
         refuse(covered, || {
@@ -520,7 +562,9 @@ fn obligation(
 /// `source:item`, split at the first `:`. After the source's `kind`, `classes` and `columns` and the
 /// cold class's retention, the judge decides the rest: an `obligation` source's records hold the
 /// item, a `package` citation names the column's package verdict, and any other judge's item is a
-/// comparison row `field/stratum` of the class's frame class.
+/// comparison row `field/stratum` of the class's frame class. A `package` citation needs a class
+/// `package` that is not null; whether the manifest gives that package to the class is a rule of
+/// [`check_class`].
 pub fn check_citation(
     name: &Text,
     class: &Object,
@@ -595,7 +639,6 @@ pub fn check_citation(
         )
     })?;
     let judge = at(s, "judge", cited)?;
-    let cite = Value::String(text!(source, ":", item));
     if is(judge, "obligation") {
         let records = at(s, "records", cited)?;
         refuse(
@@ -605,7 +648,7 @@ pub fn check_citation(
                     "class ",
                     name,
                     " cites ",
-                    str_of(&cite),
+                    str_of(cite),
                     ", a record outside source ",
                     source
                 )
@@ -629,7 +672,7 @@ pub fn check_citation(
                 "class ",
                 name,
                 " cites ",
-                str_of(&cite),
+                str_of(cite),
                 " under ",
                 column,
                 ": a class reads its own package's ",
@@ -638,7 +681,7 @@ pub fn check_citation(
             )
         })?;
     } else {
-        comparison(name, class, kind, column, &cite, &item, ctx)?;
+        comparison(name, class, kind, column, cite, &item, ctx)?;
     }
     Ok((judge.clone(), item))
 }
@@ -710,9 +753,9 @@ fn measured(
         return Ok(false);
     }
     let frame = ctx.records.get(RecordKind::Frame).document();
-    let comparison = at(frame, "comparison", "the frame")?;
+    let frame_comparison = at(frame, "comparison", "the frame")?;
     let cells = mapping(
-        at(comparison, "cells", "the frame's comparison")?,
+        at(frame_comparison, "cells", "the frame's comparison")?,
         "the comparison's cells",
     )?;
     let held = match cells.get_text(row) {
@@ -723,15 +766,12 @@ fn measured(
         return Ok(false);
     }
     let classes = mapping(
-        at(comparison, "row_classes", "the frame's comparison")?,
+        at(frame_comparison, "row_classes", "the frame's comparison")?,
         "the comparison's row classes",
     )?;
     let classed = match classes.get_text(row) {
         Some(classes) => search(frame_class, classes, "a row's classes")?,
-        None => {
-            hashable(frame_class, "a class's frame class")?;
-            ctx.classes.iter().any(|&at| is(frame_class, at))
-        }
+        None => among_classes(frame_class, ctx)?,
     };
     if !classed {
         return Ok(false);
@@ -739,7 +779,7 @@ fn measured(
     let fields = mapping(at(frame, "fields", "the frame")?, "the frame's fields")?;
     let stages = mapping(at(frame, "stages", "the frame")?, "the frame's stages")?;
     let entry = stages.get_text(row).or_else(|| fields.get_text(row));
-    let entry = entry.ok_or_else(|| fault(&Text::from("the frame's fields and stages"), row))?;
+    let entry = entry.ok_or_else(|| fault("the frame's fields and stages", row))?;
     let evidence = at(entry, "evidence", "a frame field")?;
     search(
         &Value::String(kind.clone()),
@@ -770,18 +810,15 @@ pub fn check_class(
     let frame_class = held("frame");
     let framed = match frame_class {
         Value::Null => true,
-        _ => {
-            hashable(frame_class, "a class's frame class")?;
-            ctx.classes.iter().any(|&at| is(frame_class, at))
-        }
+        _ => among_classes(frame_class, ctx)?,
     };
     refuse(framed, || {
         text!("class ", name, " frame class ", repr(frame_class))
     })?;
-    let cold = match frame_class {
+    let frame_cold = match frame_class {
         Value::String(frame_class) => {
             let classes = at(frame, "classes", "the frame")?;
-            let entry = member(classes, frame_class, &Text::from("the frame's classes"))?;
+            let entry = member(classes, frame_class, "the frame's classes")?;
             match at(entry, "cold", "a frame class")? {
                 Value::Bool(cold) => *cold,
                 _ => {
@@ -796,7 +833,7 @@ pub fn check_class(
         _ => false,
     };
     refuse(
-        matches!(held("cold"), Value::Bool(held) if *held == cold),
+        matches!(held("cold"), Value::Bool(class_cold) if *class_cold == frame_cold),
         || {
             text!(
                 "class ",
@@ -846,20 +883,21 @@ pub fn check_class(
             message,
         )?;
         for (column, cites) in columns.iter() {
-            refuse(mf::texts(cites), || {
-                text!(
-                    "class ",
-                    name,
-                    " ",
-                    kind,
-                    " ",
-                    column,
-                    " citations are no distinct non-empty list"
-                )
-            })?;
             let cites = match cites {
-                Value::Array(cites) => cites.as_slice(),
-                _ => &[],
+                Value::Array(items) if mf::texts(cites) => items,
+                _ => {
+                    return refused(|| {
+                        text!(
+                            "class ",
+                            name,
+                            " ",
+                            kind,
+                            " ",
+                            column,
+                            " citations are no distinct non-empty list"
+                        )
+                    });
+                }
             };
             for cite in cites {
                 let (judge, item) = check_citation(name, c, kind, column, cite, record, ctx)?;
@@ -908,19 +946,11 @@ fn package_owned(packages: &Value, package: &Value, name: &Text) -> Result<bool,
 /// `declares_each_kind` holds where `evidence` and `unrun` share no kind, together hold each kind
 /// of [`EVIDENCE`] and nothing more, and each unrun reason is a text.
 fn declares_each_kind(evidence: &Object, unrun: &Object) -> bool {
-    let disjoint = evidence
-        .iter()
-        .all(|(kind, _)| unrun.get_text(kind).is_none());
-    let kinds: BTreeSet<&Text> = evidence
-        .iter()
-        .chain(unrun.iter())
-        .map(|(kind, _)| kind)
-        .collect();
-    let every = kinds.len() == EVIDENCE.len()
-        && kinds
+    evidence.len().checked_add(unrun.len()) == Some(EVIDENCE.len())
+        && EVIDENCE
             .iter()
-            .all(|kind| EVIDENCE.iter().any(|&at| **kind == at));
-    disjoint && every && unrun.iter().all(|(_, why)| mf::text(why))
+            .all(|&kind| evidence.get(kind).is_some() != unrun.get(kind).is_some())
+        && unrun.iter().all(|(_, why)| mf::text(why))
 }
 
 /// `required_rows` returns the row `term/stratum` of each stratum of each retention term whose
