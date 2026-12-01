@@ -1546,3 +1546,42 @@ fn a_block_whose_header_verifies_and_whose_chunk_crc_fails_is_the_tail_above_the
         }]
     );
 }
+
+#[test]
+fn a_hole_of_an_insert_past_only_the_limits_is_listed_limited_and_every_other_damage_is_not() {
+    let past = wide(limits().slot_count, 0, 1);
+    let mut foreign = wide(1, 8, 1);
+    foreign.session += 1 << 32;
+    for (entry, limited) in [(past, true), (foreign, false)] {
+        let mut medium = Medium::default();
+        let head = medium.write(0, packed(0, &[Record::Insert(entry)]));
+        let load = medium.replay(&[], 0, &[suffix(0, head, head)]);
+        let damage = vec![Hole {
+            lsn: 0,
+            cause: BlockHole::Content,
+        }];
+        assert_eq!(load.report.damage, damage);
+        assert_eq!(load.report.limited.is_empty(), !limited, "{limited}");
+    }
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
+    medium.damage(0);
+    let load = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    assert_eq!(load.report.damage.len(), 1);
+    assert!(load.report.limited.is_empty(), "a failed crc is no limit");
+}
+
+#[test]
+fn a_suffix_past_its_region_is_listed_overlong_and_a_failed_read_is_counted_missed() {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 6)], |_| true);
+    assert_eq!(load.report.overlong, vec![4]);
+    assert_eq!(load.report.missed, 0);
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 6)], |lsn| lsn != 2);
+    assert_eq!(load.report.overlong, vec![4]);
+    assert_eq!(load.report.missed, 1);
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 4)], |lsn| lsn != 0);
+    assert!(load.report.overlong.is_empty());
+    assert_eq!(load.report.missed, 1);
+}

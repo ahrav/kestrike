@@ -55,6 +55,17 @@ pub enum LoadRefusal {
     Unrestorable,
     OtherEncoding,
 }
+/// Cause of a warm-load failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+pub enum LoadCause {
+    /// Damaged or malformed saved state.
+    Saved,
+    /// Saved state past a limit of this storage or this build.
+    Limit,
+    /// The recovery clock's verdict.
+    Clock,
+}
 /// Why a checkpoint entry was evicted at load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]

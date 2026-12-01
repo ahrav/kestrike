@@ -43,6 +43,7 @@ use std::sync::Arc;
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
+use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::prefetch::hint;
@@ -54,8 +55,8 @@ use super::capture::CaptureEntry;
 use super::delta::{Identity, identity_of};
 use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
-    LoadLimits, LoadRefusal, checked, entry_in_bounds, extent_range, fingerprint, key_high,
-    last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, checked, entry_in_bounds, extent_range, fingerprint,
+    key_high, last_fits, shared_key,
 };
 use super::sector::{self, WriteId};
 
@@ -968,6 +969,7 @@ pub struct SlotLoad {
     /// `Ok` when the final entries pass the load guard, else the refusal by the precedence [`SlotDecode::finish`]
     /// states; the warm install also refuses an `Ok` load that withheld a slot or suffix entry.
     pub verdict: Result<(), LoadRefusal>,
+    pub cause: Option<LoadCause>,
     /// Each destination's final entries: the slot's whole entries of sessions the reader admits that the suffix left in
     /// place, in unit order, then the suffix's live entries, in replay order. Element `d` is destination `d`, which
     /// holds every entry whose fingerprint the index's shard reduction routes to the `d`th enabled shard; `d` is that
@@ -993,6 +995,7 @@ impl SlotLoad {
     pub(crate) fn handed(shards: Vec<Vec<Chunk>>) -> Self {
         Self {
             verdict: Ok(()),
+            cause: None,
             shards,
             damage: None,
             suffix: SuffixReport::default(),
@@ -1274,33 +1277,46 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
     gone
 }
 
-/// The guard's refusal, as [`SlotDecode::finish`] states it, of the `found` whole slot entries in the batch guard's
-/// order, then of the final set of `entries` entries over `units` in-bounds units. The row checks and the guards' slot
-/// and unit bitmaps cover every decoded row, the rows of an entry a damaged unit cut included; each guard's seal
-/// compares the keys of the whole entries routed to it.
+/// `verdict` checks `found` before the per-entry rules and checks `entries` and `units` after them. The first failure
+/// determines both the refusal and its cause.
 fn verdict(
     context: &Context,
     tally: Tally,
     (found, entries, units): (u64, u64, u64),
     guards: &[DestGuard],
-) -> Result<(), LoadRefusal> {
-    let (_, capacity) = context.checked?;
+) -> Result<(), (LoadRefusal, Option<LoadCause>)> {
+    let (_, capacity) = context.checked.map_err(|refusal| (refusal, None))?;
     let slot = guards.iter().any(|g| g.slot);
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
+    let classed = |saved: bool| {
+        Some(if saved {
+            LoadCause::Saved
+        } else {
+            LoadCause::Limit
+        })
+    };
     let rules = [
-        (found > n_max, LoadRefusal::Entries),
-        (tally.shape, LoadRefusal::Bounds),
-        (key.is_some(), key.unwrap_or(LoadRefusal::Key)),
-        (tally.slot || slot, LoadRefusal::Slot),
-        (tally.bounds, LoadRefusal::Bounds),
-        (tally.total > capacity, LoadRefusal::Units),
-        (guards.iter().any(|g| g.overlap), LoadRefusal::Overlap),
-        (entries > n_max, LoadRefusal::Entries),
-        (units > capacity, LoadRefusal::Units),
+        (found > n_max, LoadRefusal::Entries, classed(false)),
+        (tally.shape, LoadRefusal::Bounds, classed(true)),
+        (
+            key.is_some(),
+            key.unwrap_or(LoadRefusal::Key),
+            (key == Some(LoadRefusal::Key)).then_some(LoadCause::Saved),
+        ),
+        (tally.slot || slot, LoadRefusal::Slot, classed(slot)),
+        (tally.bounds, LoadRefusal::Bounds, classed(tally.extent)),
+        (tally.total > capacity, LoadRefusal::Units, classed(false)),
+        (
+            guards.iter().any(|g| g.overlap),
+            LoadRefusal::Overlap,
+            classed(true),
+        ),
+        (entries > n_max, LoadRefusal::Entries, classed(false)),
+        (units > capacity, LoadRefusal::Units, classed(false)),
     ];
-    let first = rules.into_iter().find(|(fails, _)| *fails);
-    first.map_or(Ok(()), |(_, refusal)| Err(refusal))
+    let first = rules.into_iter().find(|(fails, _, _)| *fails);
+    first.map_or(Ok(()), |(_, refusal, cause)| Err((refusal, cause)))
 }
 
 fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
@@ -1386,6 +1402,8 @@ struct Tally {
     last: Option<usize>,
     shape: bool,
     bounds: bool,
+    /// When `bounds` triggers a refusal, `extent` selects `Saved` over `Limit`.
+    extent: bool,
     slot: bool,
     total: u64,
 }
@@ -1400,6 +1418,7 @@ impl Tally {
         self.last = self.last.or(later.last);
         self.shape |= later.shape;
         self.bounds |= later.bounds;
+        self.extent |= later.extent;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
     }
@@ -2222,7 +2241,11 @@ impl Context {
                     at = edge;
                 }
             }
-            Err(_) => tally.bounds = true,
+            Err(_) => {
+                let len = ExtentLocator::from_bits(row.extent).len_units();
+                tally.extent |= len == 0 || len > DIRECT_UNITS;
+                tally.bounds = true;
+            }
         }
         if row.index + 1 == row.count
             && let Ok((record, _)) = &self.checked
@@ -2311,10 +2334,16 @@ impl SlotDecode {
         let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         let entries = found - sum(|g| g.gone.dropped) + live;
         let units = sum(|g| g.units).saturating_add(suffix);
-        let verdict = match verdict(&self.context, self.tally, (found, entries, units), &guards) {
-            _ if inconsistent => Err(LoadRefusal::StaleWrite),
-            verdict => verdict,
-        };
+        let limited = self.context.checked.is_err();
+        let (verdict, cause) =
+            match verdict(&self.context, self.tally, (found, entries, units), &guards) {
+                _ if inconsistent => (
+                    Err(LoadRefusal::StaleWrite),
+                    (!limited).then_some(LoadCause::Saved),
+                ),
+                Err((refusal, cause)) => (Err(refusal), cause),
+                Ok(()) => (Ok(()), None),
+            };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
         // Each destination's chunk list takes the suffix's chunk in place, so the load allocates no new list.
@@ -2327,6 +2356,7 @@ impl SlotDecode {
             .collect();
         Some(SlotLoad {
             verdict,
+            cause,
             shards,
             damage: first.map(|first| Damage {
                 first,

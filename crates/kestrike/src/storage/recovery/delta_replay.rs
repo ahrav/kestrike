@@ -67,6 +67,13 @@ pub struct SuffixReport {
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
     pub other: Vec<u64>,
+    /// The region's end of each suffix recorded longer than its region, which `unread` also lists.
+    pub overlong: Vec<u64>,
+    /// Each damage hole's LSN when the block's first failure was an insert for which `ranged` returned false and
+    /// `admits` returned true.
+    pub limited: Vec<u64>,
+    /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
+    pub missed: u64,
 }
 
 impl SuffixReport {
@@ -523,8 +530,11 @@ fn records(
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for suffix in ancestry {
         let (mut assembler, mut first) = (Assembler::default(), None::<(Hole, bool)>);
+        let mut first_limited = false;
         let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
         load.unread.extend((suffix.end > region).then_some(region));
+        load.overlong
+            .extend((suffix.end > region).then_some(region));
         for lsn in lsns(suffix, cut, layout) {
             let block = Block {
                 shard,
@@ -546,6 +556,8 @@ fn records(
             let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
             let mut failed = decoded.as_ref().err().copied();
+            let mut limited = false;
+            load.missed += u64::from(failed == Some(BlockHole::Unread));
             load.unread
                 .extend((failed == Some(BlockHole::Unread)).then_some(lsn));
             if let (Some((_, damaged)), true) = (first.as_mut(), passed) {
@@ -569,7 +581,9 @@ fn records(
                 };
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
-                if inserted.as_ref().is_some_and(|entry| !ranged(entry)) {
+                if let Some(entry) = inserted.as_ref().filter(|entry| !ranged(entry)) {
+                    let identity = identity_of(entry);
+                    limited |= failed.is_none() && admits(&identity, &identity, reader);
                     failed.get_or_insert(BlockHole::Content);
                     continue;
                 }
@@ -591,6 +605,7 @@ fn records(
                 }
             }
             if let Some(cause) = failed {
+                first_limited |= first.is_none() && limited;
                 first.get_or_insert((Hole { lsn, cause }, lsn < suffix.certified || passed));
                 #[cfg(test)]
                 if planted(Plant::PartialRecord) {
@@ -607,7 +622,10 @@ fn records(
         }
         let (lsn, cause) = (suffix.end.min(region).saturating_sub(1), BlockHole::Content);
         match first {
-            Some((hole, true)) => load.damage.push(hole),
+            Some((hole, true)) => {
+                load.damage.push(hole);
+                load.limited.extend(first_limited.then_some(hole.lsn));
+            }
             Some((hole, false)) => load.tails.push(hole),
             None if assembler.open.is_some() => load.damage.push(Hole { lsn, cause }),
             None => {}

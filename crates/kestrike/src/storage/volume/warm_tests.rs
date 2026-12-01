@@ -19,7 +19,7 @@ use super::super::super::readiness::{Event, State};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Chunk, SlotLoad};
-use super::super::super::recovery::{CaptureEntry, LoadLimits, LoadRefusal};
+use super::super::super::recovery::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
@@ -3953,4 +3953,211 @@ fn the_conservation_snapshot_refuses_an_uncommitted_warm_load_and_passes_a_commi
         storage.holdings_into(&mut holdings);
         assert_eq!(holdings.judge(&bindings), Ok(()));
     });
+}
+
+fn caused_by(
+    edit: impl FnOnce(&mut SlotLoad),
+    untrusted: bool,
+) -> (MetadataOutcome, Option<LoadCause>, String) {
+    let (store, entries, _) = written(2);
+    relaunch(
+        &store,
+        |storage, _| {
+            let mut load = handed(storage, entries);
+            edit(&mut load);
+            load
+        },
+        |_, volume, control| {
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            settle(volume, control);
+            let cause = volume.recovery_record().warm.cause;
+            (
+                volume.metadata_outcome(),
+                cause,
+                volume.open_reason().to_string(),
+            )
+        },
+    )
+}
+
+#[test]
+fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::super::recovery::delta::BlockHole;
+    use super::super::super::recovery::delta_replay::Hole;
+    type Edit = fn(&mut SlotLoad);
+    let cases: [(&str, Edit, bool, LoadRefusal, Option<LoadCause>); 10] = [
+        (
+            "a saved verdict under an untrusted clock",
+            |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
+            true,
+            LoadRefusal::Key,
+            Some(Saved),
+        ),
+        (
+            "a limit verdict",
+            |load| (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit)),
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+        ),
+        (
+            "a failed read",
+            |load| (load.suffix.unread, load.suffix.missed) = (vec![1], 1),
+            false,
+            LoadRefusal::Unreadable,
+            None,
+        ),
+        (
+            "a suffix past its region",
+            |load| (load.suffix.unread, load.suffix.overlong) = (vec![4], vec![4]),
+            false,
+            LoadRefusal::Unreadable,
+            Some(Saved),
+        ),
+        (
+            "a block of the other encoding",
+            |load| load.suffix.other = vec![5],
+            false,
+            LoadRefusal::OtherEncoding,
+            Some(Limit),
+        ),
+        (
+            "damaged suffix history",
+            |load| {
+                load.suffix.damage = vec![Hole {
+                    lsn: 3,
+                    cause: BlockHole::Content,
+                }]
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+        ),
+        (
+            "an insert past only the limits",
+            |load| {
+                load.suffix.damage = vec![Hole {
+                    lsn: 3,
+                    cause: BlockHole::Content,
+                }];
+                load.suffix.limited = vec![3];
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Limit),
+        ),
+        (
+            "a withheld slot entry",
+            |load| load.slot_withheld = 1,
+            false,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            "the clock's verdict",
+            |_| {},
+            true,
+            LoadRefusal::Unrestorable,
+            Some(Clock),
+        ),
+        (
+            "the verdict of limits that fail their own check",
+            |load| (load.verdict, load.cause) = (Err(LoadRefusal::StaleWrite), None),
+            false,
+            LoadRefusal::StaleWrite,
+            None,
+        ),
+    ];
+    for (name, edit, untrusted, refusal, cause) in cases {
+        let (outcome, recorded, printed) = caused_by(edit, untrusted);
+        assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+        assert_eq!(recorded, cause, "{name}");
+        let code = format!("LoadRefusal::{refusal:?}");
+        let expected = match cause {
+            Some(cause) => format!("{code} cause={cause:?}"),
+            None => code,
+        };
+        assert_eq!(printed, expected, "{name}");
+    }
+}
+
+#[test]
+fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    let (store, entries, _) = written(2);
+    let payload_units = narrow().pool().descriptor().geometry.payload_units();
+    fn at(start: u64, units: u32) -> Vec<u64> {
+        vec![super::ExtentLocator::new(start, units).unwrap().bits()]
+    }
+    let cases: [(Planted, LoadRefusal, Option<LoadCause>); 8] = [
+        (
+            |entry, _| entry.lifetime_ms = 0,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.deadline_ns = 0,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.extents.push(entry.extents[0]),
+            LoadRefusal::Unrestorable,
+            Some(Limit),
+        ),
+        (
+            |entry, units| entry.extents = at(units - 2, 2),
+            LoadRefusal::Unrestorable,
+            Some(Limit),
+        ),
+        (
+            |entry, _| entry.session += 1 << 32,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.deadline_ns = u64::MAX / 2,
+            LoadRefusal::Unrestorable,
+            Some(Clock),
+        ),
+        (
+            |entry, _| entry.extents = at(5, 0),
+            LoadRefusal::Bounds,
+            None,
+        ),
+        (
+            |entry, _| entry.tail = super::IO_UNIT as u16,
+            LoadRefusal::Bounds,
+            None,
+        ),
+    ];
+    for (at, (edit, refusal, cause)) in cases.into_iter().enumerate() {
+        let mut entry = entries[0].clone();
+        edit(&mut entry, payload_units);
+        let load = vec![entry, entries[1].clone()];
+        relaunch(
+            &store,
+            |storage, _| handed(storage, load),
+            |_, volume, control| {
+                settle(volume, control);
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "case {at}"
+                );
+                assert_eq!(volume.recovery_record().warm.cause, cause, "case {at}");
+                let code = format!("LoadRefusal::{refusal:?}");
+                let printed = volume.open_reason().to_string();
+                match cause {
+                    Some(cause) => assert_eq!(printed, format!("{code} cause={cause:?}")),
+                    None => assert_eq!(printed, code),
+                }
+            },
+        );
+    }
 }

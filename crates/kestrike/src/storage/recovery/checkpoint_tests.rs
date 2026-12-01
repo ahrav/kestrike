@@ -12,7 +12,7 @@ pub(crate) const SESSION: u64 = (3 << 32) | 4;
 
 /// The capture tests' entry of `slot`, `incarnation` and first unit `start`, under the session the decode's reader
 /// admits, since a slot load withholds an entry of a session its reader does not admit.
-fn entry(slot: usize, incarnation: u32, start: u64) -> CaptureEntry {
+pub(crate) fn entry(slot: usize, incarnation: u32, start: u64) -> CaptureEntry {
     CaptureEntry {
         session: SESSION,
         ..super::capture_tests::entry(slot, incarnation, start)
@@ -43,7 +43,7 @@ pub(crate) fn entries(count: usize) -> Vec<CaptureEntry> {
         .collect()
 }
 
-fn limits() -> super::LoadLimits {
+pub(crate) fn limits() -> super::LoadLimits {
     super::LoadLimits {
         payload_end: 1 << 20,
         slot_count: 1 << 10,

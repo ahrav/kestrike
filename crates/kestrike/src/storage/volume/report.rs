@@ -5,6 +5,7 @@
 use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::readiness::{State, Word};
+use super::super::recovery::LoadCause;
 use super::attach::Volume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,9 @@ pub struct WarmReport {
     /// its limits leaves unread.
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
+    /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
+    pub suffix_missed: u64,
+    pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
@@ -99,6 +103,8 @@ pub struct WarmReport {
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
     /// here: it installs as a member that reads expired and holds its units.
     pub installed: u64,
+    /// The class of the refusal that ended the load.
+    pub cause: Option<LoadCause>,
 }
 
 impl RecoveryReport {
@@ -209,6 +215,8 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.suffix_missed = load.suffix.missed;
+        warm.suffix_overlong = load.suffix.overlong.len() as u64;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
     }
@@ -221,6 +229,12 @@ impl Recorder {
     pub(super) fn warm_installed(&mut self, installed: u64) {
         self.report.warm.installed = installed;
         self.warm_decided = true;
+    }
+
+    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>) {
+        if self.warm_loaded {
+            self.report.warm.cause = cause;
+        }
     }
 
     /// Records an ending `Unloadable`, `Collided` or `MetadataFailed` outcome as the deciding result of a load that
@@ -322,6 +336,17 @@ impl Recorder {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// A warm load ending in `Unloadable` reports its refusal code with any recorded cause. Other outcomes report
+    /// their own codes.
+    pub fn open_reason(&self) -> super::OpenReason {
+        match self.metadata_outcome() {
+            super::super::MetadataOutcome::Unloadable(refusal) => {
+                super::OpenReason::unloadable(refusal, self.recovery.report.warm.cause)
+            }
+            outcome => super::OpenReason::Metadata(outcome),
+        }
+    }
+
     /// `recovery_report` is this attach's recovery report so far.
     pub fn recovery_report(&self) -> RecoveryReport {
         RecoveryReport {
