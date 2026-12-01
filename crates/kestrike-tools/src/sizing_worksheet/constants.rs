@@ -20,7 +20,7 @@ use crate::classes::{compiled, is_word};
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{Sources, resolve, rust_declarations};
-use crate::ownership::status;
+use crate::ownership::is_file;
 use crate::python::{WORD, is_later_digit};
 use crate::text::{Text, is_space, text};
 
@@ -104,10 +104,10 @@ const SURROGATE: &str = "surrogates not allowed";
 
 /// `Item` stores a production `const` item's row text and the text after ` = ` in the file's last
 /// `value` row for that item, if the lister wrote one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Item {
     symbol: Text,
-    value: Option<Text>,
+    value: Option<Arc<Text>>,
 }
 
 type Items = HashMap<Text, Vec<Item>>;
@@ -116,8 +116,9 @@ type Holders = HashMap<Text, Vec<Text>>;
 
 /// `Constants` caches the answers for one root: an anchor's problem by its path text and symbol, a
 /// file's production constants by its path text, and a crate's files by constant name under the
-/// crate's directory. Each cached answer stays fixed for the value's lifetime, so a file that
-/// changes after its first reading keeps its first answer. Each lookup returns any refusal or fault
+/// crate's directory. Each table keeps the first answer under a key for the value's lifetime:
+/// `files` holds the first `Items` successfully produced for each path, and `anchors` holds each
+/// `(path, symbol)` pair's first successful `resolve` result. Each lookup returns any refusal or fault
 /// and caches only successful answers. The first call binds the root of its `Sources`, and a call
 /// under another root returns a fault. Every `Sources` over the bound root shares the cached
 /// answers, and each crate-wide lookup finds the crate's directory again before it reads the table.
@@ -153,12 +154,23 @@ impl Constants {
 
 /// `anchored` returns the problem [`resolve`] gives for the producer anchor of `path` and `symbol`,
 /// or `None` for a production declaration.
-fn anchored(
+///
+/// A call can start Git, Cargo to build the lister, the lister, and the Python command for a path
+/// that ends in `.py`, under the conditions of [`resolve`]: the call is each child's only waiter
+/// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+///
+/// # Errors
+///
+/// `anchored` returns a fault for a root other than the one `constants` holds. The faults of
+/// [`resolve`] pass through.
+pub(super) fn anchored(
     sources: &mut Sources,
     constants: &mut Constants,
     path: &Text,
     symbol: &Text,
 ) -> Result<Option<Text>, Refusal> {
+    constants.bound(sources)?;
     let key = (path.clone(), symbol.clone());
     if let Some(problem) = constants.anchors.get(&key) {
         return Ok(problem.clone());
@@ -190,7 +202,13 @@ fn rust_constants(
         Kind::Fault => refusal,
     };
     let data = match path.to_os() {
-        Some(name) => read_file(Path::new(&name), Form::Text, &named, None).map_err(wrapped)?,
+        Some(name) => read_file(
+            Path::new(&name),
+            Form::Text,
+            &named,
+            Some(sources.blob_limit()),
+        )
+        .map_err(wrapped)?,
         None => {
             return Err(wrapped(Refusal::refused(text!(
                 named,
@@ -216,7 +234,7 @@ fn rust_constants(
                 " with no ` = `"
             )));
         };
-        values.insert(Text::from(ahead), Text::from(behind));
+        values.insert(Text::from(ahead), Arc::new(Text::from(behind)));
     }
     let mut items = Items::new();
     for row in production("item") {
@@ -240,6 +258,33 @@ fn rust_constants(
     Ok(items)
 }
 
+/// `production` returns the value text of each `const` item of the file at `path` under `name`
+/// whose anchor [`anchored`] accepts, in the lister's row order, with `None` for an item without a
+/// `value` row.
+fn production(
+    sources: &mut Sources,
+    constants: &mut Constants,
+    path: &Text,
+    name: &Text,
+) -> Result<Vec<Option<Arc<Text>>>, Refusal> {
+    let items = rust_constants(sources, constants, path)?;
+    let mut found = Vec::new();
+    for item in items.get(name).into_iter().flatten() {
+        if anchored(sources, constants, path, &item.symbol)?.is_none() {
+            found.push(item.value.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// `declared` returns one pair for each production declaration of the constant `name` in the Rust
+/// file at `path`, in the lister's row order: `path` as given, and the declaration's value text or
+/// `None` for a declaration without a `value` row. A production declaration is a `const` item of a
+/// build without `test` for which [`resolve`] returns no problem; an item with a problem is left
+/// out. `declared` opens `path` as given, so the process's working directory is the base of a
+/// relative `path`, and [`resolve`] judges the same text under the root of `sources`. The read of
+/// the file stands under the blob limit of `sources`.
+///
 /// A call can start Git, Cargo to build the lister, the lister, and the Python command for a path
 /// that ends in `.py`, under the conditions of [`resolve`]: the call is each child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
@@ -247,7 +292,8 @@ fn rust_constants(
 ///
 /// # Errors
 ///
-/// `declared` returns a fault for a root other than the one `constants` holds. A refusal of the
+/// `declared` returns a fault for a root other than the one `constants` holds and for a production
+/// `value` row without ` = `. A refusal of the
 /// read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as given. The faults
 /// of the read, the lister and [`resolve`] pass through.
 pub fn declared(
@@ -257,14 +303,11 @@ pub fn declared(
     name: &Text,
 ) -> Result<Vec<(Text, Option<Text>)>, Refusal> {
     constants.bound(sources)?;
-    let items = rust_constants(sources, constants, path)?;
-    let mut found = Vec::new();
-    for item in items.get(name).into_iter().flatten() {
-        if anchored(sources, constants, path, &item.symbol)?.is_none() {
-            found.push((path.clone(), item.value.clone()));
-        }
-    }
-    Ok(found)
+    let found = production(sources, constants, path, name)?;
+    Ok(found
+        .into_iter()
+        .map(|value| (path.clone(), value.map(|value| (*value).clone())))
+        .collect())
 }
 
 /// `crate_constants` files the path text of each Rust file of the crate that holds `path` under
@@ -289,7 +332,7 @@ fn crate_constants(
     let named = Text::from("Rust source");
     let mut holders = Holders::new();
     for (names, file) in rust_files(&directory)? {
-        let data = read_file(&file, Form::Path, &named, None)?;
+        let data = read_file(&file, Form::Path, &named, Some(sources.blob_limit()))?;
         let mut held = shown.clone();
         for name in &names {
             held.push_str("/");
@@ -330,19 +373,19 @@ fn parts(path: &Text) -> (&'static str, Vec<Text>) {
 fn crate_directory(root: &Path, path: &Text) -> Result<Option<(PathBuf, Text)>, Refusal> {
     let (anchor, names) = parts(path);
     let (top, above) = parts(&Text::from_os(root.as_os_str()));
-    for end in (0..names.len()).rev() {
+    if anchor != top || !names.starts_with(&above) {
+        return Ok(None);
+    }
+    for end in (above.len() + 1..names.len()).rev() {
         let parent = &names[..end];
-        if anchor != top || parent.len() <= above.len() || !parent.starts_with(&above) {
-            break;
-        }
         let mut shown = Text::from(anchor);
         shown.push_text(&Text::join("/", parent));
         let Some(directory) = shown.to_os().map(PathBuf::from) else {
             continue;
         };
-        let manifest = status(&directory.join("Cargo.toml"))
+        let manifest = is_file(&directory.join("Cargo.toml"))
             .map_err(|error| Refusal::fault(Text::from(error.to_string())))?;
-        if manifest.is_some_and(|found| found.is_file()) {
+        if manifest {
             return Ok(Some((directory, shown)));
         }
     }
@@ -352,7 +395,7 @@ fn crate_directory(root: &Path, path: &Text) -> Result<Option<(PathBuf, Text)>, 
 /// # Errors
 ///
 /// `rust_files` returns a fault for directory-listing errors other than `EACCES` and `EPERM`,
-/// `file_type()` errors outside `crate::ownership::ignored`, and errors from `status` on `.rs`
+/// `file_type()` errors outside `crate::ownership::ignored`, and errors from `is_file` on `.rs`
 /// entries.
 fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
     let fault = |error: io::Error, path: &Path| {
@@ -384,9 +427,9 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
                 pending.push((path.clone(), inner.clone()));
             }
             if entry.file_name().as_encoded_bytes().ends_with(b".rs") {
-                let kind =
-                    status(&path).map_err(|error| Refusal::fault(Text::from(error.to_string())))?;
-                if kind.is_some_and(|kind| kind.is_file()) {
+                let regular = is_file(&path)
+                    .map_err(|error| Refusal::fault(Text::from(error.to_string())))?;
+                if regular {
                     found.push((inner, path));
                 }
             }
@@ -401,37 +444,32 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
 /// and white space is [`is_space`].
 fn constant_names(content: &str) -> BTreeSet<Text> {
     let word = |c: char| is_word(c) && !is_later_digit(u32::from(c));
-    let chars: Vec<char> = content.chars().collect();
-    let keyword = ['c', 'o', 'n', 's', 't'];
+    let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    let keyword = "const";
     let mut found = BTreeSet::new();
-    let mut at = 0;
-    while at + keyword.len() <= chars.len() {
-        let opens = chars[at..].starts_with(&keyword) && (at == 0 || !word(chars[at - 1]));
-        let spaced = at + keyword.len();
-        let mut start = spaced;
-        while opens && start < chars.len() && is_space(u32::from(chars[start])) {
-            start += 1;
+    let mut from = 0;
+    while let Some(offset) = content[from..].find(keyword) {
+        let at = from + offset;
+        let behind = &content[at + keyword.len()..];
+        from = at + 1;
+        if content[..at].chars().next_back().is_some_and(word) {
+            continue;
         }
-        if start > spaced && chars.get(start).is_some_and(char::is_ascii_uppercase) {
-            let mut end = start + 1;
-            while chars
-                .get(end)
-                .is_some_and(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            {
-                end += 1;
-            }
-            if chars.get(end).is_none_or(|&c| !word(c)) {
-                found.insert(Text::from(chars[start..end].iter().collect::<String>()));
-                at = end;
-                continue;
-            }
+        let name = behind.trim_start_matches(|c: char| is_space(u32::from(c)));
+        if name.len() == behind.len() || !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
         }
-        at += 1;
+        let end = name.find(|c: char| !named(c)).unwrap_or(name.len());
+        if name[end..].chars().next().is_some_and(word) {
+            continue;
+        }
+        found.insert(Text::from(&name[..end]));
+        from = content.len() - name.len() + end;
     }
     found
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Operator {
     Add,
     Subtract,
@@ -468,7 +506,6 @@ impl Operator {
 
 /// One node of a read value text. `open` counts the parentheses open at a name along the path of
 /// declarations, so the parser starts at that count when reading the name's own text.
-#[derive(Debug, PartialEq, Eq)]
 enum Node {
     /// Decimal digits, `None` past `u128::MAX`.
     Number(Option<u128>),
@@ -478,8 +515,8 @@ enum Node {
         scope: Scope,
         open: usize,
     },
-    /// A name outside ASCII, `True`, `False` or `None` as a first name, or a path whose first name
-    /// is other than `crate`: a leaf without a value.
+    /// A name outside ASCII alone or in a path, `True`, `False` or `None` as a first name, or a
+    /// path whose first name is other than `crate`: a leaf without a value.
     Unread,
     /// A cast, with the largest value of its target in [`CASTS`] or `None` for another target.
     Cast {
@@ -500,16 +537,6 @@ enum Token {
     Unread,
 }
 
-impl Token {
-    fn name(self) -> Option<Option<Text>> {
-        match self {
-            Self::Digits(_) => None,
-            Self::Name(name) => Some(Some(name)),
-            Self::Unread => Some(None),
-        }
-    }
-}
-
 struct Reader {
     chars: Vec<char>,
     at: usize,
@@ -526,15 +553,19 @@ fn read(text: &str, open: usize) -> Option<Node> {
 
 impl Reader {
     fn eat(&mut self, expected: &str) -> bool {
-        let wanted: Vec<char> = expected.chars().collect();
-        let found = self.chars[self.at..].starts_with(&wanted);
+        let rest = self.chars[self.at..].iter().copied();
+        let found = expected.chars().count() <= self.chars.len() - self.at
+            && rest
+                .zip(expected.chars())
+                .all(|(held, wanted)| held == wanted);
         if found {
-            self.at += wanted.len();
+            self.at += expected.chars().count();
         }
         found
     }
 
-    /// `token` reads digits or one name. `first` holds for a name that no `::` precedes.
+    /// `token` reads digits or one name. `first` holds for a name that no `::` precedes. Digits
+    /// that hold a nonzero digit behind a leading zero are no token.
     fn token(&mut self, first: bool) -> Option<Token> {
         let start = self.at;
         while self
@@ -546,7 +577,8 @@ impl Reader {
         }
         let token: String = self.chars[start..self.at].iter().collect();
         if token.bytes().all(|byte| byte.is_ascii_digit()) {
-            return (!token.is_empty()).then_some(Token::Digits(token));
+            let leading = token.starts_with('0') && !token.trim_matches('0').is_empty();
+            return (!token.is_empty() && !leading).then_some(Token::Digits(token));
         }
         if token.starts_with(|c: char| c.is_ascii_digit()) {
             return None;
@@ -571,14 +603,13 @@ impl Reader {
             .find_map(|(spelled, operator)| self.eat(spelled).then_some(operator))
     }
 
-    fn opened(&mut self, open: usize) -> Option<Option<usize>> {
-        self.eat("(")
-            .then(|| Some(open + 1).filter(|open| *open <= MAX_OPEN))
+    fn deeper(open: usize) -> Option<usize> {
+        Some(open + 1).filter(|open| *open <= MAX_OPEN)
     }
 
     fn expression(&mut self, open: usize) -> Option<Node> {
-        if let Some(open) = self.opened(open) {
-            let open = open?;
+        if self.eat("(") {
+            let open = Self::deeper(open)?;
             let left = self.expression(open)?;
             let operator = self.operator()?;
             let right = self.expression(open)?;
@@ -589,41 +620,45 @@ impl Reader {
             });
         }
         let first = self.token(true)?;
-        if let Some(open) = self.opened(open) {
-            let target = first.name()?;
-            let held = target.and_then(|target| {
-                CASTS
+        if self.eat("(") {
+            let held = match first {
+                Token::Digits(_) => return None,
+                Token::Name(target) => CASTS
                     .iter()
                     .find(|(name, _)| target == *name)
-                    .map(|&(_, held)| held)
-            });
-            let operand = self.expression(open?)?;
+                    .map(|&(_, held)| held),
+                Token::Unread => None,
+            };
+            let operand = self.expression(Self::deeper(open)?)?;
             return self.eat(")").then(|| Node::Cast {
                 held,
                 operand: Box::new(operand),
             });
         }
-        if let Token::Digits(digits) = &first {
-            return Some(Node::Number(digits.parse().ok()));
-        }
-        let mut names = vec![first.name()?];
+        let mut path = match first {
+            Token::Digits(digits) => return Some(Node::Number(digits.parse().ok())),
+            name => vec![name],
+        };
         while self.eat("::") {
-            names.push(self.token(false)?.name()?);
+            match self.token(false)? {
+                Token::Digits(_) => return None,
+                name => path.push(name),
+            }
         }
-        let scope = match names.as_slice() {
+        let scope = match path.as_slice() {
             [_] => Scope::File,
-            [Some(first), ..] if *first == "crate" => Scope::Crate,
+            [Token::Name(first), ..] if *first == "crate" => Scope::Crate,
             _ => return Some(Node::Unread),
         };
-        let read: Option<Vec<Text>> = names.into_iter().collect();
-        Some(match read.and_then(|mut names| names.pop()) {
-            Some(name) => Node::Constant { name, scope, open },
-            None => Node::Unread,
+        let read = path.iter().all(|name| matches!(name, Token::Name(_)));
+        Some(match path.pop() {
+            Some(Token::Name(name)) if read => Node::Constant { name, scope, open },
+            _ => Node::Unread,
         })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Scope {
     File,
     Crate,
@@ -641,12 +676,16 @@ fn evaluated(
     open: usize,
 ) -> Result<Option<u128>, Refusal> {
     let found = match scope {
-        Scope::File => declared(sources, constants, path, name)?,
+        Scope::File => production(sources, constants, path, name)?
+            .into_iter()
+            .map(|value| (path.clone(), value))
+            .collect(),
         Scope::Crate => {
             let holders = crate_constants(sources, constants, path)?;
             let mut found = Vec::new();
             for file in holders.get(name).into_iter().flatten() {
-                found.extend(declared(sources, constants, file, name)?);
+                let values = production(sources, constants, file, name)?;
+                found.extend(values.into_iter().map(|value| (file.clone(), value)));
             }
             found
         }
@@ -695,13 +734,21 @@ fn value(
 }
 
 /// `constant` returns the value of the Rust constant `name` as the file at `path` names it, from
-/// the single production declaration that [`declared`] finds in that file. A bare name in a value
+/// the single production declaration that [`declared`] finds in that file. `constant` opens `path`
+/// as given, so the process's working directory is the base of a relative `path`. Each read of a
+/// Rust file stands under the blob limit of `sources`. A bare name in a value
 /// text is the constant of the declaring file, and a path whose first name is `crate` is the single
 /// production declaration of its last name among the files of the declaring file's crate, each one
 /// declaration deeper. A path of declarations holds at most [`DEPTH`] of them and at most
 /// [`MAX_OPEN`] parentheses open at once, and each value text holds at most [`MAX_EXPRESSION`]
 /// code points. `constant` returns `None` for a name with no such declaration or with several, for
 /// a declaration without a value text, past those bounds, and for a text outside the lister's syntax.
+/// Inside a text, each of these has no value: a cast whose target is outside the twelve of
+/// [`CASTS`] or whose operand is above the target's largest value; a sum, a product or a left shift
+/// above `u128::MAX`; a difference below zero; a zero divisor; a path whose first name is other
+/// than `crate`; and a name or a path with a name outside ASCII. A text with a name among
+/// [`KEYWORDS`] is outside the syntax, except `True`, `False` or `None` as a first name, which has
+/// no value. `constant` looks up and evaluates a constant again at each reference to it.
 ///
 /// A call can start Git, Cargo to build the lister, the lister, and the Python command for a path
 /// that ends in `.py`, under the conditions of [`resolve`]: the call is each child's only waiter
@@ -710,7 +757,8 @@ fn value(
 ///
 /// # Errors
 ///
-/// `constant` returns a fault for a root other than the one `constants` holds. A refusal of a Rust
+/// `constant` returns a fault for a root other than the one `constants` holds, for a production
+/// `value` row without ` = `, and for a `Cargo.toml` whose status cannot be read. A refusal of a Rust
 /// file's read or listing becomes `Rust source <path>: <sentence>`, with `path` as given, and the
 /// refusal of a read of a crate's file passes through unchanged. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
