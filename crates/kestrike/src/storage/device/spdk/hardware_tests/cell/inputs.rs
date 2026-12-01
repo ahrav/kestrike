@@ -180,9 +180,34 @@ pub(crate) struct Workload {
     refill_cap_s: u64,
 }
 
-fn integers(field: &Field<'_>, low: u64) -> Result<Vec<u64>, String> {
+fn integers(
+    field: &Field<'_>,
+    length: std::ops::RangeInclusive<usize>,
+    low: u64,
+    refusal: &str,
+) -> Result<Vec<u64>, String> {
     let items = field.items()?;
-    (items.iter().map(|item| item.integer(low, u64::MAX))).collect()
+    let values =
+        (items.iter().map(|item| item.integer(low, u64::MAX))).collect::<Result<Vec<_>, _>>()?;
+    match length.contains(&values.len()) {
+        true => Ok(values),
+        false => Err(field.refuse(refusal)),
+    }
+}
+
+fn share(field: &Field<'_>) -> Result<bool, String> {
+    let digits = match field.value() {
+        Value::Integer(0) => Some(""),
+        Value::Decimal(token) => token.strip_prefix("0."),
+        _ => None,
+    };
+    let plain = |digits: &&str| {
+        digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    match digits.filter(plain) {
+        Some(digits) => Ok(digits.bytes().any(|digit| digit != b'0')),
+        None => Err(field.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits")),
+    }
 }
 
 fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
@@ -242,19 +267,16 @@ impl Workload {
             "population_objects",
             "keys",
         ])?;
-        let object_bytes = integers(&objects, 1)?;
-        if !(1..=CLASSES_MAX).contains(&object_bytes.len()) {
-            return Err(objects.refuse("is not 1 to 64 items, one per class"));
-        }
-        let per_class = |field: &Field<'_>| {
-            let values = integers(field, 0)?;
-            match values.len() == object_bytes.len() {
-                true => Ok(values),
-                false => Err(field.refuse("differs in length from sizes.object_bytes")),
-            }
-        };
-        let metadata_bytes = per_class(&metadata)?;
-        let weights_read = per_class(&weights)?;
+        let object_bytes = integers(
+            &objects,
+            1..=CLASSES_MAX,
+            1,
+            "is not 1 to 64 items, one per class",
+        )?;
+        let classes = object_bytes.len()..=object_bytes.len();
+        let per_class = "differs in length from sizes.object_bytes";
+        let metadata_bytes = integers(&metadata, classes.clone(), 0, per_class)?;
+        let weights_read = integers(&weights, classes, 0, per_class)?;
         let sum: u128 = weights_read.iter().map(|&weight| u128::from(weight)).sum();
         if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
             return Err(weights.refuse("do not sum to a value from 1 to 4294967296"));
@@ -278,18 +300,7 @@ impl Workload {
         let slots = u32::try_from(concurrency_read)
             .expect("`integer` returns a value of at most `CONCURRENCY_MAX`");
         let requests_per_second = rate.integer(1, RATE_MAX)?;
-        let digits = match miss_share.value() {
-            Value::Integer(0) => Some(""),
-            Value::Decimal(token) => token.strip_prefix("0."),
-            _ => None,
-        };
-        let share = |digits: &str| {
-            digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
-        };
-        if !digits.is_some_and(share) {
-            return Err(miss_share.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits"));
-        }
-        let misses = digits.is_some_and(|digits| digits.bytes().any(|digit| digit != b'0'));
+        let misses = share(&miss_share)?;
         raw_flush.boolean()?;
 
         let [steady, saturation, restart_span, refill_cap] =
@@ -312,41 +323,7 @@ impl Workload {
             return Err(seeds.refuse("is empty"));
         }
 
-        let record = |(&body, &metadata): (&u64, &u64)| {
-            (body.checked_add(metadata)).is_some_and(|record| record <= MAX_RECORD)
-        };
-        if !object_bytes.iter().zip(&metadata_bytes).all(record) {
-            return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
-        }
-        let spans =
-            [("steady_s", steady_s), ("restart_span_s", restart_span_s)].map(|(key, span)| {
-                let name = format!("rates.requests_per_second * durations.{key}");
-                (name, requests_per_second.saturating_mul(span))
-            });
-        let [steady, restart] = spans;
-        let population = ("sizes.population_objects".to_owned(), population_objects);
-        let over = |(_, rows): &(String, u64)| *rows > MEASURE_ROWS_MAX;
-        if let Some((name, rows)) = [population, steady, restart]
-            .iter()
-            .find(|count| over(count))
-        {
-            return Err(format!(
-                "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
-            ));
-        }
-        let weighed = object_bytes.iter().zip(&metadata_bytes).zip(&weights_read);
-        let records = weighed.filter(|&(_, &weight)| weight > 0);
-        let largest = (records
-            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata)))
-        .max()
-        .expect("the weights sum above zero, so one class has a weight");
-        let staged = u128::from(concurrency_read) * largest;
-        if staged > STAGED_LIMIT as u128 {
-            return Err(format!(
-                "rates.concurrency: {concurrency_read} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
-            ));
-        }
-        Ok(Self {
+        let read = Self {
             kind: kind_text.to_owned(),
             seeds: read_seeds,
             object_bytes,
@@ -361,7 +338,48 @@ impl Workload {
             saturation_s,
             restart_span_s,
             refill_cap_s,
-        })
+        };
+        read.bounded(&metadata)?;
+        Ok(read)
+    }
+
+    fn bounded(&self, metadata: &Field<'_>) -> Result<(), String> {
+        let records = || self.object_bytes.iter().zip(&self.metadata_bytes);
+        let within = |(&body, &metadata): (&u64, &u64)| {
+            (body.checked_add(metadata)).is_some_and(|record| record <= MAX_RECORD)
+        };
+        if !records().all(within) {
+            return Err(metadata.refuse("with its class's object_bytes is above 1073741824"));
+        }
+        let rate = self.requests_per_second;
+        let rows = [
+            ("sizes.population_objects", self.population_objects),
+            (
+                "rates.requests_per_second * durations.steady_s",
+                rate.saturating_mul(self.steady_s),
+            ),
+            (
+                "rates.requests_per_second * durations.restart_span_s",
+                rate.saturating_mul(self.restart_span_s),
+            ),
+        ];
+        if let Some((name, rows)) = rows.iter().find(|(_, rows)| *rows > MEASURE_ROWS_MAX) {
+            return Err(format!(
+                "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
+            ));
+        }
+        let weighted = (records().zip(&self.weights)).filter(|&(_, &weight)| weight > 0);
+        let largest = weighted
+            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata))
+            .max()
+            .expect("the weights sum above zero, so one class has a weight");
+        let (slots, staged) = (self.concurrency, u128::from(self.concurrency) * largest);
+        match staged > STAGED_LIMIT as u128 {
+            true => Err(format!(
+                "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
+            )),
+            false => Ok(()),
+        }
     }
 
     fn open_rows(&self) -> u64 {
