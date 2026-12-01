@@ -379,8 +379,7 @@ fn unanswered_fill(phase: &Phase) -> Option<usize> {
         return None;
     }
     let answered = |row: &&Row| row.op == Op::Get && row.outcome == Outcome::Miss;
-    let mut misses: HashMap<(u64, u64), (u64, usize)> =
-        HashMap::with_capacity(phase.rows.iter().filter(answered).count());
+    let mut misses: HashMap<(u64, u64), (u64, usize)> = HashMap::new();
     for row in phase.rows.iter().filter(answered) {
         let (ended, left) = misses
             .entry((row.key, row.intended_us))

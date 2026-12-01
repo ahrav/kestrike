@@ -1,4 +1,5 @@
-use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples};
+use super::{Op, Outcome, PHASES, PhaseName, Problem, Samples, unanswered_fill};
+use crate::heap::asked;
 use crate::measure::reader::{self, FaultKind, Value};
 use crate::measure::sha256;
 
@@ -1326,6 +1327,24 @@ fn a_fill_beyond_the_misses_of_its_key_and_intent_is_refused_at_its_line() {
         .line();
     rows.insert(line + 2, third);
     assert_eq!(refused(&joined(&rows)), (line + 3, Problem::UnansweredFill));
+}
+
+#[test]
+fn repeated_misses_of_one_key_and_intent_leave_the_miss_index_at_one_entry_a_pair() {
+    let ((miss_line, miss), _) = answered(1);
+    let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    let mut rows = lines();
+    for _ in 0..4096 {
+        rows.insert(miss_line, miss.line());
+    }
+    let repeated = Samples::read(joined(&rows).as_bytes()).expect("repeated misses read");
+    let steady = |samples: &Samples| samples.phases()[1].rows().len();
+    assert_eq!(steady(&repeated), steady(&golden) + 4096);
+    let (first, once) = asked(|| unanswered_fill(&golden.phases()[1]));
+    let (second, many) = asked(|| unanswered_fill(&repeated.phases()[1]));
+    assert_eq!((first, second), (None, None));
+    assert!(once > 0, "the index holds the misses of the golden phase");
+    assert_eq!(many, once);
 }
 
 #[test]
