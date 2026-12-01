@@ -62,15 +62,22 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 }
 
 /* The C compiler checks the wrapper's arguments against the installed declaration of spdk_nvme_ns_cmd_flush. */
-int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
-			       spdk_nvme_cmd_cb cb_fn, void *cb_arg);
+int32_t spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
+				   spdk_nvme_cmd_cb cb_fn, void *cb_arg);
 
 _Static_assert(__builtin_types_compatible_p(__typeof__(spdk_sys_nvme_ns_cmd_flush),
 					    __typeof__(spdk_nvme_ns_cmd_flush)),
 	       "the Flush shim takes the installed spdk_nvme_ns_cmd_flush signature");
 
-int spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
-			       spdk_nvme_cmd_cb cb_fn, void *cb_arg)
+/* The Rust FFI in src/lib.rs requires 8-byte argument pointers and a 4-byte return value. */
+_Static_assert(sizeof(struct spdk_nvme_ns *) == 8, "ns is the 8-byte *mut spdk_nvme_ns");
+_Static_assert(sizeof(struct spdk_nvme_qpair *) == 8, "qpair is the 8-byte *mut spdk_nvme_qpair");
+_Static_assert(sizeof(spdk_nvme_cmd_cb) == 8, "cb_fn is the 8-byte spdk_nvme_cmd_cb");
+_Static_assert(sizeof(void *) == 8, "cb_arg is the 8-byte *mut c_void");
+_Static_assert(sizeof(int32_t) == 4, "the return is the 4-byte i32");
+
+int32_t spdk_sys_nvme_ns_cmd_flush(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair,
+				   spdk_nvme_cmd_cb cb_fn, void *cb_arg)
 {
 	return spdk_nvme_ns_cmd_flush(ns, qpair, cb_fn, cb_arg);
 }

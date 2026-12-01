@@ -126,7 +126,7 @@ unsafe extern "C" {
         qpair: *mut spdk_nvme_qpair,
         cb_fn: spdk_nvme_cmd_cb,
         cb_arg: *mut core::ffi::c_void,
-    ) -> core::ffi::c_int;
+    ) -> i32;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions
