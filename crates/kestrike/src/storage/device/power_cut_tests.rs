@@ -48,6 +48,18 @@ fn device_over(kind: Kind, cost: u64, journal_bytes: usize, store: Media) -> (Si
     shaped(kind, cost, journal_bytes, store, StatusForm::Nvme, MODELED)
 }
 
+fn config(form: StatusForm, mode: Mode) -> SimConfig {
+    SimConfig {
+        seed: 3,
+        capacity: CAPACITY,
+        queue_depth: 16,
+        max_transfer: 262_144,
+        form,
+        mode,
+        script: SCRIPT,
+    }
+}
+
 fn shaped(
     kind: Kind,
     cost: u64,
@@ -56,15 +68,7 @@ fn shaped(
     form: StatusForm,
     mode: Mode,
 ) -> (SimDisk, SimControl) {
-    let config = SimConfig {
-        seed: 3,
-        capacity: CAPACITY,
-        queue_depth: 16,
-        max_transfer: 262_144,
-        form,
-        mode,
-        script: SCRIPT,
-    };
+    let config = config(form, mode);
     let fields = match kind {
         Kind::Qualified | Kind::HidingQualified => EBS,
         Kind::Bare | Kind::Hiding => NVME_CD01,
@@ -1310,8 +1314,20 @@ fn a_cut_undoes_the_bytes_of_a_sector_that_an_unaligned_misdirection_leaves() {
         let damaged = run.control.device(256, LEN as usize);
         assert!(damaged == pattern(2));
         let ledger = run.control.damaged();
+        let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(0)));
+        let (class, garbage) = Draw::of(seed, run.writes[0].ordinal).sector(0, qualified);
+        let new = pattern(1);
         run.control.cut(seed);
         let media = run.control.device(0, 3 * LEN as usize);
+        let beside = match class {
+            OLD => &seeded[..256],
+            NEW => &new[..256],
+            _ => &garbage[..256],
+        };
+        assert!(
+            media[..256] == *beside,
+            "seed {seed}: the half sector beside the target takes the journaled write's draw"
+        );
         assert!(
             media[256..256 + LEN as usize] == damaged,
             "seed {seed}: the cut keeps the misdirected bytes"
@@ -1691,7 +1707,6 @@ fn a_cut_keeps_the_bytes_of_an_attempt_landed_after_a_journaled_write() {
     let arena = arena();
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.control.record_attempts();
         run.write(1, block(0));
         run.control.post(token(1));
         let replay = super::sim::Attempt {
@@ -1794,17 +1809,7 @@ fn a_step_whose_end_passes_during_a_halt_ends_when_the_device_resumes() {
 #[test]
 #[should_panic(expected = "a cache delivery the facts contradict")]
 fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
-    let config = SimConfig {
-        seed: 3,
-        capacity: CAPACITY,
-        queue_depth: 16,
-        max_transfer: 262_144,
-        form: StatusForm::Nvme,
-        mode: Mode::Modeled {
-            backing_len: TWO_MIB,
-        },
-        script: SCRIPT,
-    };
+    let config = config(StatusForm::Nvme, MODELED);
     let facts = malformed_cd02();
     assert!(facts.identify.decoded().is_err());
     let (_disk, control) = sim_attached(config, media(CAPACITY), facts);
@@ -1977,7 +1982,19 @@ fn a_failed_status_takes_no_execution_number_and_begins_no_step() {
 #[test]
 fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
     let arena = arena();
-    for fault in [Fault::TornWrite { sectors: 0 }, Fault::Short { units: 0 }] {
+    let expected = [
+        (
+            Fault::TornWrite { sectors: 0 },
+            DeviceStatus::Nvme(0x0004),
+            Classification::Failed,
+        ),
+        (
+            Fault::Short { units: 0 },
+            DeviceStatus::Kernel(0),
+            Classification::Short { transferred: 0 },
+        ),
+    ];
+    for (fault, status, class) in expected {
         let mut run = Run::new(
             &arena,
             Kind::Reporting,
@@ -2278,8 +2295,10 @@ fn a_held_admit_before_a_positive_deadline_is_delivered_at_the_due_time() {
 #[test]
 fn a_driver_that_selects_and_follows_next_due_delivers_every_completion() {
     let arena = arena();
+    let mut histories = HashSet::new();
     for seed in 0..SEEDS {
-        let mut run = Run::new(&arena, Kind::Reporting, 3, REPORTED.journal_bytes);
+        let cost = 1 + seed % 4;
+        let mut run = Run::new(&arena, Kind::Reporting, cost, REPORTED.journal_bytes);
         for raw in 1..=6 {
             run.write(raw, block(raw));
         }
@@ -2306,12 +2325,17 @@ fn a_driver_that_selects_and_follows_next_due_delivers_every_completion() {
         }
         run.pick();
         let mut delivered = run.delivered.clone();
-        delivered.sort_by_key(|token| format!("{token:?}"));
-        let mut all = tokens(&[1, 2, 3, 4, 5, 6]);
-        all.sort_by_key(|token| format!("{token:?}"));
+        delivered.sort_by_key(|token| token.raw());
+        let all = tokens(&[1, 2, 3, 4, 5, 6]);
         assert_eq!(delivered, all, "seed {seed}: {}", run.control.describe());
         run.assert_gate();
+        histories.insert(format!("{:?}", (run.control.now(), run.control.events())));
     }
+    assert!(
+        histories.len() > SEEDS as usize / 2,
+        "the seeds drive {} distinct clock and event histories",
+        histories.len()
+    );
 }
 
 #[test]
@@ -2364,10 +2388,10 @@ fn a_kernel_count_of_a_write_shorter_than_a_block_waits_for_its_step() {
         run.control.describe()
     );
     run.control.tick(0);
-    let (done, _) = pick(&mut run.disk, 4);
-    assert_eq!(done.len(), 1);
-    assert_eq!(done[0].status, DeviceStatus::Kernel(4096));
-    assert_eq!(done[0].status.classify(4096), Classification::Success);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    assert_eq!(run.statuses, [Classification::Success]);
+    run.assert_gate();
 }
 
 #[test]
