@@ -200,8 +200,9 @@ fn refusal_value(refusal: Refusal) -> Value {
 }
 
 /// `called` returns the result of the function `row` names on `root`, in the shape of the row's
-/// `expected` member. The walk and `runbook_walked` call `before` ahead of each open.
-fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
+/// `expected` member. With `before`, it calls the function's private form, which calls `before` ahead of
+/// each open of the walk; without it, the public function.
+fn called(row: &'static Object, root: &Path, before: Option<&dyn Fn(&Path)>) -> Value {
     let limit = row.get("limit").map_or(INPUT_LIMIT, |limit| match limit {
         Value::Integer(limit) => limit.to_string().parse().expect("a limit fits a u64"),
         other => panic!("a limit is an integer, not {other:?}"),
@@ -210,7 +211,10 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
     let value = |value| object([("value", value)]);
     let bytes_or_null = |data: Option<Vec<u8>>| data.map_or(Value::Null, |data| shown(row, &data));
     match plain(member(row, "function")) {
-        "open_beneath" => match walked(root, path(), before, &File::metadata) {
+        "open_beneath" => match before.map_or_else(
+            || open_beneath(root, path()),
+            |before| walked(root, path(), before, &File::metadata),
+        ) {
             Ok(Reached::Opened(mut file, at)) => {
                 let mut data = Vec::new();
                 file.read_to_end(&mut data).expect("the opened file reads");
@@ -230,7 +234,11 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
             Ok(Reached::Other) => object([("outcome", Value::String(Text::from("Other")))]),
             Err(fault) => panic!("the walk of {} faults: {fault}", name_of(row)),
         },
-        "optional_file" => optional_walked(root, plain(member(row, "path")), limit, before)
+        "optional_file" => before
+            .map_or_else(
+                || optional_file(root, plain(member(row, "path")), limit),
+                |before| optional_walked(root, plain(member(row, "path")), limit, before),
+            )
             .map_or_else(refusal_value, |data| value(bytes_or_null(data))),
         "pinned_files" => {
             let pins: Vec<_> = items(member(row, "pins"))
@@ -257,19 +265,26 @@ fn called(row: &'static Object, root: &Path, before: &dyn Fn(&Path)) -> Value {
         }
         "runbook_file" => {
             let name = string_of(member(row, "runbook"));
-            runbook_walked(name, path(), root, limit, before).map_or_else(
-                refusal_value,
-                |(data, read)| {
+            before
+                .map_or_else(
+                    || runbook_file(name, path(), root, limit),
+                    |before| runbook_walked(name, path(), root, limit, before),
+                )
+                .map_or_else(refusal_value, |(data, read)| {
                     value(Value::Array(vec![
                         shown(row, &data),
                         Value::String(Text::from(read)),
                     ]))
-                },
-            )
+                })
         }
-        "readme_text" => readme_walked(root, limit, before).map_or_else(refusal_value, |read| {
-            value(read.map_or(Value::Null, |read| Value::String(Text::from(read))))
-        }),
+        "readme_text" => before
+            .map_or_else(
+                || readme_text(root, limit),
+                |before| readme_walked(root, limit, before),
+            )
+            .map_or_else(refusal_value, |read| {
+                value(read.map_or(Value::Null, |read| Value::String(Text::from(read))))
+            }),
         function => panic!("no function {function}"),
     }
 }
@@ -379,7 +394,7 @@ fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
             link(name.file_name().is_some_and(|name| names.contains(&name)));
         }
     };
-    let found = called(row, root, &before);
+    let found = called(row, root, Some(&before));
     link(false);
     assert!(linked.get(), "{}: the link was put in place", name_of(row));
     found
@@ -391,7 +406,7 @@ fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
 fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
     let (sender, receiver) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let _ = sender.send(called(row, &root, &|_| {}));
+        let _ = sender.send(called(row, &root, None));
     });
     match receiver.recv_timeout(DEADLINE) {
         Ok(found) => {
@@ -457,6 +472,11 @@ fn found_and_expected(row: &'static Object) -> (Value, Value) {
             panic!("{}: a spelled pair holds two texts", name_of(row));
         };
         expected = replaced(&expected, string_of(from), string_of(to));
+    }
+    if let Value::Object(fields) = &mut expected
+        && let Some(Value::String(at)) = fields.get_mut("path")
+    {
+        *at = Text::from_os(&os(at));
     }
     (found, expected)
 }
@@ -565,6 +585,30 @@ fn a_dot_dot_component_ends_the_walk_ahead_of_every_open() {
     );
     assert!(matches!(read, Ok(Reached::Opened(..))), "{read:?}");
     assert_eq!(opens.get(), 3);
+}
+
+#[test]
+fn an_interrupted_open_is_made_again() {
+    let tree = built(named("base"));
+    let calls = Cell::new(0);
+    let interrupted_once = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        } else {
+            File::open(tree.scratch.0.join("a/f")).map(OwnedFd::from)
+        }
+    };
+    assert!(opened_retrying(&interrupted_once).is_ok());
+    assert_eq!(calls.get(), 2);
+    calls.set(0);
+    let refused = || {
+        calls.set(calls.get() + 1);
+        Err(io::Error::from_raw_os_error(libc::ENOTDIR))
+    };
+    let error = opened_retrying(&refused).expect_err("the open fails");
+    assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
+    assert_eq!(calls.get(), 1);
 }
 
 macro_rules! cases {

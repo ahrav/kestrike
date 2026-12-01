@@ -47,8 +47,8 @@ pub fn open_beneath(root: &Path, path: &Text) -> Result<Reached, Refusal> {
     walked(root, path, &|_| {}, &File::metadata)
 }
 
-/// [`open_beneath`] with `before` called ahead of each open with the name it opens: `root`, then each
-/// component, and with `status` in place of the opened file's own status.
+/// Like [`open_beneath`], `walked` calls `before` once per name before opening it: the pure form of
+/// `root`, then each component. It reads the opened file's status with `status`.
 fn walked(
     root: &Path,
     path: &Text,
@@ -92,7 +92,7 @@ fn walked(
         } else {
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK
         };
-        folder = match opened_again(folder.as_fd(), &name, flags) {
+        folder = match opened_retrying(&|| opened_at(folder.as_fd(), &name, flags)) {
             Ok(below) => below,
             Err(error) => return Ok(missed(&error)),
         };
@@ -136,13 +136,9 @@ fn missed(error: &io::Error) -> Reached {
     }
 }
 
-fn opened_again(
-    parent: std::os::fd::BorrowedFd<'_>,
-    name: &CString,
-    flags: libc::c_int,
-) -> io::Result<OwnedFd> {
+fn opened_retrying(open: &dyn Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
     loop {
-        match opened_at(parent, name, flags) {
+        match open() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             outcome => return outcome,
         }
@@ -156,8 +152,8 @@ fn opened_again(
 ///
 /// A [`Refusal::refused`] `optional pinned file <path> is no regular file in its own spelling: a link or
 /// another entry stands at its path` for [`Reached::Other`]. For [`Reached::Opened`], `optional_file`
-/// returns any refusal of [`read_open`], which names the file `<path> PosixPath('<root>/<path>')` and
-/// reads at most `limit` bytes.
+/// returns any refusal of [`read_open`], which names the file `<path> PosixPath('<root>/<path>')`, with
+/// `<root>/` the pure form of `root` and empty where that form is `.`, and reads at most `limit` bytes.
 pub fn optional_file(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>, Refusal> {
     optional_walked(root, path, limit, &|_| {})
 }
@@ -191,7 +187,8 @@ fn optional_walked(
 /// # Errors
 ///
 /// `pinned_files` returns the first refusal in the order of `pins`. For an always-pinned file,
-/// [`read_file`] names the file `<path> PosixPath('<root>/<path>')`. For an optional file,
+/// [`read_file`] names the file `<path> PosixPath('<root>/<path>')`, with `<root>/` the pure form of
+/// `root` and empty where that form is `.`. For an optional file,
 /// [`optional_file`] supplies the refusal.
 pub fn pinned_files(
     root: &Path,
