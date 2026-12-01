@@ -323,8 +323,7 @@ fn the_sealed_listing_holds_both_roots() {
 
 #[test]
 fn samples_to_a_pipe_with_no_reader_exits_3() {
-    let (reader, writer) = std::io::pipe().expect("the pipe is made");
-    drop(reader);
+    let writer = super::unread_pipe();
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let run = Command::new(BINARY)
         .arg(package().join("../.."))

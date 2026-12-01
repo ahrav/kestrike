@@ -357,11 +357,32 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-#[test]
-fn a_write_to_a_pipe_with_no_reader_exits_3() {
+fn unread_pipe() -> std::io::PipeWriter {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
     drop(reader);
-    let run = tape_to(Stdio::from(writer));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, 0) };
+        assert!(polled >= 0, "{}", std::io::Error::last_os_error());
+        if state.revents & libc::POLLERR != 0 {
+            return writer;
+        }
+        assert!(Instant::now() < deadline, "a reader of the pipe stays open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_write_to_a_pipe_with_no_reader_exits_3() {
+    let run = tape_to(Stdio::from(unread_pipe()));
     assert_eq!(run.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&run.stderr).contains("not written whole"));
 }
