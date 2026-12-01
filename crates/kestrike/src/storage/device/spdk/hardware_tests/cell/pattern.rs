@@ -1,3 +1,5 @@
+//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `acts` schedules every fill at `base` before processing fates. It invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
+
 use super::ops::{Class, Op, content};
 use crate::storage::seeded::SplitMix64;
 
@@ -6,6 +8,7 @@ const MAX_KEYS: u64 = 1 << 24;
 const CLASS_DRAW: u64 = 0x636c_6173_7300_0001;
 const FATE_DRAW: u64 = 0x6661_7465_0000_0002;
 
+/// `Once` keeps the key's first fill. For `Twice`, `acts` invalidates that fill and refills the key at the next version. For `Invalidated`, `acts` invalidates the first fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fate {
     Once,
@@ -20,16 +23,19 @@ pub(crate) struct Act {
     pub(crate) version: u64,
 }
 
+/// The pattern of one exercise; its versions run from `base` to `base + 1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pattern {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
+    base: u64,
     classes: Vec<Class>,
     weights: Vec<u64>,
     total: u64,
 }
 
 impl Pattern {
+    /// Builds a pattern whose versions start at 1. `new` rejects an empty `classes` list, unequal `classes` and `weights` counts, or any class whose metadata and body lengths sum to more than `usize::MAX`.
     pub(crate) fn new(
         seed: u64,
         keys: u64,
@@ -42,6 +48,10 @@ impl Pattern {
         if classes.is_empty() || classes.len() != weights.len() {
             return Err("the workload's classes and weights differ in count".to_owned());
         }
+        let sized = |class: &Class| class.metadata.checked_add(class.body).is_some();
+        if !classes.iter().all(sized) {
+            return Err("a class's metadata and body lengths overflow".to_owned());
+        }
         let total = (weights.iter())
             .try_fold(0u64, |sum, &weight| sum.checked_add(weight))
             .filter(|&total| total > 0)
@@ -49,10 +59,19 @@ impl Pattern {
         Ok(Self {
             seed,
             keys,
+            base: 1,
             classes,
             weights: weights.to_vec(),
             total,
         })
+    }
+
+    /// `starting_at` requires `1 <= base < u64::MAX`. Every key gets its first fill at `base`; only `Twice` keys get a second fill at `base + 1`. If `base` exceeds every version in another ledger, every fill uses a version above that ledger's range.
+    pub(crate) fn starting_at(self, base: u64) -> Result<Self, String> {
+        if base == 0 || base == u64::MAX {
+            return Err("the pattern's base version is 0 or leaves no second version".to_owned());
+        }
+        Ok(Self { base, ..self })
     }
 
     fn draw(&self, key: u64, salt: u64) -> u64 {
@@ -84,7 +103,10 @@ impl Pattern {
     }
 
     pub(crate) fn issued(&self, key: u64) -> u64 {
-        if self.fate(key) == Fate::Twice { 2 } else { 1 }
+        match self.fate(key) {
+            Fate::Twice => self.base + 1,
+            Fate::Once | Fate::Invalidated => self.base,
+        }
     }
 
     pub(crate) fn content(&self, key: u64, version: u64) -> Vec<u8> {
@@ -92,17 +114,21 @@ impl Pattern {
         content(self.seed, key, version, class.metadata + class.body)
     }
 
+    /// `acts` orders all base-version fills before any invalidation or second fill. Both passes visit keys in ascending order.
     pub(crate) fn acts(&self) -> Vec<Act> {
+        let (first, second) = (self.base, self.base + 1);
         let act = |op, key, version| Act { op, key, version };
-        let mut acts: Vec<Act> = (0..self.keys).map(|key| act(Op::Fill, key, 1)).collect();
+        let mut acts: Vec<Act> = (0..self.keys)
+            .map(|key| act(Op::Fill, key, first))
+            .collect();
         for key in 0..self.keys {
             match self.fate(key) {
                 Fate::Once => {}
                 Fate::Twice => {
-                    acts.push(act(Op::Invalidate, key, 1));
-                    acts.push(act(Op::Fill, key, 2));
+                    acts.push(act(Op::Invalidate, key, first));
+                    acts.push(act(Op::Fill, key, second));
                 }
-                Fate::Invalidated => acts.push(act(Op::Invalidate, key, 1)),
+                Fate::Invalidated => acts.push(act(Op::Invalidate, key, first)),
             }
         }
         acts

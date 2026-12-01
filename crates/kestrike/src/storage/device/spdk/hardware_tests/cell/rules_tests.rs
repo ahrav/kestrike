@@ -1,8 +1,8 @@
 use super::ledger::{Book, Header, LEDGER, Ledger, Line};
-use super::ops::{Class, Op};
+use super::ops::{Class, Op, content};
 use super::owner::Opened;
 use super::owner_tests::Scratch;
-use super::pattern::{DEFAULT_KEYS, Fate, Pattern};
+use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{Answer, Case, Event, Opening, admitted, filled, follows, superseded, unjudged};
 
 pub(crate) const SEED: u64 = 11;
@@ -25,6 +25,77 @@ pub(crate) fn pattern() -> Pattern {
     Pattern::new(SEED, KEYS, classes(), &[1, 3]).unwrap()
 }
 
+fn session(generation: u64, attempt: u64) -> u64 {
+    (generation << 32) + attempt
+}
+
+fn ledger_of(lines: Vec<Line>) -> Ledger {
+    let header = Header::new("made-run-1", 4, SEED, KEYS);
+    let mut ledger = Ledger::parse(&format!("{}\n", serde_json::json!(header)), None).unwrap();
+    ledger.lines = lines;
+    ledger
+}
+
+fn lines(acts: &[Act], sessions: &[u64]) -> Vec<Line> {
+    (acts.iter().zip(sessions).enumerate())
+        .map(|(seq, (act, &session))| Line {
+            seq: seq as u64,
+            op: act.op,
+            key: act.key,
+            version: act.version,
+            session,
+        })
+        .collect()
+}
+
+fn opening(open: Opened, session: u64) -> Opening {
+    Opening {
+        open,
+        reason_code: "Open".to_owned(),
+        generation: Some(session >> 32),
+        session: Some(session),
+        owner_file: false,
+        run: "made-run-1".to_owned(),
+        cycle: 4,
+    }
+}
+
+fn hit(pattern: &Pattern, key: u64, version: u64) -> Answer {
+    Answer::hit(pattern, key, version, &pattern.content(key, version), 0)
+}
+
+fn misses() -> Vec<Answer> {
+    vec![Answer::Miss; KEYS as usize]
+}
+
+struct Scene<'s> {
+    pattern: &'s Pattern,
+    ledger: &'s Ledger,
+    open: &'s Opening,
+    clean: bool,
+    event: Event,
+    peer: Option<(&'s Opening, &'s Ledger)>,
+}
+
+impl Scene<'_> {
+    fn judged(&self, answers: &[Answer]) -> Result<Option<&'static str>, String> {
+        Case {
+            pattern: self.pattern,
+            ledger: self.ledger,
+            open: self.open,
+            clean: self.clean,
+            answers,
+            event: self.event,
+            peer: self.peer,
+        }
+        .verdict()
+    }
+
+    fn verdict(&self, answers: &[Answer]) -> Option<&'static str> {
+        self.judged(answers).unwrap()
+    }
+}
+
 #[test]
 fn the_pattern_is_a_function_of_its_seed_and_key() {
     let pattern = pattern();
@@ -32,161 +103,173 @@ fn the_pattern_is_a_function_of_its_seed_and_key() {
         assert!((0..KEYS).any(|key| pattern.fate(key) == fate), "{fate:?}");
     }
     let acts = pattern.acts();
+    let (fills, later) = acts.split_at(KEYS as usize);
     assert!(
-        (acts[..KEYS as usize].iter().enumerate())
+        (fills.iter().enumerate())
             .all(|(key, act)| (act.op, act.key, act.version) == (Op::Fill, key as u64, 1))
     );
-    let twice = (0..KEYS)
-        .filter(|&key| pattern.fate(key) == Fate::Twice)
-        .count();
-    let invalidated = (0..KEYS)
-        .filter(|&key| pattern.fate(key) == Fate::Invalidated)
-        .count();
-    assert_eq!(acts.len(), KEYS as usize + 2 * twice + invalidated);
+    let mut expected = Vec::new();
+    for key in 0..KEYS {
+        let act = |op, version| Act { op, key, version };
+        match pattern.fate(key) {
+            Fate::Once => {}
+            Fate::Twice => expected.extend([act(Op::Invalidate, 1), act(Op::Fill, 2)]),
+            Fate::Invalidated => expected.push(act(Op::Invalidate, 1)),
+        }
+    }
+    assert_eq!(later, expected);
     assert_eq!(acts, self::pattern().acts());
-    assert_eq!(pattern.content(3, 2), self::pattern().content(3, 2));
+    for key in 0..KEYS {
+        let class = classes()[pattern.class(key)];
+        let len = class.metadata + class.body;
+        assert_eq!(pattern.content(key, 2), content(SEED, key, 2, len));
+        let twice = pattern.fate(key) == Fate::Twice;
+        assert_eq!(pattern.issued(key), if twice { 2 } else { 1 });
+    }
+    assert!((0..KEYS).any(|key| pattern.class(key) == 0));
+    assert!((0..KEYS).any(|key| pattern.class(key) == 1));
+    for (weights, class) in [([0, 1], 1), ([1, 0], 0)] {
+        let only = Pattern::new(SEED, KEYS, classes(), &weights).unwrap();
+        assert!((0..KEYS).all(|key| only.class(key) == class), "{weights:?}");
+    }
     assert_ne!(pattern.content(3, 1), pattern.content(3, 2));
     let other = Pattern::new(SEED + 1, KEYS, classes(), &[1, 3]).unwrap();
     assert_ne!(pattern.content(3, 1), other.content(3, 1));
+    let most = 1u64 << 24;
     assert!(Pattern::new(SEED, 0, classes(), &[1, 3]).is_err());
+    assert!(Pattern::new(SEED, most, classes(), &[1, 3]).is_ok());
+    assert!(Pattern::new(SEED, most + 1, classes(), &[1, 3]).is_err());
     assert!(Pattern::new(SEED, KEYS, classes(), &[1]).is_err());
     assert!(Pattern::new(SEED, KEYS, classes(), &[0, 0]).is_err());
-    assert!(Pattern::new(SEED, KEYS, classes(), &[u64::MAX, 1]).is_err());
+    assert!(Pattern::new(SEED, KEYS, classes(), &[u64::MAX, 2]).is_err());
+    let huge = vec![Class {
+        metadata: usize::MAX,
+        body: 1,
+    }];
+    assert!(Pattern::new(SEED, KEYS, huge, &[1]).is_err());
+}
+
+#[test]
+fn a_pattern_issues_its_versions_from_its_base() {
+    let pattern = pattern().starting_at(3).unwrap();
+    let based: Vec<Act> = (self::pattern().acts().into_iter())
+        .map(|act| Act {
+            version: act.version + 2,
+            ..act
+        })
+        .collect();
+    assert_eq!(pattern.acts(), based);
+    for key in 0..KEYS {
+        assert_eq!(pattern.issued(key), self::pattern().issued(key) + 2);
+        assert_eq!(pattern.content(key, 3), self::pattern().content(key, 3));
+    }
+    assert_eq!(self::pattern().starting_at(1).unwrap(), self::pattern());
+    assert!(self::pattern().starting_at(0).is_err());
+    assert!(self::pattern().starting_at(u64::MAX).is_err());
+    assert!(self::pattern().starting_at(u64::MAX - 1).is_ok());
 }
 
 #[test]
 fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     let pattern = pattern();
     let acts = pattern.acts();
-    let line = |seq: usize, session: u64| Line {
-        seq: seq as u64,
-        op: acts[seq].op,
-        key: acts[seq].key,
-        version: acts[seq].version,
-        session,
-    };
-    let ledger_of = |lines: Vec<Line>| {
-        let header = Header::new("made-run-1", 4, SEED, KEYS);
-        let mut ledger = Ledger::parse(&format!("{}\n", serde_json::json!(header)), None).unwrap();
-        ledger.lines = lines;
-        ledger
-    };
-    let session = |generation: u64, attempt: u64| (generation << 32) + attempt;
-    let opening = |open, session| Opening {
-        open,
-        reason_code: "Open".to_owned(),
-        generation: Some(session >> 32),
-        session: Some(session),
-        owner_file: true,
-    };
-    let hit = |key: u64, version: u64| Answer::Hit {
-        version,
-        bytes: pattern.content(key, version),
-        at_us: 0,
-    };
-    let first = ledger_of(
-        (0..KEYS as usize)
-            .map(|seq| line(seq, session(3, 2)))
-            .collect(),
-    );
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
     let skipped = unjudged(&pattern, &first).unwrap();
-    let judged = |answers: &[Answer], open: &Opening, event, peer| {
-        Case {
-            pattern: &pattern,
-            ledger: &first,
-            open,
-            clean: true,
-            answers,
-            event,
-            peer,
-        }
-        .verdict()
+    let warm = opening(Opened::Warm, session(3, 6));
+    let plain = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: true,
+        event: Event::Plain,
+        peer: None,
     };
-    let warm = opening(Opened::Warm, session(3, 4));
-    let mut answers: Vec<Answer> = (0..KEYS).map(|key| hit(key, 1)).collect();
-    assert_eq!(judged(&answers, &warm, Event::Plain, None), None);
-    let Answer::Hit { bytes, .. } = &mut answers[skipped as usize] else {
-        unreachable!()
-    };
-    bytes[0] ^= 1;
-    assert_eq!(judged(&answers, &warm, Event::Plain, None), Some("1"));
+    let mut answers: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    assert_eq!(plain.verdict(&answers), None);
+    let mut flipped = pattern.content(skipped, 1);
+    flipped[0] ^= 1;
+    answers[skipped as usize] = Answer::hit(&pattern, skipped, 1, &flipped, 0);
+    assert_eq!(plain.verdict(&answers), Some("1"));
     let judged_key = (0..KEYS).find(|&key| key != skipped).unwrap() as usize;
     let held = std::mem::replace(&mut answers[judged_key], Answer::Other);
-    assert_eq!(judged(&answers, &warm, Event::Plain, None), Some("1"));
+    assert_eq!(plain.verdict(&answers), Some("1"));
     answers[skipped as usize] = Answer::Miss;
-    assert_eq!(judged(&answers, &warm, Event::Plain, None), Some("3"));
+    assert_eq!(plain.verdict(&answers), Some("3"));
     answers[judged_key] = held;
     let lost = answers.clone();
-    assert_eq!(
-        judged(&answers, &warm, Event::Plain, None),
-        None,
-        "rule 3 skips the key"
-    );
+    assert_eq!(plain.verdict(&answers), None, "rule 3 skips the key");
 
     let returned = Opening {
-        reason_code: superseded(),
-        ..opening(Opened::Refused, session(3, 4))
+        reason_code: "Superseded".to_owned(),
+        ..opening(Opened::Refused, session(3, 6))
     };
-    assert_eq!(judged(&[], &returned, Event::Return, None), None);
+    assert_eq!(superseded(), "Superseded");
+    let back = Scene {
+        open: &returned,
+        event: Event::Return,
+        ..plain
+    };
+    assert_eq!(back.verdict(&[]), None);
+    assert_eq!(back.verdict(&[hit(&pattern, 0, 1)]), Some("5"));
+    let mut flipped = pattern.content(0, 1);
+    flipped[0] ^= 1;
+    let torn = Answer::hit(&pattern, 0, 1, &flipped, 0);
+    assert_eq!(back.verdict(&[torn]), Some("1"), "rule 1 comes first");
+    let stale = Opening {
+        reason_code: "Stale".to_owned(),
+        ..returned.clone()
+    };
     assert_eq!(
-        judged(&[hit(0, 1)], &returned, Event::Return, None),
+        Scene {
+            open: &stale,
+            ..back
+        }
+        .verdict(&[]),
         Some("5")
     );
-
-    let answers: Vec<Answer> = (0..KEYS).map(|key| hit(key, 1)).collect();
-    let peer = opening(Opened::Cold, session(3, 1));
-    let former = ledger_of(vec![line(0, session(3, 1))]);
-    let ok = judged(&answers, &warm, Event::Successor, Some((&peer, &former)));
-    assert_eq!(ok, None);
-    let late = ledger_of(vec![line(0, session(3, 5))]);
-    let behind = judged(&answers, &warm, Event::Successor, Some((&peer, &late)));
+    let refused = opening(Opened::Refused, session(3, 6));
     assert_eq!(
-        behind,
-        Some("6"),
-        "the former acknowledged under a session behind the successor's"
+        Scene {
+            open: &refused,
+            ..plain
+        }
+        .verdict(&[]),
+        Some("open")
     );
-    let refused = opening(Opened::Refused, session(3, 1));
-    let none = judged(&answers, &warm, Event::Successor, Some((&refused, &former)));
-    assert_eq!(none, Some("6"));
-    let key = acts[0].key;
-    let invalidation = Line {
-        seq: 1,
-        op: Op::Invalidate,
-        key,
-        version: 1,
-        session: session(3, 1),
+    let all: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    let warm_back = Scene {
+        event: Event::Return,
+        ..plain
     };
-    let fill = Line {
-        seq: 0,
-        op: Op::Fill,
-        key,
-        version: 1,
-        session: session(3, 1),
-    };
-    let only = ledger_of(Vec::new());
-    let theirs = ledger_of(vec![fill, invalidation]);
-    let case = Case {
-        pattern: &pattern,
-        ledger: &only,
-        open: &warm,
-        clean: false,
-        answers: &[hit(key, 1)],
+    assert_eq!(warm_back.verdict(&all), Some("5"));
+
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(&acts[..1], &[session(3, 2)]));
+    let successor = Scene {
         event: Event::Successor,
-        peer: Some((&peer, &theirs)),
+        peer: Some((&peer, &former)),
+        ..plain
     };
-    assert_eq!(case.verdict(), Some("6"), "rule 2 holds over both ledgers");
-    let again = ledger_of(vec![Line {
-        session: session(3, 4),
-        ..fill
-    }]);
-    let mut case = Case {
-        ledger: &again,
-        ..case
+    assert_eq!(successor.verdict(&all), None);
+    let late = ledger_of(lines(&acts[..1], &[session(3, 8)]));
+    assert_eq!(
+        Scene {
+            peer: Some((&peer, &late)),
+            ..successor
+        }
+        .verdict(&all),
+        Some("6"),
+        "the former's ledger holds a session above the successor's"
+    );
+    let gone = opening(Opened::Refused, session(3, 2));
+    let none = Scene {
+        peer: Some((&gone, &former)),
+        ..successor
     };
-    assert_eq!(case.verdict(), Some("6"), "a later fill clears no cover");
-    let filled_only = ledger_of(vec![fill]);
-    case.peer = Some((&peer, &filled_only));
-    assert_eq!(case.verdict(), None);
+    assert_eq!(none.verdict(&all), Some("6"));
 
     let mut lines = first.lines.clone();
     lines.push(Line {
@@ -194,19 +277,330 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         op: Op::Fill,
         key: skipped,
         version: 1,
-        session: session(3, 2),
+        session: session(3, 4),
     });
     let refilled = ledger_of(lines);
-    let case = Case {
-        pattern: &pattern,
+    let again = Scene {
         ledger: &refilled,
+        ..plain
+    };
+    assert_eq!(
+        again.verdict(&lost),
+        Some("3"),
+        "a recorded refill ends the skip"
+    );
+}
+
+#[test]
+fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_the_former() {
+    let pattern = pattern();
+    let key = pattern.acts()[0].key;
+    let peer = opening(Opened::Cold, session(3, 2));
+    let fill = Line {
+        seq: 0,
+        op: Op::Fill,
+        key,
+        version: 1,
+        session: session(3, 2),
+    };
+    let invalidation = Line {
+        seq: 1,
+        op: Op::Invalidate,
+        ..fill
+    };
+    let theirs = ledger_of(vec![fill, invalidation]);
+    let warm = opening(Opened::Warm, session(3, 6));
+    let mut answers = misses();
+    answers[key as usize] = hit(&pattern, key, 1);
+    let empty = ledger_of(Vec::new());
+    let unwritten = Scene {
+        pattern: &pattern,
+        ledger: &empty,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&peer, &theirs)),
+    };
+    assert_eq!(
+        unwritten.verdict(&answers),
+        Some("6"),
+        "the unjudged fill repeats a version the former invalidated"
+    );
+    let repeated = ledger_of(vec![Line {
+        session: session(3, 6),
+        ..fill
+    }]);
+    let again = Scene {
+        ledger: &repeated,
+        ..unwritten
+    };
+    assert_eq!(
+        again.verdict(&answers),
+        Some("6"),
+        "a later fill clears no cover"
+    );
+
+    let based = pattern.clone().starting_at(2).unwrap();
+    let mut fresh = misses();
+    fresh[key as usize] = hit(&based, key, 2);
+    let filled = ledger_of(vec![Line {
+        version: 2,
+        session: session(3, 6),
+        ..fill
+    }]);
+    let above = Scene {
+        pattern: &based,
+        ledger: &filled,
+        ..unwritten
+    };
+    assert_eq!(
+        above.verdict(&fresh),
+        None,
+        "a new version stands behind the invalidation"
+    );
+    let lost = Scene {
+        pattern: &based,
+        ..unwritten
+    };
+    assert_eq!(
+        lost.verdict(&fresh),
+        None,
+        "the unjudged fill at a new version"
+    );
+    assert_eq!(above.verdict(&answers), Some("1"));
+
+    let first = ledger_of(lines(
+        &pattern.acts()[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let later = opening(Opened::Cold, session(3, 8));
+    let behind = Scene {
+        pattern: &pattern,
+        ledger: &first,
         open: &warm,
         clean: true,
-        answers: &lost,
+        event: Event::Successor,
+        peer: Some((&later, &empty)),
+    };
+    assert_eq!(
+        behind.verdict(&misses()),
+        None,
+        "the former behind a clean stop"
+    );
+    let cold = opening(Opened::Cold, session(3, 6));
+    assert_eq!(
+        Scene {
+            open: &cold,
+            ..behind
+        }
+        .verdict(&misses()),
+        Some("3")
+    );
+}
+
+#[test]
+fn rule_1_accepts_a_recorded_version_or_the_unjudged_fill_alone() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap();
+    let key = acts[at].key;
+    let warm = opening(Opened::Warm, session(3, 6));
+    let short = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let reached = ledger_of(lines(&acts[..at], &vec![session(3, 4); at]));
+    let through = ledger_of(lines(&acts[..=at], &vec![session(3, 4); at + 1]));
+    let mut answers = misses();
+    answers[key as usize] = hit(&pattern, key, 2);
+    let scene = |ledger| Scene {
+        pattern: &pattern,
+        ledger,
+        open: &warm,
+        clean: false,
         event: Event::Plain,
         peer: None,
     };
-    assert_eq!(case.verdict(), Some("3"), "a recorded refill ends the skip");
+    assert_eq!(
+        scene(&short).verdict(&answers),
+        Some("1"),
+        "a version not yet issued"
+    );
+    assert_eq!(scene(&reached).verdict(&answers), None, "the unjudged fill");
+    assert_eq!(scene(&through).verdict(&answers), None, "a recorded fill");
+    answers[key as usize] = hit(&pattern, key, 1);
+    assert_eq!(
+        scene(&through).verdict(&answers),
+        Some("1"),
+        "below the last fill"
+    );
+    assert_eq!(
+        scene(&reached).verdict(&answers),
+        Some("2"),
+        "an invalidation covers it"
+    );
+}
+
+#[test]
+fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_refills() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let half = KEYS as usize / 2;
+    let mut sessions = vec![session(2, 2); half];
+    sessions.resize(KEYS as usize, session(5, 2));
+    let mixed = ledger_of(lines(&acts[..KEYS as usize], &sessions));
+    let at_three = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let cold = opening(Opened::Cold, session(4, 2));
+    let warm = opening(Opened::Warm, session(4, 2));
+    let scene = |ledger, open, event| Scene {
+        pattern: &pattern,
+        ledger,
+        open,
+        clean: false,
+        event,
+        peer: None,
+    };
+    let same = opening(Opened::Cold, session(3, 4));
+    let mid = opening(Opened::Warm, session(3, 4));
+    let replace = |ledger, open| scene(ledger, open, Event::Replace).verdict(&misses());
+    let cut = |ledger, open| scene(ledger, open, Event::Cut).verdict(&misses());
+    assert_eq!(replace(&at_three, &cold), None);
+    assert_eq!(replace(&at_three, &warm), Some("4"));
+    assert_eq!(replace(&at_three, &same), Some("4"));
+    assert_eq!(
+        replace(&mixed, &cold),
+        Some("4"),
+        "a line above the open's session"
+    );
+    assert_eq!(cut(&at_three, &mid), None);
+    assert_eq!(cut(&at_three, &warm), Some("7"));
+    let mut sessions = vec![session(3, 2); half];
+    sessions.resize(KEYS as usize, session(5, 2));
+    let above = ledger_of(lines(&acts[..KEYS as usize], &sessions));
+    assert_eq!(
+        cut(&above, &mid),
+        Some("7"),
+        "a line above the open's session"
+    );
+
+    let own = opening(Opened::Warm, session(3, 2));
+    assert_eq!(
+        cut(&at_three, &own),
+        None,
+        "the pattern's lines under the open's session"
+    );
+    let refill = |session| {
+        let mut lines = at_three.lines.clone();
+        lines.push(Line {
+            seq: KEYS,
+            ..Line {
+                session,
+                ..at_three.lines[0]
+            }
+        });
+        ledger_of(lines)
+    };
+    let own_refill = refill(session(4, 2));
+    let other_refill = refill(session(5, 2));
+    assert_eq!(replace(&own_refill, &cold), None, "the open's own refill");
+    assert_eq!(
+        replace(&other_refill, &cold),
+        Some("4"),
+        "another session's refill"
+    );
+}
+
+#[test]
+fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 4));
+    let plain = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        event: Event::Plain,
+        peer: None,
+    };
+    assert_eq!(plain.judged(&misses()), Ok(None));
+    assert!(plain.judged(&misses()[1..]).is_err(), "one answer short");
+    let noted = Opening {
+        owner_file: true,
+        ..opening(Opened::Cold, session(3, 4))
+    };
+    assert_eq!(
+        Scene {
+            open: &noted,
+            ..plain
+        }
+        .verdict(&misses()),
+        Some("3")
+    );
+    assert!(!admitted(&noted, false, Event::Plain));
+    let mut stray = first.clone();
+    stray.lines.push(Line {
+        seq: KEYS,
+        version: 9,
+        ..stray.lines[0]
+    });
+    assert!(
+        Scene {
+            ledger: &stray,
+            ..plain
+        }
+        .judged(&misses())
+        .is_err()
+    );
+    let mut unactivated = first.clone();
+    unactivated.lines[0].session = session(3, 1);
+    assert!(
+        Scene {
+            ledger: &unactivated,
+            ..plain
+        }
+        .judged(&misses())
+        .is_err()
+    );
+    let other = Pattern::new(SEED + 1, KEYS, classes(), &[1, 3]).unwrap();
+    let empty = ledger_of(Vec::new());
+    let foreign = Scene {
+        pattern: &other,
+        ledger: &empty,
+        ..plain
+    };
+    assert!(
+        foreign.judged(&misses()).is_err(),
+        "a ledger of another seed"
+    );
+    let peer = opening(Opened::Cold, session(3, 2));
+    let successor = Scene {
+        ledger: &empty,
+        event: Event::Successor,
+        peer: Some((&peer, &first)),
+        ..plain
+    };
+    assert_eq!(successor.judged(&misses()), Ok(None));
+    let mut seeded = first.clone();
+    seeded.header.seed += 1;
+    let elsewhere = Opening {
+        run: "made-run-2".to_owned(),
+        ..peer.clone()
+    };
+    for (open, ledger) in [(&peer, &seeded), (&elsewhere, &first)] {
+        let bound = Scene {
+            peer: Some((open, ledger)),
+            ..successor
+        };
+        assert!(bound.judged(&misses()).is_err(), "{open:?}");
+    }
 }
 
 #[test]
@@ -346,6 +740,7 @@ fn the_ledger_has_one_writer_and_refuses_what_its_reader_refuses() {
 #[test]
 fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     assert_eq!(DEFAULT_KEYS, 2048);
+    assert_eq!(super::tools::hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
     assert_eq!(pattern().classes(), classes());
     let workload =
         super::inputs::Workload::parse(include_bytes!("fixtures/workload.json")).unwrap();
@@ -363,17 +758,36 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     for (word, event) in words {
         assert_eq!(Event::parse(word), event, "{word:?}");
     }
-    let line = "{\"form\":1,\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"session\":12884901890}\n";
+    let line = "{\"cycle\":4,\"form\":1,\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
     let open = Opening::parse(line).unwrap();
+    assert_eq!(open, opening(Opened::Cold, session(3, 2)));
+    let refused = line
+        .replace("\"generation\":3", "\"generation\":null")
+        .replace("12884901890", "null")
+        .replace("\"cold\"", "\"refused\"")
+        .replace("\"Open\"", "\"Superseded\"");
+    let read = Opening::parse(&refused).unwrap();
     assert_eq!(
-        (open.open, open.generation, open.session, open.owner_file),
-        (Opened::Cold, Some(3), Some(12_884_901_890), false)
+        (
+            read.open,
+            read.reason_code.as_str(),
+            read.generation,
+            read.session
+        ),
+        (Opened::Refused, "Superseded", None, None)
     );
     for other in [
         line.replace("\"form\":1", "\"form\":2"),
         line.replace("cold", "lukewarm"),
         line.replace("false", "0"),
         line.replace("\"generation\":3,", ""),
+        line.replace("\"run\":\"made-run-1\",", ""),
+        line.replace("\"generation\":3", "\"generation\":4"),
+        line.replace("\"generation\":3", "\"generation\":null"),
+        line.replace("12884901890", "12884901889"),
+        line.replace("\"open\":\"cold\"", "\"open\":\"warm\",\"open\":\"cold\""),
+        line.replace(",", ", "),
+        refused.replace("\"refused\"", "\"cold\""),
         line.trim_end().to_owned(),
     ] {
         assert_eq!(Opening::parse(&other), None, "{other}");
@@ -388,8 +802,7 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
 
     let pattern = pattern();
     let acts = pattern.acts();
-    let header = Header::new("made-run-1", 4, SEED, KEYS);
-    let mut ledger = Ledger::parse(&format!("{}\n", serde_json::json!(header)), None).unwrap();
+    let mut ledger = ledger_of(lines(&acts[..3], &[9; 3]));
     let line = |seq: usize, op, key, version| Line {
         seq: seq as u64,
         op,
@@ -397,9 +810,6 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         version,
         session: 9,
     };
-    ledger.lines = (0..3)
-        .map(|seq| line(seq, acts[seq].op, acts[seq].key, acts[seq].version))
-        .collect();
     assert!(follows(&pattern, &ledger));
     assert_eq!(unjudged(&pattern, &ledger), Some(acts[3].key));
     ledger.lines.push(line(3, Op::Fill, 1, 1));
@@ -421,5 +831,16 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     assert!(
         !follows(&pattern, &ledger),
         "a refill of a key with no line"
+    );
+    let invalidated = acts
+        .iter()
+        .position(|act| act.op == Op::Invalidate)
+        .unwrap();
+    let mut behind = ledger_of(lines(&acts[..=invalidated], &vec![9; invalidated + 1]));
+    let key = acts[invalidated].key;
+    behind.lines.push(line(invalidated + 1, Op::Fill, key, 1));
+    assert!(
+        !follows(&pattern, &behind),
+        "a refill of an invalidated key"
     );
 }
