@@ -12,11 +12,11 @@ use super::measure::{
     Device, Standing, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited,
     checked, claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished,
     handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
-    persisted_by, pinned, placed, published, read_label, redrawn, retired, runnable, sealed,
-    sealed_by, settled, shed, shown_attribute, staged, stale_step,
+    persisted_by, pinned, placed, published, read_label, retired, runnable, sealed, sealed_by,
+    settled, shed, shown_attribute, staged, stale_step,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
-use super::owner::Refused;
+use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
 use super::record::{Binding, ended, identity};

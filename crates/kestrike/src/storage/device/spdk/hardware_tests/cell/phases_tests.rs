@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Plan, Ran, five_phases};
+use super::phases::{Bench, Plan, Ran, Runner, Stretch, five_phases};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
@@ -188,6 +188,20 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.sim.stop_driver(disk)
+    }
+}
+
+impl<'a> Bench<'a> for Watched<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
     }
 }
 

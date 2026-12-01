@@ -1,9 +1,11 @@
 //! The simulated rig of the cell commands: one medium, a block longer than the cap, that every driver attaches.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
+use super::phases::{Bench, Runner, Stretch};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
@@ -28,6 +30,8 @@ pub(crate) struct Sim<'a> {
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
+    /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
+    pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
@@ -53,6 +57,7 @@ impl<'a> Sim<'a> {
             attempts: 1,
             serial: SERIAL.to_owned(),
             store_refuses: false,
+            drawn: None,
             halted: false,
             quiesce: None,
             contained: 0,
@@ -150,6 +155,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if self.store_refuses {
             return Err(Refused::new("store"));
         }
+        if let Some(drawn) = &mut self.drawn {
+            let next = drawn.pop_front();
+            return next.unwrap_or_else(|| Err(Refused::new("store")));
+        }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
             3,
@@ -205,6 +214,21 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));
         }
+        Ok(())
+    }
+}
+
+/// The simulated rig is its own bench: every stretch runs over it, and `authority` makes each session at the open that takes it, so a draw has nothing to bring.
+impl<'a> Bench<'a> for Sim<'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! The owner's open, clean stop and zeroing as functions over a rig, with the open record and the owner file.
 
 use std::cell::OnceCell;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -1120,6 +1121,41 @@ pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     aside(&store, &kept)
         .and_then(|()| state::sync_directory(dir))
         .map_err(failed)
+}
+
+/// `redrawn` returns the first draw where no session of it is refused. Otherwise it calls `reset` once and returns the second draw, or `Err` where `reset` fails or the second draw holds a refused session.
+pub(crate) fn redrawn<T>(
+    mut draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
+    reset: impl FnOnce() -> Result<(), String>,
+) -> Result<VecDeque<Result<T, Refused>>, String> {
+    let first = draw();
+    if first.iter().all(Result::is_ok) {
+        return Ok(first);
+    }
+    reset()?;
+    let second = draw();
+    match second.iter().all(Result::is_ok) {
+        true => Ok(second),
+        false => Err("the soak store refuses a session".to_owned()),
+    }
+}
+
+/// `drawn_behind_zero` draws through `draw` directly behind a zeroing that ran to its end, so no root on the device stands under a session of the store in `dir`. A refused draw moves the store that refused it aside once and draws again from a fresh store. The store moved aside is removed behind the second draw, whatever that draw returned.
+pub(crate) fn drawn_behind_zero<T>(
+    dir: &Path,
+    draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
+) -> Result<VecDeque<Result<T, Refused>>, Cut> {
+    let aside = std::cell::Cell::new(false);
+    let drawn = redrawn(draw, || {
+        let kept = keep_store(dir).map_err(|cut| cut.what);
+        kept.map(|()| aside.set(true))
+    });
+    match (drawn, settle_store(dir, aside.get(), true)) {
+        (Ok(drawn), Ok(())) => Ok(drawn),
+        (Ok(_), Err(kept)) => Err(kept),
+        (Err(refused), Ok(())) => Err(Cut::new(refused)),
+        (Err(refused), Err(kept)) => Err(Cut::new(format!("{refused}; {}", kept.what))),
+    }
 }
 
 pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
