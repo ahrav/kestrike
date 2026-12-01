@@ -173,6 +173,16 @@ fn a_stray_at_the_counter_limit_saturates_and_changes_no_record() {
         (u64::MAX, 0, 1, false),
         "strays on a free record, on the Flush record with no Flush outstanding and with no completion entry"
     );
+    callback(&slots, index, Some(0));
+    state(&mut slots).certify();
+    assert_eq!(
+        drain(&mut slots, 4),
+        [(7, 0)],
+        "the waiting read delivers once"
+    );
+    callback(&slots, index, Some(0));
+    let s = state(&mut slots);
+    assert_eq!((s.strays, s.staged(), s.accepted()), (u64::MAX, 0, 0));
     free(slots);
 }
 
@@ -217,6 +227,16 @@ fn accept_flush_refuses_while_a_certified_terminal_awaits_delivery() {
     assert_eq!(state(&mut slots).accept_flush(), None);
     assert_eq!(drain(&mut slots, 1), [(1, 0)]);
     assert_eq!(state(&mut slots).accept_flush(), Some(2));
+    let later = state(&mut slots).accept_write(3).unwrap();
+    callback(&slots, later, Some(0));
+    callback(&slots, 2, Some(0));
+    state(&mut slots).certify();
+    assert_eq!(
+        drain(&mut slots, 4),
+        [(2, 0)],
+        "the Flush covers only the write staged before its submit"
+    );
+    assert_eq!(state(&mut slots).staged(), 1);
     state(&mut slots).discard();
     free(slots);
 }
