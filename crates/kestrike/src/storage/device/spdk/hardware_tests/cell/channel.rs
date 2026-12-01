@@ -421,7 +421,6 @@ pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     clock: C,
     span_us: u64,
     end_us: u64,
-    reply: Option<Result<Reply, String>>,
 }
 
 impl<C: FnMut() -> Option<u64>> Remote<C> {
@@ -466,7 +465,6 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             clock,
             span_us,
             end_us,
-            reply: None,
         };
         remote.sent(asked_line(u64::MAX, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
         match remote.line(u64::MAX)?.replied {
@@ -542,30 +540,38 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
     }
 }
 
-impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
-    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+impl<C: FnMut() -> Option<u64>> Remote<C> {
+    fn send(&mut self, id: u64, request: Request) -> Result<(), String> {
         if self.pending.is_some() {
-            return Some(Outcome::Error);
+            return Err("an operation is pending on the channel".to_owned());
         }
         if self.broken {
-            self.reply = Some(Err("the channel failed on an earlier operation".to_owned()));
-            return Some(Outcome::Error);
+            return Err("the channel failed on an earlier operation".to_owned());
         }
         let line = request_line(id, &self.run, self.cycle, request);
         let sent = armed(&mut self.clock, self.span_us).and_then(|end_us| {
             self.end_us = end_us;
             self.sent(line.as_bytes())
         });
-        match sent {
+        self.broken = sent.is_err();
+        sent
+    }
+
+    fn reply(&mut self, id: u64) -> Result<Reply, String> {
+        let reply = self.received(id);
+        self.broken = reply.is_err();
+        reply
+    }
+}
+
+impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        match self.send(id, request) {
             Ok(()) => {
                 self.pending = Some((id, request.op));
                 None
             }
-            Err(error) => {
-                self.broken = true;
-                self.reply = Some(Err(error));
-                Some(Outcome::Error)
-            }
+            Err(_) => Some(Outcome::Error),
         }
     }
 
@@ -573,10 +579,8 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let Some((id, op)) = self.pending.take() else {
             return;
         };
-        let reply = self.received(id);
-        self.broken |= reply.is_err();
         let read = op == Op::Get;
-        let outcome = match &reply {
+        let outcome = match self.reply(id) {
             Ok(reply) => match reply.replied {
                 Replied::Acked if !read => Outcome::Acked,
                 Replied::Hit { .. } if read => Outcome::Hit,
@@ -586,21 +590,17 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
             },
             Err(_) => Outcome::Error,
         };
-        self.reply = Some(reply);
         ended.push((id, outcome));
     }
 }
 
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        if self.pending.is_some() {
-            return Err("an operation is pending on the channel".to_owned());
+        let id = self.next;
+        if self.pending.is_none() {
+            self.next += 1;
         }
-        let mut ended = Vec::with_capacity(1);
-        if self.start(self.next, request).is_none() {
-            self.step(&mut ended);
-        }
-        self.next += 1;
-        self.reply.take().unwrap_or(Err("no reply".to_owned()))
+        self.send(id, request)?;
+        self.reply(id)
     }
 }
