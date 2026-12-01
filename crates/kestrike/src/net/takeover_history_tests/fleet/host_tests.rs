@@ -2860,6 +2860,62 @@ fn a_deposed_tenure_on_a_paused_host_waits_for_the_resume_to_be_torn_down() {
     }
 }
 
+/// A deposed tenure that has not withdrawn when the run ends counts as a deposed owner still serving, and the run
+/// fails by name. H2 pauses while s4's boot tenure serves, and the tenure moves to a deposed slot as a standby's
+/// takeover moves it, with no `Withdrawn` step emitted. The next round leaves it there. The run that ends with H2
+/// still paused closes the tenure with no withdrawal counted for its shard, counts it in `HostLog::unwithdrawn`
+/// and fails `UNWITHDRAWN`.
+#[test]
+fn a_deposed_tenure_that_has_not_withdrawn_at_the_runs_end_fails_the_run_by_name() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        fleet.hosts[member].up = hosts::Up::Paused;
+        let deposed = live[at].take().expect("the boot tenure");
+        assert!(!deposed.withdrawn, "the tenure emitted no Withdrawn step");
+        live.push(Some(deposed));
+        fleet.deposed.push((at, member));
+        let slot = live.len() - 1;
+        fleet.turn(live);
+        assert!(live[slot].is_some(), "the paused host's tenure stays");
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let log = &report.hosts;
+    assert_eq!(
+        (log.withdrawals.len(), log.unwithdrawn),
+        (0, 1),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.evidence.settle[at].withdrawals,
+        0,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        hosts::UNWITHDRAWN,
+        "a deposed owner kept serving to the end of the run"
+    );
+    assert_eq!(
+        hosts::expected(&report).rule(),
+        Some(hosts::UNWITHDRAWN),
+        "{}",
+        report.summary()
+    );
+}
+
 /// A deposed tenure that withdrew on a running host holds the host loop open for the turn that tears it down, as
 /// a shard's current tenure that named its exit does. s4's tenure moves to a deposed slot, as a standby's takeover
 /// moves it. While it serves it holds no run open, and neither does an exit its duties named: `Fleet::withdraw`
@@ -3014,6 +3070,52 @@ fn a_handed_crash_that_replaces_a_queued_rerun_fails_the_run_by_name() {
         assert!(
             fleet.reruns.contains_key(&at),
             "its next incarnation is queued"
+        );
+        assert_eq!(fleet.log.rerun_displaced, 1);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.hosts.rerun_displaced, 1, "{}", report.summary());
+    assert_eq!(
+        hosts::expected(&report).rule(),
+        Some(hosts::RERUN_DISPLACED),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A teardown that queues a rerun while one is queued for its cell replaces that rerun, and the run fails by name.
+/// A rerun is queued for s4's cell a round earlier while its boot tenure serves, and the tenure's duties then name
+/// `Rerun(Withdrawn)`: `Fleet::tear_down_ended` tears the tenure down with its owner shut, queues its process's
+/// next incarnation at this round in place of the queued one and counts the replaced rerun, and the report of the
+/// run that ends there fails `RERUN_DISPLACED`.
+#[test]
+fn a_teardown_that_replaces_a_queued_rerun_fails_the_run_by_name() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let tenure = serving.tenure;
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        let ended = (member, tenure, fleet.round);
+        let queued = (member, tenure, fleet.round - 1);
+        assert_eq!(fleet.reruns.insert(at, queued), None, "no rerun is queued");
+        fleet.tear_down_ended(live);
+        assert!(live[at].is_none(), "the ended tenure is torn down");
+        assert_eq!(
+            fleet.reruns.get(&at),
+            Some(&ended),
+            "its next incarnation takes the queued rerun's place"
         );
         assert_eq!(fleet.log.rerun_displaced, 1);
         Ok(())
@@ -4443,6 +4545,203 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// The lost-alone script in which H0, the owner the flip names for s3's replacement, crashes once `trigger` holds
+/// and returns after `heal` rounds, or stays down with none.
+fn lost_alone_then_h0_crashes(trigger: fn(&Fleet<'_>) -> bool, heal: Option<u64>) -> Vec<Episode> {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(trigger),
+        scope: vec![0],
+        action: Action::Crash,
+        heal,
+    });
+    script
+}
+
+/// Whether the tenure a fresh activation acquired rises: the activation ran, and its bring-up has yet to end.
+fn a_fresh_tenure_rises(fleet: &Fleet<'_>) -> bool {
+    let fresh = |rise: &super::owners::Rise| matches!(rise.then, super::owners::Then::Fresh { .. });
+    fleet.rises.iter().any(fresh)
+}
+
+/// Whether the cold start of a replacement was counted: its first tenure's session was active.
+fn a_cold_start_served(fleet: &Fleet<'_>) -> bool {
+    !fleet.volumes.cold.is_empty()
+}
+
+/// [`a_cold_start_served`], with a standby named in the record of s3's replacement.
+fn a_cold_start_served_under_a_standby(fleet: &Fleet<'_>) -> bool {
+    a_cold_start_served(fleet) && fleet.record_now(hosts::FAULTED).standby.is_some()
+}
+
+/// A recovery's tenure, its host and its sweep: the objects it requested and those it received with exact bytes.
+type SweptRecovery = (Tenure, u64, Option<(u32, u32)>);
+
+/// The tenures of s3's recoveries on its replacement, generation 4, each with its host and its sweep.
+fn recoveries_on_the_replacement(report: &Report) -> Vec<SweptRecovery> {
+    let recoveries = report.shards[hosts::FAULTED].recoveries.iter();
+    recoveries
+        .filter(|recovered| recovered.tenure.g == 4)
+        .map(|recovered| (recovered.tenure, recovered.host.get(), recovered.sweep))
+        .collect()
+}
+
+/// The restarts of s3 by a returning host in the zone log.
+fn returning_restarts_of_s3(report: &Report) -> Vec<(u32, u64, Tenure, u32)> {
+    let shard = hosts::FAULTED as u32 + 1;
+    let restarts = report.zones.restarts.iter().copied();
+    restarts.filter(|&(of, ..)| of == shard).collect()
+}
+
+/// A restart over a replacement whose record names no checkpoint attaches cold, as its tenure carries no warm
+/// source (`WarmSource::new`). s3's volume is lost alone and H0's fresh activation serves the replacement cold at
+/// `E = 1`. H0 then crashes and returns: it held a tenure of s3 when it stopped, so its return restarts s3. The
+/// restart reads the restart role, bumps to `E = 2`, rewrites the roots and serves an empty index: its sweep counts
+/// no retained object, the zone log holds the restart, the cold start is counted once, by the fresh activation's
+/// tenure, and the lone loss earns its credit.
+#[test]
+fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
+    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let report = scripted(&Config::lost_alone(1), script);
+    let shard = hosts::FAULTED as u32 + 1;
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(
+        (last.owner.get(), last.attempts, last.checkpoint),
+        (H0, 2, None)
+    );
+    let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+    );
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// A takeover over a replacement whose record names no checkpoint attaches cold. s3's volume is lost alone, H0's
+/// fresh activation serves the replacement cold and the reconciler names H2 standby on it. H0 is then lost for good:
+/// H2 takes s3 over at `E = 2` with no warm source, rewrites the roots and serves an empty index. The cold start is
+/// counted once, the zone log holds no restart of s3, and the lone loss earns its credit.
+#[test]
+fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
+    let script = lost_alone_then_h0_crashes(a_cold_start_served_under_a_standby, None);
+    let report = scripted(&Config::lost_alone(1), script);
+    let shard = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.volumes.cold, [shard]);
+    const H2: u64 = 1003;
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(
+        (last.owner.get(), last.attempts, last.checkpoint),
+        (H2, 2, None)
+    );
+    let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+    );
+    assert_eq!(returning_restarts_of_s3(&report), []);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// A crash that drops the rising tenure of a fresh activation leaves the replacement's cold start to the return's
+/// restart. s3's volume is lost alone, and H0 crashes in the round its fresh activation acquired `(g 4, a 2)`,
+/// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
+/// the restart reads the restart role at `E = 1`, bumps to `E = 2`, carries no warm source, formats the volume in
+/// its bring-up and serves an empty index. That tenure is the first that serves the replacement, so it counts the
+/// cold start, once. The scenario's outcome holds with every witness reached and every verdict but one passes: the
+/// dropped tenure activated and swept nothing, so the retained-set verdict reads unrun and the run earns no credit.
+#[test]
+fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
+    let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
+    let report = scripted(&Config::lost_alone(1), script);
+    let shard = hosts::FAULTED as u32 + 1;
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(
+        (last.owner.get(), last.attempts, last.checkpoint),
+        (H0, 2, None)
+    );
+    let (dropped, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    let activated: Vec<(Tenure, u64)> = (report.shards[hosts::FAULTED].activated.iter())
+        .filter(|(tenure, _)| tenure.g == 4)
+        .map(|&(tenure, host)| (tenure, host.get()))
+        .collect();
+    assert_eq!(activated, [(dropped, H0), (restart, H0)]);
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(restart, H0, Some((0, 0)))]
+    );
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    for (name, verdict) in report.verdicts.named() {
+        let required = match name {
+            "retained set" => &unswept,
+            _ => &Verdict::Pass,
+        };
+        assert_eq!(verdict, required, "{name}");
+    }
+    assert_eq!(report.credit(), unswept, "{}", report.summary());
+}
+
+/// The controls of the zone rule over a replaced shard. The report of the restart over a replacement
+/// ([`a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit`]) passes the scenario's
+/// outcome with the returning restart's empty sweep, and each altered copy fails `COLD_RETURN`: the restart's sweep
+/// one object short; the record version its bump committed naming a checkpoint, so that the tenure owed a retained
+/// set and served none; and the history without that version, which shows no record the tenure started from.
+#[test]
+fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_owes_an_object() {
+    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let legal = scripted(&Config::lost_alone(1), script);
+    assert_eq!(hosts::expected(&legal), Verdict::Pass);
+    let shard = hosts::FAULTED as u32 + 1;
+    let restart = Tenure { g: 4, a: 4 };
+    assert_eq!(returning_restarts_of_s3(&legal), [(shard, H0, restart, 1)]);
+    let judged = |edit: fn(&mut Report)| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        hosts::expected(&report)
+    };
+    let rule = "a returning owner did not serve its retained set warm";
+    let cold = |swept: &str| Verdict::Fail(rule, format!("shard 4 swept {swept}"));
+    let short = |report: &mut Report| {
+        let recoveries = &mut report.shards[hosts::FAULTED].recoveries;
+        recoveries.last_mut().unwrap().sweep = Some((1, 0));
+    };
+    assert_eq!(judged(short), cold("Some((1, 0))"));
+    fn bumped(version: &ShardRecord) -> bool {
+        version.generation.get() == 4 && version.attempts == 2
+    }
+    let named = |report: &mut Report| {
+        let histories = &mut report.evidence.histories;
+        let checkpoint = histories[0].1[0].checkpoint;
+        assert!(checkpoint.is_some(), "a seeded record names its checkpoint");
+        let versions = histories[hosts::FAULTED].1.iter_mut();
+        let version = versions.into_iter().find(|version| bumped(version));
+        version.expect("the restart's bump").checkpoint = checkpoint;
+    };
+    assert_eq!(judged(named), cold("Some((0, 0))"));
+    let unbumped = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        versions.retain(|version| !bumped(version));
+    };
+    assert_eq!(judged(unbumped), cold("Some((0, 0))"));
 }
 
 /// `Fleet::rerun_held` reads a held fresh activation from the hold's mark (`Held::activation`) and the record, and
@@ -10497,7 +10796,6 @@ fn the_settle_gate_waits_for_every_queued_refused_and_running_return() {
         tenure: Tenure { g: 1, a: 4 },
         member,
         since: 0,
-        source: super::super::Source::Named,
         opened: false,
         booted_at: None,
         active_at: None,

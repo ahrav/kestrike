@@ -72,6 +72,10 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
     assert_eq!(
+        oracles::UNSETTLED,
+        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+    );
+    assert_eq!(
         planted.verdicts.settles,
         Verdict::Fail(oracles::UNSETTLED, "shard 2".to_owned()),
         "{}",
