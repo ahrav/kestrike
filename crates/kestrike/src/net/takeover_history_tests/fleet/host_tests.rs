@@ -2674,6 +2674,130 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
     ran.expect("a run inside the limits");
 }
 
+/// A replacement's first activation tears down an ended tenure of the displaced volume only while that tenure's
+/// host runs: a paused host's process runs no teardown. A loss watches s3, then the zone lists s3's volume lost
+/// while its device still serves and H3 pauses, so the loop replaces the volume under H3's live tenure and flips
+/// s3 to a replacement that another, running host owns. The tenure withdraws and its exit reads
+/// `Rerun(Withdrawn)` as that host's activation comes due. With H3 still paused the activation closes the tenure
+/// and lists no teardown; with H3 running again it tears the tenure down. Either way the close counts no
+/// withdrawal and the loss drops its watch of s3.
+#[test]
+fn a_first_fresh_activation_tears_down_an_ended_tenure_only_on_a_running_host() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+    for paused in [true, false] {
+        let config = Config::lost_alone(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::FAULTED;
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+            let member = fleet.cells[at].holder;
+            fleet.open_loss(live, Vec::new(), hosts::Ends::Hosts)?;
+            let watches = |fleet: &Fleet<'_>| {
+                let mut watched = (fleet.losses.iter()).flat_map(|open| &open.episode.before);
+                watched.any(|sampled| sampled.at == at)
+            };
+            assert!(watches(fleet), "the loss watches s3");
+            let lost = VolumeCondition {
+                state: ListedVolumeState::Error,
+                status: VolumeStatus::Impaired,
+            };
+            let (zone, volume) = (fleet.zone_of(at), fleet.cells[at].placement.volume);
+            let double = fleet.double(zone).expect("the zone's double");
+            double.volume(volume, lost);
+            fleet.hosts[member].up = hosts::Up::Paused;
+            for _ in 0..hosts::HORIZON_ROUNDS {
+                if fleet.fresh_due().is_some() {
+                    break;
+                }
+                fleet.turn(live);
+            }
+            assert_eq!(fleet.fresh_due(), Some(at), "the loop flipped s3");
+            assert_eq!(fleet.hosts[member].up, hosts::Up::Paused);
+            let owner = fleet.member_of(fleet.record_now(at).owner);
+            assert_ne!(
+                owner,
+                Some(member),
+                "the replacement's owner is another host"
+            );
+            let serving = live[at].as_mut().expect("the displaced volume's tenure");
+            let now = serving.turn * ROUND_US;
+            use crate::failover::serving::{Cause, Event};
+            (serving.owner).authority_event(Event::Withdraw(Cause::Unheld), now);
+            serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+            let tenure = serving.tenure;
+            assert!(watches(fleet), "the loss watches s3 until the activation");
+            if !paused {
+                fleet.hosts[member].up = hosts::Up::Running;
+            }
+            fleet.activate_fresh(live, slots, at)?;
+            let torn: Vec<Tenure> = fleet.torn.iter().map(|&(_, of, _)| of).collect();
+            let expected = if paused { Vec::new() } else { vec![tenure] };
+            assert_eq!(torn, expected, "paused {paused}");
+            assert_eq!(fleet.cells[at].withdrawals, 0, "paused {paused}");
+            assert!(!watches(fleet), "paused {paused}: the loss dropped s3");
+            Ok(())
+        });
+        ran.expect("a run inside the limits");
+    }
+}
+
+/// The outgoing tenure of a planned handoff that stopped on its transfer waits for its host's resume to be torn
+/// down, as an ended tenure does. Once the gate admitted the handoff of s2 from H0 to H5 and the fleet logged the
+/// transfer, the shard record names H5 owner, the tenure's exit reads `Stopped` and H0 pauses:
+/// `Fleet::end_transferred` leaves the tenure in its slot, lists no teardown and leaves the transfer unstopped.
+/// Once H0 runs again the same step tears the tenure down and marks the transfer stopped with it.
+#[test]
+fn a_stopped_outgoing_tenure_on_a_paused_host_waits_for_the_resume_to_be_torn_down() {
+    let config = Config::planned_handoff(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::HANDED;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        let logged = |fleet: &Fleet<'_>| fleet.waves.log().transfers.first().copied();
+        for _ in 0..hosts::HORIZON_ROUNDS {
+            if logged(fleet).is_some() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        let transfer = logged(fleet).expect("the admitted transfer");
+        let read = fleet.record_now(at);
+        assert_eq!((transfer.shard, transfer.stopped), (read.shard.get(), None));
+        assert_eq!(transfer.from, read.owner.get(), "the transfer is unwritten");
+        let target = crate::failover::sim::host(transfer.to);
+        let written = ShardRecord {
+            owner: target,
+            standby: None,
+            ..read
+        };
+        commit_shard(fleet, &written);
+        let member = fleet.cells[at].holder;
+        let serving = live[at].as_mut().expect("the outgoing tenure");
+        serving.duty_exit = Some(crate::host::Exit::Stopped);
+        let tenure = serving.tenure;
+        fleet.hosts[member].up = hosts::Up::Paused;
+        fleet.end_transferred(live);
+        assert!(live[at].is_some(), "the paused host's tenure stays");
+        assert!(fleet.torn.is_empty(), "{:?}", fleet.torn);
+        assert_eq!(logged(fleet).and_then(|transfer| transfer.stopped), None);
+        fleet.hosts[member].up = hosts::Up::Running;
+        fleet.end_transferred(live);
+        assert!(live[at].is_none(), "the resumed host's tenure is torn down");
+        assert_eq!(fleet.torn, [(read.shard.get(), tenure, true)]);
+        let stopped = logged(fleet).and_then(|transfer| transfer.stopped);
+        assert_eq!(stopped.map(|(_, of)| of), Some(tenure));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// A tenure that withdrew and named its exit, and that a takeover then deposed while its host is paused, waits for
 /// the resume as well: `Fleet::withdraw` ends a deposed tenure only on a running host. s4's tenure withdraws and
 /// names `Rerun(Withdrawn)`, H2 pauses, and the tenure moves to a deposed slot as a standby's takeover moves it. The
@@ -2728,6 +2852,58 @@ fn a_deposed_tenure_on_a_paused_host_waits_for_the_resume_to_be_torn_down() {
             report.summary()
         );
     }
+}
+
+/// A deposed tenure that withdrew on a running host holds the host loop open for the turn that tears it down, as
+/// a shard's current tenure that named its exit does. s4's tenure moves to a deposed slot, as a standby's takeover
+/// moves it. While it serves it holds no run open, and neither does an exit its duties named: `Fleet::withdraw`
+/// ends a deposed tenure by its withdrawal alone. Once it withdrew it holds no run open while H2 is paused and
+/// holds one open while H2 runs. The host loop, whose quiet tail has passed with nothing else pending, then takes
+/// the turn that tears the tenure down and records its withdrawal before it ends, and the report lists both.
+#[test]
+fn a_withdrawn_deposed_tenure_on_a_running_host_holds_the_host_loop_open_for_its_teardown() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let shard = fleet.cells[at].placement.shard.get();
+    let mut ended = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let deposed = live[at].take().expect("the boot tenure");
+        ended = Some(deposed.tenure);
+        live.push(Some(deposed));
+        fleet.deposed.push((at, member));
+        let slot = live.len() - 1;
+        assert!(!fleet.ending(live), "a deposed tenure that serves");
+        let serving = live[slot].as_mut().expect("the deposed tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        assert!(!fleet.ending(live), "a deposed tenure's exit alone");
+        live[slot].as_mut().expect("the deposed tenure").withdrawn = true;
+        fleet.hosts[member].up = hosts::Up::Paused;
+        assert!(!fleet.ending(live), "a paused host's withdrawn tenure");
+        fleet.hosts[member].up = hosts::Up::Running;
+        assert!(fleet.ending(live), "a running host's withdrawn tenure");
+        let round = fleet.round;
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.round, round + 1, "the loop took one turn");
+        assert!(live[slot].is_none(), "the turn tore the tenure down");
+        assert!(!fleet.ending(live));
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let log = &report.hosts;
+    let withdrawn: Vec<u32> = log.withdrawals.iter().map(|&(of, _)| of).collect();
+    assert_eq!((withdrawn, log.unwithdrawn), (vec![shard], 0));
+    let tenure = ended.expect("the deposed tenure");
+    assert_eq!(report.duties.torn, [(shard, tenure, true)]);
 }
 
 /// A run that ends with a rerun still queued for a paused host reports it pending, and a tenure still awaiting its
@@ -2844,6 +3020,62 @@ fn a_handed_crash_that_replaces_a_queued_rerun_fails_the_run_by_name() {
         "{}",
         report.summary()
     );
+}
+
+/// A handoff fault's crash that drops a tenure whose duties named an exit counts no withdrawal for it, as every
+/// other close of such a tenure: its exit judges it. s4's boot tenure withdraws its authority, and the fault hook
+/// reads the tenure crashed at its transfer request. With the tenure's exit named `Rerun(Withdrawn)`,
+/// `Fleet::crash_handed` drops it with no withdrawal counted, the run's settle check stays unrun and the listed
+/// exit fails the credit. With no exit named the same crash counts one withdrawal, and the settle check fails by
+/// the withdrawn rule.
+#[test]
+fn a_handed_crash_counts_no_withdrawal_for_a_tenure_whose_duties_named_an_exit() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    use crate::failover::serving::{Cause, Event};
+    for named in [true, false] {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::DUTY_CELL;
+        let ran = fleet.play_script_with(draws, |fleet, live, _| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let serving = live[at].as_mut().expect("the boot tenure");
+            let now = serving.turn * ROUND_US;
+            (serving.owner).authority_event(Event::Withdraw(Cause::Unheld), now);
+            if named {
+                let withdrawn = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
+                serving.duty_exit = Some(withdrawn);
+            }
+            let shard = fleet.cells[at].placement.shard;
+            let host = fleet.topology.members[fleet.cells[at].holder].host;
+            {
+                let mut hook = fleet.waves.fault.borrow_mut();
+                let fault = HandoffFault::Crash(Boundary::TransferSent);
+                hook.armed = Some((fault, at, shard, host, host));
+                hook.crashed = true;
+            }
+            fleet.crash_handed(live);
+            assert!(live[at].is_none(), "the crashed tenure is dropped");
+            let counted = usize::from(!named);
+            assert_eq!(fleet.cells[at].withdrawals, counted, "named {named}");
+            Ok(())
+        });
+        let report = ran.expect("a run inside the limits");
+        let settles = match named {
+            true => Verdict::Unrun(oracles::NO_RECONCILER),
+            false => Verdict::Fail(oracles::WITHDRAWN, "shard 5 1 tenures".into()),
+        };
+        assert_eq!(report.verdicts.settles, settles, "named {named}");
+        assert_eq!(report.duties.exits.len(), usize::from(named));
+        let unscripted = hosts::unscripted_exit(&report).is_some();
+        assert_eq!(unscripted, named, "{}", report.summary());
+    }
 }
 
 /// A crash ends the process whose next incarnation is queued. s4's tenure names `Rerun(Withdrawn)` and is torn
@@ -4843,6 +5075,52 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
     }
 }
 
+/// A drawn restart beside a store outage faults the owner processes of a host the draw's ledger knows to own a
+/// shard, so it targets no host that a restart with an unknown bump reply left of uncertain owner: neither that
+/// restart's host nor a standby of its shards, which the ledger names their owner while the restarted host may
+/// still be. A restart with an unknown bump reply targets a host that owns its boot shards alone, each with its boot
+/// standby, so the test replays the uncertain hosts from the boot placement. On 64 roots every round of the kind is
+/// judged, and one at least follows a restart with an unknown bump reply.
+#[test]
+fn a_restart_beside_a_store_outage_targets_no_host_an_unknown_bump_reply_left_uncertain() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
+    let (mut judged, mut followed) = (0, 0);
+    for root in 1..=64 {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let drawn = Kinds::DRAWN.with(Kind::RestartOutage);
+        let (_, rounds) =
+            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        let mut uncertain = BTreeSet::new();
+        for (round, &(kind, target)) in rounds.iter().enumerate() {
+            let target = target as usize;
+            match kind {
+                Kind::RestartUnknown => {
+                    let owned = topology.placements.iter().filter(|p| p.owner == target);
+                    uncertain.extend(owned.map(|p| p.standby));
+                    uncertain.insert(target);
+                }
+                Kind::RestartOutage => {
+                    judged += 1;
+                    followed += usize::from(!uncertain.is_empty());
+                    assert!(
+                        !uncertain.contains(&target),
+                        "root {root}: {} of member {target}, of uncertain owner at round {round}",
+                        kind.name()
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(judged > 0, "judged on no root of 64");
+    assert!(
+        followed > 0,
+        "no judged round follows a restart with an unknown bump reply"
+    );
+}
+
 /// Each return of a shard acknowledges an INVALIDATE of an object of its own. H3, the owner of s3 alone, crashes and
 /// returns two rounds later, twice, before a suspicion both times. Each returning tenure serves and acknowledges one
 /// FILL and one INVALIDATE, and no takeover starts.
@@ -5493,11 +5771,15 @@ fn a_fresh_activation_of_a_cell_that_holds_a_park_fails_by_the_park() {
     let _ = fleet.activate_fresh(&mut live, &mut slots, 3);
 }
 
-/// A standby period that ends at an exit the fleet does not model fails a host scenario's credit by name, from an
-/// idle period, a period with a witness or an unnamed host's period, and a later period removes no listed exit: a
-/// nomination that acquires the shard follows the listed one and the run still fails. The modeled exits stay off the
-/// list: `Stopped`, the role read's reruns, a takeover's `Rerun(Takeover)` and `Held`, and an idle period's `Fault`,
-/// which the waiting-phase rule names. H0's loss lists none on any shard.
+/// An exit the fleet does not model for a standby period's kind fails a host scenario's credit by name, and a
+/// later takeover of the shard removes no listed exit. `Wait::models` keeps the modeled exits off the list:
+/// `Stopped`, the role read's reruns, a takeover's `Rerun(Takeover)` and `Held`, and an idle period's `Fault`,
+/// which the waiting-phase rule names; it lists the others for each kind. H0's loss lists none on any shard. That
+/// empty list is all a run reads of the three steps that note a period's exit (the idle period, the unnamed
+/// host's period and the period with a witness), so this test pins the list and the rule, and none of the three
+/// notes. The host-loss run then plays again with `Idle Deposed` noted on s0, H0's shard, before the hosts' loop:
+/// `Cell::note_wait_exit` lists that pair and none of the modeled ones, H3's takeover acquires s0 as in the
+/// passing run, the run's own report still lists the exit on s0 alone, and its credit fails by the rule.
 #[test]
 fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
     use super::owners::Wait;
@@ -5546,17 +5828,32 @@ fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
             .all(|shard| shard.unmodeled_waits.is_empty())
     );
     let config = Config::host_loss(1);
-    let (mut fleet, _) = hosted(&config);
-    let at = hosts::DUTY_CELL;
-    for (wait, exit) in unmodeled.iter().take(1).chain(&modeled) {
-        fleet.cells[at].note_wait_exit(*wait, exit);
-    }
-    assert_eq!(fleet.cells[at].unmodeled_waits, ["Idle Deposed"]);
-    let mut edited = report.clone();
-    edited.shards[at].unmodeled_waits = fleet.cells[at].unmodeled_waits.clone();
+    let (fleet, draws) = hosted_unstarted(&config);
+    let _inline = Inline::set();
+    let at = 0;
     assert_eq!(
-        edited.credit(),
-        Verdict::Fail(hosts::WAIT_UNMODELED, "shard 5 [\"Idle Deposed\"]".into())
+        fleet.topology.members[fleet.cells[at].holder].host.get(),
+        H0
+    );
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for (wait, exit) in unmodeled.iter().take(1).chain(&modeled) {
+            fleet.cells[at].note_wait_exit(*wait, exit);
+        }
+        assert_eq!(fleet.cells[at].unmodeled_waits, ["Idle Deposed"]);
+        fleet.run_hosts(live, slots)
+    });
+    let noted = ran.expect("a run inside the limits");
+    assert_eq!(taken(&noted), taken(&report), "{}", noted.summary());
+    assert!(taken(&noted).contains(&(1, H3)), "H3 took s0 over");
+    let listed: Vec<&[String]> = (noted.shards.iter())
+        .map(|shard| &shard.unmodeled_waits[..])
+        .filter(|waits| !waits.is_empty())
+        .collect();
+    assert_eq!(listed, [["Idle Deposed"]], "{}", noted.summary());
+    assert_eq!(noted.shards[at].unmodeled_waits, ["Idle Deposed"]);
+    assert_eq!(
+        noted.credit(),
+        Verdict::Fail(hosts::WAIT_UNMODELED, "shard 1 [\"Idle Deposed\"]".into())
     );
 }
 

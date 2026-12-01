@@ -62,6 +62,8 @@ fn record(open: Opened) -> OpenRecord {
         owner_file: false,
         fallback: false,
         unproven: false,
+        stop: None,
+        cut: None,
     }
 }
 

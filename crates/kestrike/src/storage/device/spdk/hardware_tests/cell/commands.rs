@@ -178,6 +178,8 @@ fn refusal(code: &str) -> OpenRecord {
         owner_file: false,
         fallback: false,
         unproven: false,
+        stop: None,
+        cut: None,
     }
 }
 
@@ -213,12 +215,12 @@ fn custody_cleared(dir: &Path) {
 }
 
 /// The binding the owner attaches: the mappings file's volume of this boot whose serial is the held one, read under the owner lock.
-fn binding_of(dir: &Path, serial: &str) -> Result<crate::bind::NvmeBinding, Refused> {
+fn binding_of(dir: &Path, serial: &str) -> Result<super::binding::Recorded, Refused> {
     let lock = crate::bind::OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = Host::system()
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
-    super::device::admitted_volume(&lock, (&instance, &boot), serial, None)
+    super::binding::admitted_volume(&lock, (&instance, &boot), serial, None)
 }
 
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
@@ -266,7 +268,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         io: None,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || ());
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     let served = match (tenure, noted(&record)) {
         (Some(tenure), true) => serve(
             &mut rig,

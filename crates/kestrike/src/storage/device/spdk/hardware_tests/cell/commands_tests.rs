@@ -134,6 +134,8 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         owner_file: true,
         fallback: false,
         unproven: false,
+        stop: None,
+        cut: None,
     };
     let line = open_record(&peer_base, 1, &record);
     state::publish(&open_dir, "open", line.as_bytes()).unwrap();

@@ -15,6 +15,7 @@ use crate::storage::{
 
 pub(crate) const TRIES: usize = 2;
 pub(crate) const SHARDS: usize = 1;
+pub(crate) const STAGED_LIMIT: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -58,6 +59,12 @@ impl Outcome {
 pub(crate) struct Class {
     pub(crate) metadata: usize,
     pub(crate) body: usize,
+}
+
+impl Class {
+    pub(crate) fn staged(&self) -> usize {
+        self.metadata.saturating_add(self.body)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +191,7 @@ struct Reading {
     id: u64,
     key: u64,
     op: ReadOp,
-    len: usize,
+    class: Class,
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
@@ -205,6 +212,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
+    staged: usize,
+    pub(super) staged_limit: usize,
     prepared: Option<(Request, Vec<u8>)>,
     pub(crate) keep_hits: bool,
     pub(crate) verified: Option<Verified>,
@@ -243,6 +252,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
+            staged: 0,
+            staged_limit: STAGED_LIMIT,
             prepared: None,
             keep_hits: false,
             verified: None,
@@ -275,12 +286,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
-                let len = class.metadata + class.body;
                 self.reads.push(Reading {
                     id,
                     key,
                     op,
-                    len,
+                    class,
                     seen: 0,
                     pattern: None,
                     matched: true,
@@ -298,6 +308,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn fill(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
         let Request { key, version, .. } = request;
+        if self.staged.saturating_add(class.staged()) > self.staged_limit {
+            return Some(Outcome::Refused);
+        }
         self.reclaim();
         let attempt = match (self.storage).begin_fill(
             &key_bytes(key),
@@ -327,6 +340,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     Some((prepared, bytes)) if prepared == request => bytes,
                     _ => content(self.seed, key, version, class.metadata + class.body),
                 };
+                self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -382,7 +396,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 at += 1;
                 continue;
             }
-            let Filling { id, fill, .. } = self.fills.swap_remove(at);
+            let Filling {
+                id, fill, bytes, ..
+            } = self.fills.swap_remove(at);
+            self.staged -= bytes.len();
+            drop(bytes);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
                 ended.push((id, Outcome::Error));
@@ -431,7 +449,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     if self.keep_hits && outcome == Outcome::Hit {
                         self.verified = info.map(|info| Verified {
                             version: info.identity().version,
-                            bytes: content(seed, reading.key, info.identity().version, reading.len),
+                            bytes: content(
+                                seed,
+                                reading.key,
+                                info.identity().version,
+                                reading.seen,
+                            ),
                         });
                     }
                     ended.push((reading.id, outcome));
@@ -449,7 +472,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let whole = reading.matched && reading.seen == reading.len;
+    let Class { metadata, body } = reading.class;
+    let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
+    let whole = reading.matched && split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
@@ -459,6 +484,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
 
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn prepare(&mut self, request: Request) {
+        if request.op != Op::Get {
+            self.retire();
+        }
         if request.op == Op::Fill
             && let Some(class) = self.classes.get(request.class)
         {
