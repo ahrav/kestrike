@@ -70,12 +70,25 @@ impl Opening {
             _ => return None,
         };
         let (generation, session) = (number("generation")?, number("session")?);
+        let owner_file = object.get("owner_file")?.as_bool()?;
+        let fallback = match object.get("fallback")? {
+            serde_json::Value::Null => false,
+            value => value.as_str()? == "harness" || return None,
+        };
+        let loaded = match open {
+            Opened::Warm => owner_file && !fallback,
+            Opened::Cold => owner_file == fallback,
+            Opened::Refused => true,
+        };
+        if !loaded {
+            return None;
+        }
         let opening = Self {
             open,
             reason_code: object.get("reason_code")?.as_str()?.to_owned(),
             generation,
             session,
-            owner_file: object.get("owner_file")?.as_bool()?,
+            owner_file,
             run: object.get("run")?.as_str()?.to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
@@ -161,6 +174,8 @@ pub(crate) enum Six {
     Late,
     /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
+    /// Rule 6 requires every version of the successor's ledger, and of its pattern where the case is the successor, above the former ledger's highest version.
+    Version,
     Covered,
 }
 
@@ -228,6 +243,8 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     own: Vec<Vec<&'j Line>>,
+    /// The former's lines by key where the case is a successor's, so rule 1 credits a version the former issued.
+    inherited: Option<Vec<Vec<&'j Line>>>,
 }
 
 impl Case<'_> {
@@ -257,7 +274,7 @@ impl Case<'_> {
         }
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
-            Opened::Refused => self.answers.len() <= keys,
+            Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
             _ => self.answers.len() == keys,
         };
         if !counted {
@@ -317,6 +334,10 @@ impl Case<'_> {
             written,
             next: acts.get(written).copied(),
             own: index(&self.ledger.lines, self.pattern.keys),
+            inherited: (self.peer)
+                .filter(|(peer, _)| self.event == Event::Successor && peer.open != Opened::Refused)
+                .filter(|_| !self.former())
+                .map(|(_, theirs)| index(&theirs.lines, self.pattern.keys)),
         })
     }
 
@@ -339,7 +360,8 @@ impl Judged<'_> {
         let case = self.case;
         case.hits().all(|(key, version, intact)| {
             let own = &self.own[key as usize];
-            let fills = || own.iter().filter(|line| line.op == Op::Fill);
+            let former = (self.inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
+            let fills = || (former.iter().chain(own)).filter(|line| line.op == Op::Fill);
             let last = fills().next_back().map_or(0, |line| line.version);
             let lost = Act {
                 op: Op::Fill,
@@ -413,6 +435,15 @@ impl Judged<'_> {
             || (own < other && case.hits().next().is_some())
         {
             return Err(Six::Sessions);
+        }
+        let successors = if own < other { theirs } else { case.ledger };
+        let pattern = (own > other).then(|| case.pattern.acts());
+        if let Some(floor) = former.lines.iter().map(|line| line.version).max() {
+            let versions = (successors.lines.iter().map(|line| line.version))
+                .chain(pattern.iter().flatten().map(|act| act.version));
+            if versions.into_iter().any(|version| version <= floor) {
+                return Err(Six::Version);
+            }
         }
         let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
         merged.sort_by_key(|line| (line.session, line.seq));

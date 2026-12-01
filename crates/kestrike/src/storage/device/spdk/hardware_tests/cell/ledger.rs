@@ -253,7 +253,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `append` rejects `Op::Get`, lines that fail `admissible`, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure returns the I/O error kind and causes every later `append` on the same book to fail before writing.
+    /// `append` rejects `Op::Get`, lines that fail `admissible`, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure cuts the file back to its last synced length, syncs it, and returns the I/O error kind; where the cut or its sync fails, the error says that the unsynced line may stand. Every later `append` on the same book fails before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -281,13 +281,36 @@ impl Book {
         let len = (self.len.checked_add(row.len() as u64))
             .filter(|len| *len <= MAX_LEDGER)
             .ok_or("the line would take the ledger past its size")?;
-        let written = (self.file.write_all(row.as_bytes())).and_then(|()| self.file.sync_data());
+        let written = (self.file.write_all(row.as_bytes())).and_then(|()| synced(&self.file));
         if let Err(error) = written {
             self.failed = true;
-            return Err(format!("the ledger: {:?}", error.kind()));
+            let cut = (self.file.set_len(self.len)).and_then(|()| self.file.sync_all());
+            return Err(match cut {
+                Ok(()) => format!("the ledger: {:?}", error.kind()),
+                Err(uncut) => format!(
+                    "the ledger: {:?}; the cut back failed ({:?}), so the unsynced line may stand",
+                    error.kind(),
+                    uncut.kind()
+                ),
+            });
         }
         self.next += 1;
         self.len = len;
         Ok(line)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The number of `append` data syncs a test fails ahead of their call.
+    pub(crate) static FAILED_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn synced(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if FAILED_SYNCS.get() > 0 {
+        FAILED_SYNCS.set(FAILED_SYNCS.get() - 1);
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    file.sync_data()
 }
