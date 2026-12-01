@@ -1201,6 +1201,7 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    rig.cap = Some(shape().bytes);
     rig.bytes -= crate::storage::IO_UNIT as u64;
     let storages = Storages::default();
     let (record, tenure) = open(
@@ -1575,6 +1576,7 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    rig.cap = Some(shape().bytes);
     rig.bytes += 1;
     state::publish(scratch.path(), state::OWNER, b"another form\n").unwrap();
     let storages = Storages::default();
@@ -2970,4 +2972,66 @@ fn failed_in_flight(revoked: bool) {
         drop(ops);
         stop(&mut rig, tenure).unwrap();
     }
+}
+
+#[test]
+fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let mut sessions = Vec::new();
+    let mut line = None;
+    for _ in 0..2 {
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, dir, &storages);
+        sessions.push(record.session.unwrap());
+        line = Some(clean_stop(&mut rig, tenure).unwrap().line());
+    }
+    let unit = crate::storage::IO_UNIT as u64;
+    let bytes = shape().bytes;
+    let prefix = shape().prefix().unwrap();
+    let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
+    for (wanted, cap, reason) in [
+        (bytes + 1, bytes + 1, "shape bytes: off the unit".to_owned()),
+        (
+            prefix,
+            prefix,
+            "shape bytes: the metadata prefix fills the volume".to_owned(),
+        ),
+        (
+            bytes,
+            bytes + unit,
+            format!("shape capacity {}", bytes + unit),
+        ),
+        (
+            bytes,
+            bytes - unit,
+            format!("shape capacity {}", bytes - unit),
+        ),
+    ] {
+        rig.cap = Some(cap);
+        let asked = Shape {
+            bytes: wanted,
+            ..shape()
+        };
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, dir, &asked, &storages, &mut || {
+            panic!("the open reached its attach hook")
+        });
+        assert!(tenure.is_none(), "{reason}");
+        assert_eq!((record.open, record.reason_code), (Opened::Refused, reason));
+        assert_eq!((record.session, record.generation), (None, None));
+        assert!(record.owner_file && !record.fallback);
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), line);
+        assert_eq!((rig.stops, rig.attached()), (stops, false));
+        assert!(rig.media.borrow()[..] == whole[..]);
+    }
+    rig.cap = None;
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(record.open, Opened::Warm);
+    let one = sessions[1] - sessions[0];
+    assert_eq!(record.session.unwrap() - sessions[1], one);
+    stop(&mut rig, tenure).unwrap();
 }

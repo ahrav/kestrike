@@ -673,6 +673,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
         let layout = shape.layout().map_err(|_| Refused::new("shape"))?;
+        (shape.prefix()).map_err(|error| Refused::new(format!("shape {error}")))?;
+        let cap = rig.cap();
+        if cap != shape.bytes {
+            return Err(Refused::new(format!("shape capacity {cap}")));
+        }
         let mut authority = rig.authority()?;
         let note = |record: &mut OpenRecord, authority: &ServingAuthority| {
             record.session = Some(authority.session().get());
