@@ -365,13 +365,18 @@ fn area_table() -> Result<(), String> {
     Ok(())
 }
 
-struct Planted;
+pub(crate) struct Planted;
 
 impl Planted {
     fn arm(plant: Plant) -> Self {
         PLANT.set(Some(plant));
         Self
     }
+}
+
+/// Arms [`Plant::FoldCapped`] on the calling thread until the returned guard drops.
+pub(crate) fn fold_capped() -> Planted {
+    Planted::arm(Plant::FoldCapped)
 }
 
 impl Drop for Planted {

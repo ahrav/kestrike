@@ -403,20 +403,30 @@ fn another_layout(block: &mut [u8]) {
     block[16..24].copy_from_slice(&8u64.to_le_bytes());
 }
 
-fn cold(store: &Media) -> (MetadataOutcome, usize) {
+pub(super) fn cold(store: &Media) -> (MetadataOutcome, usize) {
     let (outcome, writes, _) = cold_faulting(store, None);
     (outcome, writes)
 }
 
-fn cold_faulting(
+pub(super) fn cold_faulting(
     store: &Media,
     fault: Option<(usize, Fault)>,
 ) -> (MetadataOutcome, usize, Vec<u64>) {
-    let (arena, storage) = (root_arena(), plain(2));
-    let (disk, control) = over(store);
-    let mut volume = attach(&storage, &arena, disk);
+    cold_on(&plain(2), over(store), fault)
+}
+
+/// A cold attach gets at most `ROUNDS` ticks to reach an outcome.
+pub(super) const ROUNDS: usize = 256;
+
+pub(super) fn cold_on(
+    storage: &super::super::owner::Storage<super::super::test_platform::TestPlatform>,
+    (disk, control): (super::super::device::sim::SimDisk, SimControl),
+    fault: Option<(usize, Fault)>,
+) -> (MetadataOutcome, usize, Vec<u64>) {
+    let arena = root_arena();
+    let mut volume = attach(storage, &arena, disk);
     let mut faulted = false;
-    for _ in 0..64 {
+    for _ in 0..ROUNDS {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
@@ -562,7 +572,7 @@ pub(super) fn wide_root(unit: u32, other_version: bool, slot: Slot) -> Vec<u8> {
     block
 }
 
-fn planted(at: usize, block: &[u8]) -> Media {
+pub(super) fn planted(at: usize, block: &[u8]) -> Media {
     let store = media(MEDIA);
     store.borrow_mut()[at..at + block.len()].copy_from_slice(block);
     store
@@ -570,7 +580,7 @@ fn planted(at: usize, block: &[u8]) -> Media {
 
 pub(super) const CANDIDATES: [u64; 3] = [8192, 12_288, 16_384];
 
-fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
+pub(super) fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
     match other_version {
         false => MetadataOutcome::FormatMismatch,
         true => MetadataOutcome::ForeignFormat {
@@ -580,7 +590,7 @@ fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
     }
 }
 
-const FAILS: [Fault; 2] = [
+pub(super) const FAILS: [Fault; 2] = [
     Fault::Status(DeviceStatus::Kernel(-5)),
     Fault::Short { units: 0 },
 ];
@@ -722,16 +732,11 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
             }
         }
     }
-    let mut past = wide_root(16_384, false, Slot::A);
-    past[12..16].copy_from_slice(&32_768u32.to_le_bytes());
-    let (outcome, writes, reads) = cold_faulting(&planted(0, &past), None);
-    assert_eq!((outcome, writes), (MetadataOutcome::Unformatted, 0));
-    assert_eq!(
-        reads,
-        [&[0, 4096][..], &CANDIDATES[..]].concat(),
-        "a recorded unit past the root area is judged on the bytes held"
-    );
-    for recorded in [20_480u32, 0xFFFF_F000] {
+    let torn_at = |unit: u64| -> Vec<u64> {
+        let slot_a = (0..unit / 4096).map(|piece| piece * 4096);
+        slot_a.chain([4096]).chain(CANDIDATES).collect()
+    };
+    for recorded in [32_768u32, 20_480] {
         let mut past = wide_root(16_384, false, Slot::A);
         past[12..16].copy_from_slice(&recorded.to_le_bytes());
         let (outcome, writes, reads) = cold_faulting(&planted(0, &past), None);
@@ -740,11 +745,24 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
             (
                 MetadataOutcome::Unformatted,
                 0,
-                [&[0, 4096][..], &CANDIDATES[..]].concat()
+                torn_at(u64::from(recorded))
             ),
-            "a recorded unit of {recorded} bytes begins no longer read"
+            "a recorded unit of {recorded} bytes on a block that verifies at no length is read at that length, \
+             reads torn and the cold decision goes on to slot B and the candidates"
         );
     }
+    let mut past = wide_root(16_384, false, Slot::A);
+    past[12..16].copy_from_slice(&0xFFFF_F000u32.to_le_bytes());
+    let (outcome, writes, reads) = cold_faulting(&planted(0, &past), None);
+    assert_eq!(
+        (outcome, writes, reads),
+        (
+            MetadataOutcome::Unformatted,
+            0,
+            [&[0, 4096][..], &CANDIDATES[..]].concat()
+        ),
+        "a recorded unit above the wider read's bound is judged on the bytes held"
+    );
     let misplaced = planted(8192, &wide_root(16_384, false, Slot::B));
     let (outcome, writes, reads) = cold_faulting(&misplaced, None);
     assert_eq!(
@@ -820,7 +838,7 @@ fn torn_wide_beside_valid(unit: u32) -> Media {
     store
 }
 
-fn cold_then_format(
+pub(super) fn cold_then_format(
     store: &Media,
 ) -> (
     MetadataOutcome,
@@ -831,7 +849,7 @@ fn cold_then_format(
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(store);
     let mut volume = attach(&storage, &arena, disk);
-    for _ in 0..64 {
+    for _ in 0..ROUNDS {
         if !matches!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping) {
             break;
         }

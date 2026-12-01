@@ -12,9 +12,12 @@
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::{Crc32c, RunningCrc};
+#[cfg(test)]
 use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
+/// The largest recorded unit, in bytes, that [`Fold::begin`] admits.
+pub(crate) const WIDER_READ: u32 = 262_144;
 /// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
 pub(crate) const VERSION: u16 = 0x8004;
 pub(crate) const PAYLOAD: usize = 72;
@@ -181,7 +184,7 @@ pub(crate) enum Folded {
 }
 
 impl Fold {
-    /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`MAX_ROOT_UNIT`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
+    /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`WIDER_READ`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
     pub(crate) fn begin(
         crc: Crc32c,
         layout: Layout,
@@ -192,10 +195,17 @@ impl Fold {
         if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
             return None;
         }
+        #[cfg(test)]
+        let bound = match planted(Plant::FoldCapped) {
+            true => MAX_ROOT_UNIT as u32,
+            false => WIDER_READ,
+        };
+        #[cfg(not(test))]
+        let bound = WIDER_READ;
         let recorded = u32::from_le_bytes(field(first, UNIT_AT));
         let admitted = recorded > layout.unit
             && recorded.is_multiple_of(layout.unit)
-            && u64::from(recorded) <= MAX_ROOT_UNIT
+            && recorded <= bound
             && unit.is_none_or(|unit| unit == recorded);
         if !admitted {
             return None;
@@ -251,6 +261,8 @@ pub(crate) enum Plant {
     OpenSkipsCrc,
     DeltaSkipsChunk,
     AtomicAdmitsSealed,
+    /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
+    FoldCapped,
 }
 
 #[cfg(test)]

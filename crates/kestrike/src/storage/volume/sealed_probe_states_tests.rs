@@ -2,15 +2,31 @@ use std::collections::BTreeMap;
 
 use super::super::device::sim::{Fault, Media, media};
 use super::super::device::{BlockWrite, DeviceStatus, Operation};
-use super::super::recovery::{MetadataOutcome, Slot};
+use super::super::recovery::{MetadataOutcome, Slot, WIDER_READ};
 use super::super::volume_fixture::{MEDIA, OneBlock, decoded_roots, fixture_format};
 use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, attach, over, submitted, tick, writes,
 };
-use super::sealed_sim_tests::{CANDIDATES, constructed, wide_root};
+use super::sealed_older_root_tests::older_root;
+use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, wide_root};
 use super::volume_tests::storage as plain;
 
 const OLDER: u16 = 0x8003;
+
+/// Slot A's header cases include 32,768 bytes, which the atomic root area rejects, the untiled width 20,480, and the inclusive wider-read cutoff at `WIDER_READ` and `WIDER_READ + 4096`.
+const UNITS: [u32; 7] = [
+    8192,
+    12_288,
+    16_384,
+    32_768,
+    20_480,
+    WIDER_READ,
+    WIDER_READ + 4096,
+];
+
+fn folds(unit: u32) -> bool {
+    unit > 4096 && unit.is_multiple_of(4096) && unit <= WIDER_READ
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SlotA {
@@ -23,10 +39,9 @@ enum SlotA {
 
 impl SlotA {
     fn all() -> Vec<Self> {
-        let units = [8192u32, 12_288, 16_384];
         let mut all = vec![Self::Own, Self::NoMagic, Self::Unreadable];
         all.push(Self::Torn { unit: 4096 });
-        for unit in units {
+        for unit in UNITS {
             all.push(Self::Torn { unit });
             all.extend([false, true].map(|older| Self::Wide { unit, older }));
         }
@@ -145,7 +160,10 @@ fn planted(state: State) -> (Media, Vec<u64>) {
     match state.a {
         SlotA::Own => constructed(&store, Slot::A, |_| {}, false),
         SlotA::Wide { unit, older } => {
-            let whole = wide_root(unit, older, Slot::A);
+            let whole = match unit <= 16_384 {
+                true => wide_root(unit, older, Slot::A),
+                false => older_root(unit, older, Slot::A),
+            };
             store.borrow_mut()[..whole.len()].copy_from_slice(&whole);
         }
         SlotA::Torn { unit: 4096 } => constructed(&store, Slot::A, torn, false),
@@ -190,14 +208,16 @@ struct Ending {
 
 const ROOT_AREA: usize = 32_768;
 
-fn ended(state: State) -> Ending {
+const SPAN: usize = 2 * (WIDER_READ as usize + 4096);
+
+fn ended(state: State) -> (Ending, bool) {
     let (store, unreadable) = planted(state);
-    let before = store.borrow()[..ROOT_AREA].to_vec();
+    let before = store.borrow()[..SPAN].to_vec();
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
     let mut volume = attach(&storage, &arena, disk);
     let mut seen = 0;
-    for _ in 0..64 {
+    for _ in 0..ROUNDS {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
@@ -217,9 +237,10 @@ fn ended(state: State) -> Ending {
         tick(&mut volume, &control);
     }
     let after = writes(&control).len();
+    let unchanged = store.borrow()[..SPAN] == before[..];
     assert_eq!(
         after == 0,
-        store.borrow()[..ROOT_AREA] == before[..],
+        store.borrow()[..ROOT_AREA] == before[..ROOT_AREA],
         "{state:?}: the root area changes exactly when a write was submitted"
     );
     if outcome == MetadataOutcome::Open {
@@ -229,12 +250,15 @@ fn ended(state: State) -> Ending {
             "{state:?}: the RESET keeps the device's own format"
         );
     }
-    Ending {
-        outcome,
-        writes: written,
-        requested,
-        after,
-    }
+    (
+        Ending {
+            outcome,
+            writes: written,
+            requested,
+            after,
+        },
+        unchanged,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,13 +302,15 @@ fn oracle(state: State) -> Ending {
     };
     let longer = match state.a {
         SlotA::Unreadable => return unreadable(Slot::A),
-        SlotA::Wide { unit, .. } | SlotA::Torn { unit } if unit > 4096 => Some(u64::from(unit)),
+        SlotA::Wide { unit, .. } | SlotA::Torn { unit } if folds(unit) => Some(u64::from(unit)),
         _ => None,
     };
     if longer.is_some_and(|unit| pieces(4096, unit)) {
         return unreadable(Slot::A);
     }
-    if let SlotA::Wide { unit, older } = state.a {
+    if let SlotA::Wide { unit, older } = state.a
+        && folds(unit)
+    {
         return match (read(u64::from(unit)), older) {
             (Read::Failed, _) => unreadable(Slot::B),
             (_, true) => foreign(Slot::A),
@@ -379,7 +405,71 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             state(SlotA::NoMagic, SlotB::Absent, NONE),
             MetadataOutcome::Unformatted,
         ),
+        (
+            "a whole root of the older version that records 32,768 bytes alone in slot A",
+            state(
+                SlotA::Wide {
+                    unit: 32_768,
+                    older: true,
+                },
+                SlotB::Absent,
+                NONE,
+            ),
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: OLDER,
+            },
+        ),
+        (
+            "a torn slot A that records 32,768 bytes, read at that length",
+            state(SlotA::Torn { unit: 32_768 }, SlotB::Absent, NONE),
+            MetadataOutcome::Unformatted,
+        ),
+        (
+            "a whole root that records the wider read's bound",
+            state(
+                SlotA::Wide {
+                    unit: WIDER_READ,
+                    older: true,
+                },
+                SlotB::Absent,
+                NONE,
+            ),
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: OLDER,
+            },
+        ),
+        (
+            "a whole root above the wider read's bound, judged on the bytes held",
+            state(
+                SlotA::Wide {
+                    unit: WIDER_READ + 4096,
+                    older: true,
+                },
+                SlotB::Absent,
+                NONE,
+            ),
+            MetadataOutcome::Unformatted,
+        ),
     ]
+}
+
+/// A state qualifies if it plants a whole root in slot A with a unit admitted by [`folds`], or at a longer layout's slot B candidate. The predicate counts planted roots even when a probe read fails.
+fn verifies_whole(state: State) -> bool {
+    matches!(state.a, SlotA::Wide { unit, .. } if folds(unit))
+        || state.wide.iter().any(|held| held.whole())
+}
+
+/// Over a state [`verifies_whole`] admits, the attach and a format request write nothing and the media stays unchanged.
+fn writes_nothing(state: State, ended: Ending, unchanged: bool) -> Result<(), String> {
+    match verifies_whole(state) && (ended.writes != 0 || ended.after != 0 || !unchanged) {
+        true => Err(format!(
+            "{state:?}: {} writes at the attach, {} after a format request, media unchanged {unchanged}",
+            ended.writes, ended.after
+        )),
+        false => Ok(()),
+    }
 }
 
 #[test]
@@ -390,9 +480,12 @@ fn every_state_of_the_sealed_cold_probe_ends_as_the_cold_root_decision_rules() {
     let mut endings: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for &state in &states {
-        let (ruled, ended) = (oracle(state), ended(state));
+        let (ruled, (ended, unchanged)) = (oracle(state), ended(state));
         if ruled != ended {
             failures.push(format!("{state:?}: ruled {ruled:?}, ended {ended:?}"));
+        }
+        if let Err(written) = writes_nothing(state, ended, unchanged) {
+            failures.push(written);
         }
         let row = match ruled.outcome {
             MetadataOutcome::Open => "opens over the device's own root",
@@ -428,5 +521,33 @@ fn every_state_of_the_sealed_cold_probe_ends_as_the_cold_root_decision_rules() {
     );
 }
 
-const STATES: usize = 3235;
-const DROPPED: usize = 4890;
+const STATES: usize = 4903;
+const DROPPED: usize = 10722;
+
+#[test]
+fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_root_unit() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let _capped = super::super::recovery::sealed_tests::fold_capped();
+    let (states, _) = possible();
+    let whole: Vec<State> = states
+        .into_iter()
+        .filter(|&state| verifies_whole(state))
+        .collect();
+    let failed: Vec<String> = whole
+        .iter()
+        .filter_map(|&state| {
+            let (ended, unchanged) = ended(state);
+            writes_nothing(state, ended, unchanged).err()
+        })
+        .collect();
+    println!(
+        "under the capped fold the zero-write assertion fails in {} of {} states that plant a whole root; first: {}",
+        failed.len(),
+        whole.len(),
+        failed.first().map_or("none", String::as_str)
+    );
+    assert!(
+        failed.iter().any(|failure| failure.contains("unit: 32768")),
+        "the assertion fails over the whole root of 32,768 bytes when the read is capped"
+    );
+}

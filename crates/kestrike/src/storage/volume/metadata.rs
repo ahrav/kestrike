@@ -100,7 +100,7 @@ pub(super) struct Command<'a> {
 }
 
 impl<'a> Command<'a> {
-    /// A staged command of `target` over `range`, the device range of prefix unit `unit`, reading or writing `buffer`.
+    /// `unit` identifies the block that `range` covers: a prefix unit for prefix I/O or an area block for a piece of a wider root read.
     pub(super) fn unit(target: Target, unit: u64, range: DeviceRange, buffer: Buffer<'a>) -> Self {
         Self {
             target,
@@ -543,8 +543,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Stages the bootstrap phase's command into a maintenance buffer: the read of the slot being probed, or the RESET root of the slot being written; staging requires an available maintenance buffer.
     fn stage(&mut self) {
-        let metadata = &mut self.metadata;
-        let (slot, written) = match &metadata.phase {
+        let (slot, written) = match &self.metadata.phase {
             Phase::ProbeA => (Slot::A, None),
             Phase::ProbeB(_) | Phase::Scan { .. } => (Slot::B, None),
             &Phase::Reset {
@@ -555,6 +554,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             } => (slot, Some((format, session))),
             _ => unreachable!("only a probe or a RESET stages a bootstrap command"),
         };
+        // A wider root read may extend past the metadata prefix. If a piece ends beyond the device's usable capacity, the bootstrap ends with `MetadataOutcome::SlotUnreadable` for the probed slot before buffer acquisition.
+        let piece = match (&self.metadata.wider, written) {
+            (Some(wide), None) => {
+                let usable = self.table.geometry().capacity();
+                match self.metadata.area.piece(wide.block(), usable) {
+                    Some(range) => Some((wide.block(), range)),
+                    None => return self.end(MetadataOutcome::SlotUnreadable { slot }),
+                }
+            }
+            _ => None,
+        };
+        let metadata = &mut self.metadata;
         let Ok(mut buffer) = self.arena.acquire(PoolKind::Maintenance) else {
             return;
         };
@@ -578,11 +589,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe(slot)
         };
         let generation = written.map_or(0, |(_, session)| session);
-        let block = match (&metadata.wider, target) {
-            (Some(wide), Target::Probe(_)) => wide.block(),
-            _ => slot.block(),
+        let command = match piece {
+            Some((block, range)) => Command::unit(target, block, range, buffer),
+            None => Command::staged(&metadata.area, target, (slot.block(), generation), buffer),
         };
-        let command = Command::staged(&metadata.area, target, (block, generation), buffer);
         metadata.stage(ROOT, command);
     }
 

@@ -117,6 +117,13 @@ impl Area {
         };
         (range.end() <= self.layout.metadata_units * UNIT_BYTES && admitted).then_some(range)
     }
+
+    /// `usable` bounds the piece's end, so the piece may extend past the metadata prefix.
+    pub(crate) fn piece(&self, block: u64, usable: u64) -> Option<DeviceRange> {
+        let start = block.checked_mul(u64::from(self.layout.unit))?;
+        let range = DeviceRange::new(start, self.layout.unit).ok()?;
+        (range.end() <= usable).then_some(range)
+    }
 }
 
 /// A submitted metadata command as the volume recorded it: the block, the generation its bytes carry, and its device range. A checkpoint-unit command records its prefix unit as the block, with generation zero.
