@@ -294,7 +294,7 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     assert!(longer.err().unwrap().contains("of another run"));
     for torn in ["", &line[..line.len() - 1], &line[..1]] {
         std::fs::write(dir.join("cell-identity"), torn).unwrap();
-        let shorter = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+        let shorter = freed(|| admit(&inputs.base(), user, |_| Ok(device(&inputs, Binding::Bind))));
         let shorter = shorter.err().unwrap();
         assert!(shorter.contains("of another run"), "{torn:?}: {shorter}");
         assert_eq!(held().as_deref(), Some(torn));
@@ -1891,7 +1891,7 @@ fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bi
     mappings.write(&state);
     let path = mappings_path(&state);
     let lock = OwnerLock::acquire(&state).unwrap();
-    let device = probed(&inputs, &host, &lock).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::Refuse);
     let before = std::fs::read(&path).unwrap();
     let binder = Binder::new(host, state.clone());
@@ -1902,7 +1902,8 @@ fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bi
         Some(readings)
     };
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let (why, standing) = bind(&device, &manifest, &binder, lock, limit, &inputs).unwrap_err();
+    let (why, standing) =
+        bind(&device, &manifest, &binder, lock, limit, &inputs.base()).unwrap_err();
     assert!(
         why.starts_with("the mappings file is of another boot"),
         "{why}"
