@@ -112,11 +112,15 @@ fn the_wrapper_meets_the_disk_contract_under_a_cap_below_the_device() {
 
 #[test]
 fn the_wrapper_forwards_the_reservation_methods_to_the_inner_driver() {
-    let (disk, _control) = attached(config_for(7));
+    let (disk, control) = attached(config_for(7));
     let cap = disk.geometry().capacity - UNIT;
     let (disk, registry) = gate_fixture::reserving(disk);
     let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
     assert_eq!(capped.reservation_limits(), Some(gate_fixture::limits()));
+    assert!(capped.single_reach().is_none());
+    control.state_single_reach(gate_fixture::own());
+    let reach = capped.single_reach().map(|reach| reach.own());
+    assert_eq!(reach, Some(gate_fixture::own()));
     registry.borrow_mut().report_check = Some(ReportError::DuplicateKey);
     assert_eq!(
         capped.check_reservation_report(&[]),

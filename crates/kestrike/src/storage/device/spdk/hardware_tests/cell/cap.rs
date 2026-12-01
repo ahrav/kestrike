@@ -84,6 +84,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.reservation_limits()
     }
 
+    fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
         self.disk.check_reservation_report(bytes)
     }

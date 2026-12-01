@@ -435,8 +435,9 @@ impl Storages {
         (shape, warm): (&Shape, bool),
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
         let storage = shape.storage(warm).map_err(Refused::shape)?;
-        cell.set(storage).map_err(|_| Refused::new("shape"))?;
-        cell.get().ok_or_else(|| Refused::new("shape"))
+        let taken = || Refused::shape("storages: the cell holds a storage");
+        cell.set(storage).map_err(|_| taken())?;
+        cell.get().ok_or_else(taken)
     }
 }
 
@@ -977,6 +978,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit()?;
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
+    admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
@@ -1211,7 +1213,7 @@ fn state_owner(dir: &Path) -> Result<u32, Cut> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(dir);
     let meta = meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
         return Err(Cut::new("the state directory is no private directory"));
     }
     Ok(meta.uid())
@@ -1227,7 +1229,7 @@ fn store_admitted(
     dir: &Path,
     mounted: Mounted<'_>,
     owner: u32,
-) -> Result<(Admitted, Admitted), Cut> {
+) -> Result<(Admitted, Admitted, bool), Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let store = dir.join(crate::soak::STORE_DIR);
@@ -1239,7 +1241,7 @@ fn store_admitted(
             return Err(Cut::new("soak-store is on another device"));
         }
         let meta = root.metadata().map_err(failed)?;
-        if meta.uid() != owner || meta.mode() & 0o077 != 0 {
+        if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
             return Err(Cut::new("soak-store is no private directory of its owner"));
         }
         admitted(root, mounted)?;
@@ -1253,14 +1255,23 @@ fn store_admitted(
         Some(root) => Some((admit(&root)?, root)),
         None => None,
     };
+    let marker = state::read(dir, RETIRING).map_err(failed)?;
     if let Some(((line, _), _)) = &staged
-        && state::read(dir, RETIRING).map_err(failed)?.as_ref() != Some(line)
+        && marker.as_ref() != Some(line)
     {
         return Err(Cut::new(
             "the removed soak-store is no retirement of this owner",
         ));
     }
-    Ok((staged, live))
+    let staging = dir.join(format!("{RETIRING}.tmp"));
+    match std::fs::symlink_metadata(&staging) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(Cut::new("the retirement marker's staging name is no file"));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
+        _ => {}
+    }
+    Ok((staged, live, marker.is_some()))
 }
 
 pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
@@ -1274,15 +1285,13 @@ pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -
             .and_then(|()| state::remove(dir, RETIRING))
             .map_err(failed)
     };
-    let (staged, live) = store_admitted(dir, mounted, owner)?;
+    let (staged, live, marker) = store_admitted(dir, mounted, owner)?;
     match staged {
         Some(((_, names), root)) => {
             state::sync_directory(dir).map_err(failed)?;
             emptied(&root, names)?;
         }
-        None if state::read(dir, RETIRING).map_err(failed)?.is_some() => {
-            state::remove(dir, RETIRING).map_err(failed)?;
-        }
+        None if marker => state::remove(dir, RETIRING).map_err(failed)?,
         None => {}
     }
     if let Some(((line, names), root)) = live {

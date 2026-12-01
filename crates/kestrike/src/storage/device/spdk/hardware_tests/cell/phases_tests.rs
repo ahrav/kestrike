@@ -2068,7 +2068,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(whole.writes[0] > 1, "a prefix of several writes");
 
     let second_write = Faults {
-        jump: Some((4, late)),
+        jump: Some((5, late)),
         ..Faults::default()
     };
     let cut = watched(&limited, TAPE, &Scratch::new(), second_write);
@@ -2098,7 +2098,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
     let scratch = Scratch::new();
     let refill_write = Faults {
-        jump: Some((zeroing + 3, late)),
+        jump: Some((zeroing + 4, late)),
         ..Faults::default()
     };
     let cut = watched(&limited, TAPE, &scratch, refill_write);
