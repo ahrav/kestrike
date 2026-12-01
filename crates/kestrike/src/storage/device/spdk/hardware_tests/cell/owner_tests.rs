@@ -52,7 +52,7 @@ fn clean_stop<'a, R: CellRig<'a>>(
     owner::clean_stop(rig, tenure, &mut || Ok(()))
 }
 
-fn scripted<T>(
+pub(crate) fn scripted<T>(
     outcomes: Vec<(RecordStep, Scripted)>,
     observe: Box<dyn FnMut(RecordStep)>,
     act: impl FnOnce() -> T,

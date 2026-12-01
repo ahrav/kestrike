@@ -1,7 +1,10 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.
+//!
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
@@ -20,6 +23,8 @@ use crate::storage::ReservationLimits;
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
+const HANDOFF: &str = "cell-release";
+const HANDOFF_ENTRIES: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -174,22 +179,76 @@ pub(crate) fn held(
     standing(&mappings, check).map(Some)
 }
 
-pub(crate) fn admitted_volume(
+fn admitted_record(
     lock: &OwnerLock,
     (instance, boot): (&str, &str),
     serial: &str,
     whole: Option<&Recorded>,
-) -> Result<Recorded, Refused> {
+) -> Result<(Mappings, Recorded), Refused> {
     let mappings = lock.0.mappings().map_err(|_| Refused::new("mappings"))?;
     let check = mappings.check_current(instance, boot);
     match standing(&mappings, check) {
         Ok((nvme, true))
             if nvme.serial() == serial && whole.is_none_or(|expected| *expected == nvme) =>
         {
-            Ok(nvme)
+            Ok((mappings, nvme))
         }
         Ok((_, true)) => Err(Refused::new("mappings-volume")),
         _ => Err(Refused::new("mappings")),
+    }
+}
+
+pub(crate) fn admitted_volume(
+    lock: &OwnerLock,
+    pair: (&str, &str),
+    serial: &str,
+    whole: Option<&Recorded>,
+) -> Result<Recorded, Refused> {
+    admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
+}
+
+/// `handoff_cleared` removes the handoff directory at `dir` with the entries a handoff makes in it, and returns an error for an entry that is no directory or holds another name.
+fn handoff_cleared(dir: &Path) -> io::Result<()> {
+    let absent = |removed: io::Result<()>| match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    };
+    match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_dir() => return Err(io::ErrorKind::NotADirectory.into()),
+        Ok(_) => {}
+    }
+    for name in HANDOFF_ENTRIES {
+        absent(fs::remove_file(dir.join(name)))?;
+    }
+    absent(fs::remove_dir(dir))
+}
+
+/// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
+fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
+    match lock.0.mappings() {
+        Ok(standing) if standing == *record => {}
+        Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
+        Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
+    }
+    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
+        .map_err(|error| format!("the mappings file: {:?}", error.kind()))
+}
+
+/// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
+///
+/// Every handoff directory is made and removed inside one tenure of the state directory's owner lock, so a directory that stands at the start of a tenure is one a killed run left, and `handed` removes it first.
+fn handed(lock: &OwnerLock, record: &Mappings) -> io::Result<PathBuf> {
+    let dir = lock.0.state_dir().join(HANDOFF);
+    handoff_cleared(&dir)?;
+    DirBuilder::new().mode(0o700).create(&dir)?;
+    match record.write(&bind::mappings_path(&dir)) {
+        Ok(()) => Ok(dir),
+        Err(error) => {
+            let _ = handoff_cleared(&dir);
+            Err(error)
+        }
     }
 }
 
@@ -279,11 +338,11 @@ impl Binder {
         &self.state_dir
     }
 
-    fn product(&self) -> bind::Binder<SysfsKernel> {
+    fn product_at(&self, state_dir: PathBuf) -> bind::Binder<SysfsKernel> {
         bind::Binder {
             host: self.host.0.clone(),
             kernel: SysfsKernel,
-            state_dir: self.state_dir.clone(),
+            state_dir,
         }
     }
 
@@ -294,7 +353,7 @@ impl Binder {
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
-        match self.product().bind(&request) {
+        match self.product_at(self.state_dir.clone()).bind(&request) {
             Ok(mappings) => Ok(mappings
                 .nvme
                 .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),
@@ -306,6 +365,11 @@ impl Binder {
         }
     }
 
+    /// `release` admits the mappings file's record for `serial`, and for `whole` when given, under the state directory's owner lock, runs the product's release on a copy of that record in the handoff directory, and removes the cell's record when it still reads as the admitted one. The caller holds no owner lock of the state directory.
+    ///
+    /// # Errors
+    ///
+    /// A refusal ahead of the product's release leaves the record and every device as they stood. A refusal by the product's release keeps the record, except behind the restore of every recorded device, where `release` removes it. A record that reads as another one behind the restore stays in place and is refused as `mappings-replaced`. Every return removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -315,11 +379,35 @@ impl Binder {
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        let admitted = admitted_volume(&lock, (&instance, &boot), serial, whole)
+        let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
-        drop(lock);
-        (self.product().release(&[])).map_err(|error| format!("release: {error}"))?;
-        Ok(admitted)
+        let dir = handed(&lock, &record)
+            .map_err(|error| format!("release: the handoff directory: {:?}", error.kind()))?;
+        let copy = bind::mappings_path(&dir);
+        let released = self.product_at(dir.clone()).release(&[]);
+        // The product's release unlinks its record behind the restore of every recorded device, so a copy that is gone marks them restored.
+        let restored = released.is_ok()
+            || matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let removed = match restored {
+            true => discarded(&lock, &record),
+            false => Ok(()),
+        };
+        let cleared = handoff_cleared(&dir).map_err(|error| {
+            let kind = error.kind();
+            format!("the handoff directory behind the product's release: {kind:?}")
+        });
+        let failed: Vec<String> = [
+            released.map_err(|error| error.to_string()),
+            removed,
+            cleared,
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+        match failed.is_empty() {
+            true => Ok(admitted),
+            false => Err(format!("release: {}", failed.join("; "))),
+        }
     }
 }
 
