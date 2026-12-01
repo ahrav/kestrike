@@ -615,6 +615,40 @@ fn a_failed_read_of_the_overflow_user_id_names_its_path_and_keeps_its_kind() {
 }
 
 #[test]
+fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory() {
+    use crate::storage::SpdkAttachError;
+    let _live = Live::enter();
+    let dir = scratch("lock-directory-attach-error");
+    let owner = fs::metadata(&dir).unwrap().uid();
+    let overflow = overflow_uid();
+    let printed = |result: io::Result<()>| {
+        result
+            .map_err(|error| SpdkAttachError::of_device_lock(error).to_string())
+            .err()
+    };
+    let expected_owner =
+        printed(DeviceLock::acquire_expecting_owner(&dir, BDF, overflow).map(drop));
+    let another_owner =
+        printed(DeviceLock::acquire_expecting_owner(&dir, BDF, another_user(owner)).map(drop));
+    fs::write(dir.join("text"), "65534").unwrap();
+    let malformed = printed(overflow_uid_at(&dir.join("text")).map(drop));
+    let unread = printed(overflow_uid_at(&dir.join("absent")).map(drop));
+    let at = |name: &str| dir.join(name).display().to_string();
+    let (text, absent) = (at("text"), at("absent"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        [another_owner, expected_owner, malformed, unread],
+        [
+            "device-lock error=PermissionDenied".to_owned(),
+            format!("overflow-uid path=/proc/sys/kernel/overflowuid expected-owner={overflow}"),
+            format!("overflow-uid path={text} malformed"),
+            format!("overflow-uid path={absent} unread error=NotFound"),
+        ]
+        .map(Some)
+    );
+}
+
+#[test]
 fn an_expected_owner_equal_to_the_overflow_user_id_is_refused_before_the_directory_is_touched() {
     let _live = Live::enter();
     let base = scratch("lock-directory-overflow");

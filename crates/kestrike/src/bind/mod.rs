@@ -264,7 +264,7 @@ pub use identity::{Controller, IdentityError};
 pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
-pub use lock::{DeviceLock, OwnerLock};
+pub use lock::{DeviceLock, OverflowUidRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

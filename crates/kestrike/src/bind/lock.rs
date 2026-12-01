@@ -53,6 +53,8 @@ use super::mappings::{Mappings, MappingsError};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
+const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
         .write(true)
@@ -185,7 +187,9 @@ impl DeviceLock {
 
     fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
         if owner == overflow_uid()? {
-            return Err(io::Error::new(
+            return Err(OverflowUidRefusal::error(
+                Path::new(OVERFLOW_UID),
+                OverflowUidCause::ExpectedOwner(owner),
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
@@ -235,24 +239,102 @@ impl DeviceLock {
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
 fn overflow_uid() -> io::Result<u32> {
-    overflow_uid_at(Path::new("/proc/sys/kernel/overflowuid"))
+    overflow_uid_at(Path::new(OVERFLOW_UID))
 }
 
 /// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
 /// error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
-    let text = fs::read_to_string(path)
-        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+    let text = fs::read_to_string(path).map_err(|error| {
+        OverflowUidRefusal::error(
+            path,
+            OverflowUidCause::Unread(error.kind()),
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )
+    })?;
     text.strip_suffix('\n')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
         .ok_or_else(|| {
-            io::Error::new(
+            OverflowUidRefusal::error(
+                path,
+                OverflowUidCause::Malformed,
                 io::ErrorKind::InvalidData,
                 format!("{} reads {text:?}", path.display()),
             )
         })
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverflowUidCause {
+    Unread(io::ErrorKind),
+    Malformed,
+    ExpectedOwner(u32),
+}
+
+/// `OverflowUidRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
+/// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverflowUidRefusal {
+    path: PathBuf,
+    cause: OverflowUidCause,
+}
+
+impl OverflowUidRefusal {
+    /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
+    /// `None`.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        let carried = error.get_ref()?.downcast_ref::<Carried>()?;
+        Some(carried.refusal.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expected_owner(owner: u32) -> Self {
+        Self {
+            path: OVERFLOW_UID.into(),
+            cause: OverflowUidCause::ExpectedOwner(owner),
+        }
+    }
+
+    fn error(
+        path: &Path,
+        cause: OverflowUidCause,
+        kind: io::ErrorKind,
+        message: String,
+    ) -> io::Error {
+        let refusal = Self {
+            path: path.to_owned(),
+            cause,
+        };
+        io::Error::new(kind, Carried { refusal, message })
+    }
+}
+
+impl std::fmt::Display for OverflowUidRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "path={}", self.path.display())?;
+        match self.cause {
+            OverflowUidCause::Unread(kind) => write!(f, " unread error={kind:?}"),
+            OverflowUidCause::Malformed => f.write_str(" malformed"),
+            OverflowUidCause::ExpectedOwner(owner) => write!(f, " expected-owner={owner}"),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Carried {
+    refusal: OverflowUidRefusal,
+    message: String,
+}
+
+impl std::fmt::Display for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Carried {}
 
 /// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`
 /// or `ELOOP`, and

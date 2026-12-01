@@ -125,6 +125,8 @@ pub enum SpdkAttachError {
     AlreadyAttached,
     /// The host-wide device lock of the recorded address is held elsewhere, or its directory refused the lock.
     DeviceLock(std::io::ErrorKind),
+    /// This variant carries the overflow UID refusal from `DeviceLock::acquire`.
+    OverflowUid(crate::bind::OverflowUidRefusal),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity.
@@ -146,6 +148,15 @@ pub enum SpdkAttachError {
     Unsupplied(Box<DeviceAcceptance>),
 }
 
+impl SpdkAttachError {
+    pub(crate) fn of_device_lock(error: std::io::Error) -> Self {
+        match crate::bind::OverflowUidRefusal::of(&error) {
+            Some(refusal) => Self::OverflowUid(refusal),
+            None => Self::DeviceLock(error.kind()),
+        }
+    }
+}
+
 /// The code is the variant's name in lowercase words joined by `-`.
 impl std::fmt::Display for SpdkAttachError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -158,6 +169,7 @@ impl std::fmt::Display for SpdkAttachError {
             Self::Stale => f.write_str("stale"),
             Self::AlreadyAttached => f.write_str("already-attached"),
             Self::DeviceLock(kind) => write!(f, "device-lock error={kind:?}"),
+            Self::OverflowUid(refusal) => write!(f, "overflow-uid {refusal}"),
             Self::Connect => f.write_str("connect"),
             Self::Identity(part) => write!(f, "identity {part}"),
             Self::Limits(error) => write!(f, "limits error={error:?}"),
@@ -551,7 +563,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::KernelBinding);
         }
         let device = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &binding.bdf)
-            .map_err(|error| SpdkAttachError::DeviceLock(error.kind()))?;
+            .map_err(SpdkAttachError::of_device_lock)?;
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();
