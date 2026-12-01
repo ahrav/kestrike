@@ -13,6 +13,7 @@ use regex::{Captures, Regex};
 use regex_syntax::hir::{Class as HirClass, HirKind};
 
 pub const SPACE: &str = r"[\s\x1c-\x1f]";
+pub const NONSPACE: &str = r"[^\s\x1c-\x1f]";
 pub const WORD: &str = r"[\p{L}\p{N}_]";
 
 static WORD_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(WORD));

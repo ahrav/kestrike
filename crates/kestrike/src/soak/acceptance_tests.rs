@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, Stepped, UNREAD, attach, concluded, drawn, exit_status, limits, moved, step,
+    CHANGED, Judged, Sink, Stepped, Threaded, UNREAD, attach, concluded, exit_status, limits,
+    moved, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, NvmeBinding, format_pci};
-use crate::entropy::EntropyError;
+use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, registration_tests};
@@ -52,6 +52,12 @@ impl std::io::Write for Watched {
     }
 }
 
+impl Sink for Watched {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        direct(self, &record)
+    }
+}
+
 struct Ran {
     first_line: String,
     judged: Judged,
@@ -74,7 +80,12 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
-fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
+fn direct(out: &mut dyn std::io::Write, record: &str) -> std::io::Result<()> {
+    out.write_all(record.as_bytes())?;
+    out.flush()
+}
+
+fn run(row: usize, live: Live, bdf: &str, out: &mut dyn Sink) -> Ran {
     let setup = recorded_attach(row, live, bdf);
     let mappings = setup.lock.mappings().unwrap();
     let file = mappings.nvme.clone().unwrap();
@@ -90,7 +101,6 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: own(),
     };
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (registration, maps) = registration_tests::registered_counted(&env, &arena);
@@ -136,13 +146,10 @@ fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
 }
 
-/// The final flush follows `GetFeature` and `AllocQpair` and precedes `Disconnect`.
+/// The final flush follows `AllocQpair` and precedes `Disconnect`.
 fn stopped_after_the_flush(at_flush: &[Call], ran: &Ran) {
-    let attached = [Call::GetFeature, Call::AllocQpair];
-    assert!(
-        attached.iter().all(|call| at_flush.contains(call)),
-        "{at_flush:?}"
-    );
+    assert!(at_flush.contains(&Call::AllocQpair), "{at_flush:?}");
+    assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
     let stopping = [Call::Disconnect, Call::Registers, Call::Free, Call::Detach];
     assert!(
         !stopping.iter().any(|call| at_flush.contains(call)),
@@ -155,10 +162,7 @@ const INSTANCE: &str = "instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-800
 
 const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
-const PAIR: &str = "host_id=7065727369737465642d657868696421 key=0000000100000001";
-
-/// The record's pair line where the connect's options carried a zero host identifier.
-const UNSENT: &str = "host_id=00000000000000000000000000000000 key=0000000100000001";
+const PAIR: &str = "host_id=unset";
 
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
@@ -186,8 +190,8 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
             assert_eq!(out, expected);
             assert_eq!(
                 ran.host_id,
-                Some(own().exhid.bytes()),
-                "the record's pair line is the connect's"
+                Some([0; 16]),
+                "the record's host_id=unset line is the connect's"
             );
             assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
             assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
@@ -246,7 +250,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
-                    UNSENT.to_owned(),
+                    PAIR.to_owned(),
                     format!("S1 {durable}"),
                     format!("S2 {atomic}"),
                     format!("S3 Mechanism::SingleReach {ownership} share_fits=true {FACTS}"),
@@ -259,7 +263,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                 assert_eq!(
                     ran.host_id,
                     Some([0; 16]),
-                    "row {row}: the record's pair line is the connect's"
+                    "row {row}: the record's host_id=unset line is the connect's"
                 );
                 assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
                 assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
@@ -351,7 +355,6 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let (out, stepped) = stepping(&setup, provenance, &nvme);
                 assert!(out.is_empty(), "{part}: the step printed {out:?}");
@@ -384,7 +387,6 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
             let provenance = Provenance {
                 instance: &instance,
                 boot: &boot,
-                own: own(),
             };
             let mut disk = attach::<Scripted>(
                 setup.host(),
@@ -472,6 +474,12 @@ impl std::io::Write for Closed {
     }
 }
 
+impl Sink for Closed {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        direct(self, &record)
+    }
+}
+
 struct Unflushed(Vec<u8>);
 
 impl std::io::Write for Unflushed {
@@ -482,6 +490,12 @@ impl std::io::Write for Unflushed {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Err(std::io::ErrorKind::StorageFull.into())
+    }
+}
+
+impl Sink for Unflushed {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        direct(self, &record)
     }
 }
 
@@ -598,7 +612,6 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
             let provenance = Provenance {
                 instance: &mappings.instance,
                 boot: &mappings.boot,
-                own: own(),
             };
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let (registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -633,6 +646,12 @@ impl std::io::Write for Shared {
     }
 }
 
+impl Sink for Shared {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        direct(self, &record)
+    }
+}
+
 /// When the scripted detach fails during attach rollback, the step parks before printing.
 #[test]
 fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() {
@@ -651,7 +670,6 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                 let provenance = Provenance {
                     instance: &mappings.instance,
                     boot: &mappings.boot,
-                    own: own(),
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -688,37 +706,6 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                 "the parked step printed"
             );
         },
-    );
-}
-
-#[test]
-fn the_host_identifier_is_redrawn_while_zero_and_a_failed_draw_refuses() {
-    let mut draws = 0;
-    let pair = drawn(|bytes| {
-        draws += 1;
-        bytes[15] = u8::from(draws == 3);
-        Ok(())
-    })
-    .unwrap();
-    let mut expected = [0; 16];
-    expected[15] = 1;
-    assert_eq!(
-        (draws, pair.exhid.bytes(), pair.key),
-        (3, expected, own().key)
-    );
-    let mut zeros = 0;
-    let all_zero = drawn(|bytes| {
-        zeros += 1;
-        *bytes = [0; 16];
-        Ok(())
-    });
-    assert_eq!(
-        (zeros, all_zero),
-        (4, Err("host identifier: 4 draws read zero".to_owned()))
-    );
-    assert_eq!(
-        drawn(|_| Err(EntropyError::Unavailable { code: 38 })),
-        Err("host identifier: Unavailable { code: 38 }".to_owned())
     );
 }
 
@@ -767,6 +754,13 @@ fn the_current_cpu_is_field_39_of_a_stat_file_within_its_bound() {
     assert_eq!(super::bound::cpu_in(padded.as_bytes()), Some(39));
     let oversized = format!("{padded} ");
     assert_eq!(super::bound::cpu_in(oversized.as_bytes()), None);
+    let mut named = b"1234 (soak\xff) \xfe) ".to_vec();
+    named.extend_from_slice(fields.join(" ").as_bytes());
+    assert!(std::str::from_utf8(&named).is_err());
+    assert_eq!(super::bound::cpu_in(&named[..]), Some(39));
+    let mut torn = stat.clone().into_bytes();
+    torn.push(0xff);
+    assert_eq!(super::bound::cpu_in(&torn[..]), None);
     let mut endless = Endless(0);
     assert_eq!(super::bound::cpu_in(&mut endless), None);
     assert_eq!(endless.0, 4097, "the read stops one byte past the bound");
@@ -810,6 +804,12 @@ fn bound(nvme: &NvmeBinding) -> String {
         nvme.sector_size,
         nvme.capacity
     )
+}
+
+impl Sink for Vec<u8> {
+    fn print(&mut self, record: String) -> std::io::Result<()> {
+        direct(self, &record)
+    }
 }
 
 fn stepping(
@@ -868,7 +868,6 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -936,7 +935,6 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let mut checked = nvme.clone();
                 differ(&mut checked);
@@ -979,7 +977,6 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let path = setup.state.join("mappings");
                 let first = setup.lock.mappings().unwrap();
@@ -1002,6 +999,86 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it
 }
 
 #[test]
+fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing_and_connects_nothing()
+ {
+    child(
+        "a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing_and_connects_nothing",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:15.3");
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let mut other = setup.lock.mappings().unwrap();
+            other.nvme = None;
+            other.eni = Some(crate::bind::mappings_tests::eni(1));
+            other.write(&setup.state.join("mappings")).unwrap();
+            assert_eq!(setup.lock.mappings().unwrap().nvme, None);
+            let (out, stepped) = stepping(&setup, provenance, &nvme);
+            assert!(out.is_empty(), "the step printed {out:?}");
+            assert!(calls().is_empty(), "{:?}", calls());
+            assert_eq!(
+                exit_status(concluded(stepped, None)),
+                (2, Some(format!("kestrike-soak: {CHANGED}")))
+            );
+        },
+    );
+}
+
+#[test]
+fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards()
+ {
+    child(
+        "a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards",
+        || {
+            for (function, rewritten) in ["instance", "boot"].into_iter().enumerate() {
+                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:17.{function}"));
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                };
+                let path = setup.state.join("mappings");
+                let mut other = setup.lock.mappings().unwrap();
+                match rewritten {
+                    "instance" => other.instance = "i-0fedcba9876543210".to_owned(),
+                    _ => other.boot = "6f2a9a1c-0000-4000-8000-000000000002".to_owned(),
+                }
+                let replaced = other.clone();
+                on_detach(Box::new(move || other.write(&path).unwrap()));
+                let (out, stepped) = stepping(&setup, provenance, &nvme);
+                assert_eq!(
+                    setup.lock.mappings().unwrap(),
+                    replaced,
+                    "{rewritten}: the detach rewrote the file"
+                );
+                let out = String::from_utf8(out).unwrap();
+                let first = format!(
+                    "instance={instance} boot={boot} address={} kind=nvme",
+                    nvme.bdf
+                );
+                assert!(out.starts_with(&first), "{rewritten}: {out}");
+                assert_eq!(out.lines().last(), Some("verdict=refused"), "{rewritten}");
+                assert_eq!(
+                    exit_status(concluded(stepped, None)),
+                    (1, None),
+                    "{rewritten}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_nothing() {
     child(
         "a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_nothing",
@@ -1015,7 +1092,6 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
             let provenance = Provenance {
                 instance: &instance,
                 boot: &boot,
-                own: own(),
             };
             std::fs::remove_file(setup.state.join("mappings")).unwrap();
             let (out, stepped) = stepping(&setup, provenance, &nvme);
@@ -1295,6 +1371,59 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
 }
 
 #[test]
+fn the_owner_lock_refuses_a_supplied_path_through_a_proc_mount_at_another_path() {
+    let base = owner_lock_scratch("proc-mount");
+    let state = state_dir(&base, 0o700);
+    let mount = base.join("else where");
+    std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    let through = mount.join("self/fd/7");
+    std::os::unix::fs::symlink(&state, &through).unwrap();
+    std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
+    let host = |table: String| {
+        let proc = base.join(format!("proc-{}", table.len()));
+        std::fs::create_dir_all(proc.join("self")).unwrap();
+        std::fs::write(proc.join("self/mounts"), table).unwrap();
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let own = "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n";
+    let row = format!(
+        "proc {} proc rw,relatime 0 0\n",
+        mount.to_str().unwrap().replace(' ', "\\040")
+    );
+    let (plain, mounted) = (host(own.to_owned()), host(format!("{own}{row}")));
+    for (path, read) in [
+        (through.join("mappings"), through.as_path()),
+        (base.join("link/mappings"), mount.as_path()),
+    ] {
+        assert_eq!(
+            super::bound::owner_lock_on(&mounted, &path).map(|_| ()),
+            Err(format!(
+                "state directory: a path that reads no entry of a proc file system: {read:?}"
+            )),
+            "{path:?}"
+        );
+        assert!(!state.join("bind.lock").exists(), "{path:?}: a lock file");
+        let lock = super::bound::owner_lock_on(&plain, &path).unwrap();
+        assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
+        drop(lock);
+        std::fs::remove_file(state.join("bind.lock")).unwrap();
+    }
+    let torn = host("proc /torn\\04 proc rw 0 0\n".to_owned());
+    let refused = super::bound::owner_lock_on(&torn, &state.join("mappings")).map(|_| ());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.starts_with("state directory: the mount table: ")),
+        "{refused:?}"
+    );
+    assert!(!state.join("bind.lock").exists(), "a lock file");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
     use std::os::unix::fs::PermissionsExt;
     for (name, mode) in [("open", 0o755), ("group", 0o750), ("unwritable", 0o500)] {
@@ -1354,4 +1483,164 @@ fn the_mode_s_reservation_limits_are_two_registrants_and_two_commands() {
         limits,
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap()
     );
+}
+
+struct Blocked {
+    release: std::sync::mpsc::Receiver<()>,
+    limit: Duration,
+    taken: Arc<Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for Blocked {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.release.recv_timeout(self.limit);
+        self.taken.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+type Blocking = (
+    Threaded<Blocked>,
+    std::sync::mpsc::Sender<()>,
+    Arc<Mutex<Vec<u8>>>,
+);
+
+fn blocking(bound: Duration, limit: Duration) -> Blocking {
+    let (release, held) = std::sync::mpsc::channel();
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let blocked = Blocked {
+        release: held,
+        limit,
+        taken: Arc::clone(&taken),
+    };
+    (Threaded::new(blocked, bound), release, taken)
+}
+
+const BOUND: Duration = Duration::from_millis(100);
+const LATE: &str = "standard output: the write did not end within 100ms";
+
+#[test]
+fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops() {
+    child(
+        "a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops",
+        || {
+            let limit = Duration::from_secs(3);
+            let (mut out, _attached_release, _) = blocking(BOUND, limit);
+            let stepping = Instant::now();
+            let attached = run(0, Live::Recorded, "0000:5c:1b.1", &mut out);
+            assert_eq!(attached.printed, Err(LATE.to_owned()));
+            assert!(stepping.elapsed() < limit, "{:?}", stepping.elapsed());
+            assert_eq!(
+                (attached.judged, attached.stopped),
+                (Judged::Accepted, true)
+            );
+            assert_eq!(
+                attached.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                attached.calls
+            );
+            let (mut out, _unsupplied_release, _) = blocking(BOUND, limit);
+            let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
+            assert_eq!(unsupplied.printed, Err(LATE.to_owned()));
+            assert_eq!(
+                (unsupplied.judged, unsupplied.stopped),
+                (Judged::Refused, false)
+            );
+            assert_eq!(
+                unsupplied.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                unsupplied.calls
+            );
+            let setup = recorded_attach(0, Live::DetachRefused, "0000:5c:1b.3");
+            let mappings = setup.lock.mappings().unwrap();
+            let provenance = Provenance {
+                instance: &mappings.instance,
+                boot: &mappings.boot,
+            };
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let (registration, _) = registration_tests::registered_counted(&env, &arena);
+            let (mut out, _failed_release, _) = blocking(BOUND, limit);
+            let stepped = step::<Scripted>(
+                setup.host(),
+                &setup.lock,
+                registration,
+                provenance,
+                mappings.nvme.as_ref().unwrap(),
+                limits().unwrap(),
+                &mut out,
+            );
+            assert_eq!(
+                stepped.err(),
+                Some(format!("{LATE}; the controller stayed attached"))
+            );
+            assert_eq!(calls().last(), Some(&Call::Detach));
+        },
+    );
+}
+
+#[test]
+fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
+    let record = format!("{}\n", "r".repeat(9000));
+    let (mut out, release, taken) = blocking(Duration::from_secs(20), Duration::from_secs(20));
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(release);
+    });
+    assert_eq!(
+        out.print(record.clone()).map_err(|error| error.kind()),
+        Ok(())
+    );
+    releasing.join().unwrap();
+    assert_eq!(*taken.lock().unwrap(), record.as_bytes());
+    let mut closed = Threaded::new(Closed, Duration::from_secs(20));
+    assert_eq!(
+        closed.print(record.clone()).map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::BrokenPipe)
+    );
+    let mut unflushed = Threaded::new(Unflushed(Vec::new()), Duration::from_secs(20));
+    assert_eq!(
+        unflushed.print(record).map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::StorageFull)
+    );
+}
+
+#[test]
+fn a_write_that_outlasts_the_bound_ends_the_print_and_lands_the_record_when_its_reader_wakes() {
+    let (mut out, release, taken) = blocking(BOUND, Duration::from_secs(3));
+    let printing = Instant::now();
+    let printed = out.print("record\n".to_owned());
+    assert_eq!(
+        printed.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            std::io::ErrorKind::TimedOut,
+            "the write did not end within 100ms".to_owned()
+        ))
+    );
+    assert!(
+        printing.elapsed() >= BOUND && printing.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        printing.elapsed()
+    );
+    assert!(taken.lock().unwrap().is_empty());
+    let again = out.print("second\n".to_owned());
+    assert_eq!(
+        again.map_err(|error| error.to_string()),
+        Err("an earlier write is still in flight".to_owned())
+    );
+    drop(release);
+    let landing = Instant::now();
+    while taken.lock().unwrap().is_empty() {
+        assert!(
+            landing.elapsed() < Duration::from_secs(20),
+            "the write never landed"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(*taken.lock().unwrap(), b"record\n");
 }

@@ -475,18 +475,30 @@ fn drive_to_the_cap(reader: &mut SlotReader, bytes: &[u8]) -> bool {
 /// The estimate charges the guards' buffers the bound every routing of a slot's rows keeps them within, which
 /// `recovery::checkpoint_tests::a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge` measures:
 /// three words a row and, per destination, its bitmaps and four key words, for an empty slot, a slot of one data
-/// unit and a slot of 2000 data units over 1, 9 and 69 destinations.
+/// unit and a slot of 2000 data units over 1, 9 and 69 destinations. Over windows of no bytes the limits reach
+/// `SlotDecode::bytes` through that charge alone, so the estimate under these limits exceeds the estimate under the
+/// limits of a one-slot pool by the difference of the two bounds.
 #[test]
 fn the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps() {
     use crate::storage::recovery::checkpoint::guard_buffers;
     use crate::storage::recovery::checkpoint_tests::guard_bound;
     let limits = load_limits(41 * 2000);
+    let small = load_limits(0);
     for units in [1, 2, 2001] {
         for destinations in [1, 9, 69] {
             assert_eq!(
                 guard_buffers(units as u32, &limits, destinations),
                 guard_bound(units, &limits, destinations),
                 "{units} units over {destinations} destinations"
+            );
+            let estimate = |limits: &LoadLimits| {
+                SlotDecode::bytes(units as u32, limits, destinations, (0, 0)).unwrap() as u128
+            };
+            assert_eq!(
+                estimate(&limits) - estimate(&small),
+                guard_bound(units, &limits, destinations)
+                    - guard_bound(units, &small, destinations),
+                "{units} units over {destinations} destinations, through the estimate"
             );
         }
     }

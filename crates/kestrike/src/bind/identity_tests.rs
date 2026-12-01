@@ -1,7 +1,10 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,6 +18,7 @@ use super::fixture::{
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
+use super::rings::Kernel;
 use super::walk::Node;
 use crate::exact_child;
 
@@ -2270,8 +2274,9 @@ fn a_file_backstore_over_a_link_to_the_namespace_is_in_use() {
     );
 }
 
-/// Bounds the ring-pass case's fresh child, which runs 2000 passes over its
-/// own process table beside threads that start and exit.
+/// Bounds the ring-pass case's fresh child, which makes the reads of 2000
+/// passes over its own process table, and sixteen whole passes, beside
+/// threads that start and exit.
 const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 
 /// On the running kernel, [`Host::registered`] completes while threads of
@@ -2280,6 +2285,12 @@ const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 /// skips that thread as vanished. The process table read is the test
 /// process's own, under its own process ID, where its leader's start tick
 /// reads, and holds no ring, so each pass must complete.
+///
+/// A whole pass waits behind its closing pass, so the case makes the reads
+/// of a pass 2000 times without that wait: the runs, as
+/// [`Host::ring_runs`] makes them, and one closing pass, each of which
+/// reads the process as the pass reads it. Sixteen whole passes follow
+/// them.
 ///
 /// The case runs in a fresh child of the test executable that runs only
 /// this case, so the table holds this case's threads and descriptors and no
@@ -2313,7 +2324,19 @@ fn a_ring_pass_beside_exiting_threads_completes() {
                 }
             });
         }
-        let complete = (0..2000).all(|_| fixture.host.registered(|_| true).is_some());
+        let kernel = Kernel::read(&fixture.host.proc);
+        let every = |_: &str| true;
+        let reads = || {
+            let mut names = BTreeSet::new();
+            (fixture.host)
+                .ring_runs(kernel, &every, &mut names)
+                .is_some()
+                && (fixture.host)
+                    .ring_closing(kernel, &every, &mut names)
+                    .is_some()
+        };
+        let complete =
+            (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
         stop.store(true, Ordering::Relaxed);
         assert!(complete, "a pass beside exiting threads completes");
     });
@@ -5750,14 +5773,14 @@ fn a_generic_node_hidden_behind_the_class_link_is_not_read_as_unregistered() {
     }
 }
 
-/// What one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the pass.
+/// What the runs of one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the first run.
 struct RingReading {
     names: Option<Vec<String>>,
-    /// The pass read the early process's table, then the ring changed processes, then the pass read the late process's.
+    /// The first run read the early process's table, then the ring changed processes, then that run read the late process's.
     moved_inside: bool,
 }
 
-/// Runs [`Host::registered`] once while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant.
+/// Makes the runs of one ring pass ([`Host::ring_runs`]) while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant. A whole pass follows its runs with a closing pass, which reads every process after the change and would report the ring whatever the runs read, so the cases judge the runs alone.
 /// Three processes are listed in the order the fixture's `proc` yields them. With `moves`, the ring starts in the last-listed process; once the pass opens the middle process's many tasks, the first-listed process receives the ring (as over `SCM_RIGHTS` or by `pidfd_getfd`) and only then the last-listed one closes it. Without `moves`, the first-listed process holds the ring throughout when `early_holds`, else the last-listed one.
 fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     const TASKS: u32 = 20_000;
@@ -5822,9 +5845,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
             fs::write(marks.join("moved"), "").unwrap();
             seen
         });
-        let names = fixture.host.registered(|_| true);
+        let kernel = Kernel::read(&fixture.host.proc);
+        let mut names = BTreeSet::new();
+        let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        names
+        made.map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -5853,17 +5878,17 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     }
 }
 
-/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace.
+/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace. The run after the change reads the receiver, so the runs report it before any closing pass.
 #[test]
 fn a_ring_that_changes_processes_during_the_ring_pass_is_reported() {
     let reading = (0..5)
         .map(|_| read_beside_a_moving_ring(true, false))
         .find(|reading| reading.moved_inside)
-        .expect("premise: the ring changed processes inside one pass in five tries");
+        .expect("premise: the ring changed processes inside a first run in five tries");
     assert_eq!(
         reading.names,
         Some(vec!["nvme1n1".to_owned()]),
-        "the pass missed a ring a process held throughout"
+        "the runs missed a ring a process held throughout"
     );
 }
 
@@ -6867,6 +6892,139 @@ fn the_instance_and_boot_reads_refuse_a_file_one_byte_past_their_bound() {
     assert_eq!(fixture.host.instance_and_boot(), Some((instance, boot)));
 }
 
+/// `instance_and_boot` and `shown_instance_and_boot` apply the 4096-byte limit before trimming either ID.
+#[test]
+fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
+    let fixture = Fixture::new(512);
+    let recorded = fixture.host.instance_and_boot();
+    assert_eq!(fixture.host.shown_instance_and_boot(), recorded);
+    let (instance, boot) = recorded.unwrap();
+    for (file, first) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", true),
+        ("proc/sys/kernel/random/boot_id", false),
+    ] {
+        for (text, id) in [
+            ("i".repeat(4096), "i".repeat(4096)),
+            (format!(" \t{}\n", "i".repeat(4093)), "i".repeat(4093)),
+        ] {
+            fixture.file(file, &text);
+            let attach = fixture.host.instance_and_boot().unwrap();
+            assert_eq!(if first { &attach.0 } else { &attach.1 }, &id, "{file}");
+            assert_eq!(
+                fixture.host.shown_instance_and_boot(),
+                Some(attach),
+                "{file}"
+            );
+        }
+        for text in ["i".repeat(4097), format!("{}\n", "i".repeat(4096))] {
+            fixture.file(file, &text);
+            assert_eq!(fixture.host.instance_and_boot(), None, "{file}");
+            assert_eq!(fixture.host.shown_instance_and_boot(), None, "{file}");
+        }
+        fixture.file(file, if first { &instance } else { &boot });
+    }
+}
+
+/// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
+fn within_five_seconds<T: Send + 'static>(
+    fifo: &Path,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (done, outcome) = mpsc::channel();
+    let reader = thread::spawn(move || done.send(read()).unwrap());
+    let answer = outcome.recv_timeout(Duration::from_secs(5));
+    while answer.is_err() && !reader.is_finished() {
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo),
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
+    answer.expect("the read returned within five seconds")
+}
+
+#[test]
+fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
+    let fixture = Fixture::new(512);
+    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
+    fixture.file("proc/self/status", &status);
+    let ids = fixture.host.instance_and_boot();
+    let table = fixture.host.mount_table().ok();
+    assert!(ids.is_some() && table.is_some());
+    let reads = |host: &Host| {
+        (
+            host.instance_and_boot(),
+            host.shown_instance_and_boot(),
+            host.mount_table().ok(),
+            super::walk::numbers_tasks_as_kcmp(&host.proc),
+        )
+    };
+    assert_eq!(
+        reads(&fixture.host),
+        (ids.clone(), ids.clone(), table.clone(), true)
+    );
+    for (file, expected) in [
+        (
+            "sys/devices/virtual/dmi/id/board_asset_tag",
+            (None, None, table.clone(), true),
+        ),
+        (
+            "proc/sys/kernel/random/boot_id",
+            (None, None, table.clone(), true),
+        ),
+        ("proc/self/mounts", (ids.clone(), None, None, true)),
+        (
+            "proc/self/status",
+            (ids.clone(), ids.clone(), table.clone(), false),
+        ),
+    ] {
+        let path = fixture.root.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        make_fifo(&path);
+        let host = fixture.host.clone();
+        let read = within_five_seconds(&path, move || reads(&host));
+        assert_eq!(read, expected, "{file}");
+        fs::remove_file(&path).unwrap();
+        fixture.file(file, &text);
+    }
+    assert_eq!(reads(&fixture.host), (ids.clone(), ids, table, true));
+}
+
+struct FailsBehind(usize);
+
+impl io::Read for FailsBehind {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let given = self.0.min(buffer.len());
+        if given == 0 {
+            return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+        }
+        buffer[..given].fill(b'i');
+        self.0 -= given;
+        Ok(given)
+    }
+}
+
+#[test]
+fn a_read_that_fails_behind_a_valid_prefix_returns_its_error_and_no_text() {
+    for limit in [8, 9, 4096] {
+        let failed = Host::fitting(FailsBehind(8), limit);
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::ConnectionReset),
+            "{limit}"
+        );
+        assert_eq!(Host::bounded(FailsBehind(8), limit), None, "{limit}");
+    }
+    assert_eq!(Host::fitting(FailsBehind(8), 7).unwrap(), None);
+    assert_eq!(
+        Host::fitting(&b"iiiiiiii"[..], 8).unwrap().as_deref(),
+        Some("iiiiiiii")
+    );
+}
+
 #[test]
 fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     let fixture = Fixture::new(512);
@@ -6887,6 +7045,24 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         refused,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
+    std::os::unix::fs::FileExt::write_all_at(
+        &mounts,
+        "\u{e9}".as_bytes(),
+        super::host::MOUNT_TABLE_BYTES,
+    )
+    .unwrap();
+    assert_eq!(
+        mounts.metadata().unwrap().len(),
+        super::host::MOUNT_TABLE_BYTES + 2
+    );
+    let cut = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        cut,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
     fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
     let absent = fixture
         .host
@@ -6895,16 +7071,159 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
 }
 
+fn own_thread_status(fixture: &Fixture) {
+    let thread = fixture.host.proc.join("thread-self");
+    fs::remove_file(&thread).unwrap();
+    fs::create_dir(&thread).unwrap();
+}
+
 #[test]
 fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
     let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
     let limit = usize::try_from(super::host::STATUS_BYTES).unwrap();
-    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
-    let fits = format!("{status}{}", " ".repeat(limit - status.len()));
-    fixture.file("proc/self/status", &fits);
+    let padded = |status: String| format!("{status}{}", " ".repeat(limit - status.len()));
+    let leader = padded(format!(
+        "Name:\ttest\nNStgid:\t{}\nCapEff:\t0000000000000000\n",
+        std::process::id()
+    ));
+    let thread = padded(format!("Name:\ttest\n{TRACER}"));
+    fixture.file("proc/self/status", &leader);
+    fixture.file("proc/thread-self/status", &thread);
     assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert!(fixture.host.opened(|_| true).is_some());
-    fixture.file("proc/self/status", &format!("{fits} "));
+    fixture.file("proc/thread-self/status", &format!("{thread} "));
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
+    fixture.file("proc/thread-self/status", &thread);
+    fixture.file("proc/self/status", &format!("{leader} "));
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    fixture.file("proc/self/status", &leader);
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/self/status", &thread);
+    fixture.file("proc/thread-self/status", &leader);
     assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert_eq!(fixture.host.opened(|_| true), None);
+}
+
+#[test]
+fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
+    let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
+    let proc = &fixture.host.proc;
+    let named = |fields: String| {
+        let mut status = b"Name:\tcache\xff\xfe\n".to_vec();
+        status.extend_from_slice(fields.as_bytes());
+        assert!(std::str::from_utf8(&status).is_err());
+        status
+    };
+    let leader = named(format!("NStgid:\t{}\n", std::process::id()));
+    fs::write(proc.join("self/status"), &leader).unwrap();
+    fs::write(proc.join("thread-self/status"), named(TRACER.to_owned())).unwrap();
+    assert!(super::walk::numbers_tasks_as_kcmp(proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    let mut torn = named(String::new());
+    torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
+    fs::write(proc.join("thread-self/status"), torn).unwrap();
+    assert_eq!(fixture.host.opened(|_| true), None);
+    let mut other = leader.clone();
+    other.truncate(leader.len() - 1);
+    other.extend_from_slice(b"\xff\n");
+    fs::write(proc.join("self/status"), other).unwrap();
+    assert!(!super::walk::numbers_tasks_as_kcmp(proc));
+}
+
+#[test]
+fn a_bounded_read_counts_its_bytes_ahead_of_decoding_them() {
+    let cut = "a\u{e9}".as_bytes();
+    assert_eq!(cut.len(), 3);
+    assert_eq!(Host::fitting(cut, 1).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 2).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 3).unwrap().as_deref(), Some("a\u{e9}"));
+    let outside = Host::fitting(&b"a\xff"[..], 2);
+    assert_eq!(
+        outside.map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    assert_eq!(Host::fitting(&b"a\xff"[..], 1).unwrap(), None);
+    assert_eq!(
+        Host::bytes_within(&b"a\xff"[..], 2).unwrap().as_deref(),
+        Some(&b"a\xff"[..])
+    );
+}
+
+#[test]
+fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_under_it() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let rows = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
+                tmpfs /sys/fs/cgroup tmpfs rw 0 0\ntmpfs /sys/fs/caf\u{e9} tmpfs rw 0 0\n";
+    let netdev = |name: &[u8]| {
+        let dir = host.sys.join("class/net").join(OsStr::from_bytes(name));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("address"), "0a:00:00:00:00:07\n").unwrap();
+        dir.join("address")
+    };
+    let (below, beside) = (netdev(b"eth\xff"), netdev(b"eth\xfe"));
+    let judged = [
+        host.sys.join("class/net/ens5/address"),
+        host.sys.join("kernel/uevent_seqnum"),
+        host.proc.join("uptime"),
+        host.sys.join("fs/cgroup/cgroup.procs"),
+        host.sys.join("fs/caf\u{e9}/state"),
+    ];
+    let kernel_s_own = |entry: &Path| {
+        let mounts = host.mount_table().unwrap();
+        match host.shown(&mounts, entry) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_ne!(error.kind(), io::ErrorKind::NotFound);
+                false
+            }
+        }
+    };
+    let verdicts = || {
+        judged
+            .iter()
+            .map(|entry| kernel_s_own(entry))
+            .collect::<Vec<_>>()
+    };
+
+    fixture.file("proc/self/mounts", rows);
+    let plain = verdicts();
+    assert_eq!(plain, [true, true, true, false, false]);
+    assert!(
+        kernel_s_own(&below) && kernel_s_own(&beside),
+        "premise: with no mount over them both entries are the kernel's own"
+    );
+
+    let mut table = rows.as_bytes().to_vec();
+    table.extend_from_slice(b"tmpfs /sys/class/net/eth\xff tmpfs rw 0 0\n");
+    table.extend_from_slice(b"proc /mnt/p\xff proc rw 0 0\n");
+    assert!(std::str::from_utf8(&table).is_err());
+    fs::write(host.proc.join("self/mounts"), &table).unwrap();
+    let mounts = host.mount_table().unwrap();
+    let mut kept = mounts.lines();
+    for row in rows.lines() {
+        assert_eq!(kept.next(), Some(row));
+    }
+    assert_eq!(
+        kept.next(),
+        Some("tmpfs /sys/class/net/eth\\377 tmpfs rw 0 0")
+    );
+    assert_eq!(kept.next(), Some("proc /mnt/p\\377 proc rw 0 0"));
+    assert_eq!(kept.next(), None);
+    assert_eq!(verdicts(), plain);
+    assert!(
+        !kernel_s_own(&below),
+        "the entry below the mount is the mount's own"
+    );
+    assert!(kernel_s_own(&beside));
+    assert_eq!(
+        host.proc_mounts().unwrap(),
+        [
+            fixture.root.join("proc"),
+            fixture.root.join("mnt").join(OsStr::from_bytes(b"p\xff"))
+        ]
+    );
 }

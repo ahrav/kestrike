@@ -1869,13 +1869,14 @@ impl SlotDecode {
 
     /// The estimated peak bytes a decode of `units` units under `limits` over `destinations` holds with at most
     /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each
-    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with
-    /// its routing fingerprint, its one extent's word in its window's run, and its drop bit in a mask of up to two
-    /// bits a row; per destination, its guard's buffers as [`guard_buffers`] counts them; and per window of the slot
-    /// and destination, four chunk handles, four pending places and
-    /// two masks of the least capacity, four words. A held window also counts each row's slot and span pieces
-    /// twice, in its destination's list and in the window's marks, each list holding up to its reservation or twice
-    /// its length. `None` when the estimate overflows `usize`.
+    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with its routing
+    /// fingerprint, its one extent's word in its window's run, its drop bit in a mask of up to two bits a row, and
+    /// three words of its guard's buffers, its key fingerprint word, that word's doubling slack and its sort scratch;
+    /// per destination, its guard's slot and unit bitmaps and four key words; and per window of the slot and
+    /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
+    /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
+    /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
+    /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
     pub fn bytes(
         units: u32,
         limits: &LoadLimits,

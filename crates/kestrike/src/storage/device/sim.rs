@@ -629,6 +629,8 @@ struct Core {
     profile: Option<PersistenceProfile>,
     reach: Reach,
     statement_reads: usize,
+    /// `admissions` counts every [`Disk::admit_medium`] call over the device's lifetime.
+    admissions: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -767,6 +769,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         profile: None,
         reach: Reach::Unstated,
         statement_reads: 0,
+        admissions: 0,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1492,6 +1495,7 @@ unsafe impl Disk for SimDisk {
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.admissions += 1;
         if let Reach::Withheld(own) = core.reach
             && gate.own() == own
         {
@@ -2114,6 +2118,11 @@ impl SimControl {
 
     pub(crate) fn statement_reads(&self) -> usize {
         self.0.borrow().statement_reads
+    }
+
+    /// `admissions` returns the number of [`Disk::admit_medium`] calls the disk half has received.
+    pub(crate) fn admissions(&self) -> usize {
+        self.0.borrow().admissions
     }
 
     /// # Panics

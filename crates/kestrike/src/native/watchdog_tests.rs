@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::watchdog::{self, Rearmable, Shared, State, Supervisor, Timer, Watchdog};
+use super::watchdog::{self, Disarm, Rearmable, Shared, State, Supervisor, Timer, Watchdog};
 use crate::exact_child::{self, ExactChild, Outcome};
 
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -168,12 +168,14 @@ impl Scripted {
         self.script
             .advance_and_wake(&self.shared, DEADLINE + Duration::from_secs(1));
         let start = Instant::now();
-        while Arc::strong_count(&self.shared) > 2
-            && !watchdog::expired(&self.shared)
-            && start.elapsed() < BOUND
-        {
+        let settled = || Arc::strong_count(&self.shared) <= 2 || watchdog::expired(&self.shared);
+        while !settled() && start.elapsed() < BOUND {
             thread::sleep(Duration::from_millis(1));
         }
+        assert!(
+            settled(),
+            "the worker recorded its expiry or ended within {BOUND:?}"
+        );
         watchdog::expired(&self.shared)
     }
 }
@@ -286,6 +288,54 @@ fn an_expiry_that_wins_the_locked_race_contains_and_blocks_the_drop_until_the_ga
         "containment has returned when the drop returns"
     );
     assert_eq!(observer.entries(), 1);
+}
+
+#[test]
+fn a_disarm_call_ends_the_deadline_when_it_wins_the_lock_and_reports_an_expiry_the_worker_recorded()
+{
+    let (watchdog, script, observer) = armed(None);
+    assert_eq!(script.until_waiting(1), [DEADLINE]);
+    let shared = watchdog.shared();
+    script.advance(DEADLINE * 2);
+    assert_eq!(watchdog.disarm(), Disarm::Ended);
+    script.advance_and_wake(&shared, DEADLINE * 3);
+    drop(watchdog);
+    assert_eq!(observer.entries(), 0);
+    assert!(!watchdog::expired(&shared));
+    assert_eq!(*script.waits.lock().unwrap(), [DEADLINE]);
+
+    let (watchdog, script, observer) = armed(None);
+    script.until_waiting(1);
+    script.advance_and_wake(&watchdog.shared(), DEADLINE);
+    observer.until_entered();
+    assert_eq!(watchdog.disarm(), Disarm::Expired);
+    assert!(watchdog.expired());
+    drop(watchdog);
+    assert_eq!(observer.entries(), 1);
+    assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
+}
+
+#[test]
+fn a_disarm_call_racing_the_worker_s_expiry_ends_uncontained_or_reports_the_containment() {
+    for round in 0..64 {
+        let (watchdog, script, observer) = armed(None);
+        script.until_waiting(1);
+        let shared = watchdog.shared();
+        let outcome = thread::scope(|scope| {
+            let wake = scope.spawn(|| script.advance_and_wake(&shared, DEADLINE));
+            let outcome = watchdog.disarm();
+            wake.join().unwrap();
+            outcome
+        });
+        drop(watchdog);
+        let contained = usize::from(outcome == Disarm::Expired);
+        assert_eq!(observer.entries(), contained, "round {round}: {outcome:?}");
+        assert_eq!(
+            watchdog::expired(&shared),
+            outcome == Disarm::Expired,
+            "round {round}"
+        );
+    }
 }
 
 fn idle() -> (Rearmable, Arc<Script>, Arc<Observer>) {
