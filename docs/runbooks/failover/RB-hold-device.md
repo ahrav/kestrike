@@ -57,9 +57,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   address or lock, or a binding other than the userspace driver (`restart::Driver`); `ready` the controller's
   ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
-  `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs with the
-  own pair account for every listed one, so the Report is no observation (`Check::Unobserved`): the table
-  counts one above the bound with this host's own pair holding
+  `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
+  registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
+  (`Check::Unobserved`): the table counts one above the bound with this host's own pair holding
   ([a full registrant table](#a-full-registrant-table)). For an entry reached through the blocker: a check
   `recorded-holder` of kind `lineage` is the arm's refusal or a full table; go
   to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the nine above, such as `bump` with a
@@ -188,13 +188,18 @@ bump with no flip request (FULL-ABOVE-HOLDS in `failover/restart.rs`), and the v
 hold with [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The predecessor designated over that
 tenure while its own pair still holds the reservation reads its pair holding beside rows its checks admit and
 refuses `Unobserved` before its bump with no flip request: it pages `hold-device` with check `unobserved`, and its
-rerun takes the self preempt once the table counts `N_reg`. A table above the bound that holds an
-unrecorded holder or an unknown registrant, or counts two or more above the bound, still requests the flip on
-`Excess` or `ForeignHolder`; read a retirement request on `Excess` beside a table whose rows step F1 classes as
-recorded or ended as the false sign of a volume fault that
-[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry shows
-that request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and `entries.ended`
-`retire`, with `entries.registrants` null; a serving owner's entry shows it as `entries.registrants` `excess`.
+rerun takes the self preempt once the table counts `N_reg`. A table above the bound that holds an unrecorded holder,
+an unknown registrant or a row with this host's ID under another key, or counts two or more above the bound, still
+requests the flip. The refusal is `ForeignHolder` where a pair other than this host's own holds, an unrecorded one
+or a recorded one beside an unknown registrant; `ForeignRegistrant` where the Report shows a type-2 reservation that
+this host's own pair holds, or that no row holds, beside an unknown registrant; `ReservationType` where the Report
+shows no type-2 reservation beside an unknown registrant; and `Excess` for a row with this host's ID under another
+key and for a count two or more above the bound. With no type-2 reservation and every row admitted the restart
+refuses `Unheld` (check `unheld`) and requests no flip. Read a retirement request on `Excess` beside a table whose
+rows step F1 classes as recorded or ended as the false sign of a volume fault that
+[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry shows that
+request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and `entries.ended` `retire`, with
+`entries.registrants` null; a serving owner's entry shows it as `entries.registrants` `excess`.
 
 ### Step F0: Tell a table at the bound from one above it
 
@@ -207,20 +212,26 @@ that request as `entries.recovery.check` `not-holding`, `entries.recovery.next` 
   standby takes over, since the takeover registers into that table and preempts the holder. A count of
   `N_reg + 1` is a table above the bound: a takeover that registered into a full table and whose host stopped
   before its preempt left its registration, holding nothing, beside the holder, and this host was designated over
-  that tenure. The hold means the own Register has no room and no row shows a volume fault. With check
-  `unobserved` the count is `N_reg + 1` and this host's own pair holds beside that registration. Every host's
-  takeover over this tenure refuses at its Report #1 while the count stays there, so no automatic step ends it.
+  that tenure. With check `recorded-holder` (`Lineage::Full`) the hold means the own Register has no room. With
+  check `unobserved` the count is `N_reg + 1` and this host's own pair, registered already, holds beside that
+  registration. On neither path does a row show a volume fault. Every host's takeover over this tenure refuses at
+  its Report #1 while the count stays there, so no automatic step ends it.
 - **Expected invariant:** no flip request; the registrant count stays the same across reruns; the stopped host's
   attach entry and recorded pair stay in the volume record.
 - **Timeout:** none.
-- **Deviation:** the count is `N_reg + 1` and the stopped host's pair is not recorded, or another row reads
-  `Registration::Unknown`: the restart requests the flip and this step does not apply; escalate to
-  `{escalation_owner}`.
+- **Deviation:** the count is `N_reg + 1` and the table holds a row the restart does not admit: a row that step
+  F1's test 4 reads `Registration::Unknown`, a holder the volume record does not list, a row with this host's ID
+  under another key or a second row with it, or a row that fails decoding. Or the count is `N_reg + 2` or more. The
+  restart then requests the flip and this step does not apply; escalate to `{escalation_owner}`. A pair the volume
+  record does not list that holds nothing and that test 4 reads `Registration::Ended` is none of these: the restart
+  admits it and holds.
 - **Retry or reconcile:** what clears a hold at `N_reg + 1` is a registration leaving the table: removing the
-  stopped host's registration under step F2's ruling brings the count to `N_reg`, where the named standby's
-  takeover completes, and a count of `N_reg - 1` lets this host's rerun register and take the lineage arm. Where
-  this host's own pair holds, a count of `N_reg` lets its rerun take the self preempt. Go to
-  [step F1](#step-f1-find-the-registration-under-an-ended-key).
+  registrations under a key that step F1 qualifies, under step F2's ruling, brings the count to `N_reg` or below.
+  At `N_reg` the named standby's takeover completes, and a count of `N_reg - 1` lets this host's rerun register
+  and take the lineage arm. Where this host's own pair holds, a count of `N_reg` lets its rerun take the self
+  preempt. The stopped host's key qualifies only once the attach entry its recorded pair pins reads `Ended`: while
+  that entry reads `Attach`, as the Expected invariant has it, `EndedPreempt::target` refuses the key as
+  `EndedRefusal::Live` (step F1's test 2). Go to [step F1](#step-f1-find-the-registration-under-an-ended-key).
 - **Rollback or roll-forward:** none.
 - **Evidence:** the registrant count, the record's `(g, E)` across reruns.
 
