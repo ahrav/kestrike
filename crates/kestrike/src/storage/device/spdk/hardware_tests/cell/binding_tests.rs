@@ -210,6 +210,32 @@ fn a_device_whose_serial_resolves_to_no_controller_or_to_another_node_is_refused
 }
 
 #[test]
+fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
+    let forward = |name: &str| {
+        format!(
+            "#[inline(always)]\npub(crate) fn attach<'l>(\n    host: &Host,\n    lock: &'l OwnerLock,\n    \
+             registration: &mut ArenaRegistration<'_>,\n    config: SpdkConfig,\n    own: Pair,\n    \
+             limits: ReservationLimits,\n) -> Result<SpdkDisk<'l>, SpdkAttachError> {{\n    \
+             SpdkDisk::{name}(&host.0, &lock.0, registration, config, own, limits)\n}}\n"
+        )
+    };
+    let attach_of = |source: &'static str| {
+        let from = source
+            .find("#[inline(always)]\npub(crate) fn attach<")
+            .unwrap();
+        let end = source[from..].find("\n}\n").unwrap() + "\n}\n".len();
+        source[from..from + end].to_owned()
+    };
+    let (head, start) = ("attach_without_authority", "attach_qualification");
+    let built = attach_of(include_str!("binding.rs"));
+    assert!(built == forward(head) || built == forward(start), "{built}");
+    assert_eq!(attach_of(include_str!("binding_start.rs")), forward(start));
+    for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        assert_eq!(source.matches("fn attach<").count(), 1);
+    }
+}
+
+#[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));
     for kind in ["nvme", "hdd", "ebs-io2", ""] {
@@ -503,7 +529,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let mappings = Record::sample();
     mappings.write(&state);
     let path = mappings_path(&state);
-    super::measure::mark(&state, "6f2a9a1c-0000-4000-8000-00000000000f").unwrap();
+    super::measure::mark(&state, BOOT).unwrap();
     drop(OwnerLock::acquire(&state).unwrap());
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let random = host.proc().join("sys/kernel/random");
@@ -527,4 +553,8 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     std::fs::write(&table, genuine).unwrap();
     let pair = (INSTANCE.to_owned(), BOOT.to_owned());
     assert_eq!(host.instance_and_boot(), Some(pair));
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held_off = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(held_off.contains("unproven in this boot"), "{held_off}");
+    assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
 }

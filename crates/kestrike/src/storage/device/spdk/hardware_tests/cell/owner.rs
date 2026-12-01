@@ -1146,9 +1146,13 @@ pub(crate) fn recover_store(dir: &Path) -> Result<(), Cut> {
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
     match (present(&kept)?, present(&store)?) {
         (false, _) => Ok(()),
-        (true, true) => remove_kept_store(dir),
-        (true, false) => aside(&kept, &store)
-            .and_then(|()| state::sync_directory(dir))
-            .map_err(failed),
+        (true, live) => {
+            if live {
+                remove_store(dir)?;
+            }
+            aside(&kept, &store)
+                .and_then(|()| state::sync_directory(dir))
+                .map_err(failed)
+        }
     }
 }

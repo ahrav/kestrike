@@ -465,8 +465,7 @@ pub(crate) fn bind(
             return held.ok_or_else(|| ("the reused binding".to_owned(), Standing::Stale));
         }
         Binding::Refuse => {
-            let why =
-                "the mappings file is of another boot and the controller is off its kernel driver";
+            let why = "the mappings file is of another boot, and it names another volume or the controller is off its kernel driver";
             return Err((why.to_owned(), Standing::Stale));
         }
         Binding::RemoveThenBind | Binding::Bind => {}

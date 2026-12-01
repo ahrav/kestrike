@@ -35,6 +35,7 @@ git diff "$start" "$head" -- crates/kestrike/src/storage/volume/warm_cycle_tests
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
   "$tree/crates/kestrike/src/storage/device/spdk/hardware_tests.rs"
 git -C "$tree" diff --stat
+test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 7+0 "
 cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 cd "$tree"
 
@@ -56,8 +57,9 @@ cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests:
   `mod cell;` is added ahead of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed
   a second place of `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline
   does not take. `git -C "$tree" diff --stat` then reads one added line and seven added lines for the two
-  files; a larger figure means a later change reached one of them, and the recipe then takes the line and the
-  function by hand.
+  files, and the `test` command behind it fails where the start tree's diff reads anything else: a line the
+  `sed` did not add, or a later change that reached one of the two files. The recipe ends there, and the line
+  and the function are then taken by hand.
 - `git status --short` in the start checkout lists the two modified files, `cell/` and
   `crates/kestrike-tools/tests/measure/` as the whole difference from the start commit.
 - The repository tracks no `Cargo.lock`, so each tree resolves its own. To build the start checkout with the

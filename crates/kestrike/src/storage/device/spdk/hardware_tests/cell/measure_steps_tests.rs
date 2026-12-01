@@ -980,7 +980,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert_eq!(keep_store(dir).map_err(|cut| cut.what), Ok(()));
     assert_eq!(recover_store(dir).map_err(|cut| cut.what), Ok(()));
     let earlier = Some("an earlier run's store\n".to_owned());
-    assert_eq!(read("watermark"), earlier);
+    assert_eq!(read("watermark"), earlier.clone());
     assert!(!kept.exists());
 
     assert_eq!(keep_store(dir).map_err(|cut| cut.what), Ok(()));
@@ -995,7 +995,7 @@ fn a_store_whose_draw_is_refused_is_kept_until_a_zeroing_has_run_to_its_end() {
     assert_eq!(recover_store(dir).map_err(|cut| cut.what), Ok(()));
     assert_eq!(
         (read("watermark"), read("volume-vol0abc")),
-        (live.clone(), live)
+        (earlier.clone(), earlier)
     );
     assert!(!kept.exists() && !dir.join("soak-store.removed").exists());
 }
