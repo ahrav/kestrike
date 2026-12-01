@@ -756,6 +756,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         cut: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
+        if !dir.is_absolute() {
+            return Err(Refused::new("state-directory"));
+        }
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
         let layout = shape.admitted().map_err(Refused::shape)?;
@@ -936,6 +939,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
             entries: entries.len(),
         },
     };
+    (storage.cut_intact((shard, session), counter))
+        .map_err(|error| Cut::new(format!("capture {error:?}")))?;
     let line = file.line();
     if line.len() > state::OWNER_LIMIT {
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
@@ -960,11 +965,15 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
+    if !dir.is_absolute() {
+        return Err(Cut::new("state-directory"));
+    }
     let end = shape.prefix().map_err(Cut::new)?;
     let cap = rig.cap();
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
+    admit_store(dir)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
     state::retire(dir, state::OWNER)
@@ -1075,7 +1084,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
 }
 
 fn mount_root(root: &File) -> std::io::Result<bool> {
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
     let result =
@@ -1083,7 +1092,7 @@ fn mount_root(root: &File) -> std::io::Result<bool> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: `statx` returned zero, so the kernel wrote every field of the record `found` holds.
+    // SAFETY: `found` started as zero bytes, which are a valid `statx` record, and the kernel wrote only fields of that record.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     if found.stx_attributes_mask & root == 0 {
@@ -1139,7 +1148,7 @@ fn record(name: &str) -> bool {
 fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let listing = format!("/proc/self/fd/{}", root.as_raw_fd());
+    let listing = format!("/proc/thread-self/fd/{}", root.as_raw_fd());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(listing).map_err(failed)? {
         let entry = entry.map_err(failed)?;
@@ -1195,28 +1204,36 @@ pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
 }
 
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
-    retire_store(dir, KEPT, &mount_root)
+    retire_owned(dir, KEPT, &mount_root, state_owner(dir)?)
 }
 
-pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
-    retire_store(dir, crate::soak::STORE_DIR, mounted)
+pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
+    let owner = state_owner(dir)?;
+    store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner).map(drop)
 }
 
-fn retire_store(dir: &Path, name: &str, mounted: Mounted<'_>) -> Result<(), Cut> {
+fn state_owner(dir: &Path) -> Result<u32, Cut> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(dir);
     let meta = meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 {
         return Err(Cut::new("the state directory is no private directory"));
     }
-    retire_owned(dir, name, mounted, meta.uid())
+    Ok(meta.uid())
 }
 
-pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
-    retire_owned(dir, crate::soak::STORE_DIR, mounted, owner)
+pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+    remove_store_owned(dir, mounted, state_owner(dir)?)
 }
 
-fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
+type Admitted = Option<((String, Vec<std::ffi::CString>), File)>;
+
+fn store_admitted(
+    dir: &Path,
+    name: &str,
+    mounted: Mounted<'_>,
+    owner: u32,
+) -> Result<(Admitted, Admitted), Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let store = dir.join(name);
@@ -1234,13 +1251,6 @@ fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Res
         admitted(root, mounted)?;
         Ok((line, listed(root, owner)?))
     };
-    let emptied = |root: &File, names| {
-        clear(root, names)?;
-        std::fs::remove_dir(&removed)
-            .and_then(|()| state::sync_directory(dir))
-            .and_then(|()| state::remove(dir, RETIRING))
-            .map_err(failed)
-    };
     let staged = match held(&removed, "the removed soak-store")? {
         Some(root) => Some((admit(&root)?, root)),
         None => None,
@@ -1249,13 +1259,34 @@ fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Res
         Some(root) => Some((admit(&root)?, root)),
         None => None,
     };
+    if let Some(((line, _), _)) = &staged
+        && state::read(dir, RETIRING).map_err(failed)?.as_ref() != Some(line)
+    {
+        return Err(Cut::new(
+            "the removed soak-store is no retirement of this owner",
+        ));
+    }
+    Ok((staged, live))
+}
+
+pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
+    retire_owned(dir, crate::soak::STORE_DIR, mounted, owner)
+}
+
+fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let store = dir.join(name);
+    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    let emptied = |root: &File, names| {
+        clear(root, names)?;
+        std::fs::remove_dir(&removed)
+            .and_then(|()| state::sync_directory(dir))
+            .and_then(|()| state::remove(dir, RETIRING))
+            .map_err(failed)
+    };
+    let (staged, live) = store_admitted(dir, name, mounted, owner)?;
     match staged {
-        Some(((line, names), root)) => {
-            if state::read(dir, RETIRING).map_err(failed)? != Some(line) {
-                return Err(Cut::new(
-                    "the removed soak-store is no retirement of this owner",
-                ));
-            }
+        Some(((_, names), root)) => {
             state::sync_directory(dir).map_err(failed)?;
             emptied(&root, names)?;
         }
