@@ -52,8 +52,8 @@ reports a short transfer, a latency job whose side moved no request or reports m
 than requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
 of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
 requests: requests times the
-block for a section of one block size, and from requests times the least block to requests times
-the largest for a split.
+block for a section of one block size, and a multiple of 4,096 bytes from requests times the least
+block to requests times the largest for a split.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed.

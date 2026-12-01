@@ -570,7 +570,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             Some(block) => (block, block),
             None => (least, largest),
         };
-        if bytes < requests * low || bytes > requests * high {
+        if bytes < requests * low || bytes > requests * high || bytes % BLOCK != 0 {
             return Err(Refusal::Counts(job.name, bytes, requests));
         }
         if requests == 0 {

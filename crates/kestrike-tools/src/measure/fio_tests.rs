@@ -1532,6 +1532,15 @@ fn a_timed_side_whose_bytes_do_not_fit_its_requests_is_refused() {
             Err(Refusal::Counts("read", bytes, 6))
         );
     }
+    let unblocked = member(FLUSHED, "read-rate", "read", "io_bytes", 34_770_944 + 4095);
+    assert_ne!(unblocked, FLUSHED);
+    assert_eq!(
+        judge(&workload, unblocked.as_bytes()),
+        Err(Refusal::Counts("read-rate", 34_775_039, 3398)),
+        "a total that is no multiple of 4,096 bytes"
+    );
+    let blocked = member(FLUSHED, "read-rate", "read", "io_bytes", 34_770_944 + 4096);
+    assert!(judge(&workload, blocked.as_bytes()).is_ok());
     let unwritten = member(FLUSHED, "write", "write", "total_ios", 0);
     assert_eq!(
         judge(&workload, unwritten.as_bytes()),
@@ -1698,7 +1707,8 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
     }
     let span = 1u128 << 30;
     for (writes, bytes, low, high) in [
-        (3000u128, span - 245_760 + 1, 2999u128, 3001u128),
+        (3000u128, span - 245_760, 2999u128, 3000u128),
+        (3000, span - 245_760 + 4096, 2999, 3001),
         (6000, 2 * span, 6000, 6002),
     ] {
         let edge = moved(RESTARTED, "write-rate", "write", writes, bytes);
