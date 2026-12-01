@@ -944,8 +944,18 @@ fn admitted(root: &File, mounted: Mounted<'_>) -> Result<(), Cut> {
 
 fn record(name: &str) -> bool {
     let name = name.strip_suffix(".tmp").unwrap_or(name);
-    let kinds = ["shard-", "volume-", "page-", "standbys-", "replacement-"];
-    name == "watermark" || kinds.iter().any(|kind| name.starts_with(kind))
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let word = |text: &str| {
+        !text.is_empty() && (text.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    let numbered = ["shard-", "standbys-", "replacement-"];
+    let page = |rest: &str| {
+        (rest.split_once('-')).is_some_and(|(shard, page)| number(shard) && number(page))
+    };
+    name == "watermark"
+        || (numbered.iter()).any(|kind| name.strip_prefix(kind).is_some_and(number))
+        || name.strip_prefix("page-").is_some_and(page)
+        || name.strip_prefix("volume-").is_some_and(word)
 }
 
 fn listed(root: &File) -> Result<Vec<std::ffi::CString>, Cut> {
@@ -975,6 +985,17 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
         }
     }
     Ok(())
+}
+
+fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
+    // SAFETY: `from.as_ptr()` and `to.as_ptr()` must point to readable NUL-terminated strings throughout the `renameat2` call.
+    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
 }
 
 fn identity(root: &File) -> std::io::Result<(u64, String)> {
@@ -1010,19 +1031,26 @@ pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), 
             .and_then(|()| state::remove(dir, RETIRING))
             .map_err(failed)
     };
-    if let Some(root) = held(&removed, "the removed soak-store")? {
-        let (line, names) = admit(&root)?;
-        if state::read(dir, RETIRING).map_err(failed)? != Some(line) {
-            return Err(Cut::new(
-                "the removed soak-store is no retirement of this owner",
-            ));
+    match held(&removed, "the removed soak-store")? {
+        Some(root) => {
+            let (line, names) = admit(&root)?;
+            if state::read(dir, RETIRING).map_err(failed)? != Some(line) {
+                return Err(Cut::new(
+                    "the removed soak-store is no retirement of this owner",
+                ));
+            }
+            state::sync_directory(dir).map_err(failed)?;
+            emptied(&root, names)?;
         }
-        emptied(&root, names)?;
+        None if state::read(dir, RETIRING).map_err(failed)?.is_some() => {
+            state::remove(dir, RETIRING).map_err(failed)?;
+        }
+        None => {}
     }
     if let Some(root) = held(&store, "soak-store")? {
         let (line, names) = admit(&root)?;
         state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-        std::fs::rename(&store, &removed)
+        aside(&store, &removed)
             .and_then(|()| state::sync_directory(dir))
             .map_err(failed)?;
         emptied(&root, names)?;
