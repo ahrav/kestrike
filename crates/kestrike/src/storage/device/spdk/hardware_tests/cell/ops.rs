@@ -1,7 +1,5 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
-use std::path::Path;
-
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::TestPlatform;
@@ -101,8 +99,18 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
 
 /// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
-    let mut stream = Pattern::new(seed, key, version).stream;
-    let mut bytes = Vec::with_capacity(len.next_multiple_of(8));
+    let bytes = Vec::with_capacity(len.next_multiple_of(8));
+    filled(bytes, Pattern::new(seed, key, version), len)
+}
+
+pub(super) fn try_content(seed: u64, key: u64, version: u64, len: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    (bytes.try_reserve_exact(len.checked_next_multiple_of(8)?)).ok()?;
+    Some(filled(bytes, Pattern::new(seed, key, version), len))
+}
+
+fn filled(mut bytes: Vec<u8>, pattern: Pattern, len: usize) -> Vec<u8> {
+    let mut stream = pattern.stream;
     while bytes.len() < len {
         bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
     }
@@ -187,6 +195,12 @@ impl<'s, 'a> Filling<'s, 'a> {
     }
 }
 
+pub(super) struct Prepared {
+    pub(super) request: Request,
+    pub(super) ready: bool,
+    pub(super) body: Option<Vec<u8>>,
+}
+
 struct Reading {
     id: u64,
     key: u64,
@@ -200,13 +214,12 @@ struct Reading {
 /// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
-    dir: &'t Path,
     storage: &'s Storage<TestPlatform>,
     volume: &'t mut RigVolume<'s, 'a, R::Disk>,
     marks: &'t mut Marks,
     reader: Registration<'s, TestPlatform>,
     seed: u64,
-    classes: &'t [Class],
+    pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
     settling: Vec<u64>,
@@ -214,7 +227,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     departed: bool,
     staged: usize,
     pub(super) staged_limit: usize,
-    pub(super) prepared: Option<(Request, Vec<u8>)>,
+    pub(super) prepared: Option<Prepared>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -232,7 +245,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         Some(Self {
             rig,
-            dir: &tenure.dir,
             storage,
             volume: &mut tenure.volume,
             marks: &mut tenure.marks,
@@ -262,7 +274,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn retire(&mut self) -> bool {
-        self.marks.retire(self.dir)
+        self.marks.retire()
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
@@ -331,9 +343,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                let bytes = prepared.unwrap_or_else(|| {
-                    content(self.seed, key, version, class.metadata + class.body)
-                });
+                let body =
+                    prepared.or_else(|| try_content(self.seed, key, version, class.staged()));
+                let Some(bytes) = body else {
+                    self.departed = true;
+                    return Some(Outcome::Error);
+                };
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -466,32 +481,40 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
 
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn prepare(&mut self, request: Request) {
-        if request.op != Op::Get {
-            self.retire();
-        }
         self.prepared = None;
+        let mut prepared = Prepared {
+            request,
+            ready: request.op == Op::Get || self.retire(),
+            body: None,
+        };
         if request.op == Op::Fill
             && let Some(class) = self.classes.get(request.class)
             && self.staged.saturating_add(class.staged()) <= self.staged_limit
         {
-            let len = class.metadata + class.body;
-            let bytes = content(self.seed, request.key, request.version, len);
-            self.prepared = Some((request, bytes));
+            prepared.body = try_content(self.seed, request.key, request.version, class.staged());
+            prepared.ready &= prepared.body.is_some();
         }
+        self.prepared = Some(prepared);
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        let prepared =
-            (self.prepared.take()).and_then(|(of, bytes)| (of == request).then_some(bytes));
+        let prepared = (self.prepared.take()).filter(|prepared| prepared.request == request);
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
         };
-        if request.op != Op::Get && !self.retire() {
+        let ready = match &prepared {
+            Some(prepared) => prepared.ready,
+            None => request.op == Op::Get || self.retire(),
+        };
+        if !ready {
             return Some(Outcome::Error);
         }
         match request.op {
             Op::Get => self.get(id, request.key, class),
-            Op::Fill => self.fill(id, request, (class, prepared)),
+            Op::Fill => {
+                let body = prepared.and_then(|prepared| prepared.body);
+                self.fill(id, request, (class, body))
+            }
             Op::Invalidate => self.invalidate(id, request.key),
         }
     }
@@ -507,7 +530,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
         if self.volume.journal_settled() {
-            debug_assert!(self.settling.is_empty() || self.marks.retired);
+            debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, Outcome::Acked)));
         }
     }

@@ -298,6 +298,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
 fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
+    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore {
         dir: dir.clone(),
@@ -307,7 +308,6 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
         FileLog::new(dir.join("watermark")).map_err(|error| format!("soak watermark: {error}"))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
-    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
     let first = store

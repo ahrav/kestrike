@@ -985,8 +985,10 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
 /// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred
 /// beside the own holder, stays listed past its deferral window. The lapsing Report withdraws the authority with
 /// `Cause::Unverified` and no flip request, and the bring-up ends `Held` at the tenure's `(g, owner, E)` with no
-/// medium command after the withdrawal. No owner poll of this incarnation judges the pair; the next incarnation's
-/// sequence does.
+/// medium command after the withdrawal. The storage admits one metadata command and the withheld Read holds that
+/// slot, so the count cannot rise while the Read is outstanding: the test releases it and polls the owner before it
+/// compares the count, which is where a warm load the withdrawal left running submits its next Read. No owner poll
+/// of this incarnation judges the pair; the next incarnation's sequence does.
 #[test]
 fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
     use crate::failover::serving::{Cause, State};
@@ -1015,11 +1017,11 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
         depth: DEPTH,
         ..attachment(&volume_storage)
     };
-    let (end, owner, medium) = inline(|| {
+    let time = Rc::new(Cell::new(0));
+    let (end, mut owner, medium) = inline(|| {
         let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
             .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_deferral_window(WINDOW);
-        let time = Rc::new(Cell::new(0));
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
         registry
             .borrow_mut()
@@ -1059,14 +1061,39 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
         MetadataOutcome::Bootstrapping,
         "the warm load was still running"
     );
+    let reads = || {
+        let held = control.held();
+        held.iter()
+            .filter(|held| held.operation == Operation::Read)
+            .count()
+    };
+    assert_eq!(reads(), 1, "the warm load's withheld Read is outstanding");
+    for held in control.held() {
+        control.release(held.token);
+    }
+    inline(|| {
+        for _ in 0..4 {
+            control.tick(64);
+            time.set(time.get() + 100);
+            owner.poll(time.get());
+        }
+    });
     assert_eq!(
         registry.borrow().medium,
         medium,
         "no medium command after the withdrawal"
     );
-    for held in control.held() {
-        control.release(held.token);
-    }
+    assert_eq!(
+        reads(),
+        0,
+        "the released Read ended, so the one metadata slot was free at the later polls"
+    );
+    let report = owner.authority_report();
+    assert_eq!(
+        (report.state, report.withdrawal, report.flip),
+        (State::Withdrawn, Some(Cause::Unverified), None),
+        "the polls after the release leave the withdrawal as it was"
+    );
     drop(release(Custody::Owner(Box::new(owner)), &control));
 }
 
