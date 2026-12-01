@@ -10,7 +10,7 @@ use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::tracked_tree::{
-    GIT, commit, environ, git, refused, repository, sources, starts,
+    commit, environ, git, refused, repository, sources, starts,
 };
 use crate::paths::tests::Scratch;
 
@@ -269,8 +269,8 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
     let second = commit(root, "Hold a second tree");
     git(root, &["replace", &second, &first]);
     let raw = |replacing: bool| {
-        let mut command = Command::new(&*GIT);
-        command.arg("-C").arg(root).env_clear().envs(environ());
+        let mut command = crate::git::command(&environ(), "git");
+        command.arg("-C").arg(root);
         if !replacing {
             command.env("GIT_NO_REPLACE_OBJECTS", "1");
         }
@@ -281,11 +281,9 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
             .stdout
     };
     assert_ne!(raw(true), raw(false), "the replace ref stands in for HEAD");
-    let listing = Command::new(&*GIT)
+    let listing = crate::git::command(&environ(), "git")
         .arg("-C")
         .arg(root)
-        .env_clear()
-        .envs(environ())
         .args(["--no-optional-locks", "ls-files", "-z"])
         .output()
         .expect("git starts");

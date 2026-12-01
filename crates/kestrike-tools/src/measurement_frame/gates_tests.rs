@@ -8,7 +8,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::replay::{recorded, replay};
-use crate::measurement_frame::tracked_tree::{GIT, environ, git, sources, starts, tracked_tree};
+use crate::measurement_frame::tracked_tree::{environ, git, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -116,13 +116,8 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
         let mut added: Vec<Vec<u8>> = files.iter().map(|(path, _)| path.clone()).collect();
         added.extend(links.iter().map(|(link, _)| bytes(link)));
         added.retain(|path| !untracked.contains(path) && !path.starts_with(b"<above>/"));
-        let mut command = std::process::Command::new(&*GIT);
-        command
-            .arg("-C")
-            .arg(&root)
-            .args(["add", "--"])
-            .env_clear()
-            .envs(environ());
+        let mut command = crate::git::command(&environ(), "git");
+        command.arg("-C").arg(&root).args(["add", "--"]);
         command.args(added.iter().map(|path| os(path)));
         let done = command.output().expect("git starts");
         assert!(

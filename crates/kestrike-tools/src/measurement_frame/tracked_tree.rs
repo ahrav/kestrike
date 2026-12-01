@@ -1,8 +1,6 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::LazyLock;
+use std::process::Output;
 
 use super::Sources;
 use crate::environ::{Environ, remove, set};
@@ -28,31 +26,16 @@ pub(crate) fn environ() -> Environ {
     environ
 }
 
-/// The absolute path of the first executable file named `git` in a directory of this process's `PATH`.
-pub(crate) static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    let found = std::env::split_paths(&path)
-        .map(|directory| directory.join("git"))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|entry| entry.is_file() && entry.permissions().mode() & 0o111 != 0)
-        })
-        .expect("git stands on PATH");
-    std::path::absolute(found).expect("the path of git is made absolute")
-});
-
 pub(crate) fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, String) {
     let refusal = result.expect_err("the call refuses");
     (refusal.kind(), refusal.sentence().to_string())
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
-    let output = Command::new(&*GIT)
+    let output = crate::git::command(&environ(), "git")
         .arg("-C")
         .arg(root)
         .args(args)
-        .env_clear()
-        .envs(environ())
         .output()
         .expect("git starts");
     assert!(
