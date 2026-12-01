@@ -9,6 +9,8 @@ mod context;
 pub(crate) mod context_support;
 mod judge;
 mod lane;
+#[cfg(test)]
+pub(crate) mod lane_support;
 mod record;
 mod verdict;
 
