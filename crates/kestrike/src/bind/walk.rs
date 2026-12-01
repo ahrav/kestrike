@@ -2177,10 +2177,8 @@ impl AsRawFd for Directory {
 /// ID identifies this process's namespace.
 pub(super) fn numbers_tasks_as_kcmp(proc: &Path) -> bool {
     let own = std::process::id().to_string();
-    Host::read_within(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("NStgid:"))
+    Host::bytes_of(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
+        Host::status_field(&status, "NStgid:")
             .is_some_and(|ids| ids.split_whitespace().eq([own.as_str()]))
     })
 }
@@ -2199,10 +2197,8 @@ fn traces_every_process(proc: &Path) -> bool {
     let initial =
         fs::metadata(proc.join("self/ns/user")).is_ok_and(|meta| meta.ino() == PROC_USER_INIT_INO);
     initial
-        && Host::read_within(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("CapEff:"))
+        && Host::bytes_of(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
+            Host::status_field(&status, "CapEff:")
                 .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())
                 .is_some_and(|set| set & (1 << CAP_SYS_PTRACE) != 0)
         })

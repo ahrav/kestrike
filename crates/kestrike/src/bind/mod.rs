@@ -247,4 +247,5 @@ pub use lock::{DeviceLock, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub(crate) use tool::poll;
 pub use wc::{WcError, WcManifest, WcModule};

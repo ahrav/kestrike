@@ -25,6 +25,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
@@ -1118,8 +1119,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a listing is unreadable or
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a listing is unreadable or
     /// cannot be watched, or a file backstore's `udev_path` or `info` exists
     /// and is unreadable.
     fn target_backing_pass(
@@ -1255,8 +1256,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when another mount of
+    /// `Unverifiable("gadgets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when another mount of
     /// `mounts` [covers](Self::shown) `class/udc`, a controller's
     /// device, a gadget device under it or a legacy LUN's `file`, which
     /// then shows the covering mount's entries or text in place of the
@@ -1394,8 +1395,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem or namespace
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem or namespace
     /// listing that exists is unreadable or cannot be watched, an existing
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
@@ -1457,7 +1458,7 @@ impl Host {
         mounts.lines().any(|line| {
             let directory = line.split(' ').nth(1).and_then(unescaped);
             directory.is_some_and(|at| {
-                let at = self.under_root(Path::new(&*at));
+                let at = self.under_root(&at);
                 let process = at
                     .strip_prefix(&self.proc)
                     .ok()
@@ -1478,13 +1479,12 @@ impl Host {
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
     /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory is a malformed escape or lies outside
-    /// UTF-8.
+    /// `configfs` mount's directory field contains a malformed escape.
     fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
         let mut dirs = vec![self.sys.join("kernel/config")];
         for (_, at, covered) in configfs_mounts(mounts) {
             if !covered {
-                dirs.push(self.under_root(Path::new(&*unescaped(at)?)));
+                dirs.push(self.under_root(&unescaped(at)?));
             }
         }
         Some(dirs)
@@ -1528,8 +1528,7 @@ impl Host {
                 .skip(from)
                 .filter_map(|line| line.split(' ').nth(1).and_then(unescaped))
                 .any(|later| {
-                    let later = Path::new(&*later);
-                    let later = later.strip_prefix("/").unwrap_or(later);
+                    let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
                 })
         };
@@ -1541,8 +1540,7 @@ impl Host {
                 .filter(|&(_, _, covered)| !covered)
                 .any(|(line, at, _)| {
                     unescaped(at).is_some_and(|at| {
-                        let at = Path::new(&*at);
-                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(at))
+                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(&at))
                     })
                 });
         if shown && !hidden {
@@ -1585,13 +1583,13 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        let table = File::open(self.proc.join("self/mounts"))
-            .and_then(|table| Self::fitting(table, MOUNT_TABLE_BYTES))
+        let table = Self::regular(&self.proc.join("self/mounts"))
+            .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
             .map_err(|_| io::Error::other("the mount table is unreadable"))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
-        Ok(table.trim().to_owned())
+        Ok(Self::escaped(table).trim().to_owned())
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -1711,8 +1709,7 @@ impl Host {
             let Some(at) = unescaped(at) else {
                 continue;
             };
-            let at = Path::new(&*at);
-            if let Ok(below) = at.strip_prefix("/").unwrap_or(at).strip_prefix(named)
+            if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
                 && (inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below)))
             {
@@ -1801,8 +1798,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem listing that exists,
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem listing that exists,
     /// an existing `enable` or an enabled passthrough's `device_path` is
     /// unreadable, or an existing `passthru` directory cannot be watched,
     /// or when an enabled passthrough's path is neither the
@@ -2041,8 +2038,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when the reports of
+    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when the reports of
     /// `changes` cannot be read, when the kernel does not tell whether a
     /// directory a pass found absent is absent now, when a change was
     /// reported in every pass, or as
@@ -2354,12 +2351,11 @@ fn walk_names(
     Some(true)
 }
 
-/// A mount table path with its `\ooo` octal escapes, which stand for a space,
-/// tab, newline or backslash, replaced by the bytes they name. `None` for a
-/// malformed escape or a path outside UTF-8.
-fn unescaped(path: &str) -> Option<Cow<'_, str>> {
+/// `unescaped` decodes each mount-table `\ooo` escape to one byte in the
+/// returned path. `unescaped` returns `None` for a malformed escape.
+pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     if !path.contains('\\') {
-        return Some(Cow::Borrowed(path));
+        return Some(Cow::Borrowed(Path::new(path)));
     }
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.as_bytes();
@@ -2376,5 +2372,5 @@ fn unescaped(path: &str) -> Option<Cow<'_, str>> {
             rest = tail;
         }
     }
-    String::from_utf8(bytes).ok().map(Cow::Owned)
+    Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }
