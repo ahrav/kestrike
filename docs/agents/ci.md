@@ -2011,8 +2011,8 @@ require:
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
   removes or renames the registry runs the check at every tip, which refuses
-  the tree. A failed start and a recorded signal end the row as they end the
-  receipt replay's. On a host that is not Linux the hook prints a line for
+  the tree. A failed start of the image fails the push, and a recorded signal
+  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
   each links row and runs neither, and no CI job runs the check, so a writer
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
   the push;
@@ -2453,7 +2453,7 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
 
-The three checks above that start as `python3 -I` take their imports from the
+The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. The receipt replay and the
 links check start as the hook's own image,

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::links::{Outcome, check};
 use crate::paths::resolve;
-use crate::process::{INTERRUPT, install_handlers, refuse_ignored_sigchld};
-use crate::stream::{catch_file_size_signal, emit};
+use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
+use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
 const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
@@ -118,15 +118,28 @@ fn refused(line: &str) -> u8 {
 }
 
 /// `written` writes `lines` in order to a duplicate of `stream`, so a descriptor opened read-only fails
-/// the write, and returns `code`. Before each line and after the last, a recorded signal returns its
-/// status; a write that fails returns that status or [`UNWRITTEN`].
+/// the write, and returns `code`. Each slice of at most [`SLICE`] bytes waits in [`writable`] until the
+/// stream becomes writable, and `emit` then writes it. A signal observed during that wait, after a line
+/// or at the final check returns its status; a write that fails returns that status or [`UNWRITTEN`].
 fn written(stream: BorrowedFd<'_>, lines: &[String], code: u8) -> u8 {
     for line in lines {
+        let mut rest = line.as_str();
+        while !rest.is_empty() {
+            if let Err(Interrupted(signal)) = writable(stream, || INTERRUPT.check()) {
+                return signalled(signal);
+            }
+            let mut end = rest.len().min(SLICE);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (slice, after) = rest.split_at(end);
+            if emit(stream, slice).is_err() {
+                return INTERRUPT.recorded().map_or(UNWRITTEN, signalled);
+            }
+            rest = after;
+        }
         if let Some(signal) = INTERRUPT.recorded() {
             return signalled(signal);
-        }
-        if emit(stream, line).is_err() {
-            return INTERRUPT.recorded().map_or(UNWRITTEN, signalled);
         }
     }
     INTERRUPT.recorded().map_or(code, signalled)

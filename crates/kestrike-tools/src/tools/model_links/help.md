@@ -72,10 +72,12 @@ comment that never closes; a failed load of the runner or the judge; a runner or
 functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
 ignored. Model and anchor paths must resolve inside the tree root, and an anchor's file that stands
 behind a looping link is read through that link, also where it leads outside the root. The tool reads
-the registry; `tla/check.py` and `scripts/judge-verus.py` are trusted inputs, executed at their fixed
+the registry, a trusted input, at its fixed path under the root through any link; `tla/check.py` and
+`scripts/judge-verus.py` are trusted inputs, executed at their fixed
 paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads
 `scripts/judge-rc11.py` beside its own resolved file. The check's result depends on no network,
-evidence directory or clock; the tool reads the monotonic clock to bound the child's end.
+evidence directory or clock; the tool reads the monotonic clock to bound the grace after the child's
+input ends, and a wait for an answer or for the child's exit has no bound.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error behind `model-links: `. A write to either stream that fails ends the

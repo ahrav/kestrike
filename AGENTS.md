@@ -89,7 +89,8 @@ block device.
   The pre-push hook runs both on the pushed tips that need them; in a clone
   without the hook, run them yourself. On a host that is not Linux the hook
   prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` on a Linux host before the push.
+  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
+  host before the push.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
