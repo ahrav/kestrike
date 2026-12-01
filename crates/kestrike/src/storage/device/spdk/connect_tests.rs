@@ -865,6 +865,11 @@ enum Locks {
 
 type Rewrite = (&'static str, fn(&mut NvmeBinding));
 
+const VOLUME: Rewrite = ("volume with its serial", |nvme| {
+    nvme.volume = "vol-0fedcba9876543210".into();
+    nvme.serial = "vol0fedcba9876543210".into();
+});
+
 const FIELDS: [Rewrite; 7] = [
     ("address", |nvme| nvme.bdf = "0000:ab:10.2".into()),
     ("nsid", |nvme| nvme.nsid += 1),
@@ -992,7 +997,12 @@ fn rewritten_refuses_binding(
         SCRIPT.with_borrow(|script| script.connected.is_none()),
         "{name} {locks:?}: the refusal precedes the native connect"
     );
-    assert!(!super::disk::attached().contains(&admitted.bdf));
+    for address in &addresses {
+        assert!(
+            !super::disk::attached().contains(address),
+            "{name} {locks:?}: {address} stays out of the attached set"
+        );
+    }
     drop(held);
     if let Locks::Free = locks {
         for address in &addresses {
@@ -1027,10 +1037,7 @@ fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_conn
         || {
             for locks in [Locks::Held, Locks::Free] {
                 let setup = bound("0000:ab:15.0");
-                let volume: Rewrite = ("volume", |nvme| {
-                    nvme.volume = "vol-0fedcba9876543210".into();
-                });
-                rewritten_refuses_binding(&setup, locks, volume, fresh_over);
+                rewritten_refuses_binding(&setup, locks, VOLUME, fresh_over);
             }
         },
     );
@@ -1086,9 +1093,7 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
         "a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect",
         || {
             let entry: [Rewrite; 2] = [
-                ("volume", |nvme| {
-                    nvme.volume = "vol-0fedcba9876543210".into();
-                }),
+                VOLUME,
                 ("nvme on 1d0f:cd01", |nvme| {
                     (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
                 }),

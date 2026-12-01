@@ -224,6 +224,18 @@ mod tests {
     use crate::storage::store::{Client, Key, Refusal, StoreError};
     use crate::storage::store_tests::{client, record, seeded};
 
+    fn single_reach_store(single: ShardRecord) -> Shared {
+        let store = Shared::new();
+        client(&store)
+            .create_shard(ShardRecord {
+                reach: crate::failover::records::Reach::Shared,
+                ..single
+            })
+            .unwrap();
+        crate::failover::takeover::tests::rewrite(&store, |_| single);
+        store
+    }
+
     /// Three reconcilers each read the shard record and then flip it, in every interleaving of the reads and flips:
     /// exactly one flip commits and every other refuses on its condition or finds no spare, so the shard has one
     /// active volume. A flip without a spare, with a spare equal to the active volume,
@@ -418,18 +430,11 @@ mod tests {
                 attempts: 2,
                 ..record()
             };
-            let store = crate::storage::store::sim::Shared::new();
+            let store = single_reach_store(single);
             let stored = |store: &Shared| {
                 let item = store.0.borrow().current(&key).cloned().unwrap();
                 (item.version, ShardRecord::decode(&item.value).unwrap())
             };
-            client(&store)
-                .create_shard(ShardRecord {
-                    reach: Reach::Shared,
-                    ..single
-                })
-                .unwrap();
-            crate::failover::takeover::tests::rewrite(&store, |_| single);
             let mut writer = client(&store);
             let read = writer.read::<ShardRecord>(key).unwrap();
             let mut other = client(&store);
@@ -549,14 +554,7 @@ mod tests {
                 bound(&exhausted, binding),
                 Err(TenureRefusal::AttemptsExhausted)
             );
-            let store = crate::storage::store::sim::Shared::new();
-            client(&store)
-                .create_shard(ShardRecord {
-                    reach: Reach::Shared,
-                    ..exhausted
-                })
-                .unwrap();
-            crate::failover::takeover::tests::rewrite(&store, |_| exhausted);
+            let store = single_reach_store(exhausted);
             let mut writer = client(&store);
             let read = writer.read::<ShardRecord>(key).unwrap();
             let requests = store.0.borrow().requests(&key);
@@ -606,17 +604,6 @@ mod tests {
                 attempts: 2,
                 ..record()
             };
-            let seeded = || {
-                let store = crate::storage::store::sim::Shared::new();
-                client(&store)
-                    .create_shard(ShardRecord {
-                        reach: Reach::Shared,
-                        ..single
-                    })
-                    .unwrap();
-                crate::failover::takeover::tests::rewrite(&store, |_| single);
-                store
-            };
             let arms = [
                 (Arm::Timeout { commit: false }, false),
                 (Arm::Timeout { commit: true }, true),
@@ -626,7 +613,7 @@ mod tests {
                 (Arm::Hold, false),
             ];
             for (arm, commits) in arms {
-                let store = seeded();
+                let store = single_reach_store(single);
                 let mut writer = client(&store);
                 let read = writer.read::<ShardRecord>(key).unwrap();
                 store.schedule(arm);
@@ -659,7 +646,7 @@ mod tests {
                     );
                 }
             }
-            let store = seeded();
+            let store = single_reach_store(single);
             let mut writer = client(&store);
             let read = writer.read::<ShardRecord>(key).unwrap();
             store.schedule(Arm::Timeout { commit: true });
@@ -699,7 +686,7 @@ mod tests {
                 "{reach:?}: the rerun's witness holds its own write"
             );
             assert_eq!(stored(&store), rewritten, "{reach:?}");
-            let store = seeded();
+            let store = single_reach_store(single);
             let (mut first, mut second) = (client(&store), client(&store));
             let (read, stale) = (
                 first.read::<ShardRecord>(key).unwrap(),
@@ -756,14 +743,7 @@ mod tests {
                 attempts: 2,
                 ..record()
             };
-            let store = crate::storage::store::sim::Shared::new();
-            client(&store)
-                .create_shard(ShardRecord {
-                    reach: Reach::Shared,
-                    ..single
-                })
-                .unwrap();
-            crate::failover::takeover::tests::rewrite(&store, |_| single);
+            let store = single_reach_store(single);
             let behind = store.clone();
             let hook = hooked(&store, key, Point::AfterWrite, move || {
                 let mut second = client(&behind);
