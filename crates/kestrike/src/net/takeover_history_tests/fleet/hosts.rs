@@ -1356,8 +1356,9 @@ pub(crate) struct HostLog {
     pub(crate) withdrawals: Vec<(u32, u64)>,
     /// Deposed tenures still serving when the run ended.
     pub(crate) unwithdrawn: u32,
-    /// Standby periods whose role read named the host standby and that published no status at that read's target
-    /// (STANDBY-PUBLISHES in `host::stand_by`).
+    /// View periods of [`Fleet::standby_waits`] and witness-bearing periods of [`Fleet::take_over`] that ended
+    /// `Exit::Stopped`, whose role read named the host standby and that published no status at that read's target
+    /// (STANDBY-PUBLISHES in `host::stand_by`). [`Fleet::publish_read`] counts them, and no other period.
     pub(crate) unpublished_waits: u32,
     /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]), counted as each is put
     /// before the loop, ahead of the tick that reads it.
@@ -1578,7 +1579,8 @@ pub(crate) const TORN_KEPT: &str =
     "a torn-down owner kept its custody past the teardown's patience";
 pub(crate) const UNSLOTTED: &str = "a rerun found no free tenure slot on its host";
 pub(crate) const RERUN_DISPLACED: &str = "a queued rerun was replaced before its turn";
-/// The standby-publication rule: each view period whose role read names the host standby publishes that read's
+/// The standby-publication rule: each view period of [`Fleet::standby_waits`] or witness-bearing period of
+/// [`Fleet::take_over`] that ends `Exit::Stopped` and whose role read names the host standby publishes that read's
 /// status.
 pub(crate) const WAIT_UNPUBLISHED: &str = "a standby period whose role read named its host standby published no status at that read's target";
 pub(crate) const TAKEOVER_HOSTS: &str = "witness takeover-hosts missing";
@@ -3603,9 +3605,10 @@ impl<'c> Fleet<'c> {
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
     ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
-    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period or a witness-bearing period that
-    ///   ended `Exit::Stopped` and whose role read named the host standby published that read's status, which
-    ///   [`Fleet::publish_read`] checks (`HostLog::unpublished_waits`);
+    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
+    ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
+    ///   standby published that read's status, which [`Fleet::publish_read`] checks for those two callers
+    ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
