@@ -943,12 +943,18 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     }
     let held = line.replace("\"owner_file\":false", "\"owner_file\":true");
     let warm = held.replace("\"cold\"", "\"warm\"");
-    assert_eq!(Opening::parse(&warm).map(|read| read.open), Some(Opened::Warm));
+    assert_eq!(
+        Opening::parse(&warm).map(|read| read.open),
+        Some(Opened::Warm)
+    );
     let fallen = held.replace("\"fallback\":null", "\"fallback\":\"harness\"");
     let read = Opening::parse(&fallen).unwrap();
     assert_eq!((read.open, read.owner_file), (Opened::Cold, true));
     let kept = refused.replace("\"fallback\":null", "\"fallback\":\"harness\"");
-    assert_eq!(Opening::parse(&kept).map(|read| read.open), Some(Opened::Refused));
+    assert_eq!(
+        Opening::parse(&kept).map(|read| read.open),
+        Some(Opened::Refused)
+    );
     assert!(admitted(&open, false, Event::Plain) && !admitted(&open, true, Event::Plain));
     assert!(admitted(&open, true, Event::Replace));
     let warm = Opening {
@@ -1404,7 +1410,11 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
         ledger: &unwritten,
         ..above
     };
-    assert_eq!(lost.verdict(&misses()), Some("6"), "the pattern repeats a version");
+    assert_eq!(
+        lost.verdict(&misses()),
+        Some("6"),
+        "the pattern repeats a version"
+    );
 
     let empty = Scene {
         ledger: &unwritten,
@@ -1412,17 +1422,29 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
     };
     let mut inherited = misses();
     inherited[1] = hit(&based, 1, 1);
-    assert_eq!(empty.verdict(&inherited), None, "a version the former issued");
+    assert_eq!(
+        empty.verdict(&inherited),
+        None,
+        "a version the former issued"
+    );
     let one = ledger_of(lines(&pattern.acts()[..1], &[session(3, 2)]));
     let unissued = Scene {
         peer: Some((&peer, &one)),
         boundary: Some(observed(&one)),
         ..empty
     };
-    assert_eq!(unissued.verdict(&inherited), Some("1"), "no ledger issued it");
+    assert_eq!(
+        unissued.verdict(&inherited),
+        Some("1"),
+        "no ledger issued it"
+    );
     let plain = Scene {
         event: Event::Plain,
         ..empty
     };
-    assert_eq!(plain.verdict(&inherited), Some("1"), "a plain case reads its own fills");
+    assert_eq!(
+        plain.verdict(&inherited),
+        Some("1"),
+        "a plain case reads its own fills"
+    );
 }
