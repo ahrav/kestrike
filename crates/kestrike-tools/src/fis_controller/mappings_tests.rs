@@ -278,11 +278,23 @@ fn the_version_of_a_file_holds_its_change_time() {
     let scratch = scratch();
     let path = scratch.join("mappings");
     fs::write(&path, EBS).expect("the mappings file is written");
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the mappings file opens for writing");
+    writer
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("the mappings file's modification time is set");
     let seen = fs::metadata(&path).expect("the mappings file's metadata reads");
     assert_ne!(
         seen.ctime(),
         0,
         "the file's change time is behind the Epoch"
+    );
+    assert_ne!(
+        seen.mtime(),
+        seen.ctime(),
+        "the modification time and the change time differ in their seconds"
     );
     let held = version(&seen);
     assert_eq!((held.3, held.4), (seen.ctime(), seen.ctime_nsec()));
