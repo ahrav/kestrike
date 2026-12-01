@@ -2,9 +2,9 @@
 //! the records, and a directory of its own for the evaluation's evidence files and receipts.
 //!
 //! The recorded document's first member `recorded` names the commit, the interpreter's release and
-//! the commands that recorded it. A recorded file's text, the inputs document and an output's text
-//! write the case directory as `{dir}`, so an evaluation in a directory of its own compares with its
-//! recording.
+//! the commands that recorded it. Each case writes the recorded files verbatim, so each keeps its
+//! recorded digest; the inputs document, an output's text and a refusal's sentence write the case
+//! directory as `{dir}`, so an evaluation in a directory of its own compares with its recording.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -16,6 +16,7 @@ use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::measurement_frame::{RecordKind, Records, Sources, pin};
+use crate::paths::single;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -179,13 +180,13 @@ pub(crate) fn records(
     drift_band: Option<f64>,
     statistics: &str,
 ) -> Records {
-    static FILLED: LazyLock<Records> =
-        LazyLock::new(|| filled(&DOCUMENT, Some(0.05), "statistics"));
-    if std::ptr::eq(document, &*DOCUMENT) && drift_band == Some(0.05) && statistics == "statistics"
-    {
-        return FILLED.clone();
-    }
     filled(document, drift_band, statistics)
+}
+
+pub(crate) fn default_records() -> Records {
+    static FILLED: LazyLock<Records> =
+        LazyLock::new(|| records(&DOCUMENT, Some(0.05), "statistics"));
+    FILLED.clone()
 }
 
 fn filled(document: &'static Object, drift_band: Option<f64>, statistics: &str) -> Records {
@@ -237,10 +238,14 @@ fn set(document: &mut Value, key: &str, value: Value) {
     }
 }
 
-/// `worksheet` returns the recorded worksheet pinned to `held`, with each owner input's value, each
-/// handoff input as an owner input of the same unit with its recorded value, and each scenario's
-/// quantile `p99`.
 pub(crate) fn worksheet(held: &Records) -> Value {
+    worksheet_of(&DOCUMENT, held)
+}
+
+/// `worksheet_of` returns the recorded worksheet pinned to `held`, with each owner input's value of
+/// `document`'s fills, each handoff input of those fills as an owner input of the same unit with
+/// its value, and each scenario's quantile `p99`.
+pub(crate) fn worksheet_of(document: &'static Object, held: &Records) -> Value {
     let mut sheet = check_support::worksheet();
     for (key, kind) in [
         ("frame", RecordKind::Frame),
@@ -253,13 +258,13 @@ pub(crate) fn worksheet(held: &Records) -> Value {
         );
     }
     let inputs = object_mut(&mut sheet, "inputs");
-    for (name, value) in fills("owner").iter() {
+    for (name, value) in fills_of(document, "owner").iter() {
         match inputs.get_mut(&name.to_string()) {
             Some(entry @ Value::Object(_)) => set(entry, "value", value.clone()),
             other => panic!("the owner input {name} is an object, not {other:?}"),
         }
     }
-    for (name, value) in fills("handoff").iter() {
+    for (name, value) in fills_of(document, "handoff").iter() {
         let unit = match inputs.get_text(name) {
             Some(Value::Object(entry)) => entry.get("unit").expect("an input holds a unit").clone(),
             other => panic!("the handoff input {name} is an object, not {other:?}"),
@@ -291,9 +296,17 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
-    pub(crate) fn of(document: &'static Object, index: usize) -> Self {
-        let arrangement = members(&items(member_of(document, "arrangements"))[index]);
-        let texts = items(member_of(document, "texts"));
+    pub(crate) fn of(recording: &'static Object, index: usize) -> Self {
+        let arrangement = members(&items(member_of(recording, "arrangements"))[index]);
+        let texts = items(member_of(recording, "texts"));
+        let files = members(arrangement.get("files").expect("an arrangement's files"));
+        for (name, _) in files.iter() {
+            assert!(
+                name.to_str()
+                    .is_some_and(|name| single(std::ffi::OsStr::new(name))),
+                "the recorded file {name} is one name inside the case directory"
+            );
+        }
         let scratch = Scratch::new("sizing-evaluate");
         let directory = scratch
             .0
@@ -306,18 +319,17 @@ impl Placed {
             ),
             "the scratch path {directory} is written in JSON and in a sentence as it stands"
         );
-        let files = arrangement.get("files").expect("an arrangement's files");
-        for (name, at) in members(files).iter() {
-            let token = word(&texts[index_of(at)]);
+        for (name, at) in files.iter() {
+            let text = word(&texts[index_of(at)]);
             assert!(
-                !token.contains(TOKEN),
+                !text.contains(TOKEN),
                 "the recorded file {name} keeps its digest wherever it is written"
             );
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(scratch.0.join(name.to_string()))
-                .and_then(|mut file| file.write_all(token.as_bytes()))
+                .and_then(|mut file| file.write_all(text.as_bytes()))
                 .expect("a recorded file is written");
         }
         let inputs = arrangement
@@ -422,11 +434,11 @@ impl Run {
         };
         let result = self.call(worksheet, held, &placed, judges, counts);
         let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
-        let recorded = |member: &str| call.get(member).map(word);
-        match (&result, recorded("sha256")) {
+        let expected = |member: &str| call.get(member).map(word);
+        match (&result, expected("sha256")) {
             (Ok(out), Some(sha256)) => {
                 let written = placed.tokened(&render(out));
-                if let Some(whole) = recorded("text") {
+                if let Some(whole) = expected("text") {
                     assert_eq!(
                         written, whole,
                         "{case} evaluation {at} writes the script's text"
@@ -440,12 +452,12 @@ impl Run {
                 let ordered = placed.tokened(&json::line(out));
                 assert_eq!(
                     Some(hexdigest(ordered.as_bytes()).as_str()),
-                    recorded("order_sha256"),
+                    expected("order_sha256"),
                     "{case} evaluation {at} holds its members in the script's order"
                 );
             }
             (Err(refusal), None) => {
-                let raised = recorded("raised").expect("a refused call's exception");
+                let raised = expected("raised").expect("a refused call's exception");
                 if raised == "Refusal" {
                     assert_eq!(
                         refusal.kind(),
@@ -454,7 +466,7 @@ impl Run {
                     );
                     assert_eq!(
                         Some(placed.tokened(&refusal.sentence().to_string()).as_str()),
-                        recorded("sentence"),
+                        expected("sentence"),
                         "{case} evaluation {at} refuses with the script's sentence"
                     );
                 } else {
@@ -504,7 +516,7 @@ impl Run {
         );
     }
 
-    fn digest(&self, member: &str) -> Text {
+    pub(crate) fn digest(&self, member: &str) -> Text {
         Text::from(word(about_of(self.document, member)))
     }
 
