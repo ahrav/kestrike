@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, GUEST, guest_fixture, new_binder, observed, untouched};
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME};
-use super::identity::IdentityError;
+use super::identity::{IDENTITIES, IdentityError, SerialRule, format_pci};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::{Mappings, MappingsError};
 use super::mappings_tests::sample;
@@ -842,4 +842,33 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
     }
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Each pair gives the kind and PCI value recorded in the mappings file for an `IDENTITIES` row
+/// whose serial is the volume ID.
+const VOLUME_ID_BINDINGS: &str = include_str!("volume_id_bindings.json");
+
+#[test]
+fn the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs() {
+    let mut recorded: Vec<(String, String)> =
+        serde_json::from_str(VOLUME_ID_BINDINGS).expect("the recorded pairs parse");
+    let mut rows: Vec<(String, String)> = IDENTITIES
+        .iter()
+        .filter(|row| row.serial == SerialRule::VolumeId)
+        .map(|row| (row.kind.name().to_owned(), format_pci(row.identity.pci)))
+        .collect();
+    recorded.sort();
+    rows.sort();
+    assert_eq!(rows, recorded);
+    let stated: Vec<(String, String)> = IDENTITIES
+        .iter()
+        .filter(|row| row.serial == SerialRule::Stated)
+        .map(|row| (row.kind.name().to_owned(), format_pci(row.identity.pci)))
+        .filter(|pair| recorded.contains(pair))
+        .collect();
+    assert_eq!(
+        stated,
+        Vec::<(String, String)>::new(),
+        "a row whose serial is stated holds no recorded pair"
+    );
 }
