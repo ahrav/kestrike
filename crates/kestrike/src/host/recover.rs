@@ -26,7 +26,7 @@
 use super::agent::STALE_US;
 use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
-use super::fencer::{Fencer, Release};
+use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
@@ -56,7 +56,6 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
-use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -349,7 +348,7 @@ pub fn recover<'a, P, D, C, S, L, R, K>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource + LocalRecords,
@@ -430,7 +429,7 @@ fn finish<'a, P, D, C>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
@@ -470,7 +469,7 @@ fn deviceless<'a, P, D, C>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     if !fencer.holds_device() {
         return Ok(fencer);
@@ -600,7 +599,7 @@ pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource,

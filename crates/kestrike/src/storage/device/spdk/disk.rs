@@ -497,6 +497,44 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
     }
 
+    pub fn attach_single_fresh(
+        host: &Host,
+        lock: &'l OwnerLock,
+        metadata: &dyn crate::bind::Metadata,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (admitted, reach): (&NvmeBinding, crate::failover::records::Reach),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        use crate::failover::records::Reach;
+        if !config.is_valid() {
+            return Err(SpdkAttachError::Config);
+        }
+        let mapped = crate::storage::device::reach_of(admitted.kind, admitted.pci);
+        if reach == Reach::Shared || mapped != reach {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        if address_held(lock) {
+            return Err(SpdkAttachError::AlreadyAttached);
+        }
+        let authority = lock
+            .prepare_authority(host, metadata)
+            .map_err(SpdkAttachError::Authority)?;
+        if authority.mapped != *admitted {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        let mut disk = Self::connect_locked(
+            host,
+            lock,
+            registration,
+            config,
+            (Some(authority.pair()), Checked::Mapped(admitted)),
+            reservation_limits,
+        )?;
+        disk.install_authority(authority);
+        Ok(disk)
+    }
+
     fn restart_reaching(
         host: &Host,
         lock: &'l OwnerLock,

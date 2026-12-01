@@ -95,10 +95,34 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// The single-reach fencer's admission of the attach, which reads the mappings and the assignment and issues no
     /// device command.
     admit: Option<Admit<'a>>,
+    admitted: Option<NvmeBinding>,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
-pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<(), SpdkAttachError> + 'a>;
+pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<NvmeBinding, SpdkAttachError> + 'a>;
+
+pub trait Connect<D> {
+    fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D>;
+}
+
+impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
+    fn connect(self, _: Option<NvmeBinding>) -> Connected<D> {
+        self()
+    }
+}
+
+pub struct Admitted<F>(pub F);
+
+impl<D, F: FnOnce(NvmeBinding) -> Connected<D>> Connect<D> for Admitted<F> {
+    fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D> {
+        match admitted {
+            Some(entry) => (self.0)(entry),
+            None => Err(ConnectError::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding,
+            ))),
+        }
+    }
+}
 
 /// A reserving fencer times reservation commands on `clock` under `limits`. A single-reach fencer connects and
 /// waits for ready.
@@ -169,7 +193,7 @@ enum Ended {
     Read(Vec<u8>),
 }
 
-impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> {
+impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// A fencer that runs `connect` at the sequence's first device call with the obligations [`Connected`] states,
     /// builds its table over `arena` for a driver that reports `limits`, the validated limits its sequence holds, and
     /// times each step on `clock`. The fencer only reads `clock`. A latched suspend makes `clock` return `None`. If a
@@ -189,6 +213,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
             admit: None,
+            admitted: None,
         }
     }
 
@@ -231,6 +256,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
             admit: Some(admit),
+            admitted: None,
         })
     }
 
@@ -295,7 +321,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
         let Some(connect) = connect else {
             return Ok(());
         };
-        match connect() {
+        match connect.connect(self.admitted.take()) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
                 self.state = State::Unready(*disk);
@@ -509,7 +535,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> restart::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> restart::Device for Fencer<'_, P, D, C> {
     fn start(&mut self) -> Result<(), Driver> {
         Fencer::start(self)
     }
@@ -539,7 +565,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> restart::Device for Fenc
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> takeover::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> takeover::Device for Fencer<'_, P, D, C> {
     fn start(&mut self) -> Result<(), Driver> {
         Fencer::start(self)
     }
@@ -565,7 +591,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> takeover::Device for Fen
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> fresh::Device for Fencer<'_, P, D, C> {
     /// The fresh path's first device call: the connect, the table and the host-ID check.
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
         self.start().map_err(|_| Failed(None))?;
@@ -602,7 +628,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> Fencer<'_, P, D, C> {
     /// A single-reach fencer refuses a record's `reach` other than the reach of the mapping it was built from.
     fn reaches(&self, reach: Reach) -> Result<(), Start> {
         match self.mode {
@@ -622,9 +648,7 @@ fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> (Statement, Option<Rea
     (statement, stated.map(|reach| reach.reach()))
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
-    for Fencer<'_, P, D, C>
-{
+impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P, D, C> {
     fn built(&self) -> Statement {
         match self.mode {
             Mode::Reserving { .. } => Statement::Limits,
@@ -636,10 +660,10 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no admission.
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
-        match &mut self.admit {
-            Some(admit) => admit(reach).map_err(Start::Attach),
-            None => Ok(()),
+        if let Some(admit) = &mut self.admit {
+            self.admitted = Some(admit(reach).map_err(Start::Attach)?);
         }
+        Ok(())
     }
 
     /// A single-reach fencer whose mapped reach differs from `reach` refuses with

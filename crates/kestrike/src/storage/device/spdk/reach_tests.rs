@@ -658,7 +658,16 @@ fn restart_over_native_at<'l>(
             pci,
             ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
         },
-        (connect, Box::new(|_| Ok(()))),
+        (
+            connect,
+            Box::new(move |_| {
+                Ok(crate::bind::NvmeBinding {
+                    kind,
+                    pci,
+                    ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
+                })
+            }),
+        ),
         arena,
     )
     .expect("the kind and identity are recorded as single-reach");
@@ -1186,4 +1195,174 @@ fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_
         4
     );
     finish(disk.expect("the driver comes back"), registration);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewrite {
+    Nothing,
+    Reach,
+    Device,
+}
+
+struct FreshRun {
+    check: Option<crate::failover::single_reach::SingleReachCheck>,
+    attempts: u32,
+    commits: usize,
+    native: Vec<Call>,
+    connected: bool,
+    relock: Result<(), std::io::ErrorKind>,
+}
+
+fn fresh_over_native(
+    rewrite: Rewrite,
+    config: super::disk::SpdkConfig,
+    bdfs: [&str; 2],
+) -> FreshRun {
+    use super::connect::{admit_fresh, connect_single_fresh};
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::host::fencer::{Admitted, Fencer, Release};
+    use crate::storage::store_tests::{client, shard};
+    SCRIPT.take();
+    let attached_reach = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let setup = owner_setup();
+    let write = |kind: DeviceKind, pci: (u16, u16), bdf: &str| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf) = (kind, pci, bdf.into());
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    write(attached_reach.0, attached_reach.1, bdfs[0]);
+    for bdf in bdfs {
+        bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    }
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = single(
+        crate::failover::fresh::tests::shard_record(0),
+        Reach::Attached,
+    );
+    let store = fresh_store(record);
+    let key = crate::storage::store::Key::Shard(shard());
+    let committed =
+        |store: &crate::storage::store::sim::Shared| store.0.borrow().commit_count(&key);
+    let before = committed(&store);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held =
+        bdfs.map(|bdf| DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock"));
+    let native = calls().len();
+    let connected = std::cell::Cell::new(false);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    let gate = crate::host::HostGate::qualified();
+    let connect = Admitted(|admitted: crate::bind::NvmeBinding| {
+        connected.set(true);
+        match rewrite {
+            Rewrite::Nothing => {}
+            Rewrite::Reach => write(DeviceKind::Hdd, (0x1d0f, 0xcd02), bdfs[0]),
+            Rewrite::Device => write(attached_reach.0, attached_reach.1, bdfs[1]),
+        }
+        connect_single_fresh::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            config,
+            (&admitted, Reach::Attached),
+            limits(),
+        )
+    });
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &entry,
+        (
+            connect,
+            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, &config, reach)),
+        ),
+        &arena,
+    )
+    .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let check = fresh_for(Reach::Attached)
+        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .map(drop)
+        .err()
+        .map(|refused| refused.check);
+    assert!(
+        matches!(fencer.release(), Release::Unconnected),
+        "{rewrite:?}: no driver attached"
+    );
+    drop(held);
+    FreshRun {
+        check,
+        attempts: crate::failover::restart::tests::shard_now(&store).attempts,
+        commits: committed(&store) - before,
+        native: calls()[native..].to_vec(),
+        connected: connected.get(),
+        relock: relocked(&setup, bdfs[0]).and(relocked(&setup, bdfs[1])),
+    }
+}
+
+#[test]
+fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_refuses_before_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::single_reach::SingleReachCheck;
+    let premise = fresh_over_native(Rewrite::Nothing, CONFIG, ["0000:5d:1e.0", "0000:5d:1e.1"]);
+    assert_eq!(
+        premise.check,
+        Some(SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
+        )),
+        "premise: the attach over the admitted entry reaches the device lock the test holds"
+    );
+    assert!(premise.connected);
+    let rows = [
+        (Rewrite::Reach, ["0000:5d:1e.2", "0000:5d:1e.3"]),
+        (Rewrite::Device, ["0000:5d:1e.4", "0000:5d:1e.5"]),
+    ];
+    for (rewrite, bdfs) in rows {
+        let run = fresh_over_native(rewrite, CONFIG, bdfs);
+        assert_eq!(
+            run.check,
+            Some(SingleReachCheck::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding
+            ))),
+            "{rewrite:?}"
+        );
+        assert!(run.connected, "{rewrite:?}: the connect closure ran");
+        assert_eq!(
+            (run.attempts, run.commits),
+            (1, 1),
+            "{rewrite:?}: the rewrite falls behind the bump by the sequence's order, so E = 1 and the bump is the one shard write"
+        );
+        assert_eq!(
+            run.native,
+            Vec::<Call>::new(),
+            "{rewrite:?}: no native call"
+        );
+        assert_eq!(run.relock, Ok(()), "{rewrite:?}: no device lock was taken");
+    }
+}
+
+#[test]
+fn an_invalid_configuration_refuses_the_single_reach_fresh_admission_before_the_bump() {
+    use crate::failover::single_reach::SingleReachCheck;
+    let invalid = super::disk::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    let run = fresh_over_native(Rewrite::Nothing, invalid, ["0000:5d:1e.6", "0000:5d:1e.7"]);
+    assert_eq!(
+        run.check,
+        Some(SingleReachCheck::Attach(SpdkAttachError::Config))
+    );
+    assert_eq!(
+        (run.attempts, run.commits),
+        (0, 0),
+        "E and the shard's version stay"
+    );
+    assert!(!run.connected, "no connect");
+    assert_eq!(run.native, Vec::<Call>::new(), "no native call");
+    assert_eq!(run.relock, Ok(()));
 }
