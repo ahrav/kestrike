@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::super::test_platform::TestPlatform;
-use super::identify::TransferLimits;
+use super::identify::{IdentifyRaw, IdentifySnapshot, TransferLimits};
 use super::identify_fixture::{EBS, Fields, SERIAL, facts_sized};
 use super::sim::{
     CacheSetting, Cut, DAMAGE_XOR, Delivery, Effect, Event, Fault, Media, Mode, Omission,
@@ -1426,12 +1426,13 @@ fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
         },
         script: SCRIPT,
     };
-    let facts = facts_sized(
-        Fields {
-            model: "Amazon EC2 NVMe\u{7}",
-            ..CD02
-        },
-        CAPACITY / 512,
+    let mut facts = facts_sized(CD02, CAPACITY / 512);
+    let mut controller = Box::new(*facts.identify.raw().controller());
+    controller[39] = 0x07;
+    let namespace = Box::new(*facts.identify.raw().namespace());
+    facts.identify = IdentifySnapshot::new(
+        IdentifyRaw::from_parts(1, controller, namespace),
+        facts.identify.transfer(),
     );
     assert!(facts.identify.decoded().is_err());
     let (_disk, control) = sim_attached(config, media(CAPACITY), facts);
