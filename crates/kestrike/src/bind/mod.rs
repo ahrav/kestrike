@@ -94,7 +94,8 @@
 //!   one device move it one at a time when all holders use the same lock
 //!   directory, satisfy the directory-protection contract of
 //!   [`DeviceLock::acquire`] and keep each lock entry bound to the same file
-//!   throughout the lifetime of each guard for that lock. The device lock directory must be
+//!   while any guard holds that lock, including under maintenance that runs
+//!   as the directory's owner. The device lock directory must be
 //!   owned by the owner of `/proc/thread-self`, which [`DeviceLock::acquire`]
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's

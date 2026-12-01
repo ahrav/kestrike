@@ -464,7 +464,7 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     }
     let first = |token: &str| body.iter().position(|at| *at == token);
     let read = first("overflow_uid");
-    if count(&body, &["overflow_uid", "(", ")", "?"]) != 1
+    if count(&body, &["overflow_uid", "("]) != 1
         || read >= first("open_directory")
         || read >= first("DirBuilder")
     {
@@ -546,6 +546,10 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             "if owner == overflow_uid()? {",
             "let _early = open_directory(dir);\n        if owner == overflow_uid()? {".to_owned(),
         ),
+        (
+            "if owner == overflow_uid()? {",
+            "let _ = overflow_uid();\n        if owner == overflow_uid()? {".to_owned(),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -571,6 +575,8 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 "held is not the open_directory descriptor of dir".to_owned(),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
+                "the overflow user ID is not read once ahead of the directory's open and creation"
+                    .to_owned(),
                 "the overflow user ID is not read once ahead of the directory's open and creation"
                     .to_owned(),
             ]
@@ -666,28 +672,40 @@ fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_dir
 }
 
 #[test]
-fn an_address_text_that_is_no_single_path_component_is_refused_before_the_directory_is_made() {
+fn an_address_text_that_is_no_canonical_pci_address_is_refused_before_the_directory_is_made() {
     let _live = Live::enter();
     let base = scratch("lock-directory-address");
     let dir = base.join("absent");
-    let refused = ["../x", "a/b", "", ".", "..", "/", "a\0b"]
-        .map(|bdf| kind(&DeviceLock::acquire(&dir, bdf)));
+    let refused = [
+        "../x",
+        "a/b",
+        "",
+        ".",
+        "..",
+        "/",
+        "a\0b",
+        "0000:00:1F.0",
+        "00:1f.0",
+        "0000:00:1f.8",
+        "a..b",
+    ]
+    .map(|bdf| kind(&DeviceLock::acquire(&dir, bdf)));
     let absent = matches!(
         fs::symlink_metadata(&dir),
         Err(error) if error.kind() == io::ErrorKind::NotFound
     );
     let left = listed(&base);
-    let taken = kind(&DeviceLock::acquire(&dir, "a..b"));
+    let taken = kind(&DeviceLock::acquire(&dir, BDF));
     let made = listed(&dir);
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(
         (refused, absent, left, taken, made),
         (
-            [Err(io::ErrorKind::InvalidInput); 7],
+            [Err(io::ErrorKind::InvalidInput); 11],
             true,
             Ok(Vec::new()),
             Ok(()),
-            Ok(vec!["a..b.lock".to_owned()])
+            Ok(vec![format!("{BDF}.lock")])
         )
     );
 }

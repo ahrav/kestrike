@@ -38,7 +38,8 @@
 //! a held lock's directory aside, and the next acquisition of the same
 //! address then takes its lock in a new directory while the first holder
 //! keeps its own. The caller keeps each `<bdf>.lock` entry bound to the same
-//! file throughout the lifetime of each guard for that lock. A binder and a driver share a lock directory
+//! file while any guard holds that lock, including under maintenance that
+//! runs as the directory's owner. A binder and a driver share a lock directory
 //! only when its owner matches each caller's `/proc/thread-self` owner. Each
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
@@ -49,7 +50,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::mappings::{Mappings, MappingsError};
+use super::mappings::{Mappings, MappingsError, canonical_bdf};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
@@ -171,7 +172,8 @@ impl DeviceLock {
     ///
     /// - Errors from reading the metadata of `/proc/thread-self` propagate, including when procfs is unavailable at
     ///   `/proc` or the kernel predates Linux 3.17.
-    /// - `InvalidInput` when `bdf` is empty, `.` or `..`, or holds `/` or a NUL byte.
+    /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
+    ///   device below 32 and the function below 8.
     /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
     ///   kind and names the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
@@ -196,10 +198,10 @@ impl DeviceLock {
     }
 
     fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
-        if matches!(bdf, "" | "." | "..") || bdf.contains(['/', '\0']) {
+        if !canonical_bdf(bdf) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("device lock address {bdf:?} is not one path component"),
+                format!("device lock address {bdf:?} is not a canonical PCI address"),
             ));
         }
         if owner == overflow_uid()? {

@@ -739,7 +739,7 @@ fn duplicate_production_attach_preserves_the_live_pair_before_authentication() {
 fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     let setup = crate::bind::authority_tests::Setup::new();
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    let bdf = "scripted:writer";
+    let bdf = "0000:ab:1d.7";
     script(bdf, SERIAL, 9);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
