@@ -25,9 +25,9 @@ use super::bootstrap_tests::{
     place, read_starts, run, submitted, tick,
 };
 use super::metadata::{JOURNAL, Target};
-use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes, session, tenure};
+use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
+use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -266,7 +266,7 @@ fn reopened(
 fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     let mut write = None;
     for _ in 0..8 {
@@ -294,7 +294,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let bytes = block_at(&store, start);
     let expected = Block {
         shard: shard(),
-        session: session().get(),
+        session: predecessor_session().get(),
         lsn: LSN,
     };
     let whole = match decode(
@@ -314,7 +314,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         metadata_units: PREFIX,
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
-    if held != [Some(session().get()); 2] {
+    if held != [Some(predecessor_session().get()); 2] {
         return Err(format!(
             "the landing on a delta block left the roots {held:?}"
         ));
