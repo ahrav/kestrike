@@ -574,8 +574,9 @@ impl Restart<'_> {
         let first = device
             .report()
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
-        let Parsed { report, room } = parse_first(self.limits, own, &first, &mut entries)
-            .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;
+        let Parsed { report, room } =
+            parse_first(self.limits, &self.bounds, own, &first, &mut entries)
+                .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;
         if room == Room::Above {
             return Err(refuse(self.above(
                 client,
@@ -1056,15 +1057,24 @@ enum Room {
 /// reads through [`parse_above_bound`]. A takeover's Register into a full table leaves the own Register beside it
 /// until its preempt removes the holder's registration, and a stopped takeover's Register leaves another host a
 /// table above the bound. `entries` holds `limits.registrants() + 1` rows.
+///
+/// The row above the bound is read only where `limits.registrants()` is at most `N_reg`, the registrant bound of
+/// `bounds`. [`Report::verdict`] compares a count above `N_reg` with the admitted pairs, the own pair among them
+/// (ADMITTED-REGISTRANTS), and an [`AboveBound::Beside`] Report counts `limits.registrants()` rows with the own
+/// row removed: under limits above `N_reg` its count would stand one below the rows those pairs must account for.
+/// There a count of `limits.registrants() + 1` reads through [`parse`], which refuses it [`NotSole::Excess`] as it
+/// refuses every count above the limits.
 fn parse_first<'e>(
     limits: ReservationLimits,
+    bounds: &Bounds,
     own: Pair,
     bytes: &[u8],
     entries: &'e mut [Registrant],
 ) -> Result<Parsed<'e>, NotSole> {
-    let above = bytes.get(..64).is_some_and(|header| {
-        u32::from(u16::from_le_bytes([header[5], header[6]])) == limits.registrants() + 1
-    });
+    let above = limits.registrants() <= bounds.registrant_max()
+        && bytes.get(..64).is_some_and(|header| {
+            u32::from(u16::from_le_bytes([header[5], header[6]])) == limits.registrants() + 1
+        });
     #[cfg(test)]
     let above = above && !tests::planted(tests::Plant::NoBeside);
     if !above {
