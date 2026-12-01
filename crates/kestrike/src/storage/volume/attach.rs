@@ -1440,7 +1440,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Submission::Deferred => self.waiting.wait(op.slot, false),
                 // The emptiness check runs here, so a grant on a volume with no waiting read makes no call to the set.
                 Submission::Submitted if self.waiting.any() => self.waiting.set(op.slot, false),
-                // The refusal reports no full share, so the read keeps its grant in the set outside the share subset.
+                // The refusal reports no full share: the read keeps its grant, and `unshare` clears its share mark and leaves its membership of the waiting set as it was.
                 Submission::Ended => self.waiting.unshare(op.slot),
                 Submission::Submitted => {}
             }
