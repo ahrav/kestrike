@@ -71,7 +71,7 @@ use std::sync::Arc;
 
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{Host, NamedCheckpoint, Record, ShardRecord};
+use crate::failover::records::{ENTRY_BYTES, Host, NamedCheckpoint, Record, ShardRecord};
 use crate::failover::restart::Restarted;
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::Refused;
@@ -713,45 +713,49 @@ impl World {
         self.events.push(Event::Damaged { unit });
     }
 
-    /// Tears checkpoint row unit `unit` at rest and records the damage. In the one row that opens with object `n`'s
-    /// key, the tear flips bit 0 at row offset 48 in the cache version. Every other byte stays, so the unit's header
-    /// still passes its checks and its payload fails the header's chunk checksum; the method asserts both from the
-    /// unit's bytes.
+    /// Tears checkpoint row unit `unit` at rest and records the damage. In the one counted row whose key field holds
+    /// object `n`'s key, the tear flips bit 0 at row offset 48, the low byte of the cache version. Every other byte
+    /// stays, so the unit's header still passes its checks and its payload fails the header's chunk checksum.
     ///
     /// # Panics
     ///
-    /// When `unit` contains zero or multiple matches for object `n`'s key, `claim_header` rejects the reread unit's
-    /// header, or the reread payload matches the header's chunk checksum.
+    /// Before the flip, when `claim_header` rejects the unit's header, the payload fails the header's chunk checksum,
+    /// the unit's row count differs from the number of captured objects with a row on it, or the key fields of zero
+    /// or several counted rows hold object `n`'s key ([`row_openings`]). After the flip, when the reread unit differs
+    /// from the expected torn bytes, `claim_header` rejects the reread header, or the reread payload matches the
+    /// header's chunk checksum.
     fn tear(&mut self, unit: u32, n: u8) {
         const VERSION_AT: usize = 48;
-        let key = object_key(n);
-        let mut bytes = self.unit(unit);
-        let (header, chunk_crc) = checked_unit(unit, &bytes);
+        let intact = self.unit(unit);
+        let (header, chunk_crc) = checked_unit(unit, &intact);
         assert_eq!(
-            Crc32c::detect().checksum(&bytes[header..]),
+            Crc32c::detect().checksum(&intact[header..]),
             chunk_crc,
             "row unit {unit}'s payload fails its chunk checksum before the tear"
         );
-        let filled = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap());
+        let filled = u32::from_le_bytes(intact[header..header + 4].try_into().unwrap());
         assert_eq!(
             filled as usize,
             self.rows_on(unit).count(),
             "row unit {unit}'s row count against the captured objects with a row on it"
         );
-        let opens: Vec<usize> = (bytes.windows(key.len()).enumerate())
-            .filter(|(_, window)| *window == key)
-            .map(|(at, _)| at)
-            .collect();
+        let opens = row_openings(&intact[header..], filled as usize, &object_key(n));
         let [row] = opens[..] else {
             panic!(
-                "row unit {unit} holds object {n}'s key {} times",
+                "{} counted rows of row unit {unit} open with object {n}'s key",
                 opens.len()
             );
         };
-        bytes[row + VERSION_AT] ^= 1;
+        let mut bytes = intact;
+        bytes[header + row + VERSION_AT] ^= 1;
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
+        assert!(
+            torn == bytes,
+            "the torn unit {unit} differs from its intact bytes beyond bit 0 of payload byte {}",
+            row + VERSION_AT
+        );
         let (header, chunk_crc) = checked_unit(unit, &torn);
         assert_ne!(
             Crc32c::detect().checksum(&torn[header..]),
@@ -1070,6 +1074,33 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.excused.extend(account.excused);
 }
 
+/// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
+/// length.
+///
+/// # Panics
+///
+/// When `claim_header` rejects the header.
+fn checked_unit(unit: u32, bytes: &[u8]) -> (usize, u32) {
+    let config = RecordConfig {
+        chunk_len: IO_UNIT as u32,
+    }
+    .validate()
+    .expect("one unit is a valid chunk length");
+    let claimed = claim_header(Crc32c::detect(), &config, bytes)
+        .unwrap_or_else(|mismatch| panic!("unit {unit}'s header fails: {mismatch:?}"));
+    (claimed.layout.header_bytes(), claimed.verified.chunk_crc(0))
+}
+
+/// `row_openings` returns the payload offsets of the counted rows whose key field holds `key`. The first `filled`
+/// rows of a checkpoint data unit are counted; they start at payload byte 8, each `ENTRY_BYTES` long with its key
+/// field in its first 32 bytes, and a row counts only when its key field lies inside `payload`.
+fn row_openings(payload: &[u8], filled: usize, key: &[u8; 32]) -> Vec<usize> {
+    const ROWS_AT: usize = 8;
+    (0..filled)
+        .map(|row| ROWS_AT + row * ENTRY_BYTES)
+        .filter(|&at| payload.get(at..at + key.len()) == Some(&key[..]))
+        .collect()
+}
 /// A read of object `n` by `tenure` that missed.
 fn missed(n: u8, tenure: Tenure) -> Event {
     Event::Read {
@@ -4263,19 +4294,29 @@ fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
     });
 }
 
-/// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
-/// length.
-///
-/// # Panics
-///
-/// When `claim_header` rejects the header.
-fn checked_unit(unit: u32, bytes: &[u8]) -> (usize, u32) {
-    let config = RecordConfig {
-        chunk_len: IO_UNIT as u32,
-    }
-    .validate()
-    .expect("one unit is a valid chunk length");
-    let claimed = claim_header(Crc32c::detect(), &config, bytes)
-        .unwrap_or_else(|mismatch| panic!("unit {unit}'s header fails: {mismatch:?}"));
-    (claimed.layout.header_bytes(), claimed.verified.chunk_crc(0))
+/// Only the key field of a counted row opens it. In a payload with 96-byte rows starting at byte 8, the result lists
+/// row 1 while the count reaches it, and stays empty for a key copy in the count field, at a nonzero offset within a
+/// row, or past the counted rows. A counted row matches when its full 32-byte key field lies within the payload and
+/// equals `key`.
+#[test]
+fn a_key_opens_only_the_counted_rows_whose_key_field_holds_it() {
+    let key = object_key(7);
+    let with = |at: &[usize]| {
+        let mut payload = vec![0; IO_UNIT];
+        for &at in at {
+            payload[at..at + 32].copy_from_slice(&key);
+        }
+        payload
+    };
+    assert_eq!(row_openings(&with(&[8 + 96]), 2, &key), [8 + 96]);
+    assert_eq!(
+        row_openings(&with(&[8, 8 + 2 * 96]), 3, &key),
+        [8, 8 + 2 * 96]
+    );
+    assert!(row_openings(&with(&[8 + 96]), 1, &key).is_empty());
+    assert!(row_openings(&with(&[0]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 48]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 2 * 96]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[IO_UNIT - 32]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 96])[..8 + 96 + 16], 2, &key).is_empty());
 }
