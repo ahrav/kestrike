@@ -186,16 +186,20 @@ fn decimal(text: &str) -> Option<(u128, usize)> {
     Some((scaled, fraction.len()))
 }
 
-/// `relayed` returns the judge's output lines in order if every line parses as a measure of `kind` and each name occurs once. A parse failure or repeated name yields `Err`.
+/// `relayed` returns an empty vector for empty output. Otherwise, it returns the judge's lines in order, preserving their text, if each line ends with a line feed and parses as a measure of `kind` with a unique name. Any violation yields `Err`.
 pub(crate) fn relayed(text: &str, kind: &str) -> Result<Vec<String>, String> {
     let mut names = HashSet::new();
-    for line in text.lines() {
+    let Some(body) = text.strip_suffix('\n').or(text.is_empty().then_some("")) else {
+        return Err("measure-judge printed a last line with no line feed".to_owned());
+    };
+    let lines = || body.split('\n').filter(|_| !text.is_empty());
+    for line in lines() {
         let name = measure(line, kind).ok_or_else(|| format!("measure-judge printed {line:?}"))?;
         if !names.insert(name) {
             return Err(format!("measure-judge printed {name} twice"));
         }
     }
-    Ok(text.lines().map(str::to_owned).collect())
+    Ok(lines().map(str::to_owned).collect())
 }
 
 pub(crate) fn judged(

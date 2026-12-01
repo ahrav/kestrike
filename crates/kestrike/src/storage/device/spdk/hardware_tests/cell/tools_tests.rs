@@ -91,11 +91,21 @@ fn the_judges_three_printed_forms_are_relayed() {
     assert_eq!(relayed("", "made"), Ok(Vec::new()));
 }
 
-/// A line outside the judge's printed form makes `relayed` return `Err` for the entire input, even after a valid line. A measure name on two lines yields an `Err` that names it.
+/// `relayed` requires every line to match the judge's printed form and end with LF. A malformed line, CRLF terminator, or unterminated final line yields `Err` for the entire input. For a repeated measure name, `Err` identifies the name.
 #[test]
 fn a_line_outside_the_judges_form_is_refused() {
     let valid = line("made.origin-load", "2", "1", "3");
-    assert_eq!(relayed(&valid, "made"), Ok(vec![valid.clone()]));
+    let whole = format!("{valid}\n");
+    assert_eq!(relayed(&whole, "made"), Ok(vec![valid.clone()]));
+    let cut = "measure-judge printed a last line with no line feed";
+    assert_eq!(relayed(&valid, "made").unwrap_err(), cut);
+    assert_eq!(
+        relayed(&format!("{whole}{valid}"), "made").unwrap_err(),
+        cut
+    );
+    assert!(relayed(&format!("{valid}\r\n"), "made").is_err());
+    assert!(relayed("\n", "made").is_err());
+    assert!(relayed(&format!("{whole}\n"), "made").is_err());
     let id = "\"target\": \"made.origin-load\"";
     for refused in [
         format!("MEASURE {{{id}, \"value\": 2, \"high\": 3}}"),
@@ -142,7 +152,10 @@ fn a_line_outside_the_judges_form_is_refused() {
         "RECORD {}".to_owned(),
         format!("\n{valid}"),
     ] {
-        assert!(relayed(&refused, "made").is_err(), "{refused}");
+        assert!(
+            relayed(&format!("{refused}\n"), "made").is_err(),
+            "{refused}"
+        );
         let behind = format!("{valid}\n{refused}\n");
         assert!(relayed(&behind, "made").is_err(), "{refused}");
     }

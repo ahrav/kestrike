@@ -16,7 +16,8 @@ measure: one workload file against a bound EBS volume in five phases.
 The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
 no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
-disposable volume and a state directory of this cell alone.
+disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
+cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
@@ -31,14 +32,18 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory, an absolute path: mode 0700 under root-only ancestors,
                              outside /run
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
-  KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path
-  KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path
+  KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
+                             owned by root and writable by root alone, its last name no symbolic link
+  KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file, its last name no symbolic link
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path: a build with both
+                             `measure-tape tape` and `measure-judge samples`; the judge first runs behind
+                             the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
-  KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other
+  KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
+                             a regular file, its last name no symbolic link
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25.

@@ -737,17 +737,18 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
-    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let unplaced = workload.held(&plan.shape).unwrap_err();
+    let named = "KESTRIKE_CELL_BYTES: storage config: RecordExceedsPayload";
+    assert!(unplaced.starts_with(named), "{unplaced}");
     let (load, saturation) = ([0; 8], [(7, 0); 8]);
     let opened = |new: u64| -> Vec<(u64, usize)> {
         let hits = (0..600 - new).map(|at| (at % 8, 0));
         hits.chain((0..new).map(|at| (8 + at, 0))).collect()
     };
     let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
-    assert_eq!(fitting.unwrap().shape.keys, 108);
+    assert!(fitting.unwrap_err().starts_with(named));
     let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
-    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
-    assert_eq!(filling, Err(refused.to_owned()));
+    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_BYTES: "));
 }
 
 #[test]

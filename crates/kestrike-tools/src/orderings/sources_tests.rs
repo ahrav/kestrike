@@ -9,7 +9,7 @@ use super::{
     Reader, Refusal, c_literals, include_defects, kernel_texts, loads, normpath, references,
     scope_files,
 };
-use crate::genmc::{package_sources, read_source};
+use crate::genmc::{package_sources, read_decoded};
 use crate::json::{self, Text, Value};
 use crate::paths::pure;
 use crate::paths::tests::Scratch;
@@ -62,7 +62,7 @@ pub(crate) fn top() -> PathBuf {
 }
 
 pub(crate) fn committed(path: &str) -> String {
-    read_source(&top(), path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    read_decoded(&top(), path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
 /// The committed text of `path` with its one `old` replaced by `new`.
@@ -94,7 +94,7 @@ pub(crate) fn reader(plants: Vec<(&str, Plant)>) -> impl Fn(&str) -> io::Result<
     move |path: &str| match plants.get(path) {
         Some(Plant::Text(text)) => Ok(text.clone()),
         Some(Plant::Refused) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
-        None => read_source(&top(), path),
+        None => read_decoded(&top(), path),
     }
 }
 
@@ -1414,7 +1414,7 @@ fn a_module_file_is_its_name_before_its_directory() {
         } else if path == directory {
             Ok("// dir\n".to_owned())
         } else {
-            read_source(&top(), path)
+            read_decoded(&top(), path)
         }
     };
     assert_eq!(
@@ -1531,7 +1531,7 @@ fn a_crate_source_that_cannot_be_read_holds_no_path_attribute() {
     )
     .expect("the source is written");
     assert_eq!(
-        super::path_holders(&tree.0, &|path| read_source(&tree.0, path)).expect("the crate lists"),
+        super::path_holders(&tree.0, &|path| read_decoded(&tree.0, path)).expect("the crate lists"),
         [format!("{}/a.rs", super::CRATE)]
     );
 }
@@ -1570,7 +1570,7 @@ fn the_walk_of_path_holders_reads_each_crate_source_once_through_its_reader() {
             } else {
                 None
             };
-            planted.map_or_else(|| read_source(&tree.0, path), Err)
+            planted.map_or_else(|| read_decoded(&tree.0, path), Err)
         };
         let holders = super::path_holders(&tree.0, &read).map_err(|error| error.to_string());
         assert_eq!(holders, wanted, "row {at}");
@@ -2047,7 +2047,7 @@ fn a_chain_of_module_files_past_its_bound_is_an_error() {
     }
     let scratch = planted_package(&["crates/kestrike/src/storage/c0.rs"], None);
     let root = tree.0.clone();
-    let read = move |path: &str| read_source(&root, path);
+    let read = move |path: &str| read_decoded(&root, path);
     let error = scope_files(
         &package_of(&scratch),
         &root_of(&scratch),
@@ -2590,10 +2590,10 @@ fn an_empty_header_takes_a_body_at_each_edge() {
 /// A source path's empty and `.` components name nothing: `Cargo.toml/` and `Cargo.toml/.` read the file.
 #[test]
 fn a_source_path_reads_without_its_empty_components() {
-    let file = read_source(&top(), "Cargo.toml").expect("the manifest reads");
+    let file = read_decoded(&top(), "Cargo.toml").expect("the manifest reads");
     let found = (
-        read_source(&top(), "Cargo.toml/").ok(),
-        read_source(&top(), "Cargo.toml/.").ok(),
+        read_decoded(&top(), "Cargo.toml/").ok(),
+        read_decoded(&top(), "Cargo.toml/.").ok(),
     );
     assert_eq!(found, (Some(file.clone()), Some(file)));
 }
@@ -2663,7 +2663,7 @@ fn spying<'a>(
 ) -> impl Fn(&str) -> io::Result<String> + 'a {
     move |path: &str| {
         asked.borrow_mut().push(path.to_owned());
-        read_source(root, path)
+        read_decoded(root, path)
     }
 }
 
@@ -2965,7 +2965,7 @@ fn a_linked_source_directory_out_of_the_checkout_is_refused_before_it_is_listed(
     let holders = |target: &Path| {
         let _ = fs::remove_file(root.join("crates"));
         symlink(target, root.join("crates")).expect("the link is made");
-        super::path_holders(&root, &|path| read_source(&root, path))
+        super::path_holders(&root, &|path| read_decoded(&root, path))
             .map_err(|error| error.to_string())
     };
     assert_eq!(
@@ -3063,7 +3063,7 @@ fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
                     .expect_err("an absolute path")
                     .into_error())
             } else {
-                read_source(&root, path)
+                read_decoded(&root, path)
             }
         };
         let error = scope_files(&root.join("package"), &root, &refusing, &root, &failing)
@@ -3743,7 +3743,7 @@ fn a_model_source_that_is_no_rust_is_unread_with_its_line() {
             "fn t() {{\n    let held = true;\n   {space}assert!(held, \"the slot is held\");\n}}\n"
         )
     };
-    let read = |path: &str| read_source(&root, path);
+    let read = |path: &str| read_decoded(&root, path);
     written(
         &crate_dir,
         &[("mod.rs", "mod m;\n"), ("m.rs", &model("\u{a0}"))],
@@ -4029,7 +4029,7 @@ fn a_path_attribute_loads_the_file_and_the_children_the_compiler_opens() {
         for (name, target) in links {
             symlink(target, crate_dir.join(name)).expect("the link is made");
         }
-        let read = |path: &str| read_source(&root, path);
+        let read = |path: &str| read_decoded(&root, path);
         for (test, name, text) in tests {
             assert_eq!(
                 super::module_file(test, &root, &read).expect(label),
@@ -4059,7 +4059,7 @@ fn a_path_attribute_through_a_directory_link_declares_the_file_the_compiler_open
     let classify = |included: &str| {
         let kernel = format!("#[path = \"../../{included}\"]\nmod held;\n");
         written(&root, &[("package/src/k.rs", kernel.as_str())]);
-        let read = |path: &str| read_source(&root, path);
+        let read = |path: &str| read_decoded(&root, path);
         let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
             .expect("the classification completes");
         let refusals: Vec<String> = messages(scope.refusals())
@@ -4114,7 +4114,7 @@ fn a_loom_site_carries_the_name_a_panic_reports_for_a_path_attribute() {
         ],
     );
     symlink("inside/deep", crate_dir.join("hop")).expect("the link is made");
-    let read = |path: &str| read_source(&root, path);
+    let read = |path: &str| read_decoded(&root, path);
     let recorded = "crates/kestrike/src/hop/../m.rs";
     let site = super::loom_site("m::t", failure, &root, &read).expect("the model stands inside");
     assert_eq!(site, Some((recorded.to_owned(), 2)));
@@ -4151,7 +4151,7 @@ fn a_loom_site_keeps_the_current_directory_steps_of_a_path_attribute() {
         let (_scratch, root, crate_dir) = scratch_crate("sources-panic-steps");
         let declaration = format!("#[path = \"{target}\"]\nmod m;\n");
         written(&crate_dir, &[("mod.rs", &declaration), (file, model)]);
-        let read = |path: &str| read_source(&root, path);
+        let read = |path: &str| read_decoded(&root, path);
         let recorded = format!("crates/kestrike/src/{target}");
         let site =
             super::loom_site("m::t", failure, &root, &read).expect("the model stands inside");
@@ -6681,4 +6681,177 @@ fn the_classification_credits_names_of_letters_numbers_and_underscores() {
             );
         }
     }
+}
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn the_lookup_refuses_a_file_with_a_lone_carriage_return_beside_its_crlf_control() {
+    let model = "crates/kestrike/src/model.rs";
+    let other = "crates/kestrike/src/other.rs";
+    let below = "crates/kestrike/src/g.rs";
+    let asserting = "fn t() {\n    assert!(held, \"the record holds\");\n}\n";
+    let hidden = "// note\r/*\nemit!();\n// */\n";
+    type Files<'f> = Vec<(&'f str, String)>;
+    let looked = |files: &Files<'_>, test: &str, end: &str| {
+        let read = |path: &str| -> io::Result<String> {
+            files
+                .iter()
+                .find(|(file, _)| *file == path)
+                .map(|(_, text)| text.replace('\r', end))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+        let file = super::module_file(test, &top(), &read)
+            .map(|found| found.map(|(path, _)| path))
+            .map_err(|unread| unread.to_string());
+        let site = super::loom_site(test, "the record holds", &top(), &read)
+            .map_err(|unread| unread.to_string());
+        (file, site)
+    };
+    let tree = |text: &str| (TREE, text.to_owned());
+    let lib = (LIB, SPLICE.to_owned());
+    let plain = (model, asserting.to_owned());
+    type Row<'f> = (&'f str, Files<'f>, &'f str, &'f str, usize, &'f str, usize);
+    let rows: [Row<'_>; 8] = [
+        (
+            "an item invocation of a module file hidden behind a line comment",
+            vec![
+                tree(&format!("{hidden}mod model;\n")),
+                lib.clone(),
+                plain.clone(),
+            ],
+            "model::t",
+            TREE,
+            1,
+            model,
+            2,
+        ),
+        (
+            "an item invocation of the root wrapper hidden behind a line comment",
+            vec![
+                tree("mod model;\n"),
+                (LIB, format!("{SPLICE}{hidden}")),
+                plain.clone(),
+            ],
+            "model::t",
+            LIB,
+            2,
+            model,
+            2,
+        ),
+        (
+            "a path attribute behind a line comment",
+            vec![
+                tree("// note\r#[path = \"other.rs\"]\nmod model;\n"),
+                lib.clone(),
+                plain.clone(),
+                (other, format!("\n{asserting}")),
+            ],
+            "model::t",
+            TREE,
+            1,
+            other,
+            3,
+        ),
+        (
+            "a module file below the root",
+            vec![
+                tree("mod g;\n"),
+                lib.clone(),
+                (below, "// a\rb\nmod model;\n".to_owned()),
+                ("crates/kestrike/src/g/model.rs", asserting.to_owned()),
+            ],
+            "g::model::t",
+            below,
+            1,
+            "crates/kestrike/src/g/model.rs",
+            2,
+        ),
+        (
+            "a model source above the assertion a failure names",
+            vec![
+                tree("mod model;\n"),
+                lib.clone(),
+                (model, format!("// a\rb\n{asserting}")),
+            ],
+            "model::t",
+            model,
+            1,
+            model,
+            4,
+        ),
+        (
+            "between two tokens outside a comment",
+            vec![tree("mod\rmodel;\n"), lib.clone(), plain.clone()],
+            "model::t",
+            TREE,
+            1,
+            model,
+            2,
+        ),
+        (
+            "the last byte of a model source",
+            vec![
+                tree("mod model;\n"),
+                lib.clone(),
+                (model, format!("{asserting}\r")),
+            ],
+            "model::t",
+            model,
+            4,
+            model,
+            2,
+        ),
+        (
+            "the last byte of the root wrapper",
+            vec![
+                tree("mod model;\n"),
+                (LIB, format!("{SPLICE}\r")),
+                plain.clone(),
+            ],
+            "model::t",
+            LIB,
+            2,
+            model,
+            2,
+        ),
+    ];
+    for (label, files, test, refused, line, found, at) in rows {
+        let unread = format!("{refused}:{line}: {LONE}");
+        assert_eq!(
+            looked(&files, test, "\r"),
+            (Err(unread.clone()), Err(unread)),
+            "{label}"
+        );
+        let fed = looked(&files, test, "\n");
+        let site = (found.to_owned(), at);
+        assert_eq!(
+            fed,
+            (Ok(Some(found.to_owned())), Ok(Some(site))),
+            "{label} with line feeds"
+        );
+        assert_eq!(looked(&files, test, "\r\n"), fed, "{label}'s control");
+    }
+}
+
+#[test]
+fn a_file_on_disk_with_a_lone_carriage_return_is_refused_through_the_decoding_reader() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-lone-return");
+    let read = |path: &str| read_decoded(&root, path);
+    let model = "fn t() {\n    // a\rb\n    assert!(held, \"the slot is held\");\n}\n";
+    let looked = |end: &str| {
+        written(
+            &crate_dir,
+            &[("mod.rs", "mod m;\n"), ("m.rs", &model.replace('\r', end))],
+        );
+        super::loom_site("m::t", "the slot is held", &root, &read)
+            .map_err(|unread| unread.to_string())
+    };
+    assert_eq!(
+        looked("\r"),
+        Err(format!("crates/kestrike/src/m.rs:2: {LONE}"))
+    );
+    let fed = looked("\n");
+    assert_eq!(fed, Ok(Some(("crates/kestrike/src/m.rs".to_owned(), 4))));
+    assert_eq!(looked("\r\n"), fed);
 }

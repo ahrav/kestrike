@@ -50,7 +50,7 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
         let device = DeviceRange::new(start, len as u32).unwrap();
         let memory = buffer.range(device.byte_len()).unwrap();
         let token = CommandToken::from_raw(raw);
-        // SAFETY: the test holds `buffer`, forms no view of it, and ends every accepted command through a proven stop before the buffer drops.
+        // SAFETY: the simulated device reaches `buffer` only on this thread inside driver and control calls, so an unwind from a failed assertion leaves no access in flight.
         let refused = unsafe {
             match op {
                 Operation::Read => capped.submit_read(token, device, memory),
@@ -78,6 +78,9 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
         Ok(())
     );
     assert_eq!(accepted(Operation::Write), 1);
+    control.set_quiesce(QuiesceMode::Failed(None));
+    assert_ne!(capped.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(submit(&mut capped, Operation::Write, 6, cap, UNIT), invalid);
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(capped.quiesce(), QuiesceStatus::Stopped);
     let gone = Err(RefusalReason::DeviceGone);
@@ -85,6 +88,26 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
     capped.pick_completions(&mut CompletionSink::new(&mut picked, 4));
     assert_eq!(picked.len(), 0);
     assert_eq!(control.device(cap as usize, UNIT as usize), marker);
+}
+
+#[test]
+fn the_wrapper_meets_the_disk_contract_under_a_cap_below_the_device() {
+    let (disk, control) = attached(config_for(7));
+    let cap = disk.geometry().capacity - UNIT;
+    let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    let depth = capped.geometry().queue_depth;
+    let arena = crate::storage::volume_fixture::arena_with(depth, 4);
+    control.set_quiesce(QuiesceMode::Reset);
+    // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
+    unsafe {
+        crate::storage::device::disk_contract::meets_the_disk_contract(
+            &mut capped,
+            &arena,
+            std::time::Duration::ZERO,
+            || control.tick(u32::MAX),
+        );
+    }
+    assert!(arena.release().is_ok());
 }
 
 #[test]

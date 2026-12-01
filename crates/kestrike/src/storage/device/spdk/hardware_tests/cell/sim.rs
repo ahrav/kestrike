@@ -22,12 +22,15 @@ pub(crate) struct Sim<'a> {
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
+    pub(crate) cap: Option<u64>,
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
+    pub(crate) driver_refused: Option<Refused>,
+    pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
@@ -42,12 +45,15 @@ impl<'a> Sim<'a> {
             arena,
             control: None,
             bytes,
+            cap: None,
             attempts: 1,
             serial: SERIAL.to_owned(),
             store_refuses: false,
             halted: false,
             quiesce: None,
             contained: 0,
+            driver_refused: None,
+            budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
@@ -124,7 +130,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn cap(&self) -> u64 {
-        self.bytes
+        self.cap.unwrap_or(self.bytes)
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -144,7 +150,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
-        Volume::attach(
+        let attached = Volume::attach(
             storage,
             self.arena,
             disk,
@@ -152,12 +158,18 @@ impl<'a> CellRig<'a> for Sim<'a> {
             authority,
             DEPTH,
             TICK,
-            &mut EngineBudget::new(1 << 28),
-        )
-        .map_err(|(error, _)| Refused::new(variant(&error)))
+            &mut EngineBudget::new(self.budget),
+        );
+        attached.map_err(|(error, disk)| {
+            let stopped = self.stop_driver(disk);
+            Refused::new(variant(&error)).behind(stopped)
+        })
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        if let Some(refused) = self.driver_refused.clone() {
+            return Err(refused);
+        }
         self.device()
     }
 
