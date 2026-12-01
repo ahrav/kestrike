@@ -1,7 +1,7 @@
 //! Each row of `verdict_recorded.json` holds a function, its arguments and the outcome the recorded
 //! command read from the script: a `result`, or the class of the exception it `raised`, which the
 //! library gives as a fault. `alike` marks a row whose outcome equals that of the row its `control`
-//! names. `stated` marks a row where the library faults and the script returns a result.
+//! names. `stated` marks a row where the library's outcome differs from the script's.
 
 use std::sync::LazyLock;
 
@@ -218,6 +218,33 @@ fn differences(left: &Value, right: &Value) -> usize {
     }
 }
 
+fn identical(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Float(left), Value::Float(right)) => {
+            left.to_bits() == right.to_bits() || (left.is_nan() && right.is_nan())
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| identical(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|((lk, lv), (rk, rv))| lk == rk && identical(lv, rv))
+        }
+        _ => left == right,
+    }
+}
+
+fn same_outcome<T: PartialEq>(left: &Result<&Value, T>, right: &Result<&Value, T>) -> bool {
+    match (left, right) {
+        (Ok(left), Ok(right)) => identical(left, right),
+        (Err(left), Err(right)) => left == right,
+        _ => false,
+    }
+}
+
 #[test]
 fn each_row_gives_the_recorded_outcome_and_a_fault_where_the_script_raised() {
     let mut wrong = Vec::new();
@@ -227,7 +254,7 @@ fn each_row_gives_the_recorded_outcome_and_a_fault_where_the_script_raised() {
     {
         let found = outcome(row);
         let agrees = match (&found, recorded(row)) {
-            (Ok(value), Ok(result)) => value == result,
+            (Ok(value), Ok(result)) => identical(value, result),
             (Err(kind), Err(_)) => *kind == Kind::Fault,
             _ => false,
         };
@@ -244,16 +271,25 @@ fn each_row_gives_the_recorded_outcome_and_a_fault_where_the_script_raised() {
 }
 
 #[test]
-fn a_nan_among_the_blocked_values_is_a_fault_where_the_script_sorts_it() {
+fn each_stated_row_gives_an_outcome_of_its_own_beside_the_scripts() {
     let stated: Vec<&Value> = rows()
         .iter()
         .filter(|row| object(row).get("stated").is_some())
         .collect();
     assert_eq!(
         stated.iter().map(|row| name(row)).collect::<Vec<_>>(),
-        ["lane_verdict/blocked-nan", "lane_verdict/blocked-nan-alone"]
+        [
+            "lane_verdict/blocked-nan",
+            "lane_verdict/blocked-nan-alone",
+            "lane_verdict/blocked-unassigned",
+        ]
     );
-    for row in stated {
+    let (unassigned, nan) = stated.split_last().expect("three stated rows");
+    let found = outcome(unassigned).expect("the library returns a result");
+    let reason = Value::String(Text::from("withheld at ['\u{378}', '\\u2028']"));
+    assert_eq!(list(&list(&found)[1]), [reason]);
+    assert!(!identical(&found, recorded(unassigned).expect("a result")));
+    for row in nan {
         let reasons = list(&list(recorded(row).expect("the script returns a result"))[1]);
         assert!(
             text(&reasons[0])
@@ -279,8 +315,9 @@ fn each_row_differs_from_its_control_at_one_place_and_in_outcome_unless_alike() 
         };
         let control = row_named(text(control).to_str().expect("a name is UTF-8"));
         let count = differences(field(row, "arguments"), field(control, "arguments"));
-        let alike = outcome(row) == outcome(control);
-        let recorded_alike = recorded(row) == recorded(control);
+        let (found, other) = (outcome(row), outcome(control));
+        let alike = same_outcome(&found.as_ref(), &other.as_ref());
+        let recorded_alike = same_outcome(&recorded(row), &recorded(control));
         if count != 1 || alike != flag(row, "alike") || recorded_alike != flag(row, "alike") {
             wrong.push(format!(
                 "{} against {}: {count} differences, alike {alike}, recorded alike {recorded_alike}",
