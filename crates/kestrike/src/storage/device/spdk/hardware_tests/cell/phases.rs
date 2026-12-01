@@ -60,6 +60,13 @@ fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64
     }
 }
 
+fn admitting<'c>(
+    clock: &'c mut impl FnMut() -> Option<u64>,
+    limit_us: u64,
+) -> impl FnMut() -> Result<(), Cut> + 'c {
+    move || reading(clock, limit_us).map(|_| ())
+}
+
 impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
@@ -216,7 +223,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             ..Span::default()
         };
         self.now()?;
-        zero(self.rig, self.dir, &plan.shape)?;
+        zero(
+            self.rig,
+            self.dir,
+            &plan.shape,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(&storages, None)?;
@@ -235,7 +247,11 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
         let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default())?;
-        clean_stop(self.rig, tenure)?;
+        clean_stop(
+            self.rig,
+            tenure,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         drop(storages);
 
         let begin_us = self.now()?;
@@ -253,7 +269,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         drop(storages);
 
         self.now()?;
-        zero(self.rig, self.dir, &plan.shape)?;
+        zero(
+            self.rig,
+            self.dir,
+            &plan.shape,
+            &mut admitting(&mut self.clock, plan.limit_us),
+        )?;
         let begin_us = self.now()?;
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
