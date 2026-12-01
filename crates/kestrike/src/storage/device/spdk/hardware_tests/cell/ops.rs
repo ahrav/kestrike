@@ -303,7 +303,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         &mut self,
         id: u64,
         request: Request,
-        (class, prepared): (Class, Option<Vec<u8>>),
+        (class, bytes): (Class, Vec<u8>),
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
@@ -334,12 +334,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                let body =
-                    prepared.or_else(|| try_content(self.seed, key, version, class.staged()));
-                let Some(bytes) = body else {
-                    self.departed = true;
-                    return Some(Outcome::Error);
-                };
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -476,14 +470,8 @@ fn journaled(storage: &Storage<TestPlatform>) -> Option<bool> {
 }
 
 pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
-    use crate::storage::{Refusal, RefusalReason, SubmitRefusal};
     match refusal {
         ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted => Outcome::Refused,
-        ReadRefusal::Submit(Refusal::TableFull { .. }) => Outcome::Refused,
-        ReadRefusal::Submit(Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::QueueFull,
-            ..
-        })) => Outcome::Refused,
         _ => Outcome::Error,
     }
 }
@@ -540,7 +528,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         match (request.op, body) {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
-            (Op::Fill, body) => self.fill(id, request, (class, body)),
+            (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
             (Op::Invalidate, _) => self.invalidate(id, request.key),
         }
     }
