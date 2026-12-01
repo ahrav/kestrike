@@ -1746,6 +1746,31 @@ fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
         media[CAPACITY as usize..] == [0; SECTOR],
         "the refusal leaves the media past the capacity as it was"
     );
+    drop(media);
+    let last = DeviceRange::new(CAPACITY - u64::from(LEN), LEN).unwrap();
+    let mut exposed = 0;
+    for seed in 0..SEEDS {
+        let store = super::sim::media(CAPACITY + sector);
+        let mut run = Run::over(
+            &arena,
+            Kind::Hiding,
+            0,
+            REPORTED.journal_bytes,
+            Rc::clone(&store),
+        );
+        run.write(1, last);
+        run.control.post(token(1));
+        assert!(run.control.land_attempt(&past).is_err());
+        let draw = Draw::of(seed, run.writes[0].ordinal);
+        let (class, _) = draw.sector(LEN as usize / SECTOR - 1, false);
+        exposed += usize::from(class != NEW);
+        run.cut(seed);
+        assert!(store.borrow()[CAPACITY as usize..] == [0; SECTOR]);
+    }
+    assert!(
+        exposed > 0,
+        "a seed draws the write's last sector old or garbage, under the refused attempt's range"
+    );
 }
 
 #[test]
