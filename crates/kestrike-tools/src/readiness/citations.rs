@@ -254,7 +254,11 @@ fn continued(content: &str, mut start: usize, readings: [Reading; 2]) -> String 
             return kept;
         };
         let length = (content.as_bytes()[at] == b'<').then(|| {
-            let last = *last.get_or_insert_with(|| content.rfind("-->"));
+            let last = if content[at..].starts_with("<!--") {
+                *last.get_or_insert_with(|| content.rfind("-->"))
+            } else {
+                None
+            };
             readings
                 .iter()
                 .find_map(|reading| reading.at(content, at, last))

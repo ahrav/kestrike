@@ -189,7 +189,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
     let rows = documents_support::rows(&VALUES);
-    assert_eq!(rows.len(), 263);
+    assert_eq!(rows.len(), 265);
     for row in &rows {
         assert_eq!(
             &evaluated(row.used, row.input, &mut sources),
@@ -200,7 +200,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
             row.input
         );
     }
-    assert_eq!(documents_support::pairs_hold(&rows), 86);
+    assert_eq!(documents_support::pairs_hold(&rows), 87);
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
