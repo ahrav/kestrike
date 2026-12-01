@@ -5,6 +5,7 @@
 //! and `Serving::signalled`, so a refused start leaves the loop ending on the
 //! SIGTERM it took. The control runs the same steps with no second start.
 
+use std::mem::MaybeUninit;
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -101,8 +102,10 @@ fn on_standard_error<R>(
     result
 }
 
-/// `AT_SIGPIPE` holds the SIGTERM handler observed at SIGPIPE delivery. `usize::MAX` marks initialization, reset, or a failed `sigaction` query.
-static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The first SIGPIPE handler invocation to replace `UNSET` in `AT_SIGPIPE` records its SIGTERM query result until reset. `QUERY_FAILED` marks a failed query.
+static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(UNSET);
+const UNSET: usize = usize::MAX;
+const QUERY_FAILED: usize = usize::MAX - 1;
 
 extern "C" fn record_sigterm_handler(_: libc::c_int) {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition without changing it.
@@ -110,30 +113,50 @@ extern "C" fn record_sigterm_handler(_: libc::c_int) {
         let mut action: libc::sigaction = std::mem::zeroed();
         match libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action) {
             0 => action.sa_sigaction,
-            _ => usize::MAX,
+            _ => QUERY_FAILED,
         }
     };
-    AT_SIGPIPE.store(handler, Ordering::Relaxed);
+    let _ = AT_SIGPIPE.compare_exchange(UNSET, handler, Ordering::Relaxed, Ordering::Relaxed);
 }
 
-fn recording_at_sigpipe() -> libc::sigaction {
-    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; a zeroed
-    // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
+fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::sigset_t>) {
+    let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
+    let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; `action`
+    // is a zeroed `sigaction` filled before the call, and `previous` is writable storage for one `sigaction`.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction =
             record_sigterm_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::sigemptyset(&mut action.sa_mask);
-        let mut previous: libc::sigaction = std::mem::zeroed();
-        assert_eq!(libc::sigaction(libc::SIGPIPE, &action, &mut previous), 0);
-        previous
+        assert_eq!(
+            libc::sigaction(libc::SIGPIPE, &action, previous.as_mut_ptr()),
+            0
+        );
     }
+    // SAFETY: `pipe` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and
+    // `mask` is writable storage for one `sigset_t`.
+    unsafe {
+        let mut pipe: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut pipe);
+        libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &pipe, mask.as_mut_ptr()),
+            0
+        );
+    }
+    (previous, mask)
 }
 
-fn set_sigpipe(action: &libc::sigaction) {
-    // SAFETY: `action` is a `sigaction` value that `sigaction` filled for SIGPIPE, and a null old action is valid.
+fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<libc::sigset_t>) {
+    // SAFETY: `action` is the storage `sigaction` filled for SIGPIPE, and a null old action is valid.
     assert_eq!(
-        unsafe { libc::sigaction(libc::SIGPIPE, action, std::ptr::null_mut()) },
+        unsafe { libc::sigaction(libc::SIGPIPE, action.as_ptr(), std::ptr::null_mut()) },
+        0
+    );
+    // SAFETY: `mask` is the storage `pthread_sigmask` filled on this thread, and a null old mask is valid.
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask.as_ptr(), std::ptr::null_mut()) },
         0
     );
 }
@@ -333,20 +356,21 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let (reader, gone) = std::io::pipe().unwrap();
         drop(reader);
         for (target, errno) in [(full.as_fd(), libc::ENOSPC), (gone.as_fd(), libc::EPIPE)] {
-            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, so
-            // `record_sigterm_handler` runs inside the start's write of its line.
+            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, which
+            // `recording_at_sigpipe` unblocks there, so `record_sigterm_handler` runs inside the
+            // start's write of its line.
             let piped = (errno == libc::EPIPE).then(recording_at_sigpipe);
             let started = on_standard_error(target, || {
                 let refusal = std::io::stderr()
                     .write(b"x")
                     .err()
                     .and_then(|error| error.raw_os_error());
-                AT_SIGPIPE.store(usize::MAX, Ordering::Relaxed);
+                AT_SIGPIPE.store(UNSET, Ordering::Relaxed);
                 (refusal, Serving::start(LIMIT))
             });
             let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
-            if let Some(previous) = &piped {
-                set_sigpipe(previous);
+            if let Some((action, mask)) = &piped {
+                set_sigpipe(action, mask);
             }
             let (refusal, serving) = started.unwrap_or_else(|panic| {
                 panic!(
