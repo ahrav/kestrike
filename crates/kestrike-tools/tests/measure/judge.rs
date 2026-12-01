@@ -3,7 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Samples};
+use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use kestrike_tools::measure::workload::Workload;
 
 use super::{BINARY, golden, package, read, tool};
@@ -106,6 +106,79 @@ impl Drop for Scratch {
     }
 }
 
+/// `restart_oracle` returns the time from `command_us` to the end of the first hit inside the
+/// restart span on a population key with no acknowledged fill that ended before it, and the
+/// count of fill rows inside the span.
+fn restart_oracle(samples: &Samples, workload: &Workload) -> (Option<u64>, usize) {
+    let population = workload.population_objects();
+    let restart = phase(samples, PhaseName::Restart);
+    let command = restart.command_us().expect("restart holds command_us");
+    let span_end = command + workload.restart_span_s() * 1_000_000;
+    let inside = || restart.rows().iter().filter(|row| row.end_us() <= span_end);
+    let origin_load = inside().filter(|row| row.op() == Op::Fill).count();
+    let filled_before = |key: u64, end_us: u64| {
+        let acked = |row: &&Row| row.op() == Op::Fill && row.outcome() == Outcome::Acked;
+        inside()
+            .filter(acked)
+            .any(|fill| fill.key() == key && fill.end_us() < end_us)
+    };
+    let first_hit = inside()
+        .filter(|row| row.op() == Op::Get && row.outcome() == Outcome::Hit)
+        .filter(|row| row.key() < population && !filled_before(row.key(), row.end_us()))
+        .map(|row| row.end_us() - command)
+        .min();
+    (first_hit, origin_load)
+}
+
+fn line_of(lines: &str, name: &str) -> String {
+    let target = format!(r#""made.{name}""#);
+    let line = lines.lines().find(|line| line.contains(&target));
+    line.unwrap_or_default().to_owned()
+}
+
+fn recovered_value(first_hit: u64) -> String {
+    format!(
+        r#""value": {}.{:06}, "#,
+        first_hit / 1_000_000,
+        first_hit % 1_000_000
+    )
+}
+
+#[test]
+fn a_fill_of_a_key_ahead_of_its_hit_moves_first_recovered_hit_to_the_next_key() {
+    let scratch = Scratch::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let first = "[9200050,9950000,9950280,\"get\",4,1048576,\"hit\"]\n";
+    assert_eq!(golden_samples.matches(first).count(), 1);
+    let miss = "[9200050,9200060,9200100,\"get\",4,1048576,\"miss\"]\n";
+    let fill = "[9200050,9200110,9200900,\"fill\",4,1048576,\"acked\"]\n";
+    let filled = golden_samples.replacen(first, &format!("{miss}{fill}{first}"), 1);
+    let workload = golden_workload();
+    let (golden_hit, golden_load) = restart_oracle(&read_samples(), &workload);
+    let parsed = Samples::read(filled.as_bytes()).expect("the filled samples file reads");
+    let (first_hit, origin_load) = restart_oracle(&parsed, &workload);
+    let first_hit = first_hit.expect("restart holds a recovered hit");
+    assert_eq!((golden_hit, golden_load), (Some(750_230), 1));
+    assert_eq!((first_hit, origin_load), (750_510, 2));
+    let filled = scratch.file("filled.jsonl", filled.as_bytes());
+    let run = judge(&[
+        "samples",
+        "--workload",
+        &path("workload.json"),
+        "--samples",
+        &filled,
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    let recovered = recovered_value(first_hit);
+    assert!(
+        line_of(&lines, "first-recovered-hit").contains(&recovered),
+        "{lines}"
+    );
+    let load = r#""value": 2, "low": 2, "high": 2}"#;
+    assert!(line_of(&lines, "origin-load").ends_with(load), "{lines}");
+}
+
 #[test]
 fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     let (first, second) = (samples(&[]), samples(&[]));
@@ -116,33 +189,11 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     assert_eq!(first.stdout, read(&golden("measures.txt")));
     let (samples, workload) = (read_samples(), golden_workload());
     let population = workload.population_objects();
-    let restart = phase(&samples, PhaseName::Restart);
-    let command = restart.command_us().expect("restart holds command_us");
-    let span_end = command + workload.restart_span_s() * 1_000_000;
-    let inside = |row: &&kestrike_tools::measure::samples::Row| row.end_us() <= span_end;
-    let fills = restart.rows().iter().filter(inside);
-    let origin_load = fills.filter(|row| row.op() == Op::Fill).count();
-    let hits = restart.rows().iter().filter(inside);
-    let first_hit = hits
-        .filter(|row| row.op() == Op::Get && row.outcome() == Outcome::Hit)
-        .filter(|row| row.key() < population)
-        .map(|row| row.end_us() - command)
-        .min()
-        .expect("restart holds a recovered hit");
+    let (first_hit, origin_load) = restart_oracle(&samples, &workload);
+    let first_hit = first_hit.expect("restart holds a recovered hit");
     let lines = String::from_utf8(first.stdout.clone()).expect("UTF-8");
-    let recovered = format!(
-        r#""value": {}.{:06}, "#,
-        first_hit / 1_000_000,
-        first_hit % 1_000_000
-    );
-    let line = |name: &str| {
-        let target = format!(r#""made.{name}""#);
-        lines
-            .lines()
-            .find(|line| line.contains(&target))
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let recovered = recovered_value(first_hit);
+    let line = |name: &str| line_of(&lines, name);
     assert!(line("first-recovered-hit").contains(&recovered), "{lines}");
     let load = format!(r#""value": {origin_load}, "low": {origin_load}, "high": {origin_load}}}"#);
     assert!(line("origin-load").ends_with(&load), "{lines}");
@@ -575,23 +626,10 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     let scratch = Scratch::new();
     let fifo = super::fifo(&scratch.0, "samples.fifo");
     let case = "a_fifo_at_the_samples_path_is_refused_with_no_open_of_it";
-    let Some(mut opens) = super::held(case, super::Opens::watch(&fifo)) else {
-        return;
-    };
     let named = fifo.to_str().expect("UTF-8").to_owned();
     let workload = path("workload.json");
     let command = judge_command(&["samples", "--workload", &workload, "--samples", &named]);
-    let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
-    let opened = opens.taken();
-    opens.control(&fifo);
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    assert!(run.stdout.is_empty());
-    assert!(
-        stderr(&run).contains("the path names no regular file"),
-        "{}",
-        stderr(&run)
-    );
-    assert_eq!(opened, 0, "the run opened the fifo");
+    super::refused_unopened(case, &fifo, command);
 }
 
 #[test]

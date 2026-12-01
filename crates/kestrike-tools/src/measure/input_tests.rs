@@ -1,4 +1,4 @@
-use super::{filled, reserved, supported, target};
+use super::{filled, reserved, target};
 use crate::heap::asked;
 
 /// `asked` measures the allocator requests during `filled`; `reserved` runs before the
@@ -37,10 +37,24 @@ fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
     ] {
         assert!(!target(os, arch, bits), "{os} {arch} {bits}");
     }
-    assert_eq!(
-        supported(std::env::consts::OS, std::env::consts::ARCH),
-        target(std::env::consts::OS, std::env::consts::ARCH, usize::BITS)
-    );
+}
+
+const PAIRS: [(&str, &str, bool); 7] = [
+    ("linux", "x86_64", true),
+    ("linux", "aarch64", true),
+    ("linux", "riscv64", false),
+    ("linux", "x86", false),
+    ("macos", "aarch64", false),
+    ("macos", "x86_64", false),
+    ("windows", "x86_64", false),
+];
+
+#[cfg(not(target_pointer_width = "64"))]
+#[test]
+fn a_pointer_narrower_than_64_bits_supports_no_pair() {
+    for (os, arch, _) in PAIRS {
+        assert!(!super::supported(os, arch), "{os} on {arch}");
+    }
 }
 
 /// These cases hold where a pointer has 64 bits: `supported` is true for Linux on aarch64, and
@@ -49,7 +63,15 @@ fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
 mod on_64_bit_pointers {
     use std::path::Path;
 
-    use super::super::{open_on, reserved};
+    use super::super::{open_on, reserved, supported};
+    use super::PAIRS;
+
+    #[test]
+    fn a_64_bit_pointer_supports_linux_on_x86_64_and_aarch64_alone() {
+        for (os, arch, admitted) in PAIRS {
+            assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
+        }
+    }
 
     #[test]
     fn the_open_refuses_another_target_before_it_opens_the_path() {
