@@ -365,28 +365,37 @@ pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Optio
             unreachable!("term_drift writes range as two ends");
         };
         if above(low, band)? {
-            drifted.push(Value::String(name.clone()));
+            drifted.push(name);
         } else if above(high, band)? {
-            spanned.push(Value::String(name.clone()));
+            spanned.push(name);
         }
     }
     Ok(if !drifted.is_empty() {
         Some(text!(
             "calibration terms ",
-            repr(&Value::Array(drifted)),
+            names(&drifted),
             " drift past the band ",
             str_of(band)
         ))
     } else if !spanned.is_empty() {
         Some(text!(
             "the uncertainty of calibration terms ",
-            repr(&Value::Array(spanned)),
+            names(&spanned),
             " spans the drift band ",
             str_of(band)
         ))
     } else {
         None
     })
+}
+
+fn names(terms: &[&Text]) -> String {
+    repr(&Value::Array(
+        terms
+            .iter()
+            .map(|name| Value::String((*name).clone()))
+            .collect(),
+    ))
 }
 
 fn shapeless() -> Text {
