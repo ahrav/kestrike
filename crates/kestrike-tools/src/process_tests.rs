@@ -1638,17 +1638,36 @@ impl Drop for Kept {
 
 const KEPT_ROLE: &str = "KESTRIKE_PROCESS_KEPT_ROLE";
 
-/// The role starts a `Kept` child that makes a marker. In a process whose SIGCHLD the case set to
-/// ignored, the fixture refuses ahead of its spawn: the role fails with the refusal and no marker
-/// stands, so no child started and the guard's drop had none to signal. In a process whose SIGCHLD
-/// the case set to its default, the same role starts its child and passes.
+/// The role starts a `Kept` child whose fork makes a marker, so the marker stands at the spawn's
+/// return for a child that started. In a process whose SIGCHLD the case set to ignored, the fixture
+/// refuses ahead of its spawn: the role fails with the refusal and no marker stands, so no child
+/// started and the guard's drop had none to signal. In a process whose SIGCHLD the case set to its
+/// default, the same role starts its child and passes. The case's own process must be able to wait
+/// for its roles and refuses to start one otherwise.
 #[test]
 fn a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
+    use std::os::unix::process::CommandExt;
     let name = "a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn";
     if let Some(place) = started_again(KEPT_ROLE) {
-        let marker = place.join("marker");
-        let _held = shell(": > \"$1\"; exec /bin/sleep 600", &marker);
-        published(&marker);
+        let marker = place.join("marker").into_os_string().into_encoded_bytes();
+        let marker = std::ffi::CString::new(marker).expect("a path holds no NUL");
+        let mut command = Command::new("/bin/true");
+        let null = std::process::Stdio::null;
+        command.stdin(null()).stdout(null()).stderr(null());
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `open` and `close`,
+        // which are async-signal-safe, on a path built before the fork.
+        unsafe {
+            command.pre_exec(move || {
+                let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC;
+                let made = libc::open(marker.as_ptr(), flags, 0o600);
+                if made == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(made);
+                Ok(())
+            });
+        }
+        drop(Kept::start(&mut command));
         return;
     }
     let id = module_path!()
@@ -1662,16 +1681,12 @@ fn a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
         // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
         // async-signal-safe and touches no memory of the parent.
         unsafe {
-            use std::os::unix::process::CommandExt;
             role.pre_exec(move || {
                 libc::signal(libc::SIGCHLD, action);
                 Ok(())
             });
         }
-        let output = role
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("the role runs");
+        let output = crate::restart::bounded(role, Duration::from_secs(120));
         start.expect_taken();
         let shown = String::from_utf8_lossy(&output.stderr);
         let started = start.place().join("marker").exists();
@@ -1684,6 +1699,12 @@ fn a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
             assert!(output.status.success() && started, "{shown}");
         }
     }
+}
+
+#[test]
+fn the_kept_role_runs_only_with_the_token_of_its_start() {
+    let name = "a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn";
+    runs_its_own_rows(module_path!(), name, KEPT_ROLE, &[], 2);
 }
 
 fn published(marker: &Path) {
@@ -2443,18 +2464,25 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
     }
 }
 
-/// A stream at its end whose drop waits until the case lets it go.
-struct Gated(std::sync::mpsc::Receiver<()>);
+/// A stream that gives `out` and then its end. Once it has been read, its drop waits until the case
+/// lets it go; a stream that reached no reader drops at once.
+struct Gated(std::sync::mpsc::Receiver<()>, bool);
 
 impl std::io::Read for Gated {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        Ok(0)
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if std::mem::replace(&mut self.1, true) {
+            return Ok(0);
+        }
+        buffer[..3].copy_from_slice(b"out");
+        Ok(3)
     }
 }
 
 impl Drop for Gated {
     fn drop(&mut self) {
-        let _ = self.0.recv();
+        if self.1 {
+            let _ = self.0.recv();
+        }
     }
 }
 
@@ -2462,15 +2490,21 @@ impl Drop for Gated {
 fn a_reader_stores_its_result_ahead_of_its_stream_s_close() {
     let (release, gate) = std::sync::mpsc::channel();
     let abandoned = std::sync::Arc::default();
-    let slot = super::abandonable(Some(Gated(gate)), &abandoned).expect("the reader starts");
+    let read = Gated(gate, false);
+    let slot = super::abandonable(Some(read), &abandoned).expect("the reader starts");
     let begun = Instant::now();
-    while !slot.try_lock().is_ok_and(|stored| stored.is_some()) {
+    let stored = loop {
+        if let Some(stored) = slot.try_lock().ok().and_then(|mut stored| stored.take()) {
+            break stored;
+        }
         assert!(
             begun.elapsed() < WAIT,
             "the reader stores its result while its stream's close waits"
         );
         std::thread::sleep(Duration::from_millis(1));
-    }
+    };
+    let whole = matches!(&stored, Ok((bytes, Some(_))) if bytes == b"out");
+    assert!(whole, "the stored result is the stream's: {stored:?}");
     drop(release);
 }
 
