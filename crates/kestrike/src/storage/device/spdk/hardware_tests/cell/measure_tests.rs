@@ -710,7 +710,11 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert!(end.record["judge"].is_null());
 
     let mut cut = whole(&scratch);
-    cut.cut = Some(Cut::new("a cut behind whole samples"));
+    let behind = format!(
+        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due a second or more before it",
+        u64::MAX
+    );
+    cut.cut = Some(Cut::new(behind.as_str()));
     assert!(cut.samples.whole());
     let end = ended(
         (&inputs, "made"),
@@ -720,7 +724,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
         provenance(),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
-    assert_eq!(end.record["cut"], "a cut behind whole samples");
+    assert_eq!(end.record["cut"], behind.as_str());
 
     let mut open = cut;
     open.cut = None;

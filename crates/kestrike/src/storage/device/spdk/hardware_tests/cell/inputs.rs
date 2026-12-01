@@ -57,6 +57,12 @@ KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
+RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
+starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
+with a row unstarted that was due a second or more before it; that cut's text names the phase, the cutoff and
+the count of such rows, and rows due inside the last second stay unissued with no cut. The plan's cuts, ahead
+of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>` and
+`class <index>: a body of 0 bytes`.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
 (the cut identity-unsynced), the kernel refused the sealed copy of the tools binary, the bind or the tape
 was refused, a phase was cut,
