@@ -2269,3 +2269,60 @@ fn fills_in_flight_stage_no_more_bytes_than_the_seam_allows() {
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let cold_fits = |budget: usize| {
+        let scratch = Scratch::new();
+        let mut rig = Sim::new(&arena, shape().bytes);
+        rig.budget = budget;
+        let storages = Storages::default();
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
+        tenure.is_some_and(|tenure| stop(&mut rig, tenure).is_ok()) && record.open == Opened::Cold
+    };
+    let mut found = None;
+    while found.is_none() && rig.budget > 4096 {
+        rig.budget -= rig.budget / 64;
+        let stops = rig.stops;
+        let storages = Storages::default();
+        let (record, tenure) = open(
+            &mut rig,
+            scratch.path(),
+            &shape(),
+            &storages,
+            &mut || Ok(()),
+        );
+        match tenure {
+            Some(tenure) => {
+                assert_eq!(record.open, Opened::Warm, "{}", rig.budget);
+                stop(&mut rig, tenure).unwrap();
+            }
+            None => found = Some((record, stops)),
+        }
+    }
+    let (record, stops) = found.expect("a budget the warm attach passes");
+    assert!(cold_fits(rig.budget), "the cold attach fits {}", rig.budget);
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Refused, "Envelope", false)
+    );
+    assert_eq!((record.owner_file, record.unproven), (true, false));
+    assert_eq!(record.json()["open"], "refused");
+    assert_eq!(record.json()["reason_code"], "Envelope");
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()), "the owner file stands");
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+}

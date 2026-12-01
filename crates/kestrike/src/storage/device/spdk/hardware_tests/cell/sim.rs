@@ -29,6 +29,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
+    pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
@@ -50,6 +51,7 @@ impl<'a> Sim<'a> {
             quiesce: None,
             contained: 0,
             driver_refused: None,
+            budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
@@ -146,7 +148,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
-        Volume::attach(
+        let attached = Volume::attach(
             storage,
             self.arena,
             disk,
@@ -154,9 +156,14 @@ impl<'a> CellRig<'a> for Sim<'a> {
             authority,
             DEPTH,
             TICK,
-            &mut EngineBudget::new(1 << 28),
-        )
-        .map_err(|(error, _)| Refused::new(variant(&error)))
+            &mut EngineBudget::new(self.budget),
+        );
+        attached.map_err(|(error, disk)| {
+            drop(disk);
+            self.control = None;
+            self.stops += 1;
+            Refused::new(variant(&error))
+        })
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
