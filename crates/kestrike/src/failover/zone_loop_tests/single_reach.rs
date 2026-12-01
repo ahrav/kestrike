@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::loss::Phase;
+use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::standbys::{Attach, Census, Entry, Population};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -19,6 +19,7 @@ use crate::storage::store::Key;
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
 use super::observe::{S, ZONE, error, id, in_use, owner_of, volume};
+use super::world::Event;
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
@@ -637,6 +638,89 @@ fn the_same_issued_receipt_beside_a_shared_shard_leaves_the_neighbors_loss_uncon
     let seen = states(&surveys, 2);
     assert!(seen.contains(&ShardState::LossUnconfirmed), "{seen:?}");
     assert!(!replaces(&surveys, 2), "{seen:?}");
+}
+
+/// Returns the keys the loop read since the fixture's log was last cleared.
+fn reads(cell: &Cell) -> Vec<Key> {
+    let events = cell.fixture.world.events();
+    let read = |seen: &Event| match seen {
+        Event::Read(key) => Some(*key),
+        _ => None,
+    };
+    events.iter().filter_map(read).collect()
+}
+
+fn omitted_after_its_receipt_read(reach: Reach, seen: Phase) -> (Cell, Vec<Survey>, Vec<Key>) {
+    let mut cell = beside_a_lost_shared_shard(reach, false);
+    cell.fixture.world.volume(volume(1), in_use());
+    cell.fixture.world.volume(volume(7), error());
+    seed_receipt(&cell, seen);
+    for _ in 0..3 {
+        let survey = cell.survey();
+        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 2);
+        cell.now_us += 10 * S;
+    }
+    let mut reduced = cell.fixture.listing.clone().unwrap();
+    reduced.shards.retain(|entry| entry.shard == id(2));
+    reduced.version += 1;
+    cell.fixture.listing = Some(reduced);
+    rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+        phase: Phase::Issued,
+        ..receipt
+    });
+    cell.fixture.world.log.borrow_mut().clear();
+    let (surveys, _) = run(&mut cell);
+    for survey in &surveys {
+        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+    }
+    let read = reads(&cell);
+    (cell, surveys, read)
+}
+
+/// After the directory omits an `Instance` or `Attached` shard whose receipt read `Open` or `Issued` while listed,
+/// `issuers` excludes the shard and the loop's reads skip its receipt.
+#[test]
+fn an_omitted_single_reach_shard_whose_receipt_read_open_or_issued_is_no_remembered_issuer() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for seen in [Phase::Open, Phase::Issued] {
+            let (cell, surveys, read) = omitted_after_its_receipt_read(reach, seen);
+            let context = format!("{reach:?}, last read {seen:?}");
+            assert!(!cell.zone.issuers.contains(&id(1)), "{context}");
+            assert!(!read.contains(&Key::Replacement(id(1))), "{context}");
+            let neighbor = states(&surveys, 2);
+            assert!(replaces(&surveys, 2), "{context}: {neighbor:?}");
+            assert!(
+                !neighbor.contains(&ShardState::LossUnconfirmed),
+                "{context}: {neighbor:?}"
+            );
+            assert!(cell.fixture.world.provider.calls > 0, "{context}");
+            let held = (cell.store().0.borrow())
+                .current(&Key::Replacement(id(1)))
+                .cloned();
+            let stored = Receipt::decode(&held.unwrap().value).unwrap();
+            assert_eq!(stored.phase, Phase::Issued, "{context}");
+        }
+    }
+}
+
+/// A `Shared` shard whose receipt read `Open` or `Issued` while listed stays in `issuers` after the directory omits
+/// it, and each round rereads its receipt.
+#[test]
+fn the_same_omitted_shared_shard_stays_a_remembered_issuer_and_leaves_the_neighbors_loss_unconfirmed()
+ {
+    for seen in [Phase::Open, Phase::Issued] {
+        let (cell, surveys, read) = omitted_after_its_receipt_read(Reach::Shared, seen);
+        assert!(cell.zone.issuers.contains(&id(1)), "last read {seen:?}");
+        let rereads = (read.iter()).filter(|key| **key == Key::Replacement(id(1)));
+        assert_eq!(rereads.count(), TICKS, "last read {seen:?}");
+        let neighbor = states(&surveys, 2);
+        assert!(
+            (neighbor.iter()).all(|state| *state == ShardState::LossUnconfirmed),
+            "last read {seen:?}: {neighbor:?}"
+        );
+        assert!(!replaces(&surveys, 2), "last read {seen:?}");
+        assert_eq!(cell.fixture.world.provider.calls, 0, "last read {seen:?}");
+    }
 }
 
 /// Shard 2 `Shared` with its owner lost and its volume in error, shard 1's volume healthy, and beside shard 1 a
