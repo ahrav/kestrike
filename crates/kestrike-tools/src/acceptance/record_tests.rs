@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::acceptance::context_support::{
-    context, context_of, keeping_digest, members, names_context, record, recorded,
+    apply, context, context_of, keeping_digest, members, names_context, record, recorded,
 };
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
@@ -65,64 +65,6 @@ fn world() -> Value {
     world.insert("record", Value::Object(record()));
     world.insert("ctx", members());
     Value::Object(world)
-}
-
-fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
-    match (value, key) {
-        (Value::Object(object), Value::String(key)) => object
-            .get_mut(key.to_str().expect("an edit's key is UTF-8"))
-            .unwrap_or_else(|| panic!("the edit's path holds {key:?}")),
-        (Value::Array(items), Value::Integer(at)) => {
-            let at: usize = at.to_string().parse().expect("an index fits in usize");
-            &mut items[at]
-        }
-        (value, key) => panic!("the edit's path steps by {key:?} into {value:?}"),
-    }
-}
-
-/// `apply` edits `world` as the recording command's edits do: `set` assigns a member in place or
-/// appends it to its object, `delete` removes it, `append` pushes onto an array and `remove` drops
-/// the first member of an array equal to the value.
-fn apply(world: &mut Value, edit: &[Value]) {
-    let path = items(&edit[1]);
-    let (last, steps) = path.split_last().expect("an edit's path is not empty");
-    let mut holder = world;
-    for key in steps {
-        holder = step(holder, key);
-    }
-    match (
-        text(&edit[0]).to_str().expect("an edit names its kind"),
-        holder,
-        last,
-    ) {
-        ("set", Value::Object(object), Value::String(key)) => {
-            object.insert(key.clone(), edit[2].clone())
-        }
-        ("set", Value::Array(array), Value::Integer(at)) => {
-            let at: usize = at.to_string().parse().expect("an index fits in usize");
-            array[at] = edit[2].clone();
-        }
-        ("delete", Value::Object(object), Value::String(key)) => {
-            object
-                .remove(key.to_str().expect("an edit's key is UTF-8"))
-                .expect("a deleted member is present");
-        }
-        ("append", holder, key) => match step(holder, key) {
-            Value::Array(array) => array.push(edit[2].clone()),
-            other => panic!("an append onto an array, not {other:?}"),
-        },
-        ("remove", holder, key) => match step(holder, key) {
-            Value::Array(array) => {
-                let at = array
-                    .iter()
-                    .position(|item| crate::python::equal(item, &edit[2]))
-                    .expect("a removed member is present");
-                array.remove(at);
-            }
-            other => panic!("a remove from an array, not {other:?}"),
-        },
-        (kind, holder, key) => panic!("the edit {kind} of {key:?} in {holder:?}"),
-    }
 }
 
 /// The outcome of one call as a values file records it: `result`, `refused` with the sentence, or

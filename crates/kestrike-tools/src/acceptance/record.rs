@@ -114,7 +114,8 @@ pub struct Context {
     pub manifest_sha256: String,
     /// The measurement frame's records.
     pub records: Records,
-    /// The owners' open items, each once, in the order first seen.
+    /// The owners' open items in the order first seen. The context's builder holds each item once;
+    /// a caller that passes an item twice gets it twice.
     pub open: Vec<Text>,
     /// Each record of the obligation catalog under its id.
     pub catalog: Object,

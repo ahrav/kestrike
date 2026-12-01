@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 
 use super::{Context, ROWS};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string;
+use crate::measurement_frame::test_support::items;
 use crate::measurement_frame::{CLASSES, Record, RecordKind, Records};
 use crate::recovery_packages::KINDS;
 use crate::text::Text;
@@ -141,6 +143,68 @@ pub(crate) fn keeping_digest(
         }
         Record::of(document, held.sha256().to_owned())
     }))
+}
+
+/// `step` returns the member of `value` that `key` names: an object's member under a text key or an
+/// array's member at an integer index.
+pub(crate) fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
+    match (value, key) {
+        (Value::Object(object), Value::String(key)) => object
+            .get_mut(key.to_str().expect("an edit's key is UTF-8"))
+            .unwrap_or_else(|| panic!("the edit's path holds {key:?}")),
+        (Value::Array(items), Value::Integer(at)) => {
+            let at: usize = at.to_string().parse().expect("an index fits in usize");
+            &mut items[at]
+        }
+        (value, key) => panic!("the edit's path steps by {key:?} into {value:?}"),
+    }
+}
+
+/// `apply` applies one recorded edit to `world`, an object of the members `record` and `ctx`. An
+/// edit is an operation, a path of keys and indexes from `world`, and for every operation but
+/// `delete` a value. `set` assigns the member in place, appends it to its object where absent, or
+/// sets an array's index; `delete` removes an object's member; `append` pushes the value onto the
+/// array the path names; `remove` drops the first member of that array equal to the value.
+pub(crate) fn apply(world: &mut Value, edit: &[Value]) {
+    let path = items(&edit[1]);
+    let (last, steps) = path.split_last().expect("an edit's path is not empty");
+    let mut holder = world;
+    for key in steps {
+        holder = step(holder, key);
+    }
+    match (
+        string(&edit[0]).to_str().expect("an edit names its kind"),
+        holder,
+        last,
+    ) {
+        ("set", Value::Object(object), Value::String(key)) => {
+            object.insert(key.clone(), edit[2].clone())
+        }
+        ("set", Value::Array(array), Value::Integer(at)) => {
+            let at: usize = at.to_string().parse().expect("an index fits in usize");
+            array[at] = edit[2].clone();
+        }
+        ("delete", Value::Object(object), Value::String(key)) => {
+            object
+                .remove(key.to_str().expect("an edit's key is UTF-8"))
+                .expect("a deleted member is present");
+        }
+        ("append", holder, key) => match step(holder, key) {
+            Value::Array(array) => array.push(edit[2].clone()),
+            other => panic!("an append onto an array, not {other:?}"),
+        },
+        ("remove", holder, key) => match step(holder, key) {
+            Value::Array(array) => {
+                let at = array
+                    .iter()
+                    .position(|item| crate::python::equal(item, &edit[2]))
+                    .expect("a removed member is present");
+                array.remove(at);
+            }
+            other => panic!("a remove from an array, not {other:?}"),
+        },
+        (kind, holder, key) => panic!("the edit {kind} of {key:?} in {holder:?}"),
+    }
 }
 
 /// `names_context` asserts that the `recorded` member of a values file names [`FILE`] and the
