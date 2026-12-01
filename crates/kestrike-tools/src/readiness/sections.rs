@@ -37,6 +37,12 @@ macro_rules! escaped {
     };
 }
 
+macro_rules! heading_word {
+    () => {
+        r#"(?:[A-Za-z0-9.,;()/'"?#\-]+:?|:)"#
+    };
+}
+
 static CITES: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
         r"(?:\]\(|(?m:^) {0,3}\[[^\]\n]{0,300}\]:[ \t]*)(?:<",
@@ -60,8 +66,11 @@ static UNDERLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:(?:[ \t]*>)*[ \t]*(?:=+|-+)[ \t]*)\z"));
 static WORDED: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r#"\A {0,3}#{1,6}(?:[ \t]+(?:[A-Za-z0-9.,;()/'"?#\-]+:?|:)"#,
-        r#"(?: (?:[A-Za-z0-9.,;()/'"?#\-]+:?|:))*)?[ \t]*\z"#,
+        r"\A {0,3}#{1,6}(?:[ \t]+",
+        heading_word!(),
+        r"(?: ",
+        heading_word!(),
+        r")*)?[ \t]*\z",
     ))
 });
 static ANCHORS_ONLY: LazyLock<Regex> = LazyLock::new(|| {
@@ -81,16 +90,22 @@ pub type Source = (Text, Vec<(Text, Text)>, Text);
 /// `cited_anchors` returns the README anchors cited by `content`. The empty string represents the
 /// whole README.
 ///
-/// A link is the text `](` followed by a destination, or a reference definition at the start of a
-/// line, wherever either stands in `content`, code spans, fenced blocks and plain text included, whose
-/// destination, plain or in angle brackets, names `README.md` within 300 characters. A link whose file is `README.md`
-/// behind any run of `./`, whose anchor is not empty, and whose destination ends at its own closer (a
-/// `>` in angle brackets; a character matching `[\s\x1c-\x1f]`, a `)`, or the end of the text in a
-/// bare destination) cites the [`decoded`] form of its anchor, and the whole README as well where
-/// decoding changes the anchor. Where `content` or its decoded form contains more `README.md`
-/// occurrences than there are matched links, or a link cites no anchor this way, the result also holds
-/// the whole README and each fragment written behind a `README.md` and a `#` in `content` and in its
-/// decoded form, decoded.
+/// A link is the text `](` followed by a destination, or a reference definition followed by its
+/// destination on the same line, wherever either stands in `content`, code spans, fenced blocks and
+/// plain text included. A definition starts at the text's start or behind a line feed, with at most
+/// three spaces, a label in brackets of at most 300 characters that holds no `]` or line feed, `]:`
+/// and any spaces and tabs. A destination, plain or in angle brackets, holds at most 300 characters
+/// ahead of `README.md`, none of them a bracket, a parenthesis, an angle bracket or a character
+/// matching `[\s\x1c-\x1f]`, and may hold behind it `#` and an anchor of at most 300 characters, none
+/// of them `)`, a backslash, an angle bracket or a character matching `[\s\x1c-\x1f]`. A link whose
+/// file is `README.md` behind any run of `./`, whose anchor is not empty, and whose destination ends
+/// at its own closer (a `>` in angle brackets; a character matching `[\s\x1c-\x1f]`, a `)`, or the
+/// end of the text in a bare destination) cites the [`decoded`] form of its anchor, and the whole
+/// README as well where decoding changes the anchor. Where `content` or its decoded form contains more
+/// `README.md` occurrences than there are matched links, or a link cites no anchor this way, the
+/// result also holds the whole README and each fragment written behind a `README.md` and a `#` in
+/// `content` and in its decoded form, decoded, so a mention of the README that no link carries is
+/// cited as well.
 ///
 /// # Errors
 ///
@@ -200,14 +215,17 @@ fn fragments(text: &str) -> Vec<&str> {
 /// every cited anchor as missing. If `cited` holds the empty anchor alone, the function returns the
 /// whole README as one section and no missing anchor. If `cited` contains a nonempty anchor and
 /// [`sectioned`] returns false for `readme`, the function returns the whole README as one section and
-/// lists every nonempty cited anchor as missing. Otherwise, the function lists a nonempty cited anchor
-/// as missing if [`section_spans`] omits the anchor or the anchor contains a character outside
-/// `[A-Za-z0-9_-]`, so an anchor whose span gives bytes can still be missing. If `cited` contains the
-/// empty anchor, the function returns the whole README as one section. Otherwise, each cited anchor
-/// with a span contributes its span's lines with their endings, the spans sorted by first line and then
-/// end. The sections total the sizes of the cited spans: a label anchor's span holds its heading's
-/// span, so citing both gives the heading's lines twice, and `k` nested cited anchors give their
-/// innermost span's lines `k` times.
+/// lists every nonempty cited anchor as missing: [`sectioned`] recognizes the README format whose
+/// headings and labels give the anchors that [`section_spans`] reads. Otherwise, the function lists a
+/// nonempty cited anchor as missing if [`section_spans`] omits the anchor or the anchor contains a
+/// character outside `[A-Za-z0-9_-]`, so an anchor whose span gives bytes can still be missing, since
+/// [`cited_anchors`] ends a link's anchor at `)`, a backslash, `<`, `>` or a blank. If `cited`
+/// contains the empty anchor, the function returns the whole README as one section. Otherwise, each
+/// cited anchor with a span contributes its span's lines with their endings, the spans sorted by first
+/// line and then end. The sections total the sizes of the cited spans: a label anchor's span holds its
+/// heading's span, so citing both gives the heading's lines twice, and `k` nested cited anchors give
+/// their innermost span's lines `k` times. Each section is an owned copy, and a failed allocation of
+/// one aborts the process.
 pub fn cited_sections(
     cited: &BTreeSet<String>,
     readme: Option<&str>,
@@ -216,10 +234,7 @@ pub fn cited_sections(
         return (Vec::new(), cited.iter().cloned().collect());
     };
     let named = || cited.iter().filter(|anchor| !anchor.is_empty());
-    if named().next().is_none() {
-        return (vec![readme.as_bytes().to_vec()], Vec::new());
-    }
-    if !sectioned(readme) {
+    if named().next().is_none() || !sectioned(readme) {
         return (vec![readme.as_bytes().to_vec()], named().cloned().collect());
     }
     let (spans, parts, ends) = section_spans(readme);
@@ -254,15 +269,17 @@ pub fn cited_sections(
 /// It returns false where the count of `<!--` in `readme` differs from the count of lines that start
 /// with `<!--`, or where a line satisfies [`inset`]. During the scan of [`blocked`], the function
 /// returns false where a line of a comment block holds `<` behind its first `-->`, and at the first
-/// line outside a block that fails one of three tests: a line that [`heading`] recognizes holds, behind
-/// its run of `#` and any spaces and tabs, words of ASCII letters, digits and the marks `.,;()/'"?#-`
-/// with one space between two words and a colon only at a word's end or as a word, and then any spaces
-/// and tabs; any other line holds no run of one to six `#` followed by a space, a tab or the line's
-/// end behind its leading spaces, tabs and quote and list markers; a line
-/// that contains `<` must have a text entry in `unspanned(visible(readme))` at its line index, and that
-/// text satisfies [`tagged`]; and a line of `=` or `-` behind quote markers
-/// and blanks must immediately follow a line that is empty once spaces, tabs and `>` are stripped from
-/// its ends.
+/// line outside a block that fails one of three tests:
+///
+/// 1. A line that [`heading`] recognizes holds its run of `#`, an optional title, and then any spaces
+///    and tabs. A title is one or more spaces or tabs followed by words of ASCII letters, digits and
+///    the marks `.,;()/'"?#-`, with one space between two words and a colon only at a word's end or
+///    as a word. Any other line fails this test where it holds, behind its leading spaces, tabs and
+///    quote and list markers, a run of one to six `#` followed by a space, a tab or the line's end.
+/// 2. A line that contains `<` has a text entry in `unspanned(visible(readme))` at its line index,
+///    and that text satisfies [`tagged`].
+/// 3. A line of `=` or `-` behind quote markers and blanks stands below the first line, directly
+///    under a line that is empty once spaces, tabs and `>` are stripped from its ends.
 pub fn sectioned(readme: &str) -> bool {
     let parts = lines(readme);
     let opened = parts.iter().filter(|line| line.starts_with("<!--")).count();
@@ -284,11 +301,7 @@ pub fn sectioned(readme: &str) -> bool {
         };
         let underlined = UNDERLINE.is_match(line)
             && (at == 0 || !parts[at - 1].trim_matches([' ', '\t', '>']).is_empty());
-        let shown = !line.contains('<')
-            || rest
-                .get(&at)
-                .and_then(|text| text.as_deref())
-                .is_some_and(tagged);
+        let shown = !line.contains('<') || rest[&at].as_deref().is_some_and(tagged);
         if !worded || !shown || underlined {
             return false;
         }
@@ -363,7 +376,8 @@ pub fn section_spans(readme: &str) -> (BTreeMap<String, Range<usize>>, Vec<&str>
 /// a part's boundary change it. When `sections` and `sources` are both nonempty, `rested_digest` hashes
 /// the base digest followed by each source in input order. For each source, the hash includes the path,
 /// then each anchor and symbol in pair order, with one NUL byte after every field, then the bytes its
-/// digest names.
+/// digest names. A NUL byte inside a field adds the same byte to the hash as the NUL behind a field:
+/// the path `a\0b\0x` with no pair and the path `a` with the pair (`b`, `x`) give one digest.
 ///
 /// # Errors
 ///
@@ -442,7 +456,8 @@ fn from_hex(digest: &Text) -> Result<Vec<u8>, Refusal> {
 
 /// `unresolved` returns the reason a cited anchor failed to resolve: `absent` if `readme` is `None` or
 /// passes [`sectioned`], and otherwise "resolve only while the README keeps the form its rules for
-/// changing a runbook state".
+/// changing a runbook state", since [`cited_sections`] reports every cited named anchor as missing
+/// for a README that [`sectioned`] refuses.
 pub fn unresolved<'a>(readme: Option<&str>, absent: &'a str) -> &'a str {
     match readme {
         Some(readme) if !sectioned(readme) => UNFORMED,
