@@ -179,9 +179,10 @@ pub enum GateRefusal {
     CommandFailed(GateStep),
     /// The serving machine withdrew, closed or reached its window's end while the gate ran, or rejected the boundary crossing of a passing gate.
     AuthorityLost,
-    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. A reservation-type parse failure of a type NVMe defines maps to `ReservationType`, and one of a reserved type value to `ReportUnreadable`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
+    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. A reservation-type parse failure of a type NVMe defines other than Exclusive Access (1, 3 to 6) maps to `ReservationType`, and one of any other type value to `ReportUnreadable`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
     ReportUnreadable,
-    /// The Report shows a reservation type other than 2 after the Acquire.
+    /// The Report shows no reservation (type 0), or a reservation of another type NVMe defines (1, 3 to 6), after the
+    /// Acquire.
     ReservationType,
     /// A pair other than this volume's own holds the reservation.
     ForeignHolder,
@@ -227,7 +228,7 @@ pub enum GateStep {
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// An authority carrying [`Fenced::restarted`] immediately satisfies the attach gate on a reservation-capable driver.
     ///
-    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither through [`Fenced::assumed`], so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`. On every arm, a pending value under a held token of another pair ends `Unfenced(NotHolder)`.
+    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither under a pending value, or under a held token through [`Fenced::assumed_for`] that token's pair, so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`. On every arm, a pending value under a held token of another pair ends `Unfenced(NotHolder)`.
     pub(super) fn gate_step(&mut self) -> u32 {
         let Phase::Gate {
             step,
