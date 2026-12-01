@@ -95,6 +95,7 @@ struct Watched<'a, 'c> {
     now: &'c Cell<u64>,
     starts: u32,
     refused_attach: Option<usize>,
+    refusal_unproven: bool,
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
     attached_at: Vec<u64>,
@@ -107,6 +108,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             now,
             starts: 0,
             refused_attach: None,
+            refusal_unproven: false,
             gone_from_us: None,
             unproven_from_us: None,
             attached_at: Vec::new(),
@@ -177,7 +179,10 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         self.attached_at.push(self.now.get());
         if self.refused_attach == Some(self.attached_at.len() - 1) {
-            return Err(Refused::new("attach"));
+            return Err(Refused {
+                unproven: self.refusal_unproven,
+                ..Refused::new("attach")
+            });
         }
         let volume = self.sim.try_attach(storage, authority)?;
         self.starts += 1;
@@ -214,6 +219,7 @@ struct Faults {
     failed_reading: Option<u64>,
     refused_stop: Option<u32>,
     refused_attach: Option<usize>,
+    refusal_unproven: bool,
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
     jump: Option<(u64, u64)>,
@@ -226,6 +232,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         failed_reading,
         refused_stop,
         refused_attach,
+        refusal_unproven,
         gone_from_us,
         unproven_from_us,
         jump,
@@ -238,6 +245,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     (rig.gone_from_us, rig.unproven_from_us) = (gone_from_us, unproven_from_us);
+    rig.refusal_unproven = refusal_unproven;
     rig.sim.budget = budget.unwrap_or(rig.sim.budget);
     let writes = Rc::new(RefCell::new(Vec::new()));
     let (stopped, live) = (Rc::clone(&writes), RefCell::new(None::<SimControl>));
@@ -588,7 +596,6 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
     assert_eq!(restart.gets().len(), hits.len() + 1);
 }
 
-/// A restart span of two seconds replays the six open rows whose instants lie inside it and starts none at or past `command_us` plus the span.
 #[test]
 fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
@@ -624,6 +631,7 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
     }
 }
 
+/// A restart span of two seconds replays the six open rows whose instants lie inside it and starts none at or past `command_us` plus the span.
 #[test]
 fn a_restart_issues_no_row_at_or_past_its_span() {
     let scratch = Scratch::new();
@@ -990,7 +998,21 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
         *row = offset;
     }
     let rated = parsed(&rated);
-    let classed = changed("[null,\"fill\",0,1,1]", "[null,\"fill\",0,2,1]");
+    let ranged: Vec<String> = (lines.iter())
+        .map(|line| match line.strip_suffix(",0,1,1]") {
+            Some(row) => format!("{row},0,2,1]"),
+            None => (*line).to_owned(),
+        })
+        .collect();
+    assert!(
+        ranged
+            .iter()
+            .filter(|line| line.ends_with(",0,2,1]"))
+            .count()
+            > 2
+    );
+    let ranged: Vec<&str> = ranged.iter().map(String::as_str).collect();
+    let classed = parsed(&ranged);
     let whole = Tape::parse(TAPE).unwrap();
     let populated = Plan {
         population: 9,
@@ -1457,7 +1479,15 @@ fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_nam
         ..Faults::default()
     };
     let refused = watched(&plan(), TAPE, &Scratch::new(), attach);
-    assert_eq!(cut_of(&refused.ran), Some("open refused attach"));
+    assert_eq!(refused.ran.cut, Some(Cut::new("open refused attach")));
+    let marked = Faults {
+        refusal_unproven: true,
+        ..attach
+    };
+    let marked = watched(&plan(), TAPE, &Scratch::new(), marked);
+    assert_eq!(marked.ran.cut, Some(Cut::unproven("open refused attach")));
+    let last = marked.ran.opens.last().unwrap();
+    assert_eq!((last.stop.as_deref(), last.unproven), (None, true));
     let (_, _, cut) = form(refused.ran.samples.text());
     assert_eq!(names(&cut), names(&phases));
     let last = &cut[4];
@@ -1482,14 +1512,15 @@ fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_nam
 
 #[test]
 fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_ahead_of_its_tape() {
-    let limit = super::ops::STAGED_LIMIT;
-    let edge = |body: usize| {
+    let limit = 1usize << 30;
+    assert_eq!(limit, 1_073_741_824);
+    let edge = |body: usize, largest: usize| {
         let mut plan = Plan {
             population: 9,
             ..plan()
         };
         plan.shape.concurrency = 4;
-        plan.shape.classes[1].body = body - plan.shape.classes[1].metadata;
+        plan.shape.classes[largest].body = body - plan.shape.classes[largest].metadata;
         let scratch = Scratch::new();
         state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
@@ -1508,9 +1539,40 @@ fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_a
         assert_eq!(owner.as_deref(), Some("stands\n"));
         ran.cut.map(|cut| cut.what)
     };
-    assert_eq!(edge(limit / 4).as_deref(), Some("tape"));
-    let past = format!("staged: 4 fills of {} bytes pass {limit}", limit / 4 + 1);
-    assert_eq!(edge(limit / 4 + 1), Some(past));
+    for largest in [0, 1] {
+        assert_eq!(edge(268_435_456, largest).as_deref(), Some("tape"));
+        let past = "staged: 4 fills of 268435457 bytes pass 1073741824";
+        assert_eq!(edge(268_435_457, largest).as_deref(), Some(past));
+    }
+}
+
+#[test]
+fn a_plan_with_a_class_of_no_body_is_refused_ahead_of_its_tape() {
+    for class in [0, 1] {
+        let mut plan = Plan {
+            population: 9,
+            ..plan()
+        };
+        plan.shape.classes[class].body = 0;
+        let scratch = Scratch::new();
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = self::plan().shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, self::plan().shape.bytes);
+        rig.media.borrow_mut().fill(MARKER);
+        let mut readings = 0;
+        let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            readings += 1;
+            Some(FIRST_US)
+        });
+        let named = format!("class {class}: a body of 0 bytes");
+        assert_eq!(cut_of(&ran), Some(named.as_str()));
+        assert_eq!(readings, 0);
+        assert!(ran.opens.is_empty() && rig.stops == 0 && !rig.attached());
+        assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner.as_deref(), Some("stands\n"));
+    }
 }
 
 #[test]
@@ -1701,9 +1763,31 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
     assert_eq!(samples.staged_bytes(), full);
 
     let rows = Cut::new("samples: no memory for the rows");
-    let both = unwritten(Cut::new("limit"), Err(rows));
-    assert_eq!(both.what, "limit; samples: no memory for the rows");
-    assert_eq!(unwritten(Cut::new("limit"), Ok(())).what, "limit");
+    let both = unwritten(Cut::new("limit"), Err(rows.clone()));
+    assert_eq!(both, Cut::new("limit; samples: no memory for the rows"));
+    assert_eq!(unwritten(Cut::new("limit"), Ok(())), Cut::new("limit"));
+    let marked = Cut::unproven("limit; samples: no memory for the rows");
+    assert_eq!(unwritten(Cut::unproven("limit"), Err(rows)), marked);
+    let rows = Cut::unproven("samples: no memory for the rows");
+    assert_eq!(unwritten(Cut::new("limit"), Err(rows)), marked);
+    assert_eq!(
+        unwritten(Cut::unproven("limit"), Ok(())),
+        Cut::unproven("limit")
+    );
+
+    let row_len = row_bytes(&row);
+    let closing = "{\"phase\":\"load\",\"end_us\":3}\n".len() as u64;
+    let mut short = Samples::bounded(open.text().len() as u64 + row_len + closing - 1);
+    short.header(&header, "r").unwrap();
+    short.begin("load", 1, None).unwrap();
+    short.take(row).unwrap();
+    let refused = short.end(3).unwrap_err();
+    assert!(refused.what.starts_with("samples: the file would pass "));
+    assert!(!short.whole() && short.staged_bytes() == 0);
+    assert_eq!(
+        short.text().len() as u64,
+        open.text().len() as u64 + row_len
+    );
 }
 
 #[test]

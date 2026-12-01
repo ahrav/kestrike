@@ -43,7 +43,10 @@ fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
 pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
     match written {
         Ok(()) => cut,
-        Err(rows) => Cut::new(format!("{}; {}", cut.what, rows.what)),
+        Err(rows) => Cut {
+            what: format!("{}; {}", cut.what, rows.what),
+            unproven: cut.unproven || rows.unproven,
+        },
     }
 }
 
@@ -192,6 +195,9 @@ impl Samples {
             return self.rows();
         };
         let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
+        if let Err(cut) = self.fits(line.len() as u64 + 1) {
+            return Err(unwritten(cut, self.rows()));
+        }
         self.rows_and(line.len() + 1)?;
         self.line(&line)?;
         self.open = None;
