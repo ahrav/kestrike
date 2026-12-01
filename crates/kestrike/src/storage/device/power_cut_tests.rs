@@ -242,6 +242,7 @@ struct Run<'a> {
     control: SimControl,
     buffers: Vec<Buffer<'a>>,
     writes: Vec<Write>,
+    accepted: u64,
     raws: Vec<(usize, usize, Vec<u8>)>,
     delivered: Vec<CommandToken>,
     statuses: Vec<Classification>,
@@ -289,6 +290,7 @@ impl<'a> Run<'a> {
             control,
             buffers: Vec::new(),
             writes: Vec::new(),
+            accepted: 0,
             raws: Vec::new(),
             delivered: Vec::new(),
             statuses: Vec::new(),
@@ -306,8 +308,9 @@ impl<'a> Run<'a> {
             }
             Mode::Direct => buffer.bytes_mut()[..bytes.len()].copy_from_slice(&bytes),
         }
-        let ordinal = self.control.capture().accepted;
+        let ordinal = self.accepted;
         submit(&mut self.disk, Operation::Write, raw, range, &buffer).unwrap();
+        self.count();
         self.buffers.push(buffer);
         self.writes.push(Write {
             token: token(raw),
@@ -318,6 +321,25 @@ impl<'a> Run<'a> {
             modeled: true,
             bytes,
         });
+    }
+
+    fn count(&mut self) {
+        self.accepted += 1;
+        assert_eq!(
+            self.control.capture().accepted,
+            self.accepted,
+            "the device numbers the commands in the order the run saw it accept them"
+        );
+    }
+
+    fn read(&mut self, raw: u64, range: DeviceRange, buffer: &Buffer<'_>) {
+        submit(&mut self.disk, Operation::Read, raw, range, buffer).unwrap();
+        self.count();
+    }
+
+    fn rebase(&mut self) {
+        self.control.rebase();
+        self.accepted = 0;
     }
 
     fn raw(&mut self, start: usize, bytes: &[u8]) {
@@ -1084,7 +1106,7 @@ fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
     run.write(1, block(0));
     run.control.post(token(1));
     let read = arena.acquire(PoolKind::ReadResponse).unwrap();
-    submit(&mut run.disk, Operation::Read, 2, block(0), &read).unwrap();
+    run.read(2, block(0), &read);
     run.control.post(token(2));
     let offset = read.range(LEN).unwrap().offset();
     assert!(run.control.host(offset, LEN as usize) == pattern(1));
@@ -1096,7 +1118,7 @@ fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
     let memory = waiting.range(LEN).unwrap();
     run.control
         .write_host(memory.offset(), &[0xE7; LEN as usize]);
-    submit(&mut run.disk, Operation::Read, 3, block(7), &waiting).unwrap();
+    run.read(3, block(7), &waiting);
     for seed in 0..SEEDS {
         let mut again = Run::new(&arena, Kind::Reporting, 1000, REPORTED.journal_bytes);
         again.write(1, block(0));
@@ -1106,7 +1128,7 @@ fn a_read_returns_the_newest_bytes_of_an_uncovered_write() {
         again
             .control
             .write_host(memory.offset(), &[0xE7; LEN as usize]);
-        submit(&mut again.disk, Operation::Read, 3, block(7), &buffer).unwrap();
+        again.read(3, block(7), &buffer);
         again.cut(seed);
         assert!(
             again.control.host(memory.offset(), LEN as usize) == [0xE7; LEN as usize],
@@ -2123,7 +2145,7 @@ fn a_write_that_reuses_a_token_after_a_rebase_stays_journaled_when_the_first_is_
         run.control.post(token(1));
         run.pick();
         assert_eq!(run.delivered, tokens(&[1]));
-        run.control.rebase();
+        run.rebase();
         run.write(1, block(1));
         run.control.post(token(1));
         assert_eq!(
@@ -3096,7 +3118,7 @@ fn a_script_on_a_token_used_again_behind_a_rebase_attaches_to_the_latest_write()
     run.write(1, block(0));
     run.control.post(token(1));
     run.pick();
-    run.control.rebase();
+    run.rebase();
     run.write(1, block(1));
     run.script(1, Fault::TornWrite { sectors: 4 });
     run.control.post(token(1));
