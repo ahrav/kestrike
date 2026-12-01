@@ -195,9 +195,15 @@ impl Zone {
 
     /// Surveys and actuates one tick over the reports the hosts last published.
     fn surveyed(&mut self) -> Survey {
-        let directory = Ok(self.fixture.directory());
-        let survey = (self.fixture.zone).survey(directory, &mut self.fixture.world, self.now_us);
+        let survey = self.survey();
         self.actuated(survey)
+    }
+
+    /// Surveys one tick over the reports the hosts last published and runs no actuate, so the caller reads the
+    /// loop between the two.
+    fn survey(&mut self) -> Survey {
+        let directory = Ok(self.fixture.directory());
+        (self.fixture.zone).survey(directory, &mut self.fixture.world, self.now_us)
     }
 
     fn actuated(&mut self, survey: Survey) -> Survey {
@@ -469,21 +475,46 @@ fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
 }
 
+/// A whole survey of a phase that has run no deploy phase publishes `Held` with `Rebuilding`, stores no outcome and
+/// leaves the hold-alarm timer unstarted. The first deploy phase stores the first outcome and starts the timer, so
+/// its outcome carries no alarm however long after the survey it runs.
 #[test]
 fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     let mut zone = Zone::new();
     zone.open(100);
-    let opened = zone.step();
+    zone.publish();
+    let opened = zone.survey();
     assert_eq!(
         opened.status.gate,
         Some((State::Held, Some(Reason::Rebuilding)))
+    );
+    assert_eq!(
+        zone.fixture.zone.deployed(),
+        None,
+        "the survey of an opened phase stores no outcome"
+    );
+    // No deploy phase followed that survey. The next tick runs one hold-alarm bound of `gate_bounds` later.
+    zone.now_us += 300 * S;
+    zone.step();
+    let first = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (first.state, first.reason, first.hold_alarm),
+        (State::Held, Some(Reason::Rebuilding), false),
+        "the hold-alarm timer starts at the first deploy phase, not at the survey before it"
     );
     zone.rebuild(Vec::new());
     zone.step();
     let idle = zone.step();
     assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
     zone.open(200);
-    let reopened = zone.step();
+    zone.publish();
+    let survey = zone.survey();
+    assert_eq!(
+        zone.fixture.zone.deployed(),
+        None,
+        "the survey of a reopened phase stores no outcome"
+    );
+    let reopened = zone.actuated(survey);
     assert_eq!(
         reopened.status.gate,
         Some((State::Held, Some(Reason::Rebuilding)))

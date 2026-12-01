@@ -554,10 +554,13 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   tenure withdrawn and polling while the authority is open, until an owner poll reads a shard record naming the
 ///   tenure beside a volume record that admits every deferred pair, as an enrolled pair or a pair under an ended
 ///   attach's key, or beside a conclusive Report that lists none of the deferred pairs still pending once the
-///   poll's volume record, if it read one, drops the pairs it admits ([`Owner::lapse_verified`]); the tenure then reruns ([`Rerun::Withdrawn`]), as it does once closed. The poll's
-///   `Retire` verdict ends it through the rows above, and so does a `Deposed` verdict when a cause named a later
-///   tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure named finds no exit
-///   here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
+///   poll's volume record, if it read one, drops the pairs it admits ([`Owner::lapse_verified`]). The poll takes
+///   that Report only when its reads were sent at or after the Report's submission and less than one serving window
+///   past it, and only when the Report was submitted after the last Report the lapse judged and after every later
+///   conclusive Report that listed a deferred pair. The tenure then reruns ([`Rerun::Withdrawn`]), as it does once
+///   closed. The poll's `Retire` verdict ends it through the rows above, and so does a `Deposed` verdict when a
+///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
+///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
 /// - every other withdrawal, and a closed authority with no cause, reruns ([`Rerun::Withdrawn`]). A deposing
 ///   command status is one: the Report that judges its holder is the next incarnation's first.
