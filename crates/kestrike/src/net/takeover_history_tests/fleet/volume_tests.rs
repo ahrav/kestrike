@@ -1812,9 +1812,10 @@ fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_
             [(shard, 1, true)],
             "warm {warm}"
         );
-        // The operator acted on the request the host raised: the zone loop named no blocker for s3, since the fleet
-        // publishes no entry for a bring-up that parked with `Retire`. A fleet that publishes one fails here, and
-        // the operator's trigger then reads the loop's status, as `Scenario::EarlierFormat` states.
+        // The reconcilers' log holds no blocker for s3: no survey of the zone loop out of its warm-up named one for
+        // the shard. The operator's trigger, `retirement_requested`, reads the host's count of flip requests
+        // (`flip_requests` of s3's cell), which `Fleet::serve_retirement` reads too, and not the loop's status, as
+        // `Scenario::EarlierFormat` states.
         let named = (report.recon.blockers.iter()).filter(|entry| entry.1 == shard);
         assert_eq!(named.count(), 0, "warm {warm}");
         // The log of created volumes names the spare by its volume ID, the one the flipped record names active.
