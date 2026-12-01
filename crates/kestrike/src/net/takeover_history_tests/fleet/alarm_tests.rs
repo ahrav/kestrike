@@ -667,7 +667,10 @@ fn fires_its_set_with(config: Config, row: &str) {
 /// The unknown-bump scenario fires its stated set, `unknown-recovery-write`: H3's restart of s3 holds at a bump
 /// whose reply is unknown, and H3's reports carry s3's `Held` entry with that store outcome. Under `HeldNoRecovery`
 /// (code 100) the held entry carries no recovery attempt: the run's records judged against the scenario's set read
-/// that row missing, and its scenario's witness reads missing.
+/// that row missing, and its scenario's witness reads missing. The witness reads the whole refusal of the held
+/// entry the host log kept: a restart, refused at its bump, that holds, with the store class of an unknown reply.
+/// The legal run's report with one of the five altered reads the witness missing: every store error refuses the
+/// bump as a held restart, so without the class the witness would pass a bump the store refused or never reached.
 #[test]
 fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -684,6 +687,53 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
         "{}",
         unrecorded.summary()
     );
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
+    let legal = run_shared(&Config::unknown_bump(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&legal), Verdict::Pass);
+    let held = |&(_, host, shard): &(u64, u64, u32)| (host, shard) == (hosts::UNKNOWN_HOST, 4);
+    let rows: Vec<usize> = (legal.hosts.held.iter().enumerate())
+        .filter(|(_, start)| held(start))
+        .map(|(row, _)| row)
+        .collect();
+    let refused = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    assert!(!rows.is_empty());
+    for &row in &rows {
+        assert_eq!(legal.hosts.held_recovery[row], refused);
+    }
+    type Edit = fn(&mut hosts::HeldRecovery);
+    let edits: [(&str, Edit); 6] = [
+        ("a takeover", |held| held.0 = Some(RecoveryKind::Takeover)),
+        ("a running attempt", |held| {
+            held.1 = Some(RecoveryOutcome::Running);
+        }),
+        ("another check", |held| {
+            held.2 = Some(RecoveryCheck::Records)
+        }),
+        ("a flip request", |held| held.3 = Some(RecoveryNext::Flip)),
+        ("another store class", |held| {
+            held.4 = Some(StoreClass::Unavailable);
+        }),
+        ("no store class", |held| held.4 = None),
+    ];
+    let mut passed = Vec::new();
+    for (part, edit) in edits {
+        let mut altered = legal.clone();
+        for &row in &rows {
+            edit(&mut altered.hosts.held_recovery[row]);
+        }
+        if hosts::expected(&altered) != Verdict::Unrun(hosts::HELD_UNKNOWN) {
+            passed.push((part, hosts::expected(&altered)));
+        }
+    }
+    assert_eq!(passed, []);
 }
 
 /// The lone volume loss fires its stated set: the zone loop judges s3's volume lost (`volume-lost`), and the owner's

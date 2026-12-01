@@ -1626,6 +1626,11 @@ impl<N: Native> SpdkDisk<'_, N> {
 // On a holding driver, `poll` delivers a write's terminal after the Flush
 // submitted behind that write completes. A write that a failed Flush covered
 // completes with the status the device produced for that Flush.
+// For the single-reach item of the `Disk` contract, I11: `single_reach`
+// returns `Some` only from the driver that owns the qpair, while its
+// record's S3 slot reads `SingleReach`, it holds the device lock and the
+// controller reads enabled and ready with CSTS.CFS and the failure flag
+// clear, and only for `own`, the pair `admit_medium` opens for.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {

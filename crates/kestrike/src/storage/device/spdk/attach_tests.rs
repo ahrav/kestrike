@@ -2441,6 +2441,12 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             .starts_with("address=0000:ab:1c.0 kind=nvme serial=AWS1F2E3D4C5B6A79801 nsid=1\n"),
         "{record}"
     );
+    let reason = crate::storage::OpenReason::Driver(SpdkAttachError::Unsupplied(Box::new(record)));
+    assert_eq!(
+        reason.to_string(),
+        "SpdkAttachError::Unsupplied",
+        "the code of an Unsupplied refusal carries no field; the record follows in the driver's own text"
+    );
 }
 
 fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {

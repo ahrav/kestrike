@@ -24,6 +24,7 @@
 mod arguments;
 mod artifact;
 mod constants;
+mod defects;
 mod error;
 mod manifest;
 mod order;
@@ -38,6 +39,7 @@ pub use constants::{
     OBSERVER_SECONDS, OPTIONAL_PROFILE_KEYS, PROFILE_KEYS, ROLE_KEYS, STOP_SECONDS, UNREAD,
     identity_lines, is_environment_name, is_episode_name, manifest_path,
 };
+pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
 pub use order::{judge_order, unmatched_acknowledgements};
