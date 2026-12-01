@@ -185,7 +185,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 346, "the count of recorded rows");
+    assert_eq!(rows().len(), 379, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -432,7 +432,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
             name(row)
         );
     }
-    assert_eq!(faults, 83, "the count of single-call fault rows");
+    assert_eq!(faults, 88, "the count of single-call fault rows");
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
@@ -775,6 +775,63 @@ fn a_fault_names_the_member_it_reads() {
     );
     assert_eq!(
         fault_of("210 a test that is an array"),
+        "the acceptance check looks up a case a catalog record names, an array or an object, in a \
+         set"
+    );
+    for (row_name, sentence) in [
+        (
+            "244 fields an array",
+            "the acceptance check looks up a member of the frame's fields, which is no object",
+        ),
+        (
+            "210 tests a number",
+            "the acceptance check iterates a catalog record's tests, which is no text, array or \
+             object",
+        ),
+        (
+            "243 frame class a number against a text of row classes",
+            "the acceptance check searches the text a row's classes for a value that is no text",
+        ),
+        (
+            "244 evidence a number",
+            "the acceptance check searches a frame field's evidence, which is no text, array or \
+             object",
+        ),
+        (
+            "244 a stage's evidence absent",
+            "the acceptance check reads member 'evidence' of a frame stage, which is no object or \
+             holds no such member",
+        ),
+        (
+            "244 a stage's evidence a number",
+            "the acceptance check searches a frame stage's evidence, which is no text, array or \
+             object",
+        ),
+    ] {
+        assert_eq!(fault_of(row_name), sentence, "{row_name}");
+    }
+}
+
+/// The model rules read a record's tests, controls and each control's test before they hash any
+/// case, and finish one record before the next: a later control without `test` decides the fault
+/// over an earlier array test, and an array test of the first record decides it over a second
+/// record without `tests`.
+#[test]
+fn a_model_source_reads_each_record_whole_before_it_hashes_a_case() {
+    assert_eq!(
+        fault_of("210 a later control without test beside an earlier array test"),
+        "the acceptance check reads member 'test' of a control of a catalog record, which is no \
+         object or holds no such member"
+    );
+    let passing = row("source components passes");
+    let edits = json::parse(
+        r#"[["set", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "tests"], [[]]],
+            ["delete", ["ctx", "catalog", "join-coverage-ack-recovered-membership-model", "tests"]]]"#,
+    )
+    .expect("JSON");
+    let refusal = refusal_of(&replaced(passing, "edits", edits), Kind::Fault);
+    assert_eq!(
+        *refusal.sentence(),
         "the acceptance check looks up a case a catalog record names, an array or an object, in a \
          set"
     );

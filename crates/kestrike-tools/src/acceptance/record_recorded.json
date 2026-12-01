@@ -403,6 +403,44 @@
    "owner_after": {}
   },
   {
+   "row": "188 records replaced by families",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "cycles",
+      "records"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "cycles",
+      "families"
+     ],
+     [
+      "join-capture-suffix-"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+    }
+   ],
+   "owner_after": {}
+  },
+  {
    "row": "188 a model source lacks families",
    "edits": [
     [
@@ -913,6 +951,36 @@
    "owner_after": {}
   },
   {
+   "row": "193 an unknown class beside a known one",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "cycles",
+      "classes"
+     ],
+     [
+      "host-loss",
+      "nobody"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: source cycles classes"
+    }
+   ],
+   "owner_after": {}
+  },
+  {
    "row": "193 empty classes",
    "edits": [
     [
@@ -1189,6 +1257,36 @@
       "columns"
      ],
      [
+      "speed"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: source cycles columns"
+    }
+   ],
+   "owner_after": {}
+  },
+  {
+   "row": "194 an unknown column beside a known one",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "cycles",
+      "columns"
+     ],
+     [
+      "safety",
       "speed"
      ]
     ]
@@ -1495,6 +1593,155 @@
    "owner_after": {
     "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary": "cycles",
     "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery": "cycles"
+   }
+  },
+  {
+   "row": "199 Quint tests an object over a model source",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "probe"
+     ],
+     {
+      "issue": "#141",
+      "kind": "model",
+      "judge": "obligation",
+      "evidence": "model",
+      "classes": [
+       "host-loss"
+      ],
+      "columns": [
+       "safety"
+      ],
+      "records": [
+       "probe-model-record"
+      ],
+      "families": [
+       "a"
+      ]
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "catalog",
+      "probe-model-record"
+     ],
+     {
+      "id": "probe-model-record",
+      "job": "quint",
+      "module": null,
+      "tests": [
+       "a",
+       "b"
+      ],
+      "controls": [],
+      "property": "#141 probe"
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     {
+      "a": 1,
+      "b": 2
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "probe"
+    ]
+   ],
+   "expected": [
+    {
+     "result": null
+    }
+   ],
+   "owner_after": {
+    "probe-model-record": "probe"
+   }
+  },
+  {
+   "row": "199 Quint tests a text over a model source",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "probe"
+     ],
+     {
+      "issue": "#141",
+      "kind": "model",
+      "judge": "obligation",
+      "evidence": "model",
+      "classes": [
+       "host-loss"
+      ],
+      "columns": [
+       "safety"
+      ],
+      "records": [
+       "probe-model-record"
+      ],
+      "families": [
+       "a"
+      ]
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "catalog",
+      "probe-model-record"
+     ],
+     {
+      "id": "probe-model-record",
+      "job": "quint",
+      "module": null,
+      "tests": [
+       "a",
+       "b"
+      ],
+      "controls": [],
+      "property": "#141 probe"
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "ab"
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "probe"
+    ]
+   ],
+   "expected": [
+    {
+     "result": null
+    }
+   ],
+   "owner_after": {
+    "probe-model-record": "probe"
    }
   },
   {
@@ -2252,6 +2499,70 @@
    }
   },
   {
+   "row": "207 the first store record refused before a later model record",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "store"
+     ],
+     {
+      "issue": "#123",
+      "kind": "store",
+      "judge": "obligation",
+      "evidence": "store",
+      "classes": [
+       "host-loss",
+       "same-host-restart"
+      ],
+      "columns": [
+       "safety",
+       "containment",
+       "retention",
+       "progress",
+       "conservation"
+      ],
+      "records": [
+       "store-namespace-fixture",
+       "join-capture-cut-durable-suffix-model"
+      ]
+     }
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "catalog",
+      "store-namespace-fixture"
+     ],
+     {
+      "id": "store-namespace-fixture",
+      "job": "workspace",
+      "module": null,
+      "tests": [],
+      "controls": [],
+      "property": "#120 x"
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "store"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+    }
+   ],
+   "owner_after": {
+    "store-namespace-fixture": "store"
+   }
+  },
+  {
    "row": "207 store record without property",
    "edits": [
     [
@@ -2822,6 +3133,49 @@
    }
   },
   {
+   "row": "210 a later control without test beside an earlier array test",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "catalog",
+      "join-capture-cut-durable-suffix-model",
+      "controls"
+     ],
+     {
+      "test": []
+     }
+    ],
+    [
+     "append",
+     [
+      "ctx",
+      "catalog",
+      "join-capture-cut-durable-suffix-model",
+      "controls"
+     ],
+     {}
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "KeyError"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
    "row": "210 a simulation source reads no tests",
    "edits": [
     [
@@ -3017,6 +3371,77 @@
    "expected": [
     {
      "refused": "malformed acceptance record: family join-none- holds a case no record of source components names"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
+   "row": "215 the first of two failing families in the document's order",
+   "edits": [
+    [
+     "append",
+     [
+      "record",
+      "sources",
+      "components",
+      "families"
+     ],
+     "preserve-run-"
+    ],
+    [
+     "append",
+     [
+      "record",
+      "sources",
+      "components",
+      "families"
+     ],
+     "join-none-"
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: family preserve-run- holds a case no record of source components names"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
+   "row": "215 a case holding a family past its start passes",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "x-join-capture-suffix-late"
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "result": null
     }
    ],
    "owner_after": {
@@ -3311,6 +3736,37 @@
   {
    "row": "citation of an obligation source",
    "edits": [],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "model",
+     "safety",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "result": [
+      "obligation",
+      "join-capture-cut-durable-suffix-model"
+     ]
+    }
+   ]
+  },
+  {
+   "row": "citation of an obligation source by a class without a package key",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "package"
+     ]
+    ]
+   ],
    "calls": [
     [
      "check_citation",
@@ -3679,6 +4135,32 @@
      "model",
      "safety",
      "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "KeyError"
+    }
+   ]
+  },
+  {
+   "row": "order the sources read before 223",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "model",
+     "safety",
+     5
     ]
    ],
    "expected": [
@@ -4111,7 +4593,7 @@
       "components",
       "columns"
      ],
-     "safety"
+     "safety and more"
     ]
    ],
    "calls": [
@@ -5828,7 +6310,7 @@
       "s_membership",
       "evidence"
      ],
-     "hardware"
+     "hardware and simulation"
     ]
    ],
    "calls": [
@@ -6167,6 +6649,67 @@
       "classes",
       "host-loss",
       "note"
+     ],
+     1
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "host-loss"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss keys"
+    }
+   ]
+  },
+  {
+   "row": "251 unrun replaced by note",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "unrun"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "note"
+     ],
+     "x"
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "host-loss"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss keys"
+    }
+   ]
+  },
+  {
+   "row": "251 meaning a number",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "meaning"
      ],
      1
     ]
@@ -6989,6 +7532,70 @@
    ]
   },
   {
+   "row": "259 a second unrun reason a number",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "same-host-restart",
+      "unrun",
+      "store"
+     ],
+     1
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "same-host-restart"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class same-host-restart cites or declares unrun each evidence kind of ['model', 'simulation', 'hardware', 'store'], never both"
+    }
+   ]
+  },
+  {
+   "row": "259 one kind cited and unrun among four kinds",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "unrun",
+      "store"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "host-loss",
+      "unrun",
+      "model"
+     ],
+     "why"
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "host-loss"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss cites or declares unrun each evidence kind of ['model', 'simulation', 'hardware', 'store'], never both"
+    }
+   ]
+  },
+  {
    "row": "259 a kind neither cited nor unrun",
    "edits": [
     [
@@ -7760,6 +8367,37 @@
    "expected": [
     {
      "result": null
+    }
+   ]
+  },
+  {
+   "row": "273 a term's strata as an object without its citation",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "comparison",
+      "cells",
+      "certified_cut"
+     ],
+     {
+      "recovery": 1
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "same-host-restart"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class same-host-restart cites hardware retention rows without ['certified_cut/recovery']: retention accounts for damage and the recent unprotected suffix"
     }
    ]
   },
@@ -9854,7 +10492,51 @@
       "s_membership",
       "evidence"
      ],
-     "hardware"
+     "simulation and hardware"
+    ]
+   ],
+   "calls": [
+    [
+     "check_class",
+     "same-host-restart"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class same-host-restart cites hardware retention rows without ['s_membership/recovery']: retention accounts for damage and the recent unprotected suffix"
+    }
+   ]
+  },
+  {
+   "row": "272 a stage of a term's name without hardware",
+   "edits": [
+    [
+     "remove",
+     [
+      "record",
+      "classes",
+      "same-host-restart",
+      "evidence",
+      "hardware",
+      "retention"
+     ],
+     "comparisons:s_membership/recovery"
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "stages",
+      "s_membership"
+     ],
+     {
+      "evidence": [
+       "simulation"
+      ]
+     }
     ]
    ],
    "calls": [
@@ -10214,6 +10896,50 @@
    ]
   },
   {
+   "row": "order 243 row classes before the fields read",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "comparison",
+      "row_classes",
+      "s_membership"
+     ],
+     [
+      "same-host-restart"
+     ]
+    ],
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "fields"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "hardware",
+     "retention",
+     "comparisons:s_membership/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss cites comparisons:s_membership/recovery, which is no hardware comparison row of its frame class"
+    }
+   ]
+  },
+  {
    "row": "order 224 before the judge read",
    "edits": [
     [
@@ -10238,6 +10964,254 @@
    "expected": [
     {
      "refused": "malformed acceptance record: class host-loss cites model source components under simulation: a column credits only its own evidence kind (P-N-341)"
+    }
+   ]
+  },
+  {
+   "row": "order 224 before the classes read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "components",
+      "classes"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "simulation",
+     "safety",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss cites model source components under simulation: a column credits only its own evidence kind (P-N-341)"
+    }
+   ]
+  },
+  {
+   "row": "order 226 before the columns read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "components",
+      "columns"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "same-host-restart",
+     "model",
+     "safety",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class same-host-restart cites source components, which credits ['host-loss']: no class inherits another class's receipt"
+    }
+   ]
+  },
+  {
+   "row": "order 226 before the judge read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "components",
+      "judge"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "same-host-restart",
+     "model",
+     "safety",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class same-host-restart cites source components, which credits ['host-loss']: no class inherits another class's receipt"
+    }
+   ]
+  },
+  {
+   "row": "order 228 before the judge read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "components",
+      "judge"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "model",
+     "containment",
+     "components:join-capture-cut-durable-suffix-model"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class host-loss cites source components under containment"
+    }
+   ]
+  },
+  {
+   "row": "order 229 before the judge read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "comparisons",
+      "judge"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "actual-volume-loss",
+     "hardware",
+     "retention",
+     "comparisons:s_membership/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class actual-volume-loss cites retention: actual volume loss starts cold and claims no retention of S"
+    }
+   ]
+  },
+  {
+   "row": "order 228 before the cold read",
+   "edits": [
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "actual-volume-loss",
+      "cold"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "actual-volume-loss",
+     "simulation",
+     "retention",
+     "volume-loss:volume-loss-provisions-only-on-isolated-permanent-loss"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class actual-volume-loss cites source volume-loss under retention"
+    }
+   ]
+  },
+  {
+   "row": "order 229 before the records read",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "volume-loss",
+      "columns"
+     ],
+     [
+      "containment",
+      "progress",
+      "retention"
+     ]
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "sources",
+      "volume-loss",
+      "records"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "actual-volume-loss",
+     "simulation",
+     "retention",
+     "volume-loss:volume-loss-provisions-only-on-isolated-permanent-loss"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class actual-volume-loss cites retention: actual volume loss starts cold and claims no retention of S"
+    }
+   ]
+  },
+  {
+   "row": "order 229 before the package read",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "controller-reset",
+      "cold"
+     ],
+     true
+    ],
+    [
+     "delete",
+     [
+      "record",
+      "classes",
+      "controller-reset",
+      "package"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "controller-reset",
+     "hardware",
+     "retention",
+     "packages:retention"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class controller-reset cites retention: actual volume loss starts cold and claims no retention of S"
     }
    ]
   },
@@ -10454,6 +11428,46 @@
    }
   },
   {
+   "row": "order a record's controls read before 211",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "catalog",
+      "join-capture-cut-durable-suffix-model",
+      "controls"
+     ]
+    ],
+    [
+     "set",
+     [
+      "record",
+      "sources",
+      "components",
+      "families"
+     ],
+     []
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "KeyError"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
    "row": "order 203 before the job's hash",
    "edits": [
     [
@@ -10466,6 +11480,37 @@
      ],
      [
       "x"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "owner": {
+    "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary": "histories"
+   },
+   "expected": [
+    {
+     "refused": "malformed acceptance record: record warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary belongs to sources histories and cycles"
+    }
+   ],
+   "owner_after": {
+    "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary": "histories"
+   }
+  },
+  {
+   "row": "order 203 before the job read",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "catalog",
+      "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
+      "job"
      ]
     ]
    ],
@@ -10809,6 +11854,69 @@
    ]
   },
   {
+   "row": "244 a stage's evidence absent",
+   "edits": [
+    [
+     "delete",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "stages",
+      "full_load_readiness",
+      "evidence"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "same-host-restart",
+     "hardware",
+     "progress",
+     "comparisons:full_load_readiness/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "KeyError"
+    }
+   ]
+  },
+  {
+   "row": "244 a stage's evidence a number",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "stages",
+      "full_load_readiness",
+      "evidence"
+     ],
+     4
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "same-host-restart",
+     "hardware",
+     "progress",
+     "comparisons:full_load_readiness/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "TypeError"
+    }
+   ]
+  },
+  {
    "row": "191 a package source of model evidence",
    "edits": [
     [
@@ -10979,6 +12087,134 @@
    "expected": [
     {
      "refused": "malformed acceptance record: class host-loss cites comparisons:s_membership/recovery/extra, which is no hardware comparison row of its frame class"
+    }
+   ]
+  },
+  {
+   "row": "242 a stratum holding a second slash in the cells",
+   "edits": [
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "comparison",
+      "cells",
+      "s_membership"
+     ],
+     [
+      "recovery/extra"
+     ]
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "host-loss",
+     "hardware",
+     "retention",
+     "comparisons:s_membership/recovery/extra"
+    ]
+   ],
+   "expected": [
+    {
+     "result": [
+      "comparison",
+      "s_membership/recovery/extra"
+     ]
+    }
+   ]
+  },
+  {
+   "row": "245 a number frame class against an object of row classes",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "actual-volume-loss",
+      "frame"
+     ],
+     3
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "comparison",
+      "row_classes",
+      "cold_refill"
+     ],
+     {
+      "3": 1
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "actual-volume-loss",
+     "hardware",
+     "progress",
+     "comparisons:cold_refill/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: class actual-volume-loss cites comparisons:cold_refill/recovery, which is no hardware comparison row of its frame class"
+    }
+   ]
+  },
+  {
+   "row": "245 a text frame class against an object of row classes",
+   "edits": [
+    [
+     "set",
+     [
+      "record",
+      "classes",
+      "actual-volume-loss",
+      "frame"
+     ],
+     "3"
+    ],
+    [
+     "set",
+     [
+      "ctx",
+      "records",
+      "frame",
+      0,
+      "comparison",
+      "row_classes",
+      "cold_refill"
+     ],
+     {
+      "3": 1
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_citation",
+     "actual-volume-loss",
+     "hardware",
+     "progress",
+     "comparisons:cold_refill/recovery"
+    ]
+   ],
+   "expected": [
+    {
+     "result": [
+      "comparison",
+      "cold_refill/recovery"
+     ]
     }
    ]
   },
