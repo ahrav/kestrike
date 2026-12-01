@@ -64,8 +64,8 @@ an open or the release was refused, the teardown left a driver or the environmen
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
 Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
-the device's size, the identity record) leaves that directory, created where absent, with its bind.lock;
-every other refusal has no effect.";
+the device's size, the identity record) leaves that directory, created where absent; a refusal of the device,
+of its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;

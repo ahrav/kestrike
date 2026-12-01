@@ -2118,6 +2118,20 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     };
     assert_eq!(settled(&state, user), Ok(()));
     assert_eq!(listing(&state).len(), 0);
+    let mode = |mode| std::fs::set_permissions(&state, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o750);
+    let ruled = admit(&inputs, user, unprobed).map(drop);
+    let rule = "KESTRIKE_CELL_STATE: a directory of mode 0700 that the command's user owns";
+    assert_eq!(ruled, Err(rule.to_owned()));
+    mode(0o700);
+    symlink(scratch.path(), state.join("bind.lock")).unwrap();
+    let unlocked = admit(&inputs, user, unprobed).map(drop).unwrap_err();
+    assert!(
+        unlocked.starts_with("KESTRIKE_CELL_STATE: the owner lock: "),
+        "{unlocked}"
+    );
+    std::fs::remove_file(state.join("bind.lock")).unwrap();
+    assert_eq!(listing(&state).len(), 0);
     let short = Device {
         size: inputs.bytes + 4095,
         ..device(&inputs, Binding::Bind)
@@ -2131,5 +2145,6 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     assert_eq!(refused, Err(named));
     assert_eq!(listing(&state), ["bind.lock"]);
     assert_eq!(listing(&scratch.path().join("cells")), ["state"]);
-    assert!(USAGE.contains("leaves that directory, created where absent, with its bind.lock"));
+    let sentence = "leaves that directory, created where absent; a refusal of the device,\nof its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
+    assert!(USAGE.contains(sentence));
 }
