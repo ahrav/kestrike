@@ -123,11 +123,14 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
             return Role::Retired;
         }
     }
+    if shard.owner == holder.host && shard.reach != Reach::Shared {
+        return Role::SingleReach;
+    }
     if shard.owner == holder.host {
-        return match (shard.reach, shard.attempts) {
-            (Reach::Instance | Reach::Attached, _) => Role::SingleReach,
-            (Reach::Shared, 0) => Role::Fresh,
-            (Reach::Shared, _) => Role::Restart,
+        return if shard.attempts > 0 {
+            Role::Restart
+        } else {
+            Role::Fresh
         };
     }
     if shard.standby == Some(holder.host) {
