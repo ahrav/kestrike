@@ -800,6 +800,7 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
 }
 
+/// `kernel_read` reads only after verifying that the opened block node matches `whole`.
 fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
     if !controller.same_namespace(whole) {
