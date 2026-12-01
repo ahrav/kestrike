@@ -62,6 +62,10 @@ fn named(inputs: &Inputs, namespace: &str) -> Inputs {
     }
 }
 
+fn locked(state: &std::path::Path) -> OwnerLock {
+    freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned())).unwrap()
+}
+
 fn listing(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -81,7 +85,7 @@ fn a_record_of_another_volume_address_or_kind_is_refused_at_the_attach_check_and
     mappings.write(&state);
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let (recorded, current) = held(&lock, pair).unwrap().unwrap();
     assert!(current && recorded.serial() == SERIAL);
     let admitted = admitted_volume(&lock, pair, SERIAL, Some(&recorded));
@@ -123,7 +127,7 @@ fn a_mappings_file_swapped_behind_the_admission_is_refused_at_the_bind_and_the_a
     mappings.write(&state);
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let device = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(
         (device.step, device.serial.as_str()),
@@ -161,7 +165,7 @@ fn a_controller_of_another_kind_is_refused_and_an_ebs_controller_is_admitted_for
     let host = made_host(scratch.path(), INSTANCE, BOOT);
     planted(&host, "nvme1", "0000:00:1f.0", SERIAL, EBS);
     planted(&host, "nvme2", OTHER_BDF, OTHER_SERIAL, INSTANCE_STORAGE);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
 
     let controller = host.resolved(SERIAL).unwrap();
     assert_eq!(
@@ -195,7 +199,7 @@ fn a_device_whose_serial_resolves_to_no_controller_or_to_another_node_is_refused
     planted(&host, "nvme1", "0000:00:1f.0", SERIAL, EBS);
     node(&host, "nvme3n1", OTHER_SERIAL);
     node(&host, "nvme4n1", SERIAL);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let before = listing(&state);
 
     assert!(host.resolved(OTHER_SERIAL).is_err());
@@ -291,7 +295,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let pair = mappings.pair();
     mappings.write_in_the_other_format(&state);
     let path = mappings_path(&state);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let read = held(&lock, pair).unwrap_err();
     assert_eq!(read, "the mappings file: Version");
@@ -334,7 +338,7 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
     mappings.write(&state);
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let other = mappings.of_another_manifest().manifest();
     assert_eq!(
         reusable(&lock, &host, &other),
@@ -375,7 +379,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     let path = mappings_path(&state);
     mappings.write(&state);
     let manifest = mappings.manifest();
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     assert_eq!(reusable(&lock, &host, &manifest), Ok(()));
     let unapproved = sample.manifest();
     assert_eq!(
@@ -394,7 +398,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
 
     let mark = state.join("cell-unstopped");
     std::fs::write(&mark, "").unwrap();
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let unstopped = probed(&inputs, &host, &lock).unwrap_err();
     assert!(unstopped.contains("reboot the host"), "{unstopped}");
     assert_eq!(std::fs::read(&mark).unwrap(), b"");
@@ -404,7 +408,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
 
     let release = host.proc().join("sys/kernel/osrelease");
     std::fs::write(&release, "6.1.0-other\n").unwrap();
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     assert_eq!(reusable(&lock, &host, &manifest), Err("Kernel".to_owned()));
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
@@ -414,7 +418,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     let loaded = host.sys().join("module/vfio_pci/srcversion");
     std::fs::write(&release, "6.1.0-wc\n").unwrap();
     std::fs::write(&loaded, "0000\n").unwrap();
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let unloaded = reusable(&lock, &host, &manifest).unwrap_err();
     assert!(unloaded.starts_with("Loaded("), "{unloaded}");
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
@@ -530,7 +534,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     mappings.write(&state);
     let path = mappings_path(&state);
     super::measure::mark(&state, BOOT).unwrap();
-    drop(OwnerLock::acquire(&state).unwrap());
+    drop(locked(&state));
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let random = host.proc().join("sys/kernel/random");
     let board = host.sys().join("devices/virtual/dmi/id");
@@ -541,7 +545,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         let mounts = format!("{genuine}tmpfs /{} tmpfs rw 0 0\n", inside.display());
         std::fs::write(&table, mounts).unwrap();
         assert_eq!(host.instance_and_boot(), None, "{}", covered.display());
-        let lock = OwnerLock::acquire(&state).unwrap();
+        let lock = locked(&state);
         let refused = probed(&inputs, &host, &lock).unwrap_err();
         assert_eq!(refused, "the host's identity");
         drop(lock);
@@ -553,7 +557,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     std::fs::write(&table, genuine).unwrap();
     let pair = (INSTANCE.to_owned(), BOOT.to_owned());
     assert_eq!(host.instance_and_boot(), Some(pair));
-    let lock = OwnerLock::acquire(&state).unwrap();
+    let lock = locked(&state);
     let held_off = probed(&inputs, &host, &lock).unwrap_err();
     assert!(held_off.contains("unproven in this boot"), "{held_off}");
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
