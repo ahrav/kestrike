@@ -3497,6 +3497,70 @@ fn an_over_bound_restart_report_counts_a_late_register_under_an_ended_key() {
     }
 }
 
+/// The restart reads the row above its reservation limits only under limits within `N_reg`; the table is the own
+/// registration beside the recorded standby on two controllers, three rows over two recorded pairs. Under limits
+/// above `N_reg` the count refuses `Excess` with the flip before the rows are read: read as the own Register beside
+/// a full table, the Report counts the two standby rows against the two recorded pairs and refuses `Unobserved`
+/// with no flip. Under limits below `N_reg` the rows are read, so the own pair holding beside the recorded rows
+/// refuses `Unobserved` with no flip, where the plain parse refuses the count `Excess` with the flip. Each
+/// refusal issues no bump and no later device command.
+#[test]
+fn the_row_above_the_limits_is_read_only_under_limits_within_the_bound() {
+    let limits = crate::storage::ReservationLimits::new(2, 2, 100, 100).unwrap();
+    let below = crate::failover::bounds::Bounds::new(1, 1, u64::MAX, 100, 100, 0).unwrap();
+    let at = Target::of(&shard_record(4));
+    for (case, bounds, own_holds, check, flip) in [
+        (
+            "limits above the bound",
+            below,
+            false,
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+        (
+            "limits below the bound",
+            restart().bounds,
+            true,
+            Check::Unobserved,
+            None,
+        ),
+    ] {
+        assert_ne!(limits.registrants(), bounds.registrant_max(), "{case}");
+        let narrow = Restart {
+            bounds,
+            limits,
+            ..restart()
+        };
+        let store = store(shard_record(4), with_standby());
+        let mut card = Card::new();
+        card.entries = vec![
+            Registrant {
+                holder: own_holds,
+                ..holder(own(), 1)
+            },
+            Registrant {
+                holder: !own_holds,
+                ..holder(standby_pair(), 2)
+            },
+            Registrant {
+                holder: false,
+                ..holder(standby_pair(), 3)
+            },
+        ];
+        let refused = narrow
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let hint = flip.is_none().then_some(at);
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (check, flip, hint),
+            "{case}"
+        );
+        assert_eq!(card.log, FULL[..4], "{case}");
+        assert_eq!(shard_now(&store).attempts, 4, "{case}: no bump");
+    }
+}
+
 /// Another instance than any test host's.
 pub(crate) const OTHER_INSTANCE: &str = "i-0aaaaaaaaaaaaaaa0";
 

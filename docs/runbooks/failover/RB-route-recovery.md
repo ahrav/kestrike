@@ -104,7 +104,7 @@ version wrote, with no valid root of this build's version beside it. Every attac
 other read, a restart or takeover whose shard record names a checkpoint included (the root gate that section of
 RB-blocker describes), so the entry reads the same label cold and warm, and neither `unsupported` nor
 `load-refused` arises for it. Its bring-up parks with a retirement request while its serving machine stands:
-`entries.serving` reads neither `withdrawn` nor `closed`, and the shard's row reads `RetirementRequested`. A
+`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. A
 bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
 attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md).
