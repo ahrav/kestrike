@@ -7,8 +7,8 @@ The harness is five things:
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
 3. the test function `warmed` in `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`;
-4. the two files `cell/phases_tests.rs` includes from `crates/kestrike-tools/tests/measure/`:
-   `tape.jsonl` and `samples.jsonl`;
+4. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
+   `tape.jsonl`, `samples.jsonl` and `workload.json`;
 5. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
 `cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
@@ -28,7 +28,7 @@ measure=crates/kestrike-tools/tests/measure
 tree=../kestrike-start
 
 git worktree add --detach "$tree" "$start"
-git archive "$head" "$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" \
+git archive "$head" "$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/workload.json" \
   | tar -x -C "$tree"
 git diff "$start" "$head" -- \
   crates/kestrike/src/storage/device/spdk/hardware_tests.rs \
