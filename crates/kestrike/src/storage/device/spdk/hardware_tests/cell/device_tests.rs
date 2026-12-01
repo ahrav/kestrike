@@ -9,7 +9,7 @@ use super::device::{Sessions, arena, authorities};
 use super::owner::{Cut, KEPT, Opened, Refused, Shape, store_absent};
 use super::owner_tests::{Scratch, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
-use super::phases_tests::{TAPE, plan};
+use super::phases_tests::{TAPE, form, plan};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -136,6 +136,8 @@ struct Draw {
     zeroed: bool,
     /// The rig held no attached driver.
     idle: bool,
+    /// The clock's last reading.
+    at_us: u64,
     sessions: Vec<u64>,
 }
 
@@ -154,6 +156,7 @@ struct Stored<'a, 'b> {
     /// `over` sets `left` to `interrupt.1` readings before it runs the stretch of ordinal `interrupt.0`.
     interrupt: Option<(usize, u32)>,
     left: &'b Cell<Option<u32>>,
+    now: &'b Cell<u64>,
 }
 
 impl<'a, 'b> Stored<'a, 'b> {
@@ -162,7 +165,7 @@ impl<'a, 'b> Stored<'a, 'b> {
         plan: &Plan,
         lock: &'b mut OwnerLock,
         dir: &'b Path,
-        left: &'b Cell<Option<u32>>,
+        (now, left): (&'b Cell<u64>, &'b Cell<Option<u32>>),
     ) -> Self {
         Self {
             sim: Sim::new(arena, plan.shape.bytes),
@@ -174,6 +177,7 @@ impl<'a, 'b> Stored<'a, 'b> {
             damage: None,
             interrupt: None,
             left,
+            now,
         }
     }
 
@@ -207,6 +211,7 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
             store_absent: store_absent(self.dir).unwrap(),
             zeroed: self.zeroed(),
             idle: !self.sim.attached(),
+            at_us: self.now.get(),
             sessions: Vec::new(),
         };
         if let Some((_, damage)) = (self.damage).filter(|(at, _)| *at == self.draws.len()) {
@@ -227,8 +232,17 @@ fn behind_zero(opens: usize, sessions: &[u64]) -> Draw {
         store_absent: true,
         zeroed: true,
         idle: true,
+        at_us: 0,
         sessions: sessions.to_vec(),
     }
+}
+
+fn standings(draws: &[Draw]) -> Vec<Draw> {
+    let untimed = |draw: &Draw| Draw {
+        at_us: 0,
+        ..draw.clone()
+    };
+    draws.iter().map(untimed).collect()
 }
 
 fn leftovers(dir: &Path) -> Vec<String> {
@@ -258,7 +272,7 @@ fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
-    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, &left);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
     assert!(!bench.zeroed() && !store_absent(dir).unwrap());
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
@@ -274,7 +288,18 @@ fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its
     assert_eq!((first.len(), &first[..3]), (4, &earlier[..]));
     assert!(first[2] < first[3]);
     let expected = [behind_zero(2, first), behind_zero(1, &first[..2])];
-    assert_eq!(bench.draws, expected);
+    assert_eq!(standings(&bench.draws), expected);
+    let (_, _, phases) = form(ran.samples.text());
+    let names: Vec<&str> = phases.iter().map(|phase| phase.name.as_str()).collect();
+    assert_eq!(names, ["load", "steady", "saturation", "restart", "refill"]);
+    let (load, restart, refill) = (&phases[0], &phases[3], &phases[4]);
+    assert!(bench.draws[0].at_us < load.begin_us);
+    assert!(
+        restart
+            .end_us
+            .is_some_and(|end_us| end_us < bench.draws[1].at_us)
+    );
+    assert!(bench.draws[1].at_us < refill.begin_us);
     let taken: Vec<u64> = (ran.opens.iter())
         .map(|open| open.session.unwrap())
         .collect();
@@ -296,14 +321,14 @@ fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_it
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
-    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, &left);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.interrupt = Some((2, 3));
     let cut = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
     assert_eq!(cut.cut.as_deref(), Some("clock"));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], bench.draws.len()), (&order[..], 1));
     let first = bench.draws[0].sessions.clone();
-    assert_eq!(bench.draws[0], behind_zero(2, &first));
+    assert_eq!(standings(&bench.draws), [behind_zero(2, &first)]);
     let span = super::owner::BUFFER_BYTES as usize;
     assert!(span < bench.prefix);
     let written = bench.sim.media.borrow()[..bench.prefix].to_vec();
@@ -318,13 +343,13 @@ fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_it
     assert!(first[3] < next[0]);
 
     left.set(None);
-    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, &left);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.sim.media = media;
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
     assert_eq!(ran.cut, None);
     assert_eq!(&first[..3], &earlier[..]);
     let expected = [behind_zero(2, &first), behind_zero(1, &first[..2])];
-    assert_eq!(bench.draws, expected);
+    assert_eq!(standings(&bench.draws), expected);
     let load = &ran.opens[0];
     assert_eq!(
         (load.open, load.owner_file, load.fallback),
@@ -357,7 +382,7 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
-    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, &left);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, unreadable_watermark));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
     assert_eq!(ran.cut, None);
@@ -365,20 +390,20 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
         behind_zero(2, &bench.draws[0].sessions),
         behind_zero(1, &earlier[..2]),
     ];
-    assert_eq!(bench.draws, expected);
+    assert_eq!(standings(&bench.draws), expected);
     assert_eq!(ran.opens[2].session, Some(earlier[0]));
     assert!(!dir.join(KEPT).exists());
     assert_eq!(leftovers(dir), ["soak-store"]);
     drop(bench);
     assert_eq!(numbers(&authorities(&mut lock, 1)), [earlier[2]]);
 
-    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, &left);
+    let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, no_mappings));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
     assert_eq!(ran.cut.as_deref(), Some("the soak store refuses a session"));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], ran.opens.len()), (&order[..], 2));
-    assert_eq!(bench.draws[1], behind_zero(1, &[]));
+    assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));
     assert!(bench.zeroed() && store_absent(dir).unwrap());
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
