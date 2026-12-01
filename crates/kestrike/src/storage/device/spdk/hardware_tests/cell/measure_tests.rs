@@ -606,6 +606,16 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path()).base();
+    let whole = super::inputs::Base {
+        run: "made-run-1".to_owned(),
+        cycle: 0,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: scratch.path().to_path_buf(),
+        limit_s: 600,
+        wc_manifest: "/etc/kestrike/wc.json".into(),
+    };
+    assert_eq!(inputs, whole);
     let line = identity(&inputs, "vol0abc", "nvme1n1");
     assert_eq!(
         line,
