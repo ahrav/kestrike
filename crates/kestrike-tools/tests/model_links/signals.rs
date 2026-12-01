@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{BINARY, PASS, command, text};
+use super::{BINARY, PASS, text};
 use crate::links::support::{ALL, Tree, object, string};
 use crate::pre_push_checks::push::subreaper;
 use crate::process_support::{Pinned, Stat, records};
@@ -84,7 +84,9 @@ enum Held {
 /// writes that answer runs the tool's handler before the tool reads it. Held at the first answer, the
 /// tool sends no second request; held at the last, `check` returns its pass or its refusals, and the
 /// tool prints neither. Each signalled arm exits 128 plus the signal's number with both streams empty
-/// and the stand-in reaped; the control arm sends no signal and the check passes.
+/// and the stand-in reaped; the control arm sends no signal and the check passes. `env` starts the tool
+/// with the three signals at their default actions, which a test run under a shell that ignores SIGINT
+/// or SIGHUP would otherwise hand it ignored, and execs it in place, so the pinned child is the tool.
 #[test]
 fn a_sigterm_while_the_stand_in_holds_its_first_answer_exits_143_and_reaps_the_child() {
     subreaper();
@@ -110,15 +112,19 @@ fn a_sigterm_while_the_stand_in_holds_its_first_answer_exits_143_and_reaps_the_c
             answers.len() - 1
         };
         let root = tree.root.clone().into_os_string();
-        let child = command(
-            &tree,
-            &tree.scratch.0,
-            &["check".as_ref(), "--root".as_ref(), &root],
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
+        let child = Command::new("/usr/bin/env")
+            .arg("--default-signal=INT,HUP,TERM")
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&root)
+            .env_clear()
+            .envs(tree.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("env starts");
         let tool = Pinned::child(&child);
         let mut held = writer(&tree.scratch.0.join("answers"));
         for line in &answers[..asked] {
