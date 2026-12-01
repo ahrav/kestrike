@@ -143,7 +143,34 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             "{kind} {entry}"
         );
         match (kind, attached) {
-            (DeviceKind::Ebs, Ok(disk)) => stop(disk, registration),
+            (DeviceKind::Ebs, Ok(disk)) => {
+                let log = calls();
+                let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
+                assert_eq!(
+                    (
+                        count(Call::GetFeature),
+                        count(Call::Admin),
+                        count(Call::ControllerData),
+                        count(Call::Namespace),
+                        count(Call::NamespaceFacts)
+                    ),
+                    (1, 1, 2, 2, 2),
+                    "{kind} {entry}: {log:?}"
+                );
+                let admin = log.iter().position(|&call| call == Call::Admin).unwrap();
+                assert_eq!(
+                    log[admin + 1..admin + 6],
+                    [
+                        Call::ControllerData,
+                        Call::ActiveNamespace,
+                        Call::Namespace,
+                        Call::NamespaceData,
+                        Call::NamespaceFacts
+                    ],
+                    "{kind} {entry}: {log:?}"
+                );
+                stop(disk, registration);
+            }
             (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
                 let log = calls();
                 let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
