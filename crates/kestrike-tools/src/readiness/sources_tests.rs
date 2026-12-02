@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Seek;
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -16,7 +17,6 @@ use crate::environ::{Environ, remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Integer, Object, Value};
-use crate::measurement_frame::test_support::Opens;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::measurement_frame::{Sources, repository_path};
 use crate::paths::tests::Scratch;
@@ -172,8 +172,66 @@ fn admitted_seam(used: &str, seam: &Object) {
 
 const FRAME_REASON: &str = "a path to no file reads stale with the reason it does not resolve";
 const ESCAPED_RUST: &str = "a Rust source below a folder spelled by escapes of its bytes";
+const UNDECODED: &str = " does not decode as its language reads it";
 
-fn stated(name: &str, used: &str, differs: &Value, result: &Value) -> bool {
+/// `anchor_paths` collects the first element of each array in `args["anchors"]` whose first element
+/// is text.
+fn anchor_paths(args: &Object) -> Vec<&str> {
+    let Some(Value::Array(anchors)) = args.get("anchors") else {
+        return Vec::new();
+    };
+    anchors
+        .iter()
+        .filter_map(|anchor| match anchor {
+            Value::Array(pair) => documents_support::text_of(pair.first()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// When `owner` and `kind` of `args` are text, `source_heads` returns the prefix `malformed runbook
+/// index: <owner> is STALE: its <kind> source <path>` for each path of [`anchor_paths`]. Otherwise it
+/// returns an empty vector.
+fn source_heads(args: &Object) -> Vec<String> {
+    let held = |key| documents_support::text_of(args.get(key));
+    let (Some(owner), Some(kind)) = (held("owner"), held("kind")) else {
+        return Vec::new();
+    };
+    anchor_paths(args)
+        .into_iter()
+        .map(|path| format!("malformed runbook index: {owner} is STALE: its {kind} source {path}"))
+        .collect()
+}
+
+/// `declares` matches `sentence` against `<head> declares the encoding <name>, which this check does
+/// not decode`. `<name>` must contain one or more ASCII letters, digits, hyphens, underscores or
+/// periods.
+fn declares(sentence: &str, head: &str) -> bool {
+    sentence
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_prefix(" declares the encoding "))
+        .and_then(|rest| rest.strip_suffix(", which this check does not decode"))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
+        })
+}
+
+/// `stated` returns true for these pairs of an override `differs` and a recorded `result`, each
+/// an object of one member, where `name`, `used` and `args` are the row's:
+///
+/// - under `source_text`, a `codec` text beside a recorded boolean `value` or a raised
+///   `UnicodeError`;
+/// - under the row [`FRAME_REASON`] of `anchored_source`, two refusals equal up to their first `does
+///   not resolve: `, where the recorded reason is `[Errno 2] <reason>: '<root>/<path>'`, `<reason>`
+///   being the override's reason and `<path>` a path of [`anchor_paths`];
+/// - under `anchored_source` in another row, a refusal that [`declares`] matches with a head of
+///   [`source_heads`], beside a recorded `value`, a raised `UnicodeError`, or the refusal of that
+///   head followed by [`UNDECODED`];
+/// - under the row [`ESCAPED_RUST`] of `anchored_source`, a `value` beside a recorded refusal.
+fn stated(name: &str, used: &str, args: &Object, differs: &Value, result: &Value) -> bool {
     let one = |outcome: &Value| {
         let Value::Object(outcome) = outcome else {
             return None;
@@ -191,23 +249,47 @@ fn stated(name: &str, used: &str, differs: &Value, result: &Value) -> bool {
         Value::String(sentence) => Some(sentence.to_string()),
         _ => None,
     };
+    let raised = recorded == "raised" && sentence(&was).as_deref() == Some("UnicodeError");
     match (key.as_str(), recorded.as_str()) {
-        ("codec", _) => used == "source_text" && sentence(&value).is_some(),
+        ("codec", _) => {
+            used == "source_text"
+                && sentence(&value).is_some()
+                && (raised || (recorded == "value" && matches!(was, Value::Bool(_))))
+        }
         ("refused", _) if name == FRAME_REASON => {
-            let reason = "does not resolve: ";
-            let head = |value: &Value| {
+            let parted = |value: &Value| {
                 sentence(value).and_then(|sentence| {
                     sentence
-                        .find(reason)
-                        .map(|at| sentence[..at + reason.len()].to_owned())
+                        .split_once("does not resolve: ")
+                        .map(|(head, reason)| (head.to_owned(), reason.to_owned()))
                 })
             };
-            recorded == "refused" && head(&value).is_some() && head(&value) == head(&was)
+            let (Some((head, reason)), Some((was_head, was_reason))) =
+                (parted(&value), parted(&was))
+            else {
+                return false;
+            };
+            used == "anchored_source"
+                && recorded == "refused"
+                && head == was_head
+                && anchor_paths(args)
+                    .into_iter()
+                    .any(|path| was_reason == format!("[Errno 2] {reason}: '<root>/{path}'"))
         }
         ("refused", _) => {
             used == "anchored_source"
                 && sentence(&value).is_some_and(|sentence| {
-                    sentence.ends_with(", which this check does not decode")
+                    source_heads(args).into_iter().any(|head| {
+                        declares(&sentence, &head)
+                            && match recorded.as_str() {
+                                "value" => true,
+                                "raised" => raised,
+                                "refused" => {
+                                    was == Value::String(format!("{head}{UNDECODED}").into())
+                                }
+                                _ => false,
+                            }
+                    })
                 })
         }
         ("value", "refused") => name == ESCAPED_RUST && used == "anchored_source",
@@ -263,10 +345,33 @@ fn bytes_of(value: &Value) -> Vec<u8> {
         .collect()
 }
 
+/// `rooted` substitutes `root` for `<root>` in the string values of `value`. When `text.to_str()`
+/// succeeds, `rooted` rewrites the first `PosixPath('<root><below>')` as `PosixPath(<repr>)`, where
+/// `<repr>` is [`Text::repr`] of `root` followed by `<below>` as it stands.
 fn rooted(value: &Value, root: &Path) -> Value {
+    fn text_in(text: &Text, root: &Text) -> Text {
+        let plain = |text: &Text| text.replace(&Text::from("<root>"), root);
+        let parts = text.to_str().and_then(|text| {
+            let (head, rest) = text.split_once("PosixPath('<root>")?;
+            let (below, tail) = rest.split_once("')")?;
+            Some((head, below, tail))
+        });
+        let Some((head, below, tail)) = parts else {
+            return plain(text);
+        };
+        let mut path = root.clone();
+        path.push_str(below);
+        crate::text::text!(
+            plain(&Text::from(head)),
+            "PosixPath(",
+            path.repr(),
+            ")",
+            plain(&Text::from(tail))
+        )
+    }
     fn rooted_in(value: &Value, root: &Text) -> Value {
         match value {
-            Value::String(text) => Value::String(text.replace(&Text::from("<root>"), root)),
+            Value::String(text) => Value::String(text_in(text, root)),
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| rooted_in(item, root)).collect())
             }
@@ -715,7 +820,7 @@ fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     for row in &rows {
         if let Some(differs) = row.differs {
             assert!(
-                stated(row.name, row.used, differs, row.result),
+                stated(row.name, row.used, row.args, differs, row.result),
                 "{}",
                 row.name
             );
@@ -974,8 +1079,8 @@ fn the_public_anchor_holds_a_source_to_the_input_limit() {
                 assert_eq!(
                     refusal.sentence().to_string(),
                     format!(
-                        "{what} PosixPath('{}') exceeds {limit} bytes",
-                        file.display()
+                        "{what} PosixPath({}) exceeds {limit} bytes",
+                        Text::from_os(file.as_os_str()).repr()
                     )
                 );
             }
@@ -1331,32 +1436,74 @@ fn a_seam_outside_its_form_fails_the_case() {
     }
 }
 
+/// Each rejected case has an accepted case whose guard inputs match except for one.
 #[test]
 fn a_difference_outside_the_stated_ones_fails_the_guard() {
-    let refused = |sentence: &str| object_of(&[("refused", text_value(sentence))]);
-    let value = Value::Object(object_of(&[("value", Value::Array(Vec::new()))]));
-    let codec = Value::Object(object_of(&[("codec", text_value("latin-1"))]));
-    let encoding = Value::Object(refused(
-        "x declares the encoding y, which this check does not decode",
-    ));
-    let recorded = Value::Object(refused("x does not resolve: [Errno 2] gone"));
-    let reason = Value::Object(refused("x does not resolve: gone"));
-    let other = Value::Object(refused("y does not resolve: gone"));
-    for (name, used, differs, held) in [
-        ("a row", "source_text", &codec, true),
-        ("a row", "anchored_source", &codec, false),
-        ("a row", "anchored_source", &encoding, true),
-        ("a row", "check_sections", &encoding, false),
-        (FRAME_REASON, "anchored_source", &reason, true),
-        (FRAME_REASON, "anchored_source", &other, false),
-        (FRAME_REASON, "anchored_source", &value, false),
-        (ESCAPED_RUST, "anchored_source", &value, true),
-        ("a row", "anchored_source", &value, false),
+    let outcome = |key: &str, value: Value| Value::Object(object_of(&[(key, value)]));
+    let refused = |sentence: String| outcome("refused", text_value(&sentence));
+    let args = object_of(&[
+        ("owner", text_value("runbook demo")),
+        ("kind", text_value("action")),
+        (
+            "anchors",
+            Value::Array(vec![Value::Array(vec![
+                text_value("scripts/x.py"),
+                text_value("def check"),
+            ])]),
+        ),
+    ]);
+    let head = "malformed runbook index: runbook demo is STALE: its action";
+    let digests = outcome("value", Value::Array(Vec::new()));
+    let decodes = outcome("value", Value::Bool(true));
+    let error = outcome("raised", text_value("UnicodeError"));
+    let other_error = outcome("raised", text_value("ValueError"));
+    let codec = outcome("codec", text_value("latin-1"));
+    let words = "declares the encoding latin-1, which this check does not decode";
+    let encoding = refused(format!("{head} source scripts/x.py {words}"));
+    let elsewhere = refused(format!("{head} source scripts/y.py {words}"));
+    let longer = refused(format!("{head} source scripts/x.py {words} here"));
+    let undecoded = refused(format!("{head} source scripts/x.py{UNDECODED}"));
+    let anchor = format!(
+        "{head} anchor scripts/x.py 'def check' does not resolve as production code: path \
+         scripts/x.py does not resolve: "
+    );
+    let system = "No such file or directory";
+    let missing = refused(format!("{anchor}[Errno 2] {system}: '<root>/scripts/x.py'"));
+    let unnumbered = refused(format!("{anchor}{system}: '<root>/scripts/x.py'"));
+    let reason = refused(format!("{anchor}{system}"));
+    let changed = refused(format!("{anchor}Permission denied"));
+    let other = refused(format!("{}{system}", anchor.replace("demo", "other")));
+    for (name, used, differs, recorded, held) in [
+        ("a row", "source_text", &codec, &decodes, true),
+        ("a row", "source_text", &codec, &error, true),
+        ("a row", "source_text", &codec, &other_error, false),
+        ("a row", "source_text", &codec, &digests, false),
+        ("a row", "source_text", &codec, &undecoded, false),
+        ("a row", "anchored_source", &codec, &decodes, false),
+        ("a row", "anchored_source", &encoding, &digests, true),
+        ("a row", "anchored_source", &encoding, &undecoded, true),
+        ("a row", "anchored_source", &encoding, &error, true),
+        ("a row", "anchored_source", &encoding, &other_error, false),
+        ("a row", "anchored_source", &encoding, &missing, false),
+        ("a row", "anchored_source", &elsewhere, &digests, false),
+        ("a row", "anchored_source", &elsewhere, &undecoded, false),
+        ("a row", "anchored_source", &longer, &digests, false),
+        ("a row", "check_sections", &encoding, &digests, false),
+        (FRAME_REASON, "anchored_source", &reason, &missing, true),
+        (FRAME_REASON, "anchored_source", &changed, &missing, false),
+        (FRAME_REASON, "anchored_source", &other, &missing, false),
+        (FRAME_REASON, "anchored_source", &reason, &unnumbered, false),
+        (FRAME_REASON, "anchored_source", &reason, &digests, false),
+        (FRAME_REASON, "check_action", &reason, &missing, false),
+        (FRAME_REASON, "anchored_source", &digests, &missing, false),
+        (ESCAPED_RUST, "anchored_source", &digests, &missing, true),
+        (ESCAPED_RUST, "anchored_source", &digests, &digests, false),
+        ("a row", "anchored_source", &digests, &missing, false),
     ] {
         assert_eq!(
-            stated(name, used, differs, &recorded),
+            stated(name, used, &args, differs, recorded),
             held,
-            "{name} {used} {differs:?}"
+            "{name} {used} {differs:?} {recorded:?}"
         );
     }
 }
@@ -1446,6 +1593,9 @@ fn one_seen_holds_a_source_across_actions_and_sections() {
     );
 }
 
+/// The duplicate `twin` shares `opened`'s offset, so `twin.stream_position()` reports how many bytes
+/// `read_limited` read from the descriptor. The read step receives each file the walk opens for an
+/// anchor, so `handed` counts those files.
 #[test]
 fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     let planted = base_planted();
@@ -1455,9 +1605,19 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     );
     let owner = Text::from("runbook demo");
     let file = planted.root.join("crates/x/src/store.rs");
-    let folder = file.parent().expect("a file has a directory");
     let size = fs::metadata(&file).expect("the source has a status").len();
-    let check = |steps: &Steps<'_>| {
+    let handed = Cell::new(0_usize);
+    let offset = Cell::new(None);
+    let observed = |opened: fs::File, at: &Path, what: &Text, limit| {
+        handed.set(handed.get() + 1);
+        let mut twin = opened.try_clone().expect("the descriptor is duplicated");
+        let got = read_limited(opened, at, what, limit);
+        offset.set(Some(twin.stream_position().expect("the offset reads")));
+        got
+    };
+    let check = |limit, locate: super::Locate<'_>| {
+        handed.set(0);
+        offset.set(None);
         anchored(
             &owner,
             "action",
@@ -1465,48 +1625,30 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
             &symbol,
             &mut Seen::default(),
             &mut built(&planted.root, &planted.tools),
-            steps,
+            &Steps {
+                limit,
+                read: &observed,
+                locate,
+            },
         )
         .map(|_| ())
         .map_err(|refusal| refusal.sentence().to_string())
     };
     for (limit, read) in [(size, true), (size - 1, false)] {
-        let mut watch = Opens::of(folder);
-        let got = check(&Steps {
-            limit,
-            read: &read_limited,
-            locate: &repository_path,
-        });
+        let got = check(limit, &repository_path);
         let refused = format!(
-            "runbook demo action source PosixPath('{}') exceeds {limit} bytes",
-            file.display()
+            "runbook demo action source PosixPath({}) exceeds {limit} bytes",
+            Text::from_os(file.as_os_str()).repr()
         );
         assert_eq!(got, if read { Ok(()) } else { Err(refused) });
-        let accessed = watch.accessed();
-        assert_eq!(
-            accessed.iter().any(|name| name == "store.rs"),
-            read,
-            "{accessed:?}"
-        );
+        assert_eq!(offset.get(), Some(if read { size } else { 0 }));
     }
     let missed =
         |_: &Path, named: &Text| Err(crate::text::text!("path ", named, " does not resolve"));
-    for (locate, opened) in [
-        (&missed as super::Locate<'_>, false),
-        (&repository_path, true),
-    ] {
-        let mut watch = Opens::of(folder);
-        let _ = check(&Steps {
-            limit: super::INPUT_LIMIT,
-            read: &read_limited,
-            locate,
-        });
-        let names = watch.opened();
-        assert_eq!(
-            names.iter().any(|name| name == "store.rs"),
-            opened,
-            "{names:?}"
-        );
+    for (locate, opened) in [(&missed as super::Locate<'_>, 0), (&repository_path, 1)] {
+        let got = check(super::INPUT_LIMIT, locate);
+        assert_eq!(got.is_ok(), opened == 1, "{got:?}");
+        assert_eq!(handed.get(), opened);
     }
 }
 

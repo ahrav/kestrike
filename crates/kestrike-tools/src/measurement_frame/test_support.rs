@@ -70,16 +70,6 @@ impl Opens {
     /// `opened` returns the names of the entries opened since its last call, in order; a read that
     /// fails other than with `WouldBlock` fails the case.
     pub(crate) fn opened(&mut self) -> Vec<String> {
-        self.named(libc::IN_OPEN)
-    }
-
-    /// `accessed` returns the names of the entries read since the watch's last call, in order, under
-    /// the queue's merging of identical events.
-    pub(crate) fn accessed(&mut self) -> Vec<String> {
-        self.named(libc::IN_ACCESS)
-    }
-
-    fn named(&mut self, kind: u32) -> Vec<String> {
         let mut names = Vec::new();
         let mut records = vec![0_u8; 1 << 16];
         loop {
@@ -100,7 +90,7 @@ impl Opens {
                 let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
                     .expect("a name length fits in usize");
                 let name = &records[at + head..at + head + length];
-                if mask & kind != 0 {
+                if mask & libc::IN_OPEN != 0 {
                     let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
                     names.push(String::from_utf8_lossy(&name[..end]).into_owned());
                 }

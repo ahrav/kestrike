@@ -10,40 +10,28 @@
 //! sources `act`.
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use super::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
+use crate::acceptance::lane_support::{
+    Bench, DOCUMENT, REPORT, adapter_at, directory, made, populate, string_of, verifier,
+};
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
-
-static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
-    json::parse_unique(include_str!("lane_recorded.json")).expect("the recorded document is JSON")
-});
 
 const LONG: Duration = Duration::from_secs(60);
 
 const ROLE: &str = "KESTRIKE_LANE_ROLE";
 const STARTED: &str = "KESTRIKE_LANE_STARTED";
-
-const REPORT: &str = "{\"obligations\": [], \"refusals\": []}\n";
-
-fn string_of(value: Option<&Value>) -> Option<&str> {
-    match value {
-        Some(Value::String(text)) => text.to_str(),
-        _ => None,
-    }
-}
 
 fn recorded_rows(document: &Value) -> Result<&[Value], String> {
     let Value::Object(document) = document else {
@@ -80,13 +68,6 @@ fn recorded_rows(document: &Value) -> Result<&[Value], String> {
 
 fn rows() -> &'static [Value] {
     recorded_rows(&DOCUMENT).expect("the recorded document names its recording")
-}
-
-fn verifier() -> &'static str {
-    let Value::Object(document) = &*DOCUMENT else {
-        unreachable!("the document is an object")
-    };
-    string_of(document.get("verifier")).expect("the document holds the verifier")
 }
 
 fn row_named(name: &str) -> &'static Object {
@@ -146,125 +127,6 @@ fn ending(status: Option<&Value>) -> String {
             other => panic!("a signal is a number, not {other:?}"),
         },
         Some(other) => panic!("a status is a code or a signal, not {other:?}"),
-    }
-}
-
-fn made(path: &Path, bytes: &[u8]) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    file.write_all(bytes)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
-fn directory(path: &Path) {
-    DirBuilder::new()
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
-fn populate(top: &Path) {
-    directory(&top.join("lane"));
-    for (name, bytes) in [
-        ("lane/receipt.json", "{}"),
-        ("catalog.json", "{\"records\": []}"),
-        ("expected.json", "{\"cases\": []}"),
-        ("verify-receipts.py", verifier()),
-        ("stdout", REPORT),
-        ("stderr", ""),
-        ("act", "exit 0\n"),
-    ] {
-        made(&top.join(name), bytes.as_bytes());
-    }
-}
-
-fn pinned_at(top: &Path) -> [Text; 2] {
-    ["catalog.json", "expected.json"].map(|name| {
-        fs::read(top.join(name)).map_or_else(
-            |_| Text::from("0".repeat(64)),
-            |data| hexdigest(&data).into(),
-        )
-    })
-}
-
-fn adapter_at(top: &Path, limit: Duration) -> LaneAdapter {
-    LaneAdapter {
-        interpreter: PathBuf::from("/bin/sh"),
-        verifier: top.join("verify-receipts.py"),
-        catalog: top.join("catalog.json"),
-        quint: top.join("expected.json"),
-        top: top.to_path_buf(),
-        limit,
-        pinned: pinned_at(top),
-        environ: Vec::new(),
-    }
-}
-
-/// `Bench` keeps one case's lane files in a private scratch directory, which the child uses as its
-/// working directory.
-struct Bench {
-    scratch: Scratch,
-}
-
-impl Bench {
-    fn new(label: &str) -> Self {
-        let bench = Self {
-            scratch: Scratch::new(label),
-        };
-        populate(bench.top());
-        bench
-    }
-
-    fn top(&self) -> &Path {
-        &self.scratch.0
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.top().join(name)
-    }
-
-    fn text(&self, name: &str) -> Text {
-        Text::from_os(self.path(name).as_os_str())
-    }
-
-    fn put(&self, name: &str, bytes: &[u8]) {
-        let new = self.path(&format!("{name}.put"));
-        made(&new, bytes);
-        fs::rename(&new, self.path(name)).expect("the new file takes the name");
-    }
-
-    fn remove(&self, name: &str) {
-        fs::remove_file(self.path(name)).expect("the file is removed");
-    }
-
-    fn adapter(&self, limit: Duration) -> LaneAdapter {
-        adapter_at(self.top(), limit)
-    }
-
-    /// `starts` holds one list for each `start` line of the log: the lines behind it, which the
-    /// stand-in writes as its working directory, its own path and its arguments.
-    fn starts(&self) -> Vec<Vec<OsString>> {
-        let log = match fs::read(self.path("log")) {
-            Ok(log) => log,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => panic!("the log is read: {error}"),
-        };
-        let mut starts: Vec<Vec<OsString>> = Vec::new();
-        for line in log
-            .strip_suffix(b"\n")
-            .unwrap_or(&log)
-            .split(|&byte| byte == b'\n')
-        {
-            match starts.last_mut() {
-                _ if line == b"start" => starts.push(Vec::new()),
-                Some(start) => start.push(OsString::from_vec(line.to_vec())),
-                None => panic!("the log opens with a start"),
-            }
-        }
-        starts
     }
 }
 
