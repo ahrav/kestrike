@@ -109,14 +109,14 @@ pub enum ShardState {
     /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
     ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
-    ///   that has not failed is the one candidate, so its bound names the cause on the tick the release pass drops
-    ///   that slot. Each host classified as `Closed`
+    ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
     ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
-    /// The named standby's host reads unknown or in conflict.
+    /// The shard has no need, and the host of its named standby, which holds a live attach of the active volume with
+    /// its pair enrolled, reads unknown or in conflict.
     StandbyUnknown,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,

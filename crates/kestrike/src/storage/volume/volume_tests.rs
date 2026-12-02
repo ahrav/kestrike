@@ -149,6 +149,16 @@ fn storage_on(
     storage_edited(payload_bytes, shares, record, body_cap, |_| {})
 }
 
+pub(super) fn storage_of(payload_units: usize) -> Storage<TestPlatform> {
+    storage_on(
+        payload_units * IO_UNIT,
+        (2, 2, 0),
+        RecordConfig { chunk_len: CHUNK },
+        BODY_CAP,
+    )
+    .expect("valid")
+}
+
 /// The default storage of `read_ops` read records whose volume configuration `edit` changes before validation.
 pub(super) fn storage_changed(
     read_ops: u32,
