@@ -426,7 +426,8 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
             Decision::Refused(MetadataOutcome::OtherDevice)
         }
         (Labeled::Committed(_), None) => Decision::Refused(MetadataOutcome::BlankDevice),
-        _ => decided,
+        (Labeled::Unlabeled | Labeled::Pending(_), None)
+        | (Labeled::Pending(_) | Labeled::Committed(_), Some(_)) => decided,
     }
 }
 
@@ -462,12 +463,7 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
     if carried {
         return None;
     }
-    [(Slot::A, a), (Slot::B, b)]
-        .into_iter()
-        .find(|(_, probed)| probed.is_none())
-        .map_or(Some(MetadataOutcome::BlankDevice), |(slot, _)| {
-            Some(MetadataOutcome::SlotUnreadable { slot })
-        })
+    Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
 }
 
 #[cfg(test)]
