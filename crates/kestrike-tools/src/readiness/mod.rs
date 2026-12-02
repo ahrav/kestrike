@@ -8,6 +8,7 @@ mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
 mod effect;
+mod entry;
 mod gamedays;
 mod inputs;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
     readings, routed, shown, stated_effect, unlived,
 };
+pub use entry::{check_entry, check_rehearsal, read_index};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,

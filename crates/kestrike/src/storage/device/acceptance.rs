@@ -310,7 +310,7 @@ const _: () = {
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
 /// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
 /// unit below [`UNIT_BYTES`] bytes.
-pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
+pub(crate) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 

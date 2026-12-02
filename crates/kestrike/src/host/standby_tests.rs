@@ -2360,16 +2360,19 @@ fn a_single_reach_role_read_ends_the_arm_in_its_first_period_and_the_recovery_re
 
         let holder = holder_on(volume_id(), owner_host(), instance_of(owner_host()));
         let next = role(&mut client(&store), shard(), &holder).unwrap();
-        assert_eq!(next, Role::SingleReach, "{reach:?}");
+        assert_eq!(next, Role::Restart, "{reach:?}");
         let arena = arena_with(16, 9);
         let clock = Ticking::default();
         let pair = super::recover_tests::role_pair(next, &store);
         let disk = super::fencer_tests::host(&registry, pair, 1).0;
         let recovery = super::recover_tests::recovered(next, &store, disk, &arena, &clock);
         let (exit, device) = super::recover_tests::ended(recovery);
+        let stored = crate::failover::restart::tests::shard_now(&store);
         assert_eq!(
             exit,
-            Exit::Refused(super::Refusal::SingleReach),
+            Exit::Held {
+                recovery: crate::failover::retire::Target::of(&stored)
+            },
             "{reach:?}"
         );
         assert!(matches!(device, Release::Unconnected), "{reach:?}");
