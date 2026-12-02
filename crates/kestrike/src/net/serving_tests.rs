@@ -96,6 +96,11 @@ fn mask_one(how: libc::c_int, signal: libc::c_int) {
         unsafe { libc::pthread_sigmask(how, &super::serving::only(signal), std::ptr::null_mut()) },
         0
     );
+    assert_eq!(
+        thread_blocks(signal),
+        how == libc::SIG_BLOCK,
+        "the fixture's mask change took effect on signal {signal}"
+    );
 }
 
 /// A start that must be refused: its panic's message, with any `Serving` it built dropped.
@@ -467,6 +472,7 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
         assert_ne!(held.0, inherited.0, "the later install holds SIGTERM");
         mask_one(libc::SIG_BLOCK, libc::SIGTERM);
         let blocked = thread_mask();
+        assert!(blocked[bit(libc::SIGTERM)], "the premise: SIGTERM blocked");
         let beside = Serving::try_installed().map(drop);
         assert_eq!(
             beside.map_err(|error| (error.raw_os_error(), error.to_string())),
