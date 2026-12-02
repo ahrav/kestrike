@@ -548,8 +548,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if let Target::Probe(slot) = target
                     && self.warm_rooting()
+                    && self.metadata.wider.is_none()
                 {
-                    // A warm bootstrap's root that cannot be read shows no format; the warm load decides the volume.
+                    // The warm bootstrap treats an unreadable nominal root as an inconclusive format probe; the warm load decides the volume.
                     self.probed(slot, None);
                     return 0;
                 }
