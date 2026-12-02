@@ -204,6 +204,11 @@ impl FormatSet {
     /// refuses a stored volume record that names a shard at its length check, and the comparison does not show it.
     /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
     /// writes 2 to 3 beside this one in both directions.
+    ///
+    /// The recovery block family declares the atomic and the sealed root versions readable and the atomic version
+    /// writable, so the gate admits a peer that writes sealed roots. When a device's acceptance record yields the
+    /// sealed verdict, this build's attach returns `SpdkAttachError::Unsupplied`, so a volume of sealed roots stays
+    /// unattached under a rollback the gate accepts.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {

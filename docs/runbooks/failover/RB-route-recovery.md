@@ -6,8 +6,8 @@
 | Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
-| Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable`. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
+| Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `slot-unreadable`, `other-device` or `blank-device`. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
 | Decision authority | `{oncall}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` on a host report, which no row reads (an observation with no alarm). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row reads (an observation with no alarm); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -87,8 +87,9 @@ with that alarm record.
 ## An owner entry that reads `entries.metadata` `other-device` or `blank-device`
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
-found a device that is not the recorded one; it wrote nothing and the bring-up holds with no retirement request,
-cold or warm. Open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
+found a root pair the label does not admit (`other-device`), or two invalid root slots under a committed label
+(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. Neither label
+alone shows which device stands behind the name: retain the root slots and the record. Open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
@@ -117,7 +118,9 @@ other read, a restart or takeover whose shard record names a checkpoint included
 RB-blocker describes), so the entry reads the same label cold and warm, and neither `unsupported` nor
 `load-refused` arises for it. The one exception is the root of a longer
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, and a warm attach
-reads it as invalid. Its bring-up parks with a retirement request while its serving machine stands:
+reads it as invalid. On a shard of single reach (`Instance` or `Attached`) the bring-up ends `entries.ended` `fault`
+with no retirement request, since the record names no spare; open RB-blocker at step 1 the same way. On a shard of
+shared reach its bring-up parks with a retirement request while its serving machine stands:
 `entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. A
 bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
 attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two

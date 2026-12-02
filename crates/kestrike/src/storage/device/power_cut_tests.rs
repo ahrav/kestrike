@@ -1015,6 +1015,43 @@ fn a_device_whose_facts_report_no_cache_refuses_to_show_one() {
 }
 
 #[test]
+fn a_cut_after_a_substitute_keeps_the_substitute_s_bytes_over_an_uncovered_write() {
+    use super::sim::substitute;
+    let mut undone = false;
+    for seed in 0..32 {
+        for named in [true, false] {
+            let arena = arena();
+            let store = media(CAPACITY);
+            let mut run = Run::over(
+                &arena,
+                Kind::Reporting,
+                REPORTED.cost,
+                REPORTED.journal_bytes,
+                Rc::clone(&store),
+            );
+            run.write(1, block(0));
+            run.control.post(token(1));
+            let with = media(CAPACITY);
+            with.borrow_mut().fill(0x5a);
+            match named {
+                true => substitute(&store, &with, &[&run.control]),
+                false => store.borrow_mut().copy_from_slice(&with.borrow()),
+            }
+            run.control.cut(seed);
+            let kept = run.control.device(0, CAPACITY as usize) == *with.borrow();
+            match named {
+                true => assert!(kept, "seed {seed}: the cut keeps the substitute"),
+                false => undone |= !kept,
+            }
+        }
+    }
+    assert!(
+        undone,
+        "control: a copy the device's cache never saw is undone by some cut"
+    );
+}
+
+#[test]
 fn a_step_of_positive_cost_ends_when_the_clock_passes_it() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);

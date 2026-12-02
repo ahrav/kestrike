@@ -42,10 +42,6 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
     }
 }
 
-fn attached_s3() -> crate::storage::device::Assumed {
-    crate::storage::device::assume_supplies(DeviceKind::Hdd)
-}
-
 /// An admission that passes.
 fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
@@ -1071,7 +1067,6 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
     let mut off_table = mapped(DeviceKind::Nvme);
     off_table.pci = (0x1d0f, 0x8061);
     let arena = arena_with(16, 9);
-    let _assumed = attached_s3();
     let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
         &HostGate::qualified(),
         &off_table,

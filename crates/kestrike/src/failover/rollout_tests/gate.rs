@@ -359,6 +359,39 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 }
 
 #[test]
+fn a_writer_of_the_sealed_root_version_is_admitted_beside_this_build_in_both_directions() {
+    let reader = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let unread = Family::RecoveryBlock;
+    let with_recovery = |versions: Versions| {
+        let mut rows = Family::ALL.map(|family| reader.versions(family));
+        rows[unread.position()] = versions;
+        FormatSet::new(rows).unwrap()
+    };
+    let before = with_recovery(Versions::one(atomic));
+    let writer = with_recovery(Versions::both(atomic, sealed));
+    for (what, present, target, expected) in [
+        ("the writer as the target", reader, writer, Ok(())),
+        ("the writer rolled back", writer, reader, Ok(())),
+        (
+            "the writer over a reader of the atomic version alone",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back to a reader of the atomic version alone",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);

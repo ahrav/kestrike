@@ -1240,9 +1240,6 @@ pub use record::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::LSN_LIMIT;
-pub(crate) use recovery::Labeled;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
@@ -1279,6 +1276,8 @@ pub use recovery::{
     EvictCause, FormatId, GuardedLoad, HostShare, LoadEvent, LoadLimits, LoadRefusal,
     MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::{LSN_LIMIT, Labeled};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{next_session, restart_sessions, session_at, upcoming_session};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

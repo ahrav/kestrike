@@ -41,6 +41,7 @@ struct Timed {
     clock: Rc<Cell<u64>>,
     outage: Rc<Cell<(u64, u64)>>,
     latency: Rc<Cell<u64>>,
+    write_latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
     fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
@@ -60,6 +61,7 @@ impl Store for Timed {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.clock.set(self.clock.get() + self.write_latency.get());
         match self.fail.borrow_mut().pop_front().flatten() {
             Some(outcome) => outcome,
             None => self.inner.write(key, write),
@@ -117,15 +119,18 @@ impl World {
     }
 
     fn over(store: Shared) -> Self {
-        rewrite(&store, |record| {
-            *record = crate::storage::store_tests::instance_reach(*record)
-        });
+        if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
+            rewrite(&store, |record| {
+                *record = crate::storage::store_tests::instance_reach(*record)
+            });
+        }
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
             clock: Rc::clone(&clock),
             outage: Rc::new(Cell::new((0, 0))),
             latency: Rc::new(Cell::new(0)),
+            write_latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
             fail: Rc::default(),
         };
@@ -270,6 +275,7 @@ macro_rules! started {
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut $owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -1244,15 +1250,6 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     })
 }
 
-fn single_reach(record: ShardRecord) -> ShardRecord {
-    ShardRecord {
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
-        ..record
-    }
-}
-
 fn holding(record: &ShardRecord) -> Shared {
     crate::storage::store_tests::planted(record)
 }
@@ -1708,14 +1705,14 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::ActivationRecord)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
             "a read that names the tenure shows no successor"
         );
         assert!(!owner.has_successor());
         assert_eq!(
             owner.authority_flip(),
             None,
-            "a mismatch of the host's own binding requests no flip"
+            "the mismatch requests no flip"
         );
         assert!(
             !owner.record_window_open(world.now()),
@@ -1723,14 +1720,12 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         );
         assert_eq!(
             super::ended(&owner),
-            Some(Exit::Rerun(crate::host::Rerun::Withdrawn)),
-            "the serving loop's exit rule reruns the tenure with the volume retained"
+            Some(Exit::Fault(crate::host::duties::MISBOUND.to_owned())),
+            "the serving loop's exit rule ends the tenure as a fault"
         );
     });
 }
 
-/// When both reads are unanswered and the holder names a volume different from the bump's, the owner withdraws the
-/// record-basis tenure with `Cause::ActivationRecord`, a cause that names no successor and requests no flip.
 #[test]
 fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
 {
@@ -1745,7 +1740,7 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
         owner.observe_shard_view(other, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::ActivationRecord)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
         );
         assert!(!owner.has_successor(), "no read showed a successor");
         assert_eq!(owner.authority_flip(), None, "no read, no flip request");
@@ -1778,7 +1773,109 @@ fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip
             None,
             "the mismatch raises no flip request on a withdrawn tenure"
         );
+        owner.authority_event(Event::Withdraw(Cause::Attachment), world.now());
+        assert_eq!(
+            owner.authority_flip(),
+            Some(owner.tenure().target()),
+            "control: a retirement trigger on the same machine requests the flip"
+        );
     });
+}
+
+#[test]
+fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    let world = World::new();
+    started!(world, owner, _control, _gate);
+    inline(|| {
+        assert_eq!(
+            owner.authority_state(),
+            State::PreBoundary,
+            "premise: before the crossing"
+        );
+        owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
+        let (_, _, expired) = owner.serving_window();
+        assert!(
+            expired.is_some_and(|at| at <= world.serving()),
+            "the expiry is held to the authority's sample: {expired:?}"
+        );
+    });
+}
+
+type Stepped = (
+    bool,
+    Option<u64>,
+    u64,
+    (Option<u64>, Option<u64>, Option<u64>),
+    (Option<u64>, Option<u64>, Option<u64>),
+    u64,
+);
+
+fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        world.clock.set(world.now() + 7);
+        let before = owner.serving_window();
+        let ahead = world.now() + (1 << 40);
+        owner.authority_event(event(ahead), world.now());
+        let open = owner.record_window_open(world.now());
+        let after = owner.serving_window();
+        let refreshed = owner.withhold().refreshed_at();
+        (open, refreshed, ahead, before, after, world.serving())
+    })
+}
+
+#[test]
+fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, _, _, (start, _, _), after, sample) =
+        stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
+    assert!(!open, "the failed read closes the window now");
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
+}
+
+#[test]
+fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, _, _, (start, _, _), after, sample) = stepped_ahead(|now| Event::Expire { now });
+    assert!(!open, "the expiry closes the window now");
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
+}
+
+#[test]
+fn a_bare_refresh_sampled_past_the_authority_s_own_refreshes_the_withhold_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, refreshed, ahead, before, after, sample) = stepped_ahead(|at| Event::Refresh { at });
+    assert_eq!(
+        refreshed,
+        Some(sample),
+        "the withhold refreshes at the authority's sample"
+    );
+    assert_eq!(after, before, "a bare refresh moves no window bound");
+    assert!(
+        open,
+        "a bare refresh leaves the window as the naming read set it"
+    );
+    assert!(
+        refreshed.is_some_and(|at| at < ahead),
+        "the withhold refreshes no later than the authority's sample: {refreshed:?}"
+    );
 }
 
 /// A pre-crossing observation latches volume B. The first observation after the crossing, a holder of the bump's
@@ -2719,54 +2816,63 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
     });
 }
 
-fn renews_after_crossing(edit: impl FnOnce(ShardRecord) -> ShardRecord) -> Option<u64> {
-    let world = World::new();
-    let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client);
-    started!(world, owner, control, gate);
-    inline(|| {
-        cross(&mut owner, &control, &gate, &world);
-        crate::failover::takeover::tests::rewrite(&world.store, edit);
-        world.clock.set(world.now() + STEP);
-        assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
-        window_start(&owner)
-    })
-}
-
-fn shared(record: ShardRecord) -> ShardRecord {
-    ShardRecord {
-        reach: crate::failover::records::Reach::Shared,
-        label: None,
-        binding: None,
-        ..record
-    }
-}
-
 #[test]
-fn a_naming_read_of_a_shared_record_renews_no_record_basis_window() {
-    let empty = |record: ShardRecord| ShardRecord {
-        checkpoint: Some(crate::failover::records::NamedCheckpoint {
-            slot: 0,
-            session: crate::net::ownership::session_of(record.generation.get() as u32, 1),
-            capture: 1,
-            units: 0,
-        }),
-        ..shared(record)
-    };
-    assert_eq!(
-        renews_after_crossing(shared),
-        None,
-        "a matching naming read of shared reach renews no window"
-    );
-    assert_eq!(
-        renews_after_crossing(empty),
-        None,
-        "a matching naming read of shared reach with a zero-unit checkpoint renews no window"
-    );
-    assert!(
-        renews_after_crossing(|record| record).is_some(),
-        "the same naming read of single reach renews the window"
-    );
+fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    for shared in [true, false] {
+        let world = World::new();
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        started!(world, owner, control, gate);
+        inline(|| {
+            cross(&mut owner, &control, &gate, &world);
+            advance(&mut owner, &world, STEP);
+            assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+            let opened = owner.serving_window();
+            assert!(
+                opened.0.is_some(),
+                "premise: the single-reach read opens the window"
+            );
+            if shared {
+                rewrite(&world.store, |record| {
+                    *record = ShardRecord {
+                        reach: Reach::Shared,
+                        label: None,
+                        binding: None,
+                        ..*record
+                    };
+                });
+            }
+            advance(&mut owner, &world, PERIOD);
+            let (_, named) = shard_now(&world.store);
+            let at = world.serving();
+            let renewed = owner.authority_renewal(naming_of(named, at), world.now());
+            match shared {
+                true => {
+                    assert_eq!(
+                        renewed,
+                        Outcome::Rejected(Rejection::Unsupported {
+                            state: owner.authority_state()
+                        })
+                    );
+                    assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+                    assert_eq!(
+                        owner.serving_window(),
+                        opened,
+                        "the open window keeps its bounds"
+                    );
+                }
+                false => {
+                    assert!(!matches!(renewed, Outcome::Rejected(_)), "{renewed:?}");
+                    assert!(
+                        owner.serving_window().1 > opened.1,
+                        "the single-reach control extends the window"
+                    );
+                }
+            }
+        });
+    }
 }
 
 #[path = "serve_label_tests.rs"]

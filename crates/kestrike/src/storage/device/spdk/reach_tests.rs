@@ -14,7 +14,7 @@ use crate::native::{
     ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
 };
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
-use crate::storage::device::{Live, recorded_attach};
+use crate::storage::device::{BlockWrite, Live, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
 
 const LEN: u32 = 4096;
@@ -173,6 +173,90 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
 }
 
 #[test]
+fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the_recorded_one_is_refused()
+ {
+    use crate::storage::device::{LossReading, LossState};
+    let bdf = "0000:5d:1a.7";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).expect("the first attach");
+    let record = disk.acceptance();
+    assert_eq!(
+        record.verdicts(),
+        [
+            SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
+            SupplyVerdict::Accepted(Mechanism::Sealed),
+            SupplyVerdict::Accepted(Mechanism::SingleReach),
+            SupplyVerdict::Accepted(Mechanism::LabelAtOpen),
+        ],
+        "{record}"
+    );
+    assert!(record.accepted(), "{record}");
+    assert_eq!(
+        *record.loss().reading(),
+        LossReading::LabelAtOpen {
+            state: LossState::Instance
+        }
+    );
+    let printed = record.to_string();
+    let s4 = printed
+        .lines()
+        .find(|line| line.starts_with("S4 "))
+        .unwrap();
+    assert!(
+        s4.starts_with("S4 Mechanism::LabelAtOpen reading=label-at-open state=instance limit="),
+        "{s4}"
+    );
+    ready_reads(1);
+    assert!(disk.single_reach().is_some());
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+    let other = "0000:5d:1a.6";
+    let setup = recorded_attach(1, Live::Serial("AWS0000000000000000"), other);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = attach(&setup, &setup.lock, &mut registration).err();
+    assert!(
+        matches!(
+            refused,
+            Some(SpdkAttachError::Identity(
+                super::checks::IdentityPart::Serial { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(device_commands(&calls()), 0);
+}
+
+#[test]
+fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
+    for (row, kind) in LOCAL {
+        let bdf = format!("0000:5d:19.{row}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let _assumed = assume_supplies(kind);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+        let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
+        let verdict = disk.acceptance().block_write();
+        let expected = match row {
+            1 => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        assert_eq!(
+            (disk.acceptance().verdicts()[1] == sealed, verdict),
+            (row == 1, expected),
+            "row {row}: the capture with a one-block unit alone reads Sealed"
+        );
+        let facts = disk.attach_facts().unwrap();
+        assert_eq!(facts.block_write, verdict, "row {row}");
+        finish(disk, registration);
+    }
+}
+
+#[test]
 fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone() {
     let bdf = "0000:5d:1b.0";
     let setup = recorded_attach(1, Live::Recorded, bdf);
@@ -277,8 +361,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            let attached = kind == DeviceKind::Hdd && other_serial.starts_with("vol");
-            if !attached && end == ConnectEnd::Unsupplied {
+            if !local && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -287,7 +370,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
             };
             let setup = recorded_attach(row, live, &bdf);
-            let _assumed = (attached && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let mut registration = registration_tests::ready(&env, &arena);
             let result = if local {
@@ -333,7 +416,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 9, "every case reached its connect");
+    assert_eq!(connects, 11, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

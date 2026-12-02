@@ -3737,6 +3737,162 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
+#[test]
+fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_first() {
+    use crate::failover::records::{Label, LabelState};
+    use crate::failover::retire::{Stale, Target};
+    use crate::storage::FormatId;
+    let (own, other) = (FormatId([1; 16]), FormatId([2; 16]));
+    let labelled = |label: Option<Label>| ShardRecord {
+        attempts: 1,
+        label,
+        ..instance_reach(record())
+    };
+    let pending = Some(Label {
+        state: LabelState::Pending,
+        id: own,
+    });
+    let committed = Some(Label {
+        state: LabelState::Committed,
+        id: own,
+    });
+    let key = Key::Shard(shard());
+    let stale = Err(StoreError::Stale(Stale::Target));
+    for held in [None, pending, committed] {
+        let store = planted(&labelled(held));
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let target = Target::of(read.value());
+        let earlier = Target {
+            attempts: 0,
+            ..target
+        };
+        let another = Shard::new(8).unwrap();
+        let calls = |writer: &mut Client<Shared, MemLog>| {
+            [
+                writer
+                    .label_pending(&read, (another, target), own)
+                    .map(drop),
+                writer
+                    .label_pending(&read, (shard(), earlier), own)
+                    .map(drop),
+                writer.label_commit(&read, (another, target), own).map(drop),
+                writer
+                    .label_commit(&read, (shard(), earlier), own)
+                    .map(drop),
+                writer
+                    .label_commit(&read, (shard(), target), other)
+                    .map(drop),
+            ]
+        };
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(Arm::Unavailable);
+        assert_eq!(calls(&mut writer), [stale; 5], "{held:?}");
+        if held == committed {
+            let over = writer.label_pending(&read, (shard(), target), other);
+            assert_eq!(
+                over.map(drop),
+                stale,
+                "a pending write over a committed label"
+            );
+        }
+        if held.is_none() {
+            let unlabelled = writer.label_commit(&read, (shard(), target), own);
+            assert_eq!(unlabelled.map(drop), stale, "a commit over no label");
+        }
+        unused_arm(&store);
+        store.0.borrow_mut().namespace = other_namespace();
+        assert_eq!(
+            writer.read::<ShardRecord>(key).map(drop),
+            Err(StoreError::Namespace)
+        );
+        store.schedule(Arm::Unavailable);
+        assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 5]);
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits, "{held:?}");
+    }
+}
+
+#[test]
+fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version_refuses_its_condition()
+ {
+    use crate::failover::records::{Label, LabelState};
+    use crate::failover::retire::{Stale, Target};
+    use crate::storage::FormatId;
+    let own = FormatId([1; 16]);
+    let key = Key::Shard(shard());
+    let label = |state| Some(Label { state, id: own });
+    let single = |attempts: u32, label: Option<Label>| ShardRecord {
+        attempts,
+        label,
+        ..instance_reach(record())
+    };
+    let shared = ShardRecord {
+        attempts: 1,
+        ..record()
+    };
+    for (case, planted_record, commit) in [
+        ("a pending write at E = 0", single(0, None), false),
+        ("a pending write on a shared record", shared, false),
+        (
+            "a commit of the same ID over its committed label",
+            single(1, label(LabelState::Committed)),
+            true,
+        ),
+    ] {
+        let store = planted(&planted_record);
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let own_target = (shard(), Target::of(read.value()));
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(Arm::Unavailable);
+        let result = match commit {
+            false => writer.label_pending(&read, own_target, own),
+            true => writer.label_commit(&read, own_target, own),
+        };
+        assert_eq!(
+            result.map(drop),
+            Err(StoreError::Stale(Stale::Target)),
+            "{case}"
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits, "{case}");
+    }
+    let store = planted(&single(1, None));
+    let mut writer = client(&store);
+    let first = writer.read::<ShardRecord>(key).unwrap();
+    let own_target = (shard(), Target::of(first.value()));
+    let marked = writer.label_pending(&first, own_target, own).unwrap();
+    assert_eq!(
+        *marked.value(),
+        single(1, label(LabelState::Pending)),
+        "the pending write changes only the label"
+    );
+    let commits = store.0.borrow().commit_count(&key);
+    assert_eq!(
+        writer.label_pending(&first, own_target, own).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a pending write over a read whose version moved"
+    );
+    let committed = writer.label_commit(&marked, own_target, own).unwrap();
+    assert_eq!(
+        *committed.value(),
+        single(1, label(LabelState::Committed)),
+        "the commit changes only the label"
+    );
+    assert_eq!(
+        writer.label_commit(&marked, own_target, own).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a commit over a read whose version moved"
+    );
+    assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+    assert_eq!(
+        *writer.read::<ShardRecord>(key).unwrap().value(),
+        single(1, label(LabelState::Committed)),
+        "the stored record is the commit's"
+    );
+}
+
 /// A takeover whose nomination target or standby the read does not hold refuses `Stale(Target)` before any
 /// request: another `E`, owner or `g`, a record without a standby and one naming another standby. A read at
 /// `ATTEMPTS_MAX` refuses `AttemptsExhausted`, for a record created at the limit and for one a committed bump
@@ -4716,6 +4872,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         }
         assert_eq!(store.0.borrow().commit_count(&key), commits);
         crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            attempts: 1,
             label: Some(label),
             binding: Some(binding),
             ..record
@@ -4726,7 +4883,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         let kept = *bumped.committed().value();
         assert_eq!(
             (kept.reach, kept.label, kept.binding, kept.attempts),
-            (reach, Some(label), Some(binding), 1)
+            (reach, Some(label), Some(binding), 2)
         );
     }
 }
@@ -4770,6 +4927,77 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
         );
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), 0);
+    }
+}
+
+/// For a single-reach record with a pending or committed label and `attempts == 0`, `create_shard` returns
+/// `StoreError::Codec(CodecError::Field)` before issuing a store request, and a read of such stored bytes returns
+/// the same error. The same label at `attempts == 1` decodes, and a bump keeps it.
+#[test]
+fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let labelled = ShardRecord {
+                attempts: 0,
+                label: Some(Label {
+                    state,
+                    id: FormatId([3; 16]),
+                }),
+                ..single_reach(reach)
+            };
+            let store = Shared::new();
+            store.schedule(Arm::Unavailable);
+            assert_eq!(
+                client(&store).create_shard(labelled).map(drop),
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} {state:?}"
+            );
+            unused_arm(&store);
+            let store = planted(&labelled);
+            let stored = store.0.borrow().current(&key).cloned();
+            assert_eq!(
+                client(&store).read::<ShardRecord>(key).map(drop),
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} {state:?}"
+            );
+            assert_eq!(store.0.borrow().commit_count(&key), 1, "no bump commits");
+            assert_eq!(
+                store.0.borrow().current(&key).cloned(),
+                stored,
+                "{reach:?} {state:?}: the stored bytes and version are unchanged"
+            );
+            let binding = crate::failover::records::TenureBinding {
+                instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0")
+                    .unwrap(),
+                execution: crate::failover::records::Execution::new([9; 8]),
+            };
+            let store = planted(&ShardRecord {
+                attempts: 1,
+                ..labelled
+            });
+            let mut owner = client(&store);
+            let read = owner.read::<ShardRecord>(key).unwrap();
+            let bumped = *owner.bump(&read).unwrap().committed().value();
+            assert_eq!(
+                (bumped.attempts, bumped.label),
+                (2, labelled.label),
+                "{reach:?} {state:?}"
+            );
+            let read = owner.read::<ShardRecord>(key).unwrap();
+            let bound = *owner
+                .bump_bound(&read, binding)
+                .unwrap()
+                .committed()
+                .value();
+            assert_eq!(
+                (bound.attempts, bound.label, bound.binding),
+                (3, labelled.label, Some(binding)),
+                "{reach:?} {state:?}"
+            );
+        }
     }
 }
 
@@ -4901,44 +5129,29 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
 }
 
 #[test]
-fn a_composition_s_declared_write_range_bounds_its_creates() {
+fn a_format_4_create_is_refused_under_the_declared_write_range() {
     use crate::failover::records::Reach;
-    let record = single_reach(Reach::Instance);
+    use crate::failover::rollout::{Family, FormatSet};
+    let declared = FormatSet::current().versions(Family::ShardRecord).writes;
+    assert_eq!(
+        declared,
+        (2, 3),
+        "premise: the rollout gate declares shard writes 2 to 3"
+    );
+    assert_eq!(
+        declared.1,
+        u32::from(crate::failover::records::SHARD_CREATE_MAX),
+        "the client's create ceiling is the one the rollout gate declares"
+    );
     let store = Shared::new();
     store.schedule(Arm::Unavailable);
-    let mut shipped = client(&store);
     assert_eq!(
-        shipped.create_shard(record).map(drop),
+        client(&store)
+            .create_shard(single_reach(Reach::Instance))
+            .map(drop),
         Err(StoreError::Codec(CodecError::Version)),
         "a format-4 create is refused under the range 2 to 3"
     );
     unused_arm(&store);
-    let store = Shared::new();
-    let mut declared = client(&store)
-        .with_shard_writes(2..=4)
-        .expect("a readable range");
-    assert_eq!(
-        declared.create_shard(record).map(Read::into_value),
-        Ok(record),
-        "a composition that declares 2 to 4 creates a single-reach record"
-    );
-    let store = Shared::new();
-    let mut narrow = client(&store)
-        .with_shard_writes(4..=4)
-        .expect("a readable range");
-    assert_eq!(
-        narrow.create_shard(single_reach(Reach::Shared)).map(drop),
-        Err(StoreError::Codec(CodecError::Version)),
-        "a create below the declared range is refused"
-    );
-    let (high, low) = (3, 2);
-    for range in [1..=3, 2..=5, high..=low] {
-        assert_eq!(
-            client(&Shared::new())
-                .with_shard_writes(range.clone())
-                .map(drop),
-            Err(CodecError::Version),
-            "{range:?}"
-        );
-    }
+    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
 }
