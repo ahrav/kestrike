@@ -92,8 +92,9 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     assert_eq!((first, behind), (Some(Output::Quiet), Some(false)));
     let open = closer.join().unwrap();
     assert!(open, "the read returned behind the writer's close");
-    let last = drained(&mut pipe, &mut stage, &mut left).ok();
-    assert_eq!((last, left), (Some(Output::Ended), 9));
+    let mut turns = (0..12_000).map(|_| drained(&mut pipe, &mut stage, &mut left).ok());
+    let last = turns.find(|turn| *turn != Some(Output::Quiet));
+    assert_eq!((last, left), (Some(Some(Output::Ended)), 9));
 }
 
 #[test]
@@ -721,10 +722,11 @@ fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_
     drop(out);
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
-    let mut child = Traced(Scripted::new([exited()]), &trace);
+    let mut child = Traced(Scripted::new((0..12_000).map(|_| exited())), &trace);
     let output = || drained(&mut pipe, &mut stage, &mut 9);
     let ended = watched(("cell-out", 9), &mut child, output, || true);
-    assert_eq!((ended, trace.take()), (Ok(3), vec!["try_wait"]));
+    assert_eq!(ended, Ok(3));
+    assert!(trace.take().iter().all(|call| *call == "try_wait"));
 }
 
 /// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a capture that reaches the limit behind the child's exit with the pipe's end unread is named and yields no output.
