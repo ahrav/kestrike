@@ -521,6 +521,15 @@ pub(crate) fn append_suffix_as(
     records: &[SuffixRecord],
     certify: bool,
 ) -> Appended {
+    append_suffix_to(store, (start, write), records, certify.then_some(u64::MAX))
+}
+
+pub(crate) fn append_suffix_to(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certified: Option<u64>,
+) -> Appended {
     use super::super::super::checkpoint::{
         certify as certify_suffix, reserve_suffix, settled_floor,
     };
@@ -579,8 +588,8 @@ pub(crate) fn append_suffix_as(
         appended.blocks.push((lsn, unit.to_vec()));
         log.written(lsn);
     }
-    if certify {
-        let end = (session, log.durable());
+    if let Some(blocks) = certified {
+        let end = (session, log.durable().min(start.saturating_add(blocks)));
         certify_suffix(&mut client, &mut possible, (&reserved, own), end).unwrap();
     }
     appended
