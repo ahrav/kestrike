@@ -3587,6 +3587,67 @@ class Runbooks(unittest.TestCase):
             self.assertIn("a `foreign-format` request whose root version step M1 read as `0x8005` or could not read "
                           "has no exit B, also where its active volume reads lost", declared)
 
+    def test_a_committed_blocker_runbook_keeps_each_sentence_that_holds_a_sealed_or_unread_root_from_exit_b(self):
+        find, recognise = self.step("RB-blocker.md", 1), self.step("RB-blocker.md", "M1")
+        action = recognise.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        deviation = recognise.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        listed = self.step("RB-blocker.md", "M2").partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        precondition = self.step("RB-blocker.md", "M3").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        exits = self.step("RB-retirement.md", 3).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        marks = (
+            ("step 1", find, "or cannot read is never served: step M1 holds it with the volume retained"),
+            ("step M1, one slot named", action,
+             "`ForeignFormat` names one slot, the first that holds a whole root of another version, slot A first, "
+             "and that slot's version alone (`foreign` in `storage/recovery/root.rs`)"),
+            ("step M1, slot B behind slot A", action,
+             "where it names slot A, slot B's root version is a second reading, which no outcome carries"),
+            ("step M1, a sealed root", deviation,
+             "so step M3 and [RB-retirement](RB-retirement.md) exit B do not serve this entry, with a rollback open "
+             "or without"),
+            ("step M1, a sealed root holds here", deviation,
+             "takes neither step M2 nor step M3: hold it here, with the request standing and the volume retained"),
+            ("step M1, a sealed or unread slot B", deviation,
+             "The same hold takes an entry whose outcome names slot A while slot B's root reads `0x8005` or is "
+             "unread"),
+            ("step M1, a newer build", deviation, "do not take step M3 while a rollback is open"),
+            ("step M1, an unread version", deviation, "Step M3 does not serve it, with a rollback open or without"),
+            ("step M1, an unread version holds", deviation,
+             "Hold it with the request standing and the volume retained"),
+            ("step M2", listed,
+             "apart from them every `foreign-format` entry whose root version step M1 read as `0x8005` or could "
+             "not read, which step M3 does not serve"),
+            ("step M3, the named slot", precondition, "it is not `0x8005`, this build's sealed encoding"),
+            ("step M3, slot B behind slot A", precondition,
+             "with slot A named, slot B's version is read as well and is not `0x8005`"),
+            ("step M3, slot B unread", precondition,
+             "while it is unread the request stands with the volume retained"),
+            ("step M3, a newer build", precondition,
+             "A root version above this build's `VERSION` takes no step M3 while a rollback is open"),
+            ("step M3, an unread version", precondition, "whose root version is unread takes no step M3"),
+            ("step M3, the approver", precondition,
+             "has checked the root version read for each slot against these rules"),
+            ("RB-retirement step 3, both slots", exits,
+             "The hold reads both root slots: a root of `0x8005` in slot B beside an admitted older root in slot A "
+             "holds the request, and so does a slot B whose version is unread"),
+        )
+        for name, text, mark in marks:
+            with self.subTest(name):
+                self.assertIn(mark, text)
+
+    def test_every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings(self):
+        source = (ROOT / "crates/kestrike/src/storage/recovery/block.rs").read_text(encoding="utf-8")
+        runbooks = indexed_runbooks()
+        self.assertEqual(stray_root_versions(source, runbooks), [])
+        sealed = root_version(source, "SECTORED")
+        for name in ("RB-blocker.md", "RB-retirement.md"):
+            with self.subTest(name):
+                self.assertIn(f"`0x{sealed:04x}`", runbooks[f"{rd.RUNBOOKS}{name}"])
+        moved = source.replace(f"const SECTORED: u16 = 0x{sealed:04x};", f"const SECTORED: u16 = 0x{sealed + 1:04x};")
+        self.assertNotEqual(moved, source)
+        with self.subTest("a constant that moved leaves the runbooks' literal stray"):
+            self.assertIn((f"{rd.RUNBOOKS}RB-blocker.md", f"0x{sealed:04x}"), stray_root_versions(moved, runbooks))
+
     def row(self, name, row):
         text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
         found = re.search(rf"^\| {row} \| (.*) \|$", text, re.M)
@@ -7512,6 +7573,25 @@ def committed(path):
 def indexed_files():
     """The repository path of the file each entry of the committed runbook index names, by the entry's id."""
     return {entry["id"]: entry["file"] for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+
+
+def root_version(source, name):
+    """The value of the `u16` constant `name` in the root block's source text `source`."""
+    found = re.search(rf"^pub\(crate\) const {name}: u16 = 0x([0-9a-fA-F]{{4}});$", source, re.M)
+    assert found is not None, name
+    return int(found.group(1), 16)
+
+
+def stray_root_versions(source, runbooks):
+    """Each `(file, literal)` of `runbooks`, a mapping of path to text, whose four-digit hexadecimal literal lies
+    above the root block's `VERSION` in `source` and differs from its `SECTORED`, in file order."""
+    version, sealed = root_version(source, "VERSION"), root_version(source, "SECTORED")
+    stray = []
+    for file, text in runbooks.items():
+        for literal in sorted(set(re.findall(r"0x[0-9a-fA-F]{4}\b", text))):
+            if int(literal, 16) > version and int(literal, 16) != sealed:
+                stray.append((file, literal))
+    return stray
 
 
 def indexed_runbooks():
