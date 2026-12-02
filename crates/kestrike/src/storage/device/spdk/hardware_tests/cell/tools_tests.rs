@@ -62,7 +62,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(!scratch.path().join("cell-out").exists());
 }
 
-/// The faulting write leaves a zero-length pipe slot that `poll` reports as readable. The non-blocking read lets `drained` return `Output::Quiet` so capture can check its deadline. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
+/// When a faulting write leaves a zero-length pipe slot, `poll` reports the pipe as readable. With `out` open, `drained` must consume the slot and return `Output::Quiet`. The change in readiness distinguishes consumption from an early return. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
 #[test]
 fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
     let (mut pipe, out) = piped().unwrap();
@@ -70,6 +70,13 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let faulted = unsafe { libc::write(out.as_raw_fd(), std::ptr::null(), 4096) };
     let fault = io::Error::last_os_error().raw_os_error();
     assert_eq!((faulted, fault), (-1, Some(libc::EFAULT)));
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    assert_eq!(
+        readable(&pipe).ok(),
+        Some(true),
+        "kernel {} leaves no empty slot behind a write that faults: the case cannot run on it",
+        kernel.trim()
+    );
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut left = 9;
@@ -80,12 +87,21 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
         open
     });
     let first = drained(&mut pipe, &mut stage, &mut left).ok();
+    let behind = readable(&pipe).ok();
     let _ = returned.send(());
-    assert_eq!(first, Some(Output::Quiet));
+    assert_eq!((first, behind), (Some(Output::Quiet), Some(false)));
     let open = closer.join().unwrap();
     assert!(open, "the read returned behind the writer's close");
     let last = drained(&mut pipe, &mut stage, &mut left).ok();
     assert_eq!((last, left), (Some(Output::Ended), 9));
+}
+
+#[test]
+fn the_capture_s_pipe_has_a_non_blocking_reader_and_a_blocking_writer() {
+    let (pipe, out) = piped().unwrap();
+    let flags = |fd: i32| status_flags(&fd.to_string()) & (libc::O_ACCMODE | libc::O_NONBLOCK);
+    assert_eq!(flags(pipe.as_raw_fd()), libc::O_RDONLY | libc::O_NONBLOCK);
+    assert_eq!(flags(out.as_raw_fd()), libc::O_WRONLY);
 }
 
 fn status_flags(fd: &str) -> libc::c_int {
