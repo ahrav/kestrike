@@ -477,3 +477,94 @@ fn a_designation_behind_a_shared_restart_refuses_the_stepped_drop_and_stays_as_c
         drop(release(Custody::Owner(Box::new(owner)), &control));
     }
 }
+
+fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
+    let gate = HostGate::qualified();
+    let (damaged, damaged_media, _) = warm_volume_with(true);
+    let (intact, intact_media, _) = warm_volume_with(false);
+    crate::failover::takeover::tests::rewrite(&intact, |record| record);
+    let registries = [own_holds(), own_holds()];
+    let arenas = [arena_with(16, 9), arena_with(16, 9)];
+    let clocks = [Ticking::default(), Ticking::default()];
+    let storages = [storage(1), storage(1)];
+    let wires = [Wire::new(), Wire::new()];
+    let pools = [wires[0].pool(), wires[1].pool()];
+    let worlds = [(&damaged, &damaged_media), (&intact, &intact_media)];
+    let mut held = Vec::new();
+    for (at, (store, media)) in worlds.into_iter().enumerate() {
+        let (tenure, control) =
+            restarted((store, &registries[at], media), &arenas[at], &clocks[at]);
+        let mut budget = EngineBudget::new(1 << 26);
+        let mut attachment = attachment(&storages[at]);
+        if at == 1 {
+            attachment.clock = crate::storage::portable::scripted::ScriptedClock::untrusted();
+        }
+        let brought = inline(|| {
+            bring_up(
+                &gate,
+                tenure,
+                attachment,
+                endpoint(&wires[at], &pools[at]),
+                &mut budget,
+                None,
+                turns(&control),
+            )
+        });
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        held.push((unbrought, control));
+    }
+    let (mut clocked, clocked_control) = held.pop().expect("the second bring-up");
+    let (mut saved, saved_control) = held.pop().expect("the first bring-up");
+    assert_eq!(saved.exit, clocked.exit);
+    let reasons = [&saved, &clocked].map(|held| match &held.custody {
+        Custody::Owner(owner) => owner.open_reason().to_string(),
+        _ => panic!("the bring-up returns its owner"),
+    });
+    assert_eq!(
+        reasons,
+        [
+            "LoadRefusal::StaleWrite cause=Saved",
+            "LoadRefusal::Unrestorable cause=Clock"
+        ]
+    );
+    let before = [shard_now(&damaged), shard_now(&intact)];
+    assert_eq!(before[0].1, before[1].1);
+    assert_ne!(before[0].0, before[1].0);
+    std::mem::swap(&mut saved.custody, &mut clocked.custody);
+    if detached {
+        let mut reads = [&mut saved, &mut clocked].map(|held| match &mut held.custody {
+            Custody::Owner(owner) => crate::host::serve::take_named(owner).expect("a read"),
+            _ => panic!("the bring-up returns its owner"),
+        });
+        reads.reverse();
+        let [left, right] = reads;
+        saved.name(left);
+        clocked.name(right);
+    }
+    let over_saved = fall_back(&gate, &mut clocked, &mut client(&intact));
+    let over_clocked = fall_back(&gate, &mut saved, &mut client(&intact));
+    assert_eq!(shard_now(&damaged), before[0]);
+    let kept = shard_now(&intact) == before[1];
+    drop(release(saved.custody, &clocked_control));
+    drop(release(clocked.custody, &saved_control));
+    (over_saved, over_clocked, kept)
+}
+
+#[test]
+fn a_custody_crossed_between_two_held_bring_ups_takes_its_read_along_and_clears_nothing_of_the_other()
+ {
+    let condition = Fallback::Refused(StoreError::Refused(Refusal::Condition));
+    let held = Fallback::Held(fallback::Held::Cause);
+    assert_eq!(crossed(false), (condition, held, true));
+}
+
+#[test]
+fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of_a_load_held_for_the_clock()
+ {
+    let (over_saved, over_clocked, kept) = crossed(true);
+    assert!(matches!(over_saved, Fallback::Dropped(_)), "{over_saved:?}");
+    let held = Fallback::Held(fallback::Held::Cause);
+    assert_eq!((over_clocked, kept), (held, false));
+}
