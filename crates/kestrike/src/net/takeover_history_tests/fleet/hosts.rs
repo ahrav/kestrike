@@ -4483,6 +4483,7 @@ impl<'c> Fleet<'c> {
         slots: &mut Slots<'w>,
     ) -> Result<(), Stopped> {
         loop {
+            self.settle_attempts();
             self.free_unparked(slots);
             self.open_handoff_window(live)?;
             self.step_rises(live)?;

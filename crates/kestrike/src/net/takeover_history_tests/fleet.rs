@@ -3371,6 +3371,16 @@ struct Due {
     n: u8,
 }
 
+struct Attempt {
+    at: usize,
+    member: usize,
+    base: usize,
+    named: ShardRecord,
+    tenure: Tenure,
+    restores: Option<crate::failover::records::NamedCheckpoint>,
+    cause: Option<crate::storage::LoadCause>,
+}
+
 /// A crash episode from the crash on. `dropped` tells whether a live tenure was dropped.
 struct Episode {
     dropped: bool,
@@ -3556,6 +3566,8 @@ struct Fleet<'c> {
     recurred: std::collections::BTreeSet<(usize, usize)>,
     /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
     drops: Vec<Dropped>,
+    attempts: Vec<Attempt>,
+    refuse_sweep: bool,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -3823,6 +3835,8 @@ impl<'c> Fleet<'c> {
             rerun_starts: std::collections::BTreeMap::new(),
             recurred: std::collections::BTreeSet::new(),
             drops: Vec::new(),
+            attempts: Vec::new(),
+            refuse_sweep: false,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             retaken: std::collections::BTreeMap::new(),
@@ -4650,6 +4664,9 @@ impl<'c> Fleet<'c> {
     /// On local request or receive pressure: [`bounds::requests`] keeps an episode's GETs within one peer's
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
+        if self.refuse_sweep && matches!(purpose, Purpose::Sweep) {
+            return self.settle(at, (purpose, self.watching), (false, false));
+        }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
@@ -5008,34 +5025,51 @@ impl<'c> Fleet<'c> {
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
         }
-        let cell = &mut self.cells[at];
-        let after = cell.history(&self.store);
-        let versions = cell.history_versions(&self.store);
-        let committed = (before.last().zip(after.get(before.len()))).filter(|(named, cleared)| {
-            let emptied = ShardRecord {
-                checkpoint: None,
-                cut: 0,
-                ancestry: Default::default(),
-                ..**named
-            };
-            named.checkpoint.is_some()
-                && named.checkpoint == serving.restores
-                && **cleared == emptied
-        });
-        let Some((_, record)) = committed else {
-            assert!(
-                !matches!(fallback, Fallback::Dropped(_)),
-                "a drop the store answered left its version"
-            );
+        let Some(named) = before.last().copied() else {
             return;
         };
+        let attempt = Attempt {
+            at,
+            member,
+            base: before.len(),
+            named,
+            tenure: serving.tenure,
+            restores: serving.restores,
+            cause,
+        };
+        let settled = self.settle_drop(&attempt);
         if let Fallback::Dropped(read) = &fallback {
+            let committed = (self.drops.last()).map(|drop| (drop.shard, drop.version));
             assert_eq!(
-                (read.value(), read.version().get()),
-                (record, versions[before.len()]),
-                "the drop's reply is the committed version"
+                (settled, committed),
+                (Some(true), Some((named.shard, read.version().get()))),
+                "a drop the store answered left its version"
             );
         }
+        if settled.is_none() {
+            self.attempts.push(attempt);
+        }
+    }
+
+    fn settle_drop(&mut self, attempt: &Attempt) -> Option<bool> {
+        let Attempt { at, member, .. } = *attempt;
+        let cell = &mut self.cells[at];
+        let after = cell.history(&self.store);
+        let record = after.get(attempt.base)?;
+        let named = &attempt.named;
+        let emptied = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Default::default(),
+            ..*named
+        };
+        let committed = named.checkpoint.is_some()
+            && named.checkpoint == attempt.restores
+            && *record == emptied;
+        if !committed {
+            return Some(false);
+        }
+        let version = cell.history_versions(&self.store)[attempt.base];
         assert_eq!(
             (record.shard, record.checkpoint),
             (cell.placement.shard, None),
@@ -5043,27 +5077,37 @@ impl<'c> Fleet<'c> {
         );
         let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
         assert_eq!(
-            tenure, serving.tenure,
+            tenure, attempt.tenure,
             "the drop cleared a record of the issuing owner's tenure"
         );
-        let named = serving
+        let checkpoint = attempt
             .restores
             .expect("a warm source named the dropped checkpoint");
-        let cause = match cause.expect("a dropped load recorded its cause") {
+        let cause = match attempt.cause.expect("a dropped load recorded its cause") {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
         };
-        cell.world.record_drop(tenure, named, cause);
+        cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
         self.drops.push(Dropped {
             shard: record.shard,
             tenure,
-            checkpoint: named,
-            version: versions[before.len()],
+            checkpoint,
+            version,
             cause,
         });
         self.refuse_first((at, member), (self.round, false));
+        Some(true)
+    }
+
+    pub(super) fn settle_attempts(&mut self) {
+        let attempts = std::mem::take(&mut self.attempts);
+        for attempt in attempts {
+            if self.settle_drop(&attempt).is_none() {
+                self.attempts.push(attempt);
+            }
+        }
     }
 
     fn refuse_first(&mut self, process: (usize, usize), ended: (u64, bool)) {

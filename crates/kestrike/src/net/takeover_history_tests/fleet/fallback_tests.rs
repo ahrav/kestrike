@@ -1,6 +1,7 @@
 use super::hosts::{self, FAULTED};
 use super::oracles::Judged;
 use super::*;
+use crate::storage::store::sim::Arm;
 
 const ROOTS: [u64; 3] = [1, 2, 3];
 
@@ -339,8 +340,16 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     );
 }
 
-fn hosted_drop(commit: bool, refilled: Option<u8>, passes: u32) -> Report {
-    use crate::storage::store::sim::Arm;
+#[derive(Debug, Clone, Copy)]
+enum Then {
+    End,
+    Refill(u8),
+    RefusedSweep,
+    Captured(u8),
+    Release,
+}
+
+fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
     use crate::storage::warm_sim::{block_unit, region};
     let config = Config::cold_fallback(1, false);
     let mut draws = Draws::record(config.root);
@@ -363,36 +372,81 @@ fn hosted_drop(commit: bool, refilled: Option<u8>, passes: u32) -> Report {
             for _ in 0..passes {
                 faults.arm_write(actor, Arm::Pass);
             }
-            faults.arm_write(actor, Arm::Timeout { commit });
+            faults.arm_write(actor, arm);
         }
         let serving = live[FAULTED].as_mut().expect("the boot tenure");
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
         fleet.run_hosts(live, slots)?;
-        let Some(n) = refilled else {
+        if matches!(then, Then::End) {
             return Ok(());
-        };
+        }
+        if matches!(then, Then::Release) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            assert!(
+                live[FAULTED].is_none(),
+                "no incarnation follows a pending drop"
+            );
+            assert_eq!(fleet.store.release().len(), 1, "the parked drop");
+            return fleet.run_hosts(live, slots);
+        }
         let serving = live[FAULTED].as_mut().expect("the cold tenure");
         let tenure = serving.tenure;
-        assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
-        fleet.recovered(live, FAULTED, tenure, 0, (false, false))
+        match then {
+            Then::Refill(n) | Then::Captured(n) => {
+                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
+            }
+            _ => fleet.refuse_sweep = true,
+        }
+        if let Then::Captured(n) = then {
+            let dropped = fleet.drops[0].checkpoint;
+            let world = &mut fleet.cells[FAULTED].world;
+            let later = crate::failover::records::NamedCheckpoint {
+                capture: dropped.capture + 1,
+                ..dropped
+            };
+            let cut = world.cut_of(later);
+            world.record_cut(later, cut);
+            let (label, units) = (first(n), (1 << 20, 1 << 21));
+            world.events.push(super::super::Event::Captured {
+                n,
+                label,
+                units,
+                cut,
+            });
+            let cut = Some(cut);
+            world
+                .events
+                .push(super::super::Event::Activate { tenure, cut });
+        }
+        let swept = fleet.recovered(live, FAULTED, tenure, 0, (false, false));
+        fleet.refuse_sweep = false;
+        swept
     });
     ran.expect("a run that ends")
+}
+
+const UNCOMMITTED: Arm = Arm::Timeout { commit: false };
+const COMMITTED: Arm = Arm::Timeout { commit: true };
+
+fn drop_write() -> (u32, Report) {
+    let uncommitted: Vec<(u32, Report)> = (0..8)
+        .map(|passes| (passes, hosted_drop(UNCOMMITTED, Then::End, passes)))
+        .filter(|(_, report)| {
+            let last = versions(report).last().expect("a seeded record");
+            last.checkpoint.is_some() && report.shards[FAULTED].blockers == [STALE]
+        })
+        .collect();
+    let [found] = &uncommitted[..] else {
+        panic!("one write of the owner's actor is the drop: {uncommitted:?}");
+    };
+    found.clone()
 }
 
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {
     let lost = "a retained entry outside every damage set was lost on host loss";
-    let uncommitted: Vec<(u32, Report)> = (0..8)
-        .map(|passes| (passes, hosted_drop(false, None, passes)))
-        .filter(|(_, report)| {
-            let last = versions(report).last().expect("a seeded record");
-            last.checkpoint.is_some() && report.shards[FAULTED].blockers == [STALE]
-        })
-        .collect();
-    let [(passes, unanswered)] = &uncommitted[..] else {
-        panic!("one write of the owner's actor is the drop: {uncommitted:?}");
-    };
+    let (passes, unanswered) = drop_write();
     let boot = unanswered.shards[FAULTED].recoveries[0];
     assert_eq!(unanswered.evidence.drops, []);
     assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
@@ -400,62 +454,70 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
         unanswered.evidence.retention[FAULTED].judged,
         Judged::Violated(lost)
     );
-    let report = hosted_drop(true, None, *passes);
-    let shard = &report.shards[FAULTED];
-    let records = versions(&report);
-    let stored = &report.evidence.shard_versions[FAULTED].1;
-    let at = (records.iter())
-        .position(|record| record.checkpoint.is_none())
-        .expect("a cleared version");
-    let (named, cleared) = (&records[at - 1], &records[at]);
-    let emptied = ShardRecord {
-        checkpoint: None,
-        cut: 0,
-        ancestry: Default::default(),
-        ..*named
-    };
-    assert_eq!(*cleared, emptied);
-    let refusing = tenure_of(cleared);
-    assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
-    let recorded = Dropped {
-        shard: shard.placement.shard,
-        tenure: refusing,
-        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
-        version: stored[at],
-        cause: crate::oracle::LoadCause::Saved,
-    };
-    assert_eq!(report.evidence.drops, [recorded]);
-    assert_eq!(shard.blockers, [STALE]);
-    assert_eq!(report.evidence.retention[FAULTED].judged, Judged::Passed);
-    let [warm, cold] = &shard.recoveries[..] else {
-        panic!("{:?}", shard.recoveries);
-    };
-    assert_eq!(*warm, boot);
-    let serving = Tenure {
-        g: refusing.g,
-        a: refusing.a + 2,
-    };
-    assert_eq!(
-        (cold.tenure, cold.host, cold.sweep),
-        (serving, shard.owner, Some((0, 0)))
-    );
-    assert_eq!(records.last().map(|last| last.checkpoint), Some(None));
+    for (arm, then) in [(COMMITTED, Then::End), (Arm::Hold, Then::Release)] {
+        let report = hosted_drop(arm, then, passes);
+        let shard = &report.shards[FAULTED];
+        let records = versions(&report);
+        let stored = &report.evidence.shard_versions[FAULTED].1;
+        let at = (records.iter())
+            .position(|record| record.checkpoint.is_none())
+            .expect("a cleared version");
+        let (named, cleared) = (&records[at - 1], &records[at]);
+        let emptied = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Default::default(),
+            ..*named
+        };
+        assert_eq!(*cleared, emptied, "{arm:?}");
+        let refusing = tenure_of(cleared);
+        assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
+        let recorded = Dropped {
+            shard: shard.placement.shard,
+            tenure: refusing,
+            checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+            version: stored[at],
+            cause: crate::oracle::LoadCause::Saved,
+        };
+        assert_eq!(report.evidence.drops, [recorded], "{arm:?}");
+        assert_eq!(shard.blockers, [STALE], "{arm:?}");
+        let judged = report.evidence.retention[FAULTED].judged;
+        assert_eq!(judged, Judged::Passed, "{arm:?}");
+        let [warm, cold] = &shard.recoveries[..] else {
+            panic!("{arm:?}: {:?}", shard.recoveries);
+        };
+        assert_eq!(*warm, boot, "{arm:?}");
+        let serving = Tenure {
+            g: refusing.g,
+            a: refusing.a + 2,
+        };
+        assert_eq!(
+            (cold.tenure, cold.host, cold.sweep),
+            (serving, shard.owner, Some((0, 0))),
+            "{arm:?}"
+        );
+        assert_eq!(records.last().map(|last| last.checkpoint), Some(None));
+    }
 }
 
 const STALE: &str = "Unloadable(StaleWrite)";
 
 #[test]
 fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
-    let unserved = hosted_drop(true, None, 3);
-    let last = unserved.shards[FAULTED].recoveries.last().copied();
-    assert_eq!(last.and_then(|last| last.sweep), Some((0, 0)));
-    let report = hosted_drop(true, Some(2), 3);
-    let [.., cold, again] = &report.shards[FAULTED].recoveries[..] else {
-        panic!("{:?}", report.shards[FAULTED].recoveries);
+    let (passes, _) = drop_write();
+    let again = |then: Then| {
+        let report = hosted_drop(COMMITTED, then, passes);
+        let [.., cold, again] = &report.shards[FAULTED].recoveries[..] else {
+            panic!("{then:?}: {:?}", report.shards[FAULTED].recoveries);
+        };
+        assert_eq!((cold.tenure, cold.sweep), (again.tenure, Some((0, 0))));
+        again.sweep
     };
-    assert_eq!((cold.tenure, cold.sweep), (again.tenure, Some((0, 0))));
-    let Some((0, served)) = again.sweep else {
-        panic!("{:?}", again.sweep);
+    let Some((0, served)) = again(Then::Refill(2)) else {
+        panic!("a completed sweep with no eligible object");
     };
     assert!(served > 0, "the sweep counts the served object");
+    assert_eq!(again(Then::RefusedSweep), None, "a sweep of refused GETs");
+    let captured = again(Then::Captured(2));
+    assert_eq!(captured, Some((served, served)), "the captured object");
 }
