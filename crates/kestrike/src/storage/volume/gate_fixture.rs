@@ -611,7 +611,8 @@ unsafe impl Disk for Reserving {
                 if matches!(command, ReservationCommand::Report { .. })
                     && let Some((control, pair)) = registry.reach_at_report.take()
                 {
-                    control.state_single_reach(pair);
+                    control
+                        .state_single_reach(pair, crate::failover::single_reach::tests::instance());
                 }
                 let status = match registry.fail_after {
                     Some((0, status)) => {

@@ -31,6 +31,10 @@ impl AttachAuthority {
         self.record
     }
 
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.record == other.record && self.mapped == other.mapped
+    }
+
     #[cfg(test)]
     pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {
         Self { record, mapped }

@@ -3082,6 +3082,123 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
     assert_eq!(judged(&held), Some(oracles::HEAL_BOUND));
 }
 
+/// The store window that episode `episode` of the script fired in `report`.
+fn window_of(report: &Report, episode: usize) -> &faults::Window {
+    let mut windows = report.degraded.windows.iter();
+    let window = windows.find(|window| window.episode == episode);
+    window.expect("the episode's window")
+}
+
+/// The first tick the log of `report` holds in the first recovery window of episode `episode`'s store window, as
+/// its index in the log, with its row of its zone's census, as actor and key. The window faults serving duties
+/// alone, so no bound of a faulted reconciler reads the tick. The tick lies in the first [`RECOVERY_ROUNDS`] rounds
+/// past the heal, whose requests [`send`] counts into a first recovery window. No tick of the window's rounds logs
+/// a write or a stopped request, so a case that lowers one adds it first.
+fn recovering_tick(report: &Report, episode: usize) -> (usize, (u32, Key)) {
+    let window = window_of(report, episode);
+    let Reach::Listed(actors) = &window.reach else {
+        panic!("a listed reach");
+    };
+    assert!(actors.iter().copied().all(faults::duty_scoped), "{episode}");
+    let (rounds, _) = window.first().expect("a first recovery window");
+    let recovering = |tick: &Tick| rounds.contains(&tick.round);
+    let read = |(_, sent): &(Key, Sent)| sent.writes == 0 && sent.stopped == 0;
+    let mut ticks = report.degraded.ticks.iter();
+    let reads_alone = ticks.all(|tick| !recovering(tick) || tick.sent.iter().all(read));
+    assert!(reads_alone, "{episode}");
+    let at = tick_at(report, recovering);
+    let tick = &report.degraded.ticks[at];
+    assert!(tick.round < rounds.start + RECOVERY_ROUNDS, "{episode}");
+    (at, (tick.actor, Key::Standbys(Zone(tick.zone))))
+}
+
+/// The count of `row` in the later snapshot of episode `episode`'s store window in `report`: with the snapshot of
+/// the heal it gives the first recovery window's count of that actor and key.
+fn later_count(report: &mut Report, episode: usize, row: (u32, Key)) -> &mut Sent {
+    let mut windows = report.degraded.windows.iter_mut();
+    let window = windows.find(|window| window.episode == episode);
+    let Some(Close::Healed {
+        after: Some(after), ..
+    }) = window.map(|window| &mut window.close)
+    else {
+        panic!("a first recovery window");
+    };
+    after.get_mut(&row).expect("the tick's counted row")
+}
+
+/// Asserts that `counted` passes the dependency-fault judgment, and that it fails [`oracles::UNCOUNTED`] at `row`
+/// once `lower` has changed the count of `row` in the later snapshot of episode `episode`'s store window. The
+/// first recovery window of `counted` holds on `row` the requests its ticks logged and no other, so the failure
+/// names the lowered count under the count `counted` holds.
+#[track_caller]
+fn fails_uncounted_once_lowered(
+    counted: &Report,
+    episode: usize,
+    row: (u32, Key),
+    lower: fn(&mut Sent),
+) {
+    assert_eq!(judged(counted), None, "{episode}");
+    let held = |report: &Report| {
+        let first = window_of(report, episode).first();
+        let (_, sent) = first.expect("a first recovery window");
+        let sent = sent.iter().find(|(of, _)| *of == row);
+        sent.map(|(_, sent)| *sent).unwrap_or_default()
+    };
+    let mut short = counted.clone();
+    lower(later_count(&mut short, episode, row));
+    let window = window_of(counted, episode);
+    let ((actor, key), lowered, logged) = (row, held(&short), held(counted));
+    let at = format!(
+        "{:?} fired {}: first recovery window: actor {actor} {key:?}: {lowered:?} under the ticks' {logged:?}",
+        window.action, window.fired
+    );
+    assert_eq!(failed_at(&short), (oracles::UNCOUNTED, at), "{episode}");
+}
+
+/// A store window's first recovery window holds the writes the reconcilers' ticks logged in its rounds, as it holds
+/// their reads. On root 1 the reconcilers' ticks in the first recovery windows of the duty-store outages of rounds
+/// 10 and 16 log reads alone, so each case adds a census write, the write a census release sends, to the first
+/// tick of the window and to the window's count ([`send`]): that report passes. With the write then taken from
+/// the window's later snapshot alone, the window counts one write fewer of that reconciler on its zone's census
+/// than its tick logged, and the report fails [`oracles::UNCOUNTED`] at that actor and key.
+#[test]
+fn a_store_window_s_first_recovery_window_holds_the_writes_its_rounds_ticks_logged() {
+    let uncounted = "a dependency-fault window lacks the counts its judgment reads";
+    assert_eq!(uncounted, oracles::UNCOUNTED);
+    let report = passing(&Config::large(1));
+    for episode in [10, 16] {
+        let (tick, row) = recovering_tick(&report, episode);
+        let mut counted = report.clone();
+        send(&mut counted, tick, row.1, (0, 1));
+        fails_uncounted_once_lowered(&counted, episode, row, |sent| sent.writes -= 1);
+    }
+}
+
+/// A store window's first recovery window holds the stopped requests the reconcilers' ticks logged in its rounds,
+/// as it holds their reads and their writes. On root 1 the reconcilers' ticks in the first recovery windows of the
+/// duty-store outages of rounds 10 and 16 log no stopped request, so each case marks the census read of the first
+/// tick of the window stopped, in the tick's row and in the window's later snapshot: that report passes. With the
+/// stopped request then taken from the later snapshot alone, the window counts one stopped request fewer of that
+/// reconciler on its zone's census than its tick logged, and the report fails [`oracles::UNCOUNTED`] at that actor
+/// and key.
+#[test]
+fn a_store_window_s_first_recovery_window_holds_the_stopped_requests_its_rounds_ticks_logged() {
+    let uncounted = "a dependency-fault window lacks the counts its judgment reads";
+    assert_eq!(uncounted, oracles::UNCOUNTED);
+    let report = passing(&Config::large(1));
+    for episode in [10, 16] {
+        let (tick, row) = recovering_tick(&report, episode);
+        let mut counted = report.clone();
+        let mut sent = counted.degraded.ticks[tick].sent.iter_mut();
+        let read = sent.find(|(key, _)| *key == row.1);
+        let (_, read) = read.expect("the survey's census read");
+        assert_eq!((read.reads, read.stopped), (1, 0), "{episode}");
+        read.stopped += 1;
+        later_count(&mut counted, episode, row).stopped += 1;
+        fails_uncounted_once_lowered(&counted, episode, row, |sent| sent.stopped -= 1);
+    }
+}
+
 /// The drawn cycles under `Plant::Unhealed`, which drops the heal of each installed store window and control-plane
 /// outage, so the fleet reports each such fault it fires as one the run ended in, at a drawn episode that holds a
 /// heal. Root 6 of the `large` layout draws zone 1's control-plane outage in round 6 and a reconciler's store
