@@ -1068,6 +1068,9 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     let outside = scratch.path().join("targets.json");
     std::fs::write(&outside, "{}").unwrap();
     assert_eq!(refusal("TARGETS", &outside), None);
+    let shell = scratch.path().join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    assert_eq!(refusal("TOOLS", &shell), None);
 
     let spelled = [
         state.join("cell-tape"),
@@ -1087,12 +1090,23 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         for (name, bytes) in [
             ("WORKLOAD", super::measure_tests::WORKLOAD),
             ("TARGETS", "{}"),
+            (
+                "WC_MANIFEST",
+                "kernel=6.1.0-wc
+",
+            ),
         ] {
             std::fs::write(&placed, bytes).unwrap();
             let named = Some(format!("KESTRIKE_CELL_{name}"));
             assert_eq!(refusal(name, spelling), named, "{}", spelling.display());
             assert_eq!(std::fs::read_to_string(&placed).unwrap(), bytes);
         }
+        std::fs::remove_file(&placed).unwrap();
+        std::fs::copy("/bin/sh", &placed).unwrap();
+        let image = std::fs::read(&placed).unwrap();
+        let named = Some("KESTRIKE_CELL_TOOLS".to_owned());
+        assert_eq!(refusal("TOOLS", spelling), named, "{}", spelling.display());
+        assert_eq!(std::fs::read(&placed).unwrap(), image);
         std::fs::remove_file(&placed).unwrap();
     }
     let record = state.join("cell-record");
