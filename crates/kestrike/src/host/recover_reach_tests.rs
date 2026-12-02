@@ -1153,8 +1153,8 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
     let gate = HostGate::qualified();
-    let fresh = |locked: Reach| {
-        let store = fresh_store(single(fresh_tests::shard_record(0), Reach::Attached));
+    let fresh = |record: Reach, locked: Reach| {
+        let store = fresh_store(single(fresh_tests::shard_record(0), record));
         let setup = owner_setup();
         let mut written = crate::bind::mappings_tests::sample(None);
         written.nvme = Some(mapped_at(locked));
@@ -1164,7 +1164,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         let called = Rc::clone(&connected);
         let mut fencer = single_fencer(
             &gate,
-            &mapped_at(Reach::Attached),
+            &mapped_at(record),
             (
                 super::fencer::Admitted(move |_| {
                     called.set(true);
@@ -1177,7 +1177,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
             &arena,
         )
         .expect("a single-reach mapping");
-        let refused = fresh_for(Reach::Attached)
+        let refused = fresh_for(record)
             .run(&mut client(&store), &mut Locals::default(), &mut fencer)
             .map(drop)
             .err()
@@ -1185,18 +1185,23 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         assert_eq!(medium(&control), 0, "{locked:?}");
         (refused, shard_now(&store).attempts, connected.get())
     };
-    let (_, attempts, connected) = fresh(Reach::Attached);
-    assert_eq!(
-        (attempts, connected),
-        (1, true),
-        "premise: the admission passes over a locked mapping of the record's reach, and the bump and connect follow"
-    );
     let binding = SpdkAttachError::Authority(AdmissionError::Binding);
-    assert_eq!(
-        fresh(Reach::Instance),
-        (Some(SingleReachCheck::Attach(binding)), 0, false),
-        "the locked mappings name an instance device under an attached record: no bump and no connect"
-    );
+    for (record, other) in [
+        (Reach::Attached, Reach::Instance),
+        (Reach::Instance, Reach::Attached),
+    ] {
+        let (_, attempts, connected) = fresh(record, record);
+        assert_eq!(
+            (attempts, connected),
+            (1, true),
+            "premise: the admission passes over a locked mapping of the record's reach {record:?}, and the bump and connect follow"
+        );
+        assert_eq!(
+            fresh(record, other),
+            (Some(SingleReachCheck::Attach(binding.clone())), 0, false),
+            "the locked mappings name a device of {other:?} reach under a record of {record:?} reach: no bump and no connect"
+        );
+    }
 }
 
 #[test]

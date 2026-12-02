@@ -1947,6 +1947,18 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     let _assumed = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Instance
+        )
+        .map(drop),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "the fresh admission over a mapped entry of attached reach under a record of instance reach"
+    );
     let admission = admit_fresh(
         setup.host(),
         &setup.lock,
