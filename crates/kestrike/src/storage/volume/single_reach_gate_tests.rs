@@ -222,23 +222,21 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     use crate::failover::records::ShardRecord;
     use crate::failover::serving::Machine;
     use crate::host::renewal::Renewal;
+    use crate::storage::store_tests;
     const WINDOW: u64 = 1_000;
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = single_reach();
     let now = Rc::new(Cell::new(0));
-    let strategy = Strategy::Honest {
-        offset_us: 0,
-        error_us: 0,
-    };
     let clock = OwnerClock {
-        strategy,
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
         now: Rc::clone(&now),
     };
-    let (session, bounds) = (
-        crate::storage::next_session(),
-        bounds_with(limits(), WINDOW, 0),
-    );
+    let session = crate::storage::next_session();
+    let bounds = bounds_with(limits(), WINDOW, 0);
     let machine = Machine::issued(bounds, &session, own());
     let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
     let mut volume = attach_with(&storage, &arena, disk, authority);
@@ -249,16 +247,16 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
         "premise: the gate passed"
     );
     let tenure = volume.tenure();
-    let naming = crate::storage::store_tests::instance_reach(ShardRecord {
+    let naming = store_tests::instance_reach(ShardRecord {
         shard: tenure.shard(),
         generation: tenure.target().generation,
         owner: tenure.target().owner,
         attempts: tenure.target().attempts,
         active: tenure.active(),
-        ..crate::storage::store_tests::record()
+        ..store_tests::record()
     });
-    let store = crate::storage::store_tests::planted(&naming);
-    let mut client = crate::storage::store_tests::client(&store);
+    let store = store_tests::planted(&naming);
+    let mut client = store_tests::client(&store);
     let mut renewal = Renewal::new(&mut client);
     now.set(10);
     assert!(
@@ -268,8 +266,14 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     assert_eq!(renewal.read(&mut volume, 0), Ok(()));
     now.set(10 + WINDOW - 1);
     assert!(volume.record_window_open(), "admitted inside the window");
+    let state = volume.authority_state();
     now.set(10 + WINDOW);
     assert!(!volume.record_window_open(), "refused at the window's end");
+    assert_eq!(
+        (volume.serving_window(), volume.authority_state()),
+        ((Some(10), Some(10 + WINDOW), None), state),
+        "the end refuses, records no close and keeps the state"
+    );
     assert_eq!(renewal.read(&mut volume, 0), Ok(()));
     assert!(
         volume.record_window_open(),
@@ -278,7 +282,7 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     assert_eq!(
         volume.serving_window(),
         (Some(10 + WINDOW), Some(10 + 2 * WINDOW), None),
-        "the read renews by the later start and the later end"
+        "the naming read sent at the window's end renews it from its send sample"
     );
 }
 
