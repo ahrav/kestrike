@@ -1435,9 +1435,22 @@ fn offer(
     Some((answer, moved))
 }
 
+/// Whether a later turn of the world ends the cause of a refused receive:
+/// `PoolExhausted` and `TableFull` name a write buffer, or a place in the
+/// command table or the device queue, that a turn frees. The receive steps
+/// repeat on these two and end the run on any other refusal.
+fn lifts(refusal: &ReceiveError) -> bool {
+    matches!(
+        refusal,
+        ReceiveError::PoolExhausted | ReceiveError::TableFull
+    )
+}
+
 /// Begins the fill of key 1 with the replacement's length and receives the
-/// first half of its payload. The step repeats while the reservation or a
-/// receive is refused, and marks once exactly half is received.
+/// first half of its payload. The step repeats while the reservation is
+/// refused or a receive is refused for a buffer or a busy table, and marks
+/// once exactly half is received. Any other answer of a receive ends the
+/// run unsuccessful.
 fn receive_first_half(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = version_b();
     if world.history.fill.is_none() {
@@ -1461,7 +1474,8 @@ fn receive_first_half(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         }
         match offer(world, &object[received..half()]) {
             Some((Ok(count), _)) if count > 0 => {}
-            _ => return STAY,
+            Some((Err(refusal), _)) if lifts(&refusal) => return STAY,
+            _ => return unformed(world, HALF_RECEIVED),
         }
     }
 }
@@ -1501,9 +1515,13 @@ fn abort_and_drain(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     drain_closed(world, now)
 }
 
-/// Offers the rest of the payload to the fill of the open storage. The
-/// step repeats while a receive is refused for a buffer or a busy table,
-/// and marks once the whole payload is received.
+/// Offers the rest of the payload to the fill of the open storage, and
+/// marks once the fill has submitted every unit. A receive that takes the
+/// last byte returns `Ok` and leaves a segment staged when a submit it made
+/// was refused, so the step then offers an empty input, which retries the
+/// submit, and reads the fill's progress on its next run. The step repeats
+/// while a receive is refused for a buffer or a busy table. Any other
+/// answer ends the run unsuccessful.
 fn receive_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = version_b();
     loop {
@@ -1515,14 +1533,21 @@ fn receive_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         else {
             return unformed(world, REST_RECEIVED);
         };
-        if received == object.len() {
+        if received < object.len() {
+            match offer(world, &object[received..]) {
+                Some((Ok(count), _)) if count > 0 => continue,
+                Some((Err(refusal), _)) if lifts(&refusal) => return STAY,
+                _ => return unformed(world, REST_RECEIVED),
+            }
+        }
+        if progress(world).is_some_and(|fill| fill.submitted_units == fill.len_units) {
             return mark(world, REST_RECEIVED);
         }
-        match offer(world, &object[received..]) {
-            Some((Ok(count), _)) if count > 0 => {}
-            Some((Err(ReceiveError::PoolExhausted | ReceiveError::TableFull), _)) => return STAY,
-            _ => return unformed(world, REST_RECEIVED),
-        }
+        return match offer(world, &[]) {
+            Some((Ok(_), _)) => STAY,
+            Some((Err(refusal), _)) if lifts(&refusal) => STAY,
+            _ => unformed(world, REST_RECEIVED),
+        };
     }
 }
 
@@ -2700,7 +2725,21 @@ const fn keyed(
     witnesses: &'static [&'static str],
     expect: Expect,
 ) -> History {
-    getting(history(name, script, witnesses, KEYED, expect), [0, 0])
+    keyed_with(name, script, witnesses, KEYED, expect)
+}
+
+/// `keyed` for a history that declares `obligations` in place of `KEYED`.
+const fn keyed_with(
+    name: &'static str,
+    script: &'static [Step],
+    witnesses: &'static [&'static str],
+    obligations: &'static [Obligation],
+    expect: Expect,
+) -> History {
+    getting(
+        history(name, script, witnesses, obligations, expect),
+        [0, 0],
+    )
 }
 
 /// `history` over the two-slot storage, whose checks also judge custody.
@@ -2771,19 +2810,17 @@ pub(super) const KEYOPS: [History; 59] = [
         ),
         FILLED,
     ),
-    history(
+    keyed(
         "k1-publish-partial",
         &K1_PARTIAL,
         PARTIAL_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-partial-judged-leased",
             &K1_PARTIAL_LEASED,
             PARTIAL_WITNESSES,
-            KEYED,
             Expect::Violation(
                 Obligation::History,
                 "a publication before its writes completed",
@@ -2792,31 +2829,28 @@ pub(super) const KEYOPS: [History; 59] = [
         PARTIAL_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-failed-write",
             &K1_FAILED_WRITE,
             FAILED_WRITE_WITNESSES,
-            KEYED,
             Expect::Pass,
         ),
         FAILED_WRITE_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-after-held-writes",
             &K1_AFTER_HELD_WRITES,
             AFTER_HELD_WRITES_WITNESSES,
-            KEYED,
             Expect::Pass,
         ),
         AFTER_HELD_WRITES_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-held-writes-judged-failed",
             &K1_HELD_WRITES_JUDGED_FAILED,
             AFTER_HELD_WRITES_WITNESSES,
-            KEYED,
             Expect::Violation(
                 Obligation::History,
                 "a publication before every write of its attempt delivered success",
@@ -2825,7 +2859,7 @@ pub(super) const KEYOPS: [History; 59] = [
         AFTER_HELD_WRITES_PREMISE,
     ),
     control(
-        history(
+        keyed_with(
             "k1-publish-failed-write-judged-published",
             &K1_FAILED_WRITE_JUDGED_PUBLISHED,
             FAILED_WRITE_WITNESSES,
@@ -2834,18 +2868,16 @@ pub(super) const KEYOPS: [History; 59] = [
         ),
         FAILED_WRITE_PREMISE,
     ),
-    history(
+    keyed(
         "k1-publish-closed-judged-failed-write",
         &K1_CLOSED_JUDGED_FAILED_WRITE,
         FAILED_WRITE_WITNESSES,
-        KEYED,
         Expect::Unsuccessful(FAILED_REFUSED),
     ),
-    history(
+    keyed(
         "k1-publish-one-held-write-judged-several",
         &K1_ONE_HELD_WRITE,
         FAILED_WRITE_WITNESSES,
-        KEYED,
         Expect::Unsuccessful(SEVERAL_HELD),
     ),
     keyed(
@@ -2988,26 +3020,23 @@ pub(super) const KEYOPS: [History; 59] = [
         ),
         &[RIGHTS_LEASED],
     ),
-    history(
+    keyed(
         "k7-invalidate-after-close",
         &K7_AFTER_CLOSE,
         AFTER_CLOSE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
-    history(
+    keyed(
         "k7-invalidate-before-close",
         &K7_BEFORE_CLOSE,
         BEFORE_CLOSE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
     control(
-        history(
+        keyed(
             "k7-invalidate-judged-open",
             &K7_JUDGED_OPEN,
             AFTER_CLOSE_WITNESSES,
-            KEYED,
             Expect::Violation(Obligation::History, INVALIDATED_CLOSED),
         ),
         &[KEY_RESIDENT],
@@ -3114,14 +3143,13 @@ pub(super) const KEYOPS: [History; 59] = [
         ),
         &[OWNER_OPEN],
     )),
-    history(
+    keyed(
         "k10-lookup-at-deadline",
         &K10_AT_DEADLINE,
         AT_DEADLINE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
-    history(
+    keyed_with(
         "k10-lookup-below-deadline",
         &K10_BELOW_DEADLINE,
         BELOW_DEADLINE_WITNESSES,
@@ -3129,7 +3157,7 @@ pub(super) const KEYOPS: [History; 59] = [
         Expect::Pass,
     ),
     control(
-        history(
+        keyed_with(
             "k10-lookup-below-judged-at-deadline",
             &K10_BELOW_JUDGED_AT,
             BELOW_DEADLINE_WITNESSES,
@@ -3139,7 +3167,7 @@ pub(super) const KEYOPS: [History; 59] = [
         &[EXPIRING_PUBLISHED, LEASED_BEFORE],
     ),
     control(
-        history(
+        keyed_with(
             "k10-get-below-judged-past-deadline",
             &K10_BELOW_READ_JUDGED_PAST,
             BELOW_DEADLINE_WITNESSES,
@@ -3154,7 +3182,7 @@ pub(super) const KEYOPS: [History; 59] = [
         ],
     ),
     control(
-        history(
+        keyed_with(
             "k10-get-bytes-judged-missed-past-deadline",
             &K10_BELOW_BYTES_JUDGED_MISSED,
             BELOW_DEADLINE_WITNESSES,
@@ -3169,7 +3197,7 @@ pub(super) const KEYOPS: [History; 59] = [
         ],
     ),
     control(
-        history(
+        keyed_with(
             "k10-lookup-at-judged-below-deadline",
             &K10_AT_JUDGED_BELOW,
             AT_DEADLINE_WITNESSES,
@@ -3182,7 +3210,7 @@ pub(super) const KEYOPS: [History; 59] = [
         &[EXPIRING_PUBLISHED, LEASED_BEFORE],
     ),
     control(
-        history(
+        keyed_with(
             "k10-lookup-below-judged-after-invalidation",
             &K10_BELOW_REMOVED,
             BELOW_DEADLINE_WITNESSES,
@@ -3525,6 +3553,17 @@ mod tests {
         }
     }
 
+    /// Each key-operation history budgets as many GETs as its steps spend
+    /// of the plan, which is none: a GET of these scripts is the uploading
+    /// client's own. The budget enters the scenario's configuration record
+    /// whether or not a step spends it.
+    #[test]
+    fn every_key_operation_history_budgets_no_get() {
+        for history in &KEYOPS {
+            assert_eq!(history.gets, [0, 0], "{}", history.name);
+        }
+    }
+
     /// Under three pinned roots, each history of the placement family
     /// records the first failure it declares: the controls their rule,
     /// the falsifiers their unformed premise, the pin and the siblings
@@ -3597,6 +3636,285 @@ mod tests {
                     declared.name
                 );
                 super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
+    /// `receive_first_half` and `receive_rest` under refused receives. Each
+    /// script runs outside the listing, so the listed histories keep their
+    /// steps: a step of the script forms the refusal and its premise, and the
+    /// step under test follows it.
+    mod refused_receives {
+        use crate::storage::device::sim::Origin;
+        use crate::storage::{PoolKind, ReceiveError};
+
+        use super::super::super::tests::{ends_as_it_declares, refuse_next};
+        use super::super::*;
+
+        const STARVED: &str = "a receive with no write buffer free took no byte";
+        const STAGED: &str = "the receive of the last byte left its segment staged";
+        const RETRY_REFUSED: &str = "the device refused the staged segment's retry";
+
+        /// Takes every receive-write buffer, runs `receive_first_half`
+        /// under the empty pool and returns the buffers. The premise: the
+        /// step began the fill, and a receive under the empty pool answers
+        /// `PoolExhausted` with no byte taken. The run's ending judges what
+        /// the step made of that answer.
+        fn first_half_starved(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let arena = world.scene.buffers.expect("the owner's arena");
+            while let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
+                world.history.pool.push(buffer);
+            }
+            receive_first_half(world, now);
+            let object = version_b();
+            let answer = offer(world, &object[..half()]);
+            world.history.pool.clear();
+            let starved = matches!(answer, Some((Err(ReceiveError::PoolExhausted), 0)));
+            premised(world, starved, STARVED)
+        }
+
+        /// Refuses the device's next submit and offers the rest of the
+        /// payload. The premise: the fill then holds its whole payload and
+        /// has submitted no unit of its one-segment record.
+        fn stage_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            refuse_next(world);
+            let object = version_b();
+            offer(world, &object[half()..]);
+            let received = world.history.fill.as_ref().map(|kept| kept.received());
+            let submitted = progress(world).map(|fill| fill.submitted_units);
+            let staged = (received, submitted) == (Some(object.len() as u64), Some(0));
+            premised(world, staged, STAGED)
+        }
+
+        /// Refuses the device's next submit again and runs `receive_rest`.
+        /// The premise: the device counts a second scripted refusal, the
+        /// one the step's retry of the staged segment met. The run's ending
+        /// judges what the step made of it.
+        fn retry_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            refuse_next(world);
+            receive_rest(world, now);
+            let refused = world.scene.control.refused(Origin::Script) == 2;
+            premised(world, refused, RETRY_REFUSED)
+        }
+
+        const STARVED_FIRST: [Step; 7] = [
+            step("first-half-starved", always, first_half_starved),
+            step("fill-first-half", always, receive_first_half),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        const CLOSED_FIRST: [Step; 4] = [
+            step("first-half-starved", always, first_half_starved),
+            step("close-storage", always, close_storage),
+            step("fill-first-half", always, receive_first_half),
+            JUDGE,
+        ];
+
+        const REFUSED_ONCE: [Step; 7] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        const REFUSED_TWICE: [Step; 8] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("retry-refused", always, retry_refused),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        /// Refuses the device's next submit and runs `fill_b`, whose receive
+        /// takes the whole payload and leaves its one segment staged. The
+        /// run's ending judges what the step made of the kept fill.
+        fn fill_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            refuse_next(world);
+            fill_b(world, now)
+        }
+
+        /// Takes every receive-write buffer, runs `fill_b` under the empty
+        /// pool, whose receive takes no byte, and returns the buffers.
+        fn fill_starved(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let arena = world.scene.buffers.expect("the owner's arena");
+            while let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
+                world.history.pool.push(buffer);
+            }
+            let filled = fill_b(world, now);
+            world.history.pool.clear();
+            filled
+        }
+
+        const FILL_REFUSED: [Step; 3] = [
+            step("fill-replacement", always, fill_refused),
+            step("publish-replacement", fill_written, publish_fill),
+            JUDGE,
+        ];
+
+        const FILL_STARVED: [Step; 3] = [
+            step("fill-replacement", always, fill_starved),
+            step("publish-replacement", fill_written, publish_fill),
+            JUDGE,
+        ];
+
+        const CLOSED_STAGED: [Step; 5] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("close-storage", always, close_storage),
+            step("receive-rest", always, receive_rest),
+            JUDGE,
+        ];
+
+        static STARVED_THEN_FILLED: History = keyed(
+            "k5-open-receives-after-an-empty-pool",
+            &STARVED_FIRST,
+            &[
+                STARVED,
+                HALF_RECEIVED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static CLOSED_UNDER_A_BEGUN_FILL: History = keyed(
+            "k5-first-half-refused-closed",
+            &CLOSED_FIRST,
+            &[STARVED, STORAGE_CLOSED, HALF_RECEIVED],
+            Expect::Unsuccessful(HALF_RECEIVED),
+        );
+
+        static SUBMIT_REFUSED_ONCE: History = keyed(
+            "k5-open-receives-a-submit-refused",
+            &REFUSED_ONCE,
+            &[
+                HALF_RECEIVED,
+                STAGED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static SUBMIT_REFUSED_TWICE: History = keyed(
+            "k5-open-receives-a-retry-refused",
+            &REFUSED_TWICE,
+            &[
+                HALF_RECEIVED,
+                STAGED,
+                RETRY_REFUSED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static CLOSED_OVER_A_STAGED_SEGMENT: History = keyed(
+            "k5-rest-refused-closed",
+            &CLOSED_STAGED,
+            &[HALF_RECEIVED, STAGED, STORAGE_CLOSED, REST_RECEIVED],
+            Expect::Unsuccessful(REST_RECEIVED),
+        );
+
+        static FILL_OVER_A_STAGED_SEGMENT: History = keyed(
+            "k1-fill-a-submit-refused",
+            &FILL_REFUSED,
+            FILLED,
+            Expect::Unsuccessful("replacement filled"),
+        );
+
+        static FILL_UNDER_AN_EMPTY_POOL: History = keyed(
+            "k1-fill-under-an-empty-pool",
+            &FILL_STARVED,
+            FILLED,
+            Expect::Unsuccessful("replacement filled"),
+        );
+
+        /// A first receive refused for an empty buffer pool repeats the
+        /// step, and the fill completes once the pool has a buffer.
+        #[test]
+        fn a_first_half_refused_for_a_buffer_is_offered_again() {
+            ends_as_it_declares(&STARVED_THEN_FILLED);
+        }
+
+        /// A first receive the closed storage refuses ends the run
+        /// unsuccessful under the step's witness: the storage refuses every
+        /// later offer too.
+        #[test]
+        fn a_first_half_refused_for_good_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&CLOSED_UNDER_A_BEGUN_FILL);
+        }
+
+        /// A submit refused inside the receive that takes the last byte
+        /// leaves a segment staged; the step submits it with an empty input
+        /// before it marks, so the fill's write completes and it publishes.
+        #[test]
+        fn a_segment_staged_by_the_last_receive_is_submitted_before_the_step_marks() {
+            ends_as_it_declares(&SUBMIT_REFUSED_ONCE);
+        }
+
+        /// A retry of the staged segment that the device refuses for a full
+        /// queue repeats the step.
+        #[test]
+        fn a_refused_retry_of_the_staged_segment_is_offered_again() {
+            ends_as_it_declares(&SUBMIT_REFUSED_TWICE);
+        }
+
+        /// A retry the closed storage refuses ends the run unsuccessful
+        /// under the step's witness.
+        #[test]
+        fn a_retry_refused_for_good_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&CLOSED_OVER_A_STAGED_SEGMENT);
+        }
+
+        /// The one-step fill ends the run unsuccessful under its witness
+        /// when a refused submit left its segment staged: no later step of a
+        /// history offers that fill an input, so its write would never
+        /// complete and the run would wait to a limit.
+        #[test]
+        fn a_fill_step_that_left_a_segment_staged_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&FILL_OVER_A_STAGED_SEGMENT);
+        }
+
+        /// The one-step fill ends the run unsuccessful under its witness
+        /// when a refused receive left part of the payload untaken.
+        #[test]
+        fn a_fill_step_that_took_part_of_its_payload_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&FILL_UNDER_AN_EMPTY_POOL);
+        }
+
+        /// `lifts` holds for `PoolExhausted` and `TableFull`, and for no
+        /// other refusal of a receive.
+        #[test]
+        fn a_refusal_lifts_only_for_a_buffer_or_a_busy_table() {
+            assert!(lifts(&ReceiveError::PoolExhausted));
+            assert!(lifts(&ReceiveError::TableFull));
+            for refusal in [
+                ReceiveError::LengthExceeded,
+                ReceiveError::Closed,
+                ReceiveError::Bootstrapping,
+                ReceiveError::Lost,
+                ReceiveError::Revoked,
+                ReceiveError::ForeignVolume,
+                ReceiveError::Refused(crate::storage::device::Refusal::Stopped),
+                ReceiveError::Budget(crate::storage::BudgetShort {
+                    dimension: crate::storage::BudgetDimension::Operations,
+                }),
+            ] {
+                assert!(!lifts(&refusal), "{refusal:?}");
             }
         }
     }
