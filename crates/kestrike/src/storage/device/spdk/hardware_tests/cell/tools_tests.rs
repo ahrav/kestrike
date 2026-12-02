@@ -62,7 +62,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(!scratch.path().join("cell-out").exists());
 }
 
-/// A writer's copy that faults leaves the pipe a slot of 0 bytes, which `poll` reports as readable while the writer stays open. The capture's reader is non-blocking, so the read behind that poll finds no byte and the turn reads `Quiet` at once; the capture's deadline check then runs. The writer closes two seconds later, which is when a blocking read would have returned.
+/// The faulting write leaves a zero-length pipe slot that `poll` reports as readable. The non-blocking read lets `drained` return `Output::Quiet` so capture can check its deadline. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
 #[test]
 fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
     let (mut pipe, out) = piped().unwrap();
@@ -73,16 +73,17 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut left = 9;
+    let (returned, read) = std::sync::mpsc::channel::<()>();
     let closer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
+        let open = read.recv_timeout(Duration::from_secs(60)).is_ok();
         drop(out);
+        open
     });
-    let began = Instant::now();
     let first = drained(&mut pipe, &mut stage, &mut left).ok();
-    let took = began.elapsed();
+    let _ = returned.send(());
     assert_eq!(first, Some(Output::Quiet));
-    assert!(took < Duration::from_secs(1), "{took:?}");
-    closer.join().unwrap();
+    let open = closer.join().unwrap();
+    assert!(open, "the read returned behind the writer's close");
     let last = drained(&mut pipe, &mut stage, &mut left).ok();
     assert_eq!((last, left), (Some(Output::Ended), 9));
 }
@@ -99,8 +100,10 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
     );
 }
 
-/// A second thread sends the capturing thread a handled signal each 200 microseconds for three seconds, which interrupts every `poll` of 5 milliseconds. Each interrupted `poll` returns to the turn, so the capture of a silent child ends at its limit of 300 milliseconds.
+/// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let held = sh();
@@ -115,17 +118,28 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     assert_ne!(installed, libc::SIG_ERR);
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
-    let began = Instant::now();
+    let (sent, done) = (
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (counted, stopped) = (sent.clone(), done.clone());
     let sender = std::thread::spawn(move || {
-        while began.elapsed() < Duration::from_secs(3) {
+        while !stopped.load(Ordering::SeqCst) {
             if pid.exists() {
                 // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
                 unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                counted.fetch_add(1, Ordering::SeqCst);
             }
             std::thread::sleep(Duration::from_micros(200));
         }
     });
-    let mut clock = || Some(began.elapsed().as_micros() as u64);
+    let mut first = None;
+    let mut clock = || {
+        if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
+            first = Some(Instant::now());
+        }
+        Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
+    };
     let words: [&OsStr; 1] = ["word".as_ref()];
     let ended = tool(
         (&inputs, &held),
@@ -133,10 +147,11 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         ("cell-out", 4096),
         (&mut clock, 300_000),
     );
-    let took = began.elapsed();
+    let during = sent.load(Ordering::SeqCst);
+    done.store(true, Ordering::SeqCst);
     sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(during > 0, "the capture ended ahead of the first signal");
 }
 
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
@@ -414,18 +429,59 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let words: [&OsStr; 1] = ["word".as_ref()];
-    let run = |body: &str, limit: u64| {
-        stand_in(&inputs, body);
-        tool(
+    let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
+    let exit = scratch.path().join("exit");
+    let reaped = || {
+        let pid = std::fs::read_to_string(&own).unwrap_or_default();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        let state = |stat: String| {
+            stat.rsplit_once(") ")
+                .map(|(_, state)| state.starts_with('Z'))
+        };
+        stat.ok().and_then(state) == Some(true)
+    };
+    let run = |tail: &str, released: u32, (late, limit): (u64, u64)| {
+        for left in [&own, &go, &exit] {
+            let _ = std::fs::remove_file(left);
+        }
+        let until = |file: &std::path::Path| {
+            format!("while [ ! -e {} ]; do sleep 0.01; done", file.display())
+        };
+        let (held, last) = (until(&go), until(&exit));
+        let body = format!(
+            "echo $$ > {}; ({held}{tail}) & echo early; {last}",
+            own.display()
+        );
+        stand_in(&inputs, &body);
+        let mut readings = 0;
+        let mut clock = || {
+            readings += 1;
+            if readings == 2 {
+                std::fs::write(&exit, "").unwrap();
+            }
+            let mut waits = 0;
+            while readings == 2 && !reaped() {
+                assert!(waits < 12_000, "the stand-in did not exit");
+                std::thread::sleep(Duration::from_millis(5));
+                waits += 1;
+            }
+            if readings == released {
+                std::fs::write(&go, "").unwrap();
+            }
+            Some(if readings > 2 { late } else { 1 })
+        };
+        let ended = tool(
             (&inputs, &sh()),
             &words,
             ("cell-out", 4096),
-            (&mut clock(), limit),
-        )
+            (&mut clock, limit),
+        );
+        std::fs::write(&go, "").unwrap();
+        ended
     };
     let whole = Ok((0, "early\nlate\n".to_owned()));
-    assert_eq!(run("(sleep 0.3; echo late) & echo early", u64::MAX), whole);
-    assert_eq!(run("sleep 2 & echo early", 40), Err(open));
+    assert_eq!(run("; echo late", 4, (1, u64::MAX)), whole);
+    assert_eq!(run("", 0, (40, 40)), Err(open));
 }
 
 #[test]
