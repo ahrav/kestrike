@@ -12,6 +12,7 @@ use super::super::super::checkpoint::{
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
 use super::super::super::device::{DeviceStatus, Disk, Operation};
+use super::super::super::gate::GateError;
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
@@ -27,7 +28,7 @@ use super::super::super::recovery::position;
 use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::store_tests::{client, shard};
-use super::super::super::test_platform::TestPlatform;
+use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::super::volume_fixture::{Device, arena_with, read_back};
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage};
 use super::super::bootstrap_tests::submitted;
@@ -1454,10 +1455,13 @@ fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
 
 /// The storage's suffix backlog reads the tenure's log under one try of the capture mutex. A log that never opened
 /// reads none; an open idle log reads its queue bound and an age of 0 with no clock sample; an open block ages from
-/// its first record to a sample taken under the guard; a held mutex and a poisoned one read none; closing the
-/// storage's admission leaves an open log reporting, and closing the log's own admission reads none.
+/// its first record to a sample taken under the guard, which a try of the mutex inside that sample finds held; a
+/// held mutex reads none with no clock sample and a poisoned one reads none; closing the storage's admission leaves
+/// an open log reporting, and closing the log's own admission reads none.
 #[test]
 fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex() {
+    use std::cell::Cell;
+    use std::rc::Rc;
     let backlog = |blocks, age_ns| {
         Some(SuffixBacklog {
             blocks,
@@ -1476,7 +1480,7 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     ended.with_suffix(SuffixLog::close).unwrap();
     assert_eq!(ended.suffix_backlog(), None, "the log's admission closed");
 
-    let storage = storage(1);
+    let storage = Rc::new(storage(1));
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     let taken = storage.platform.samples_taken();
@@ -1489,14 +1493,36 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     storage.platform.ticks(&[Some(10)]);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.platform.ticks(&[Some(25)]);
+    // The hook runs inside the read's clock sample and records what a try of the capture mutex finds there. The
+    // test asserts the record after the read: a panic inside the sample would unwind through the read's guard and
+    // poison the mutex the later lines read.
+    let sampled = Rc::new(Cell::new(None));
+    let (inside, seen) = (Rc::clone(&storage), Rc::clone(&sampled));
+    IN_SAMPLE.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            let held = matches!(inside.pool().capture_lock(), Err(GateError::Contended));
+            seen.set(Some(held));
+        })));
+    });
     assert_eq!(
         storage.suffix_backlog(),
         backlog(1, Some(15)),
         "the open block ages from its first record"
     );
+    assert_eq!(
+        sampled.get(),
+        Some(true),
+        "the read samples the clock while it holds the capture mutex"
+    );
+    let taken = storage.platform.samples_taken();
     let guard = storage.pool().capture_lock().unwrap();
     assert_eq!(storage.suffix_backlog(), None, "a held mutex");
     drop(guard);
+    assert_eq!(
+        storage.platform.samples_taken(),
+        taken,
+        "a held mutex takes no clock sample"
+    );
     storage.close();
     assert!(storage.is_closed());
     assert_eq!(

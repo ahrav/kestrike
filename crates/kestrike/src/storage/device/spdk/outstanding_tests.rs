@@ -277,12 +277,22 @@ fn quiet_polls_end_no_command(address: &str, report: Option<u16>, depth: u16) {
         third.map(|token| table.evidence(token)),
         third.map(|_| None)
     );
-    out.clear();
     assert_eq!(
-        storage_held(&arena),
-        (0, 0),
-        "the dropped terminals return every buffer"
+        (
+            arena.report(READ).application,
+            arena.report(WRITE).application
+        ),
+        (u32::from(depth) - 1, 1),
+        "premise: the delivered terminals hold each command's buffer in application custody"
     );
+    out.clear();
+    for kind in [READ, WRITE] {
+        let pool = arena.report(kind);
+        assert_eq!(
+            pool.free, pool.count,
+            "the dropped terminals return every {kind:?} buffer to its pool's free stack: {pool:?}"
+        );
+    }
 
     assert_eq!(
         table.poll(&mut out).delivered,
