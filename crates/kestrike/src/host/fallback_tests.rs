@@ -1137,6 +1137,51 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
 }
 
 #[test]
+fn on_a_sealed_area_a_slot_a_only_a_cold_probe_reads_whole_drops_and_the_next_incarnation_opens_cold()
+ {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::{OneBlock, record_longer_unit};
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, media) = sealed_damaged_volume(false);
+    record_longer_unit(&media);
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let world = (&store, &registry, &media);
+    let fallen = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        let (_, owner) = held(unbrought);
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        let warm = owner.recovery_report().warm;
+        assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+        assert!(
+            warm.cold_root,
+            "a cold open reads slot A invalid and resets"
+        );
+        fall_back(&gate, unbrought, &mut client(&store))
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    incarnation(world, |brought, read, _| {
+        let read = read.expect("a restart returns its committed read");
+        assert_eq!(read.value().checkpoint, None);
+        assert_eq!(read.value().attempts, before.attempts + 2);
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        assert_eq!(
+            (owner.readiness(), owner.volume_metadata_outcome()),
+            (Readiness::Live, MetadataOutcome::Open)
+        );
+        assert_eq!(owner.recovery_report().warm.installed, 0);
+    });
+}
+
+#[test]
 fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() {
     let gate = HostGate::qualified();
     for refusing in [true, false] {

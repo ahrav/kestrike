@@ -688,6 +688,13 @@ pub(crate) fn place_second_format(store: &Media) {
     store.borrow_mut()[..IO_UNIT].copy_from_slice(&block);
 }
 
+/// Slot A declares an 8192-byte unit, but its crc32c covers only the first block.
+pub(crate) fn record_longer_unit(store: &Media) {
+    let mut bytes = store.borrow_mut();
+    bytes[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    super::recovery::sealed_tests::reseal(&mut bytes[..IO_UNIT]);
+}
+
 /// The generation each root slot of `store` decodes to, for blocks of `unit` bytes over a
 /// [`PREFIX_UNITS`](super::owner_fixture::PREFIX_UNITS)-unit prefix, or `None` as [`decoded_roots`] gives it.
 pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
