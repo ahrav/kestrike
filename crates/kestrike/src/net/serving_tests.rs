@@ -600,6 +600,10 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
             Serving::requested(),
             "the pending SIGTERM set the request by the install's return"
         );
+        assert!(
+            !thread_blocks(libc::SIGTERM),
+            "the live guard opened SIGTERM on its thread"
+        );
         drop(guard);
         assert!(thread_blocks(libc::SIGTERM));
         assert_eq!(sigterm_action(), inherited);

@@ -635,7 +635,25 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
         // SAFETY: `getpid()` identifies the calling process, and `SIGTERM` is a valid signal. Every thread blocks
         // SIGTERM, so the process-directed signal stays pending.
         assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+        assert!(
+            holds_sigterm(
+                &std::fs::read_to_string("/proc/self/status").unwrap(),
+                "ShdPnd:"
+            ),
+            "the SIGTERM stands in the process's shared pending set ahead of the install"
+        );
         let _serving = crate::net::serving::Serving::try_installed().unwrap();
+        assert!(
+            crate::net::serving::Serving::requested(),
+            "the process-pending SIGTERM set the request by the install's return"
+        );
+        assert!(
+            !holds_sigterm(
+                &std::fs::read_to_string("/proc/thread-self/status").unwrap(),
+                "SigBlk:"
+            ),
+            "the live guard opened SIGTERM on the installing thread"
+        );
         let mut out = Vec::new();
         let ran = run(0, Live::Recorded, "0000:5c:1a.3", &mut out);
         assert!(
