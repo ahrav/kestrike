@@ -264,7 +264,7 @@ impl Event {
         }
     }
 
-    fn record(&self, script: &mut Script) {
+    fn record(&self, script: &mut Script, unused: bool) {
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -295,6 +295,9 @@ impl Event {
                 script.activate(EVIDENCE, Some(*tenure), *cut);
             }
             Self::Dropped { tenure, cut, cause } => {
+                if !unused {
+                    script.without_information_next();
+                }
                 script.dropped(EVIDENCE, (*tenure, *cut), *cause);
             }
             Self::Restore {
@@ -924,10 +927,27 @@ impl World {
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                event.record(&mut script);
+                event.record(&mut script, self.unused(event));
             }
         }
         script.finish()
+    }
+
+    fn unused(&self, event: &Event) -> bool {
+        let Event::Dropped { tenure, cut, .. } = event else {
+            return true;
+        };
+        !self.events.iter().any(|used| match used {
+            Event::Restore {
+                tenure: by,
+                cut: from,
+                ..
+            } => by == tenure && from == cut,
+            Event::Read {
+                tenure: by, answer, ..
+            } => by == tenure && !matches!(answer, Answer::Refused),
+            _ => false,
+        })
     }
 
     /// Asserts the premise under which each group's judgment equals the whole history's: no damage row lies between
@@ -3005,6 +3025,49 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
         violated(world.ownership()),
         (Obligation::Restart, recovered)
     );
+}
+
+#[test]
+fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let tenure = Tenure { g: 3, a: 10 };
+    let refused = || {
+        let mut world = World::new(4, false);
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure, cut });
+        world
+    };
+    let dropped = Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    };
+    let mut unused = refused();
+    unused.events.push(dropped);
+    let accounts = unused.judged_history().expect("a counted drop");
+    assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+    let restore = Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut: CUT,
+    };
+    for used in [restore, missed(1, tenure)] {
+        let mut world = refused();
+        world.events.push(used);
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        for group in [[1, 2], [3, 4]] {
+            assert_eq!(
+                violated(world.judged_group(&group)),
+                (Obligation::Restart, lost),
+                "{group:?}"
+            );
+        }
+    }
 }
 
 /// The seeded cut's record lets a group that holds none of its keys judge an activation of it. Before the host loss
