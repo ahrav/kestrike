@@ -1851,7 +1851,17 @@ or mode that fails the same policy also vetoes the result. The final comparison
 checks the directory the pathname resolves to at that moment. The following
 `mkdir` resolves the path again. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
-passes.
+passes. The cases of the tools crate's `tools` test executable make their
+scratch directories under `tmp` of Cargo's target directory, and Cargo makes
+both directories with the mode the run's umask leaves, which the group can
+write under a umask of 002, so the first case of a run that takes that root
+(`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`) clears
+the group's and other users' write bits of the two, each where the run's
+user owns it and it has no sticky bit, and changes no other bit and no other
+directory: the run's user loses no access, another user of a group that
+shares the target directory can then create no entry in those two
+directories, and a checkout whose top, or a directory above it, its group or
+other users can write stays refused by these tests and by the cases' own.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in

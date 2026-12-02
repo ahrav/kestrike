@@ -192,6 +192,10 @@ row to [Rules held twice](#rules-held-twice).
    `<case>/` with `mod.rs` and its helpers beside it. A file case declares no module file, since
    its `mod h;` would read `tests/h.rs`, itself a case; an inline `mod h { ... }` is fine. A helper
    that several cases share is a case directory of its own, which the others reach as `crate::<helper>`.
+   A case takes the directory for its scratch files from `scratch_root` of
+   `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
+   that file fails where another file outside `crates/kestrike-tools/tests/measure/` reads
+   `CARGO_TARGET_TMPDIR` itself.
    Every case is a module of the one test executable `tools`, built from
    `crates/kestrike-tools/tests/tools.rs`, so a test `<rest>` of a case has the id `<case>::<rest>`, and
    one process runs every case: the tests of all cases run as threads of one libtest process, so a setting

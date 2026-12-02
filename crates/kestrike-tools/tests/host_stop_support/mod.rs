@@ -266,7 +266,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
         let parent = PARENT.get_or_init(|| {
-            let own = Path::new(env!("CARGO_TARGET_TMPDIR")).join("host-stop");
+            let own = crate::scratch_support::scratch_root().join("host-stop");
             direct_scratch(&[std::env::temp_dir(), own], takes_o_direct)
         });
         let parent = parent

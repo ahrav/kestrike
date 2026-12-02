@@ -83,8 +83,7 @@ fn prepare_host() -> PathBuf {
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
         }
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+        let scratch = crate::scratch_support::scratch_root();
         let shared = shared_directories(scratch).map_err(|error| error.to_string())?;
         if !shared.is_empty() {
             return Err(format!(
@@ -813,7 +812,7 @@ impl Fixture {
     /// whose head adds `two`, an untracked `Cargo.lock`, and the `cargo` stand-in.
     pub fn new(name: &str) -> Self {
         let real_git = prepare_host();
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mutants-diff");
+        let parent = crate::scratch_support::scratch_root().join("mutants-diff");
         fs::create_dir_all(&parent).expect("the scratch parent is made");
         let prefix = format!("{name}-");
         let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &parent)
