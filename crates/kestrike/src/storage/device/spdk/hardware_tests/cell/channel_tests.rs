@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::channel::{
-    BLOCK, Call, Desk, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
+    BLOCK, Call, Desk, Ids, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
 };
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
@@ -306,8 +306,8 @@ fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
 #[test]
 fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply() {
     let scratch = Scratch::new();
-    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
-    let peer = answering(scratch.path(), vec![acked.clone(), acked], |_| {});
+    let replies = [0, 1].map(|id| format!("{}\n", told(id, 9, "acked")).into_bytes());
+    let peer = answering(scratch.path(), replies.to_vec(), |_| {});
     let mut remote = remote(scratch.path());
     assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
     assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
@@ -319,8 +319,16 @@ fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_r
     assert_eq!(later.map(|reply| reply.replied), Ok(Replied::Acked));
     drop(remote);
     let heard = peer.join().unwrap();
-    let sent = [1, 4].map(|key| request_line(0, "run", 4, asked(Op::Fill, key, 1)));
+    let sent =
+        [(0, 1), (1, 4)].map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
     assert_eq!(heard[1..], sent, "{heard:?}");
+}
+
+#[test]
+fn the_id_sequence_ends_below_the_session_check_s_id() {
+    let mut ids = Ids(u64::MAX - 1);
+    assert_eq!(ids.take(), Some(u64::MAX - 1));
+    assert_eq!([ids.take(), ids.take()], [None, None]);
 }
 
 #[test]
@@ -461,6 +469,38 @@ fn a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused() 
         drop(remote);
         peer.join().unwrap();
     }
+}
+
+/// `Ops` and `Call` share a wire id sequence: the `Ops` request uses id 0 and the later call uses id 1. `settle` pairs the outcome for wire id 0 with the caller's tag.
+#[test]
+fn an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_caller_s_tag() {
+    let scratch = Scratch::new();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = answering(scratch.path(), vec![acked.clone(), acked.clone()], |_| {});
+    let mut remote = remote(scratch.path());
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Acked)]);
+    let repeated = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        repeated.as_ref().is_err_and(|error| error.contains("id 0")),
+        "{repeated:?}"
+    );
+    drop(remote);
+    let heard = peer.join().unwrap();
+    let sent =
+        [(0, 1), (1, 2)].map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
+    assert_eq!(heard[1..], sent, "{heard:?}");
+    let tagged = Scratch::new();
+    let peer = answering(tagged.path(), vec![acked], |_| {});
+    let mut remote = self::remote(tagged.path());
+    assert_eq!(remote.start(7, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Acked)]);
+    drop(remote);
+    peer.join().unwrap();
 }
 
 #[test]
