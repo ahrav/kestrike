@@ -443,9 +443,11 @@ impl<'a> Tails<'a> {
 
 /// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
 /// repository paths. [`tracked`] keeps the first successful listing of a `Sources` instance and runs
-/// Git again after a failed listing. Each run uses the limit from `sources`: [`tracked`] refuses a
-/// listing where Git's exit and the end of both of its output streams have not come within that
-/// limit, which includes a Git that has exited while a descendant still holds a stream open. Until
+/// Git again after a failed listing. Each run uses the limit from `sources`, counted from the first
+/// clock reading after the spawn. [`tracked`] refuses a listing where an output stream of Git is
+/// still open at that limit, which includes a Git that has exited while a descendant still holds a
+/// stream open. After both streams end, the runner looks for Git's exit before it reads the clock,
+/// so it accepts an exit first seen in the turn that reaches the limit. Until
 /// the call returns, the caller is the one waiter of the Git child and keeps SIGCHLD at its default
 /// disposition or at a handler without `SA_NOCLDWAIT`.
 ///
@@ -501,8 +503,11 @@ fn components(path: &Text) -> Vec<Text> {
 /// `production` returns `true` when both conditions hold: [`test_code`] returns `false` for the
 /// components of `path`, and if `path` ends in `.rs`, [`parent_gates`] returns `false` at the root of
 /// `sources` joined with `path`. `path` is a path of the repository's tracked listing, and
-/// `production` joins it to the root as given. [`parent_gates`] lists the tracked files through
-/// [`tracked`], so the caller keeps the conditions [`source_files`] states for that listing.
+/// `production` joins it to the root as given. A call can start Git's listing of the tracked files
+/// and, for a `.rs` path that [`parent_gates`] places, the Cargo build of the lister and the lister,
+/// each under the limit of `sources` and under the runner's conditions: the call is each child's only
+/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -650,7 +655,7 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
             return tails;
         }
     }
-    suffixed(listed, &normal, rest, literal.max(1)..end)
+    suffixed(listed, &normal, rest, literal..end)
 }
 
 /// `suffixed` returns the paths of `listed` equal to `rest[at..].join("/")` for the least `at` in `ats`
@@ -728,12 +733,16 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
 /// two searches, however many suffixes pass that `<`. A search reads the match it finds; a search
 /// that fails reads to the next `<` or `>` outside a quoted value, or to the end of the text where
-/// none follows. For `k` such matches on one logical line of `m` bytes, copying, joining, and testing
+/// none follows. Searches at different `<` can read the same bytes: each comment opener that a suffix
+/// resumes at inside one comment reads through that comment's `-->`, so `c` such openers in a comment
+/// of `m` bytes read O(c·m) bytes. For `k` such matches on one logical line of `m` bytes, copying,
+/// joining, and testing
 /// can scan a match's suffix whole: the copy [`Tails::continued`] returns, the joined text, and the
 /// test of the joined text by [`named`]. If that test fails, `hidden` calls [`decoded`] and tests
 /// its output with [`named`]. Together they read O(k·m) bytes: quadratic in `k` where the suffixes
-/// grow in proportion to `k`, as in `x<\n>` repeated, and O(k) where each prefix and suffix has a
-/// bounded length. `hidden` holds the `Stops`, the two `Tails`, up to two suffixes and one joined
+/// grow in proportion to `k`, as in `x<\n>` repeated, and O(k) beside the searches where each prefix
+/// and suffix has a bounded length. `hidden` holds the `Stops`, the two `Tails`, up to two suffixes
+/// and one joined
 /// text at a time, O(n) bytes.
 fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let mut starts: Option<Vec<usize>> = None;
@@ -745,9 +754,10 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
         .find_iter(content)
         .map(|found| found.range())
         .filter(|found| {
-            spanning
-                .binary_search_by_key(&found.start, |range| range.start)
-                .map_or(true, |at| spanning[at].end != found.end)
+            content[found.clone()].contains(['\n', '\r'])
+                && spanning
+                    .binary_search_by_key(&found.start, |range| range.start)
+                    .map_or(true, |at| spanning[at].end != found.end)
         });
     for found in spanning.iter().cloned().chain(quoting) {
         if !content[found.clone()].contains(['\n', '\r']) {
@@ -866,14 +876,14 @@ fn built(
 /// `source_citations` checks the remainder of a plain line as written, after decoding, and
 /// after stripping plain links and emphasis marks. Of the files a citation names, `source_citations`
 /// keeps those [`production`] accepts where there are several. One file left counts as production
-/// where `anchored` holds it, and otherwise where [`production`] accepts it.
+/// where `anchored` holds it, and otherwise where [`production`] accepts it. A call can start Git's
+/// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
+/// [`production`] states.
 ///
 /// # Errors
 ///
 /// `source_citations` propagates the refusal and the fault of [`source_files`], the fault of [`decoded`] and of
-/// [`linked_source`], and each fault of [`production`]. It lists the tracked files through
-/// [`source_files`] and [`production`], so the caller keeps the conditions [`source_files`] states
-/// for that listing.
+/// [`linked_source`], and each fault of [`production`].
 pub fn source_citations(
     content: &str,
     anchored: &[Text],
@@ -1008,9 +1018,9 @@ pub fn source_citations(
 }
 
 /// `cited_sources` returns two values: the sorted keys from `found` whose paths are absent from
-/// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. Until the call returns,
-/// the caller is the one waiter of the Git child that lists the tracked files and keeps SIGCHLD at
-/// its default disposition or at a handler without `SA_NOCLDWAIT`.
+/// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. A call can start Git's
+/// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
+/// [`production`] states.
 ///
 /// # Errors
 ///

@@ -1204,10 +1204,11 @@ fn each_fault_and_refusal_reaches_the_caller() {
     assert_eq!(named_sources("store/dynamo.rs", &listing), both);
     let read = source_citations(shared, &both, FOLDER, &mut sources)
         .expect("the working lister places the file");
-    assert_eq!(
-        read.found.get("store/dynamo.rs").map(|(path, _)| path),
-        Some(&both[0])
-    );
+    let expected = Citations {
+        found: BTreeMap::from([("store/dynamo.rs".to_owned(), (both[0].clone(), vec![0]))]),
+        ..Citations::default()
+    };
+    assert_eq!(read, expected);
     let lister = scratch.0.join("lister");
     let logged = tools.log.to_str().expect("a scratch path is UTF-8");
     script(
@@ -1249,7 +1250,7 @@ fn each_recorded_tail_names_the_recorded_files() {
     let Value::Array(rows) = member("tails") else {
         panic!("the tails are an array");
     };
-    assert_eq!(rows.len(), 28);
+    assert_eq!(rows.len(), 29);
     for row in rows {
         let Value::Array(parts) = row else {
             panic!("a row of tails is an array, not {row:?}");
