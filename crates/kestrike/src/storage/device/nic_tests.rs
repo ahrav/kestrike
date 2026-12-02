@@ -6,7 +6,7 @@ use super::super::ledger::EngineBudget;
 use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::seeded::SplitMix64;
-use super::super::test_platform::TestPlatform;
+use super::super::test_platform::{Log, Op, TestPlatform};
 use super::{Buffer, BufferArena, BufferConfig, HoldError, PoolKind, PoolSpec, Released, RxPosted};
 
 const READ: PoolKind = PoolKind::ReadResponse;
@@ -14,6 +14,11 @@ const RECEIVE: PoolKind = PoolKind::PacketReceive;
 
 /// Four 4 KiB read buffers and four 16 KiB packet receive buffers.
 fn arena() -> BufferArena<TestPlatform> {
+    arena_with_log().0
+}
+
+/// The arena of [`arena`] and the log of its platform's calls, for a test that reads what a release unmapped.
+fn arena_with_log() -> (BufferArena<TestPlatform>, Log) {
     let pools = [
         PoolSpec {
             kind: READ,
@@ -33,12 +38,11 @@ fn arena() -> BufferArena<TestPlatform> {
     }
     .validate()
     .unwrap();
-    BufferArena::initialize(
-        &validated,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .unwrap()
+    let platform = TestPlatform::heap(4096);
+    let log = platform.log();
+    let arena =
+        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX)).unwrap();
+    (arena, log)
 }
 
 /// A dropped handle whose buffer a device still reads leaves it NIC-held, never free: no acquire returns it until the last reference returns, and it then comes back as a new incarnation.
@@ -554,34 +558,44 @@ fn device_custody(arena: &BufferArena<TestPlatform>) -> (PoolKind, u32, u64) {
     raw
 }
 
-/// Releases `arena`. A refusal gives what it named and the arena it handed back; a granted release is the broken property, stated as text.
+/// Releases `arena`, whose platform writes `log`. A refusal that unmapped nothing gives what it named and the arena it handed back. A granted release, or a refusal with an unmap in the log, is the broken property, stated as text: the run ends there, before anything reaches the backing again.
 fn release_refused(
     arena: BufferArena<TestPlatform>,
+    log: &Log,
     while_held: &str,
 ) -> Result<(ReleaseRefused, BufferArena<TestPlatform>), String> {
     match arena.release() {
-        Err(blocked) => Ok((
-            ReleaseRefused {
-                held: held_counts(&blocked.held),
-                served: blocked.served.iter().any(|(_, served)| *served),
-                registrations: blocked.registrations,
-            },
-            blocked.arena,
-        )),
+        Err(blocked) => {
+            let unmaps = log.calls(Op::Unmap).len();
+            if unmaps != 0 {
+                return Err(format!(
+                    "release refused and unmapped the backing (unmap count {unmaps}) while {while_held}"
+                ));
+            }
+            Ok((
+                ReleaseRefused {
+                    held: held_counts(&blocked.held),
+                    served: blocked.served.iter().any(|(_, served)| *served),
+                    registrations: blocked.registrations,
+                },
+                blocked.arena,
+            ))
+        }
         Ok(released) => Err(format!(
             "release ended {released:?} and unmapped the backing while {while_held}"
         )),
     }
 }
 
-/// The two refusals of a release under device custody, whether the reference returned between them, and, with `probe`, whether the arena the first refusal handed back serves a buffer that keeps its bytes. The run holds only the reference's raw identity when `release` runs, so nothing here reads memory a wrongly granted release unmapped.
+/// The two refusals of a release under device custody, whether the reference returned between them, and, with `probe`, whether the arena the first refusal handed back serves a buffer that keeps its bytes. The run holds only the reference's raw identity when `release` runs, and it ends at a refusal that unmapped, so nothing here reads memory a wrong release unmapped.
 fn refused_releases(
     probe: bool,
 ) -> Result<(ReleaseRefused, Option<bool>, bool, ReleaseRefused), String> {
-    let arena = arena();
+    let (arena, log) = arena_with_log();
     let (kind, index, incarnation) = device_custody(&arena);
     let (first, arena) = release_refused(
         arena,
+        &log,
         "a device holds a read buffer and a posted receive buffer",
     )?;
     // The backing stays mapped: the arena serves a buffer whose bytes take a write and give it back.
@@ -596,11 +610,11 @@ fn refused_releases(
     };
     // SAFETY: the reference named here was detached with `into_raw` and returns once.
     let returned = unsafe { arena.nic_return(kind, index, incarnation) };
-    let (second, _arena) = release_refused(arena, "a device holds a posted receive buffer")?;
+    let (second, _arena) = release_refused(arena, &log, "a device holds a posted receive buffer")?;
     Ok((first, usable, returned, second))
 }
 
-/// Release refuses a NIC-held buffer and a posted receive buffer, naming one held buffer of each kind and no other holder, and hands the arena back with its backing mapped. Once the reference returns, release still refuses and names the posted buffer alone. The refusals are the same whether the reference returns at once or after the handed-back arena served a buffer.
+/// Release refuses a NIC-held buffer and a posted receive buffer, naming one held buffer of each kind and no other holder, and hands the arena back with its backing mapped. Once the reference returns, release still refuses and names the posted buffer alone. Neither refusal leaves an unmap in the platform's log. The refusals are the same whether the reference returns at once or after the handed-back arena served a buffer.
 #[test]
 fn release_refuses_outstanding_device_custody() {
     let nothing_else = |held| ReleaseRefused {
@@ -624,10 +638,10 @@ fn release_refuses_outstanding_device_custody() {
     }
 }
 
-/// The same device custody ended before the release, the reference through `nic_return` and the posting through `complete` and the buffer's drop: release then unmaps.
+/// The same device custody ended before the release, the reference through `nic_return` and the posting through `complete` and the buffer's drop: release then unmaps, and the platform's log holds one unmap, of the mapped backing.
 #[test]
 fn release_completes_once_every_device_hold_ended() {
-    let arena = arena();
+    let (arena, log) = arena_with_log();
     let buffer = arena.acquire(READ).unwrap();
     let (kind, index, incarnation) = buffer.source(0..8).unwrap().hold().unwrap().into_raw();
     drop(buffer);
@@ -650,6 +664,11 @@ fn release_completes_once_every_device_hold_ended() {
     assert!(returned, "the reference returned");
     assert_eq!(after, (4, 4, 0), "every buffer is free again");
     assert_eq!(released, Ok(Released::Complete));
+    assert_eq!(
+        log.ranges(Op::Unmap),
+        log.mapped(),
+        "the release unmapped the mapped backing, once and whole"
+    );
 }
 
 /// What the oracle knows of one buffer.

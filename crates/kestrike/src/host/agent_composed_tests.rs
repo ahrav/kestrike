@@ -907,7 +907,12 @@ fn denied_restart(
     };
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
     let device = (disk, &arena, &clock as &dyn ServingClock);
-    let ended = match restarted_over(Identity::owner(), denying, device, Box::new(ZeroClock)) {
+    let ended = match restarted_over(
+        Identity::owner(),
+        (denying, super::recover_tests::reached_over(store)),
+        device,
+        Box::new(ZeroClock),
+    ) {
         Recovery::Ended(ended) => ended,
         _ => panic!("the restart acquired a tenure or waits"),
     };

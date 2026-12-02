@@ -26,7 +26,7 @@
 use super::agent::STALE_US;
 use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
-use super::fencer::{Fencer, Release};
+use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
@@ -44,15 +44,18 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
-use crate::failover::records::{Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    Execution, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::report::{
-    Ended as Exited, Phase, RecordedRole, RecoveryRefusal, RecoveryStatus, VolumeEntry, held_tenure,
+    Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
-use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -68,8 +71,6 @@ pub enum Role {
     Restart,
     /// The shard record names this host owner of this active volume at `E = 0`.
     Fresh,
-    /// The shard record names this host owner of this active volume and states `Instance` or `Attached` reach.
-    SingleReach,
     /// `target` is the record's `(g, owner, E)`, which a nomination must name for the takeover to start.
     Standby { target: Target },
     /// Every other case on a volume that is neither retired nor deleted: the host of a spare that no flip made
@@ -79,6 +80,67 @@ pub enum Role {
     /// The volume is retired: its record shows retired or deleted, or shows active while the shard record names
     /// another active volume (`flip::volume_state`). This takes precedence over the shard record's host assignments.
     Retired,
+}
+
+/// The result of a single-reach sequence, which [`recover`] alone turns into a serving authority, in the tenure that
+/// holds the driver the sequence's fencer released. The field is private to this module, so a caller reads the
+/// result and builds no authority from it:
+///
+/// ```compile_fail,E0308
+/// # use kestrike::failover::bounds::Bounds;
+/// # use kestrike::failover::restart::Restarted;
+/// # use kestrike::host::Acquired;
+/// # use kestrike::storage::{ServingAuthority, ServingClock};
+/// fn authority(acquired: Acquired<Restarted>, bounds: Bounds, clock: Box<dyn ServingClock>) {
+///     let _ = ServingAuthority::restarted(bounds, clock, acquired);
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::fresh::Activated;
+/// # use kestrike::host::Acquired;
+/// fn result(acquired: Acquired<Activated>) -> Activated {
+///     acquired.0
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Acquired<T>(T);
+
+impl<T> Acquired<T> {
+    pub(crate) fn new(result: T) -> Self {
+        Self(result)
+    }
+}
+
+impl<T> std::ops::Deref for Acquired<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reached(Option<(Reach, Execution)>);
+
+impl Reached {
+    pub fn of(record: &ShardRecord, execution: Execution) -> Self {
+        match record.reach {
+            Reach::Shared => Self(None),
+            reach => Self(Some((reach, execution))),
+        }
+    }
+
+    /// The selector of a test whose store holds no decodable shard record: the reservation sequences, whose own
+    /// first read reports the store's state.
+    #[cfg(test)]
+    pub(crate) fn unread() -> Self {
+        Self(None)
+    }
+
+    fn single(self) -> Option<(Reach, Execution)> {
+        self.0
+    }
 }
 
 /// Reads the volume record once, then the shard record once.
@@ -122,9 +184,6 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
         | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
             return Role::Retired;
         }
-    }
-    if shard.owner == holder.host && shard.reach != Reach::Shared {
-        return Role::SingleReach;
     }
     if shard.owner == holder.host {
         return if shard.attempts > 0 {
@@ -271,13 +330,16 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
-/// [`Role::SingleReach`] ends with [`Exit::Refused`] of [`Refusal::SingleReach`], ahead of both sequences.
+/// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
+/// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
+/// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
+/// read.
 ///
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
     _gate: &HostGate,
-    role: Role,
+    (role, reached): (Role, Reached),
     (inputs, peers): (&Inputs, &[Peer]),
     sources: Sources<'_, S, L, R, K>,
     mut fencer: Fencer<'a, P, D, C>,
@@ -286,7 +348,7 @@ pub fn recover<'a, P, D, C, S, L, R, K>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource + LocalRecords,
@@ -298,8 +360,30 @@ where
         plane,
         refusals,
     } = sources;
-    let sequence = match role {
-        Role::Restart => contain(|| {
+    if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
+        fencer = match deviceless(fencer, "a single-reach sequence") {
+            Ok(fencer) => fencer,
+            Err(ended) => return Recovery::Ended(ended),
+        };
+    }
+    let sequence = match (role, reached.single()) {
+        (Role::Restart, Some(single)) => contain(|| {
+            inputs::single_restart(inputs, peers, single)
+                .run(client, &*local, &mut fencer)
+                .map(|(acquired, _label)| serving(inputs, clock, acquired.0))
+                .map_err(|refused| single_exit(&refused, role))
+        }),
+        (Role::Fresh, Some(single)) => contain(|| {
+            inputs::single_fresh(inputs, single)
+                .run(client, local, &mut fencer)
+                .map(|(acquired, _label)| {
+                    let (authority, fencing) =
+                        ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
+                    (authority, fencing, false)
+                })
+                .map_err(|refused| single_exit(&refused, role))
+        }),
+        (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
                 .map(|restarted| serving(inputs, clock, restarted))
@@ -310,7 +394,7 @@ where
                     )
                 })
         }),
-        Role::Fresh => contain(|| {
+        (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
                 .run(client, plane, local, &mut fencer, refusals)
                 .map(|activated| {
@@ -323,10 +407,9 @@ where
                     (fresh_exit(&refused, inputs.holder().volume), refusal)
                 })
         }),
-        Role::Retired => Ok(Err((Exit::Retired, None))),
-        Role::SingleReach => Ok(Err((Exit::Refused(Refusal::SingleReach), None))),
-        Role::Standby { .. } | Role::Unnamed => {
-            return match deviceless(fencer) {
+        (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
+        (Role::Standby { .. } | Role::Unnamed, _) => {
+            return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
                     let _ = fencer.release();
                     Recovery::Waits
@@ -352,7 +435,7 @@ fn finish<'a, P, D, C>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
@@ -388,17 +471,18 @@ where
 /// device with [`Exit::Fault`].
 fn deviceless<'a, P, D, C>(
     fencer: Fencer<'a, P, D, C>,
+    taker: &str,
 ) -> Result<Fencer<'a, P, D, C>, Box<Ended<'a, D>>>
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     if !fencer.holds_device() {
         return Ok(fencer);
     }
     Err(Box::new(Ended {
-        exit: Exit::Fault("a waiting role took a fencer that had connected".to_owned()),
+        exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
         device: fencer.release(),
         refusal: None,
     }))
@@ -457,7 +541,9 @@ pub struct Signals<'w, W, N, T> {
 ///   The takeover requires the enrolled pair, so the witness read from `signals.nominations` waits until after the
 ///   enrollment period.
 ///   For a named standby, a missing attach, an ended attach, or a live unenrolled attach that fails
-///   `records_admit_standby` makes the role read the period's last request, and `pending` keeps the latest witness.
+///   `records_admit_standby` makes the role read the period's last request, and the latest witness, taken by the
+///   wait or still unread in `signals.nominations`, waits for the first period whose role read shows the enrolled
+///   pair.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
 /// - `Role::Standby`, when `signals.nominations` returns a witness that [`Takeover::nominated`] accepts at
 ///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
@@ -522,7 +608,7 @@ pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
@@ -530,7 +616,7 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    let mut fencer = deviceless(fencer)?;
+    let mut fencer = deviceless(fencer, "a waiting role")?;
     let Signals {
         stop,
         mut period,
@@ -582,9 +668,7 @@ where
                 publisher.again(now());
                 None
             }
-            Ok((Role::Restart | Role::Fresh | Role::SingleReach, ..)) => {
-                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
-            }
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
                 if unenrolled(&volume, &shard) =>
@@ -831,7 +915,7 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
     match &refused.check {
         Check::Deposed => Exit::Deposed,
-        Check::Records(_) | Check::Fresh | Check::Local(Local::Unreadable) => {
+        Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }
         check @ Check::Unheld => parked(check),
@@ -881,7 +965,7 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
     match check {
         F::Retention { original, .. } => fresh_class(original, outer),
         F::Deposed | F::Superseded => Exit::Deposed,
-        F::Records(_) | F::Restart => Exit::Rerun(Rerun::Records),
+        F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),
@@ -907,4 +991,58 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Named
         | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
     }
+}
+
+pub(crate) fn single_exit(
+    refused: &single_reach::Refused,
+    role: Role,
+) -> (Exit, Option<RecoveryRefusal>) {
+    use single_reach::SingleReachCheck as C;
+    let bumped = refused.recovery.is_some_and(|target| target.attempts > 0);
+    let parked = || Exit::Refused(Refusal::SingleReach(refused.check.clone()));
+    let rerun = match (role, refused.recovery) {
+        (Role::Restart, Some(recovery)) => Exit::Held { recovery },
+        _ => Exit::Rerun(Rerun::Unactivated),
+    };
+    let exit = match &refused.check {
+        C::Persist(AdmissionError::Retained) => parked(),
+        C::Deposed | C::Superseded => Exit::Deposed,
+        C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {
+            Exit::Rerun(Rerun::Records)
+        }
+        C::Coverage(fence) => match coverage(fence) {
+            Coverage::Deposed => Exit::Deposed,
+            Coverage::Parks => parked(),
+            Coverage::Sequence => rerun,
+        },
+        C::Volume(_)
+        | C::Exhausted(_)
+        | C::SuffixOnly
+        | C::Origin
+        | C::Local(_)
+        | C::EnrollRefused(_)
+        | C::Reread(_)
+        | C::Unsupplied
+        | C::Attach(crate::storage::SpdkAttachError::Config)
+        | C::Named => parked(),
+        C::AttachPending
+        | C::Persist(_)
+        | C::EnrollWrite(_)
+        | C::Driver(_)
+        | C::Attach(_)
+        | C::Ready(_)
+        | C::Statement(_)
+        | C::Mapped(_)
+        | C::Bump(_)
+        | C::Mint
+        | C::Confirm(_) => rerun,
+    };
+    let next = match (&exit, &refused.check) {
+        (Exit::Held { .. }, _) => RecoveryNext::Hold,
+        (_, C::Restart) => RecoveryNext::Restart,
+        (Exit::Rerun(Rerun::Unactivated), _) if bumped => RecoveryNext::Restart,
+        _ => RecoveryNext::Stop,
+    };
+    let refusal = RecoveryRefusal::of_single_reach(refused, next);
+    (exit, Some(refusal))
 }

@@ -84,12 +84,6 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
-impl From<String> for Unjudged {
-    fn from(why: String) -> Self {
-        Self { why, late: false }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
@@ -98,11 +92,11 @@ pub(crate) struct Ended {
 }
 
 /// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
-pub(crate) fn ended<E: Into<Unjudged>>(
+pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
-    judge: impl FnOnce() -> Result<Vec<String>, E>,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
     let cut = match &ran {
@@ -117,7 +111,7 @@ pub(crate) fn ended<E: Into<Unjudged>>(
                 && provenance.teardown.is_none()
                 && !provenance.unstopped =>
         {
-            Some(judge().map_err(Into::into))
+            Some(judge())
         }
         _ => None,
     };
