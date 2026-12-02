@@ -39,7 +39,15 @@ struct Told {
     outcome: String,
     version: Option<u64>,
     at_us: Option<u64>,
+    host_time: Option<bool>,
     bytes: Option<String>,
+}
+
+/// `host_time == true` identifies `at_us` as a reading in the host's time namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) at_us: u64,
+    pub(crate) host_time: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,15 +133,16 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
             told.form, told.id
         ));
     }
-    let replied = match (told.outcome.as_str(), told.version, told.at_us, &told.bytes) {
-        ("acked", None, None, None) => Replied::Acked,
-        ("miss", None, None, None) => Replied::Miss,
-        ("refused", None, None, None) => Replied::Refused,
-        ("error", None, None, None) => Replied::Error,
-        ("foreign", None, None, None) => Replied::Foreign,
-        ("hit", Some(version), at_us, Some(bytes)) => Replied::Hit {
+    let stamp = (told.at_us, told.host_time);
+    let replied = match (told.outcome.as_str(), told.version, stamp, &told.bytes) {
+        ("acked", None, (None, None), None) => Replied::Acked,
+        ("miss", None, (None, None), None) => Replied::Miss,
+        ("refused", None, (None, None), None) => Replied::Refused,
+        ("error", None, (None, None), None) => Replied::Error,
+        ("foreign", None, (None, None), None) => Replied::Foreign,
+        ("hit", Some(version), (Some(_), _) | (None, None), Some(bytes)) => Replied::Hit {
             version,
-            at_us,
+            at_us: told.at_us.filter(|_| told.host_time == Some(true)),
             bytes: unhex(bytes).ok_or("the reply's bytes")?,
         },
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
@@ -166,11 +175,11 @@ impl Desk {
         self.flight.is_some()
     }
 
-    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<u64>)>) -> String {
-        let (version, at_us, bytes) = match hit {
-            Some((verified, at_us)) => (
+    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<Stamp>)>) -> String {
+        let (version, stamp, bytes) = match hit {
+            Some((verified, stamp)) => (
                 Some(verified.version),
-                at_us,
+                stamp,
                 Some(super::tools::hex(&verified.bytes)),
             ),
             None => (None, None, None),
@@ -181,7 +190,8 @@ impl Desk {
             session: self.session,
             outcome: outcome.to_owned(),
             version,
-            at_us,
+            at_us: stamp.map(|stamp| stamp.at_us),
+            host_time: stamp.map(|stamp| stamp.host_time),
             bytes,
         };
         let mut line = serde_json::to_string(&told).unwrap_or_default();
@@ -224,12 +234,12 @@ impl Desk {
         &mut self,
         outcome: Outcome,
         verified: Option<Verified>,
-        at_us: Option<u64>,
+        stamp: Option<Stamp>,
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
         match (verified, outcome) {
             (Some(verified), Outcome::Hit | Outcome::Error) => {
-                self.told(id, "hit", Some((verified, at_us)))
+                self.told(id, "hit", Some((verified, stamp)))
             }
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
@@ -285,9 +295,9 @@ impl Server {
         &mut self,
         outcome: Outcome,
         verified: Option<Verified>,
-        at_us: Option<u64>,
+        stamp: Option<Stamp>,
     ) {
-        let reply = self.desk.ended(outcome, verified, at_us);
+        let reply = self.desk.ended(outcome, verified, stamp);
         if self.stream.is_some() {
             self.outbox = reply.into_bytes();
             self.sent = 0;
