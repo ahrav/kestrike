@@ -3,9 +3,11 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
 use super::inputs::Workload;
 use super::measure::published;
@@ -15,9 +17,9 @@ use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, limits_as_errors,
-    memory_file, parsed, relayed, sha256_of, sha256_through, sha256_within, taped, tool, turn,
-    watched,
+    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, drained, imaged,
+    limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
+    sha256_within, taped, tool, turn, watched,
 };
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
@@ -58,6 +60,83 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(gone, "{child}");
     assert_eq!(staged_names(&scratch), Vec::<String>::new());
     assert!(!scratch.path().join("cell-out").exists());
+}
+
+/// A writer's copy that faults leaves the pipe a slot of 0 bytes, which `poll` reports as readable while the writer stays open. The capture's reader is non-blocking, so the read behind that poll finds no byte and the turn reads `Quiet` at once; the capture's deadline check then runs. The writer closes two seconds later, which is when a blocking read would have returned.
+#[test]
+fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
+    let (mut pipe, out) = piped().unwrap();
+    // SAFETY: the kernel checks the address as it copies and returns `EFAULT`; the call reads and writes no memory of this process.
+    let faulted = unsafe { libc::write(out.as_raw_fd(), std::ptr::null(), 4096) };
+    let fault = io::Error::last_os_error().raw_os_error();
+    assert_eq!((faulted, fault), (-1, Some(libc::EFAULT)));
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut left = 9;
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(out);
+    });
+    let began = Instant::now();
+    let first = drained(&mut pipe, &mut stage, &mut left).ok();
+    let took = began.elapsed();
+    assert_eq!(first, Some(Output::Quiet));
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    closer.join().unwrap();
+    let last = drained(&mut pipe, &mut stage, &mut left).ok();
+    assert_eq!((last, left), (Some(Output::Ended), 9));
+}
+
+extern "C" fn noted(_signal: libc::c_int) {}
+
+// The case runs in a fresh child of the test executable that runs only this case, since a signal's handler is the process's.
+#[test]
+fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit",
+        Duration::from_secs(60),
+        a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit,
+    );
+}
+
+/// A second thread sends the capturing thread a handled signal each 200 microseconds for three seconds, which interrupts every `poll` of 5 milliseconds. Each interrupted `poll` returns to the turn, so the capture of a silent child ends at its limit of 300 milliseconds.
+fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let held = sh();
+    let pid = scratch.path().join("pid");
+    stand_in(
+        &inputs,
+        &format!("echo $$ > {}; exec sleep 30", pid.display()),
+    );
+    // SAFETY: `noted` returns at once and touches no state, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
+    let installed =
+        unsafe { libc::signal(libc::SIGUSR1, noted as *const () as libc::sighandler_t) };
+    assert_ne!(installed, libc::SIG_ERR);
+    // SAFETY: `pthread_self` reads the calling thread's own handle.
+    let capturing = unsafe { libc::pthread_self() };
+    let began = Instant::now();
+    let sender = std::thread::spawn(move || {
+        while began.elapsed() < Duration::from_secs(3) {
+            if pid.exists() {
+                // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
+                unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    let mut clock = || Some(began.elapsed().as_micros() as u64);
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &held),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 300_000),
+    );
+    let took = began.elapsed();
+    sender.join().unwrap();
+    assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
@@ -433,7 +512,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
 fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal() {
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal",
-        std::time::Duration::from_secs(60),
+        Duration::from_secs(60),
         the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit,
     );
 }

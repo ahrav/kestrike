@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, PipeReader, PipeWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -242,35 +242,55 @@ pub(crate) enum Output {
     Ended,
 }
 
-/// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout. It calls an interrupted `poll` again.
+/// `piped` is a pipe whose reader is non-blocking: a read that finds no byte behind a positive `poll` returns `WouldBlock` and never sleeps. The writer's end keeps its own flags.
+pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
+    let (pipe, out) = io::pipe()?;
+    // SAFETY: `pipe` holds its descriptor open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process. `PipeReader` has no call that sets them.
+    let set = unsafe {
+        match libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) {
+            flags if flags < 0 => flags,
+            flags => libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+        }
+    };
+    match set {
+        set if set < 0 => Err(io::Error::last_os_error()),
+        _ => Ok((pipe, out)),
+    }
+}
+
+/// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout and for a `poll` that a signal interrupted.
 fn readable(pipe: &PipeReader) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: pipe.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    loop {
-        // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `pipe` holds its descriptor open across it.
-        let ready = unsafe { libc::poll(&mut polled, 1, POLL.as_millis() as libc::c_int) };
-        match (ready, io::Error::last_os_error()) {
-            (-1, error) if error.kind() == io::ErrorKind::Interrupted => {}
-            (-1, error) => return Err(error),
-            (ready, _) => return Ok(ready > 0),
-        }
+    // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `pipe` holds its descriptor open across it.
+    let ready = unsafe { libc::poll(&mut polled, 1, POLL.as_millis() as libc::c_int) };
+    match (ready, io::Error::last_os_error()) {
+        (-1, error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        (-1, error) => Err(error),
+        (ready, _) => Ok(ready > 0),
     }
 }
 
-/// `drained` moves one block of the child's output from `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. A poll with nothing ready returns `Quiet`. At the pipe's end, it sleeps for `POLL` and returns `Ended`.
-fn drained(pipe: &mut PipeReader, stage: &mut File, left: &mut u64) -> io::Result<Output> {
+/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end, it sleeps for `POLL` and returns `Ended`.
+pub(crate) fn drained(
+    pipe: &mut PipeReader,
+    stage: &mut File,
+    left: &mut u64,
+) -> io::Result<Output> {
     if !readable(pipe)? {
         return Ok(Output::Quiet);
     }
     let mut block = vec![0; BLOCK];
-    let read = loop {
-        match pipe.read(&mut block) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            read => break read?,
-        }
+    let idle = |error: &io::Error| {
+        let kind = error.kind();
+        kind == io::ErrorKind::Interrupted || kind == io::ErrorKind::WouldBlock
+    };
+    let read = match pipe.read(&mut block) {
+        Err(error) if idle(&error) => return Ok(Output::Quiet),
+        read => read?,
     };
     match read {
         0 => {
@@ -400,7 +420,7 @@ fn captured(
         .open(&staged)
         .map_err(failed)?;
     fs::remove_file(&staged).map_err(failed)?;
-    let ended = io::pipe().map_err(failed).and_then(|(mut pipe, out)| {
+    let ended = piped().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(tools.path())
             .arg(&inputs.top)
