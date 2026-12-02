@@ -9,6 +9,7 @@ mod check;
 pub(crate) mod child;
 mod columns;
 mod comparison;
+mod controls;
 mod declarations;
 #[cfg(test)]
 pub(crate) mod edits_support;
@@ -38,6 +39,9 @@ mod records;
 pub(crate) mod records_support;
 #[cfg(test)]
 pub(crate) mod replay;
+mod report;
+#[cfg(test)]
+pub(crate) mod report_support;
 mod repository;
 mod samples;
 #[cfg(test)]
@@ -87,6 +91,7 @@ pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
 };
+pub use report::report;
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
 pub use sources::{resolve, source_problem};
