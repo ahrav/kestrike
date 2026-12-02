@@ -719,7 +719,7 @@ fn restart_over_native<'l>(
     store: &crate::storage::store::sim::Shared,
     connect: impl FnOnce(
         &crate::bind::NvmeBinding,
-    ) -> crate::storage::device::connect::Connected<SpdkDisk<'l, Scripted>>,
+    ) -> crate::storage::device::connect::SingleConnected<SpdkDisk<'l, Scripted>>,
     arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
     entry: crate::bind::NvmeBinding,
 ) -> Run<'l> {
@@ -1298,7 +1298,7 @@ fn remapped_restart(
             )
             .map(|disk| {
                 let own = disk.own();
-                (disk, own)
+                (disk, own, super::connect::Compared::assumed())
             })
             .map_err(crate::storage::device::connect::ConnectError::Attach),
         }
@@ -1802,7 +1802,7 @@ fn a_restart_over_a_mapping_rewritten_to_a_kind_the_build_does_not_attach_refuse
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
     let gate = crate::host::HostGate::qualified();
     let connect = crate::host::fencer::Admitted(
-        |_| -> crate::storage::device::connect::Connected<SpdkDisk<'_, Scripted>> {
+        |_| -> crate::storage::device::connect::SingleConnected<SpdkDisk<'_, Scripted>> {
             panic!("no sequence runs over a fencer that was not built")
         },
     );

@@ -43,6 +43,10 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
+fn compared() -> crate::storage::device::connect::Compared {
+    crate::storage::device::connect::Compared::assumed()
+}
+
 pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
     Box::new(|reach| Ok(admission_of(mapped_at(reach))))
 }
@@ -107,7 +111,7 @@ fn recovered<'a>(
     let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
-    let connect = super::fencer::Admitted(move |_| Ok((disk, own)));
+    let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
     let recovery = recovered_through(store, (role, record), connect, arena);
     (recovery, control)
 }
@@ -911,7 +915,7 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
         &gate,
         &mapped(DeviceKind::Nvme),
         (
-            super::fencer::Admitted(move |_| Ok((disk, own))),
+            super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
             admitted(),
         ),
         &arena,
@@ -1111,7 +1115,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
             (
                 super::fencer::Admitted(move |_| {
                     called.set(true);
-                    Ok((disk, own))
+                    Ok((disk, own, compared()))
                 }),
                 Box::new(|reach| {
                     admit_fresh(setup.host(), &setup.lock, &Placement, spdk_config(), reach)
@@ -1159,7 +1163,7 @@ fn the_fencer_s_ready_wait_counts_a_statement_for_the_local_record_s_pair_alone_
             &gate,
             &mapped(DeviceKind::Nvme),
             (
-                super::fencer::Admitted(move |_| Ok((disk, connected_as))),
+                super::fencer::Admitted(move |_| Ok((disk, connected_as, compared()))),
                 admitted(),
             ),
             &arena,
@@ -1233,7 +1237,7 @@ fn a_restart_over_a_fencer_whose_driver_states_another_pair_refuses_its_statemen
             &gate,
             &mapped(DeviceKind::Nvme),
             (
-                super::fencer::Admitted(move |_| Ok((disk, connected_as))),
+                super::fencer::Admitted(move |_| Ok((disk, connected_as, compared()))),
                 admitted(),
             ),
             &arena,
@@ -1280,7 +1284,7 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
             &gate,
             &mapped(DeviceKind::Nvme),
             (
-                super::fencer::Admitted(move |_| Ok((disk, own))),
+                super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
                 admitted(),
             ),
             &arena,
@@ -1497,7 +1501,7 @@ fn a_single_reach_restart_s_connector_takes_the_entry_the_fencer_was_built_from(
                     super::fencer::Kept::Built(built) => Ok(built),
                     super::fencer::Kept::Admission(_) => Err("an admission"),
                 });
-                Ok((disk, own))
+                Ok((disk, own, compared()))
             }),
             admitted(),
         ),
@@ -1562,7 +1566,7 @@ fn an_admitted_connector_handed_no_entry_refuses_and_stays_uncalled() {
     use crate::storage::SpdkAttachError;
     use crate::storage::device::connect::ConnectError;
     let called = std::cell::Cell::new(false);
-    let connect = super::fencer::Admitted(|_| -> super::fencer::Connected<SimDisk> {
+    let connect = super::fencer::Admitted(|_| -> crate::storage::device::connect::SingleConnected<SimDisk> {
         called.set(true);
         Err(ConnectError::Attach(SpdkAttachError::Config))
     });
@@ -1593,7 +1597,7 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
         &gate,
         &mapped_at(instance()),
         (
-            super::fencer::Admitted(move |_| Ok((disk, own))),
+            super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
             admitted(),
         ),
         &arena,
@@ -1659,7 +1663,7 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
             (
                 super::fencer::Admitted(move |_| {
                     called.set(true);
-                    Ok((disk, own))
+                    Ok((disk, own, compared()))
                 }),
                 Box::new(|_| Err(SpdkAttachError::Config)),
             ),
@@ -1730,7 +1734,7 @@ fn an_admission_that_returns_another_entry_than_the_fencer_was_built_from_refuse
             (
                 super::fencer::Admitted(move |_| {
                     called.set(true);
-                    Ok((disk, own))
+                    Ok((disk, own, compared()))
                 }),
                 Box::new(move |_| Ok(admission_of(returned.clone()))),
             ),

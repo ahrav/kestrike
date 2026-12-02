@@ -52,6 +52,17 @@ pub enum ConnectError<D> {
 /// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
+pub struct Compared(());
+
+impl Compared {
+    #[cfg(test)]
+    pub(crate) fn assumed() -> Self {
+        Self(())
+    }
+}
+
+pub type SingleConnected<D> = Result<(D, Pair, Compared), ConnectError<D>>;
+
 /// The readiness step of the arena registration or the driver that failed after the attach.
 #[derive(Debug)]
 pub enum Unready {
@@ -119,14 +130,14 @@ pub fn connect_single_restart<'l, N: Native>(
         &crate::bind::NvmeBinding,
     ),
     limits: ReservationLimits,
-) -> Connected<SpdkDisk<'l, N>> {
+) -> SingleConnected<SpdkDisk<'l, N>> {
     let (record, reach, built) = held;
     let disk = attach_or_hold(registration, |registration| {
         let held = (record, reach, built);
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration)
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 pub struct FreshAdmission {
@@ -191,14 +202,14 @@ pub fn connect_single_fresh<'l, N: Native>(
     admitted: FreshAdmission,
     reach: crate::failover::records::Reach,
     limits: ReservationLimits,
-) -> Connected<SpdkDisk<'l, N>> {
+) -> SingleConnected<SpdkDisk<'l, N>> {
     let FreshAdmission { authority, config } = admitted;
     let disk = attach_or_hold(registration, |registration| {
         let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration)
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local

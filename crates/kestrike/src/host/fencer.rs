@@ -56,7 +56,7 @@ use crate::host::HostGate;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
-use crate::storage::device::connect::{ConnectError, FreshAdmission};
+use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism, reach_of};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
@@ -121,14 +121,24 @@ impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
     }
 }
 
+/// A single-reach connector: its closure takes the fencer's [`Kept`] and returns the [`SingleConnected`] of
+/// `connect_single_fresh` or `connect_single_restart`. The [`Connect`] implementation for `Admitted` requires that
+/// return type:
+///
+/// ```compile_fail,E0277
+/// # use kestrike::host::fencer::{Admitted, Connect, Connected};
+/// fn connector<D>(plain: impl FnOnce() -> Connected<D>) -> impl Connect<D> {
+///     Admitted(move |_kept| plain())
+/// }
+/// ```
 pub struct Admitted<F>(pub F);
 
-impl<D, F: FnOnce(Kept) -> Connected<D>> Connect<D> for Admitted<F> {
+impl<D, F: FnOnce(Kept) -> SingleConnected<D>> Connect<D> for Admitted<F> {
     const TAKES_ADMITTED: bool = true;
 
     fn connect(self, kept: Option<Kept>) -> Connected<D> {
         match kept {
-            Some(kept) => (self.0)(kept),
+            Some(kept) => (self.0)(kept).map(|(disk, pair, _)| (disk, pair)),
             None => Err(ConnectError::Attach(SpdkAttachError::Authority(
                 AdmissionError::Binding,
             ))),
