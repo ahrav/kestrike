@@ -147,6 +147,7 @@ impl VisibilityCause {
     ];
 }
 
+/// A `Dropped` row records its `LoadCause` in `load_cause`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LoadCause {
     Saved,

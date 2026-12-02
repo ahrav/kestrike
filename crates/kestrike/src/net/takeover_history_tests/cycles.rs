@@ -2579,6 +2579,7 @@ fn windowed(
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
+            Event::Dropped { .. } => panic!("{UNWINDOWED_DROP}"),
             Event::Publish { n, label, .. } => {
                 let tenure = None;
                 Event::Publish { n, label, tenure }.record(&mut script, true);
@@ -2591,6 +2592,8 @@ fn windowed(
     }
     script.finish()
 }
+
+const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop below a window";
 
 /// The oracle's judgment of a run.
 struct Judgment {

@@ -170,14 +170,11 @@ fn a_drop_row_of_another_tenure_cut_or_span_keeps_the_retained_set() {
 }
 
 #[test]
-fn a_drop_in_one_shards_history_admits_no_cold_start_in_another_shards_history() {
-    let dropping_shard = check(&history(Refused::Dropped, None, After::Served));
-    assert!(
-        matches!(dropping_shard, Verdict::Pass(_)),
-        "{dropping_shard:?}"
-    );
-    let other_shard = history(Refused::NoDrop, None, After::Served);
-    assert_eq!(violated(&other_shard), LOST);
+fn a_history_with_no_drop_row_keeps_the_refusing_tenures_retained_set() {
+    let dropped = check(&history(Refused::Dropped, None, After::Served));
+    assert!(matches!(dropped, Verdict::Pass(_)), "{dropped:?}");
+    let undropped = history(Refused::NoDrop, None, After::Served);
+    assert_eq!(violated(&undropped), LOST);
 }
 
 #[test]

@@ -498,7 +498,8 @@ names and each cell of the crash, replacement, unknown-reply, restart,
 takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
-`Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall` and the two
+`Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
+`ColdFallback` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the

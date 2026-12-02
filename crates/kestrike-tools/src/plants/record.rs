@@ -390,10 +390,9 @@ pub(super) fn load_plant(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::Path;
 
-    use super::{FIELDS, field, keys, rules};
+    use super::{FIELDS, field, files_and_record, keys, rules};
     use crate::json::{self, Value};
     use crate::text::Text;
 
@@ -416,8 +415,12 @@ mod tests {
     #[test]
     fn the_stored_record_of_the_later_tenure_plant_holds_a_null_miss_cause() {
         let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants");
-        let stored = fs::read_to_string(store.join(ID).join("plant.json"));
-        let stored = stored.expect("the stored record reads");
+        let plant = store.join(ID);
+        let (record, patch) = (plant.join("plant.json"), plant.join("plant.patch"));
+        let Ok((stored, _, _)) = files_and_record(&Text::from(ID), &record, &patch) else {
+            panic!("the store's loader reads the stored record");
+        };
+        let stored = String::from_utf8(stored).expect("the loader read UTF-8");
         assert_eq!(miss_cause(&stored), Value::Null);
         let member = r#""miss_cause": null"#;
         assert_eq!(stored.matches(member).count(), 1);
