@@ -290,6 +290,16 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         ..plain
     };
     assert_eq!(warm_back.verdict(&all), Some("5"));
+    let unfilled = ledger_of(Vec::new());
+    let empty_back = Scene {
+        ledger: &unfilled,
+        ..warm_back
+    };
+    assert_eq!(
+        empty_back.verdict(&misses()),
+        Some("5"),
+        "a returned device that opened fails with no hit too"
+    );
 
     let peer = opening(Opened::Cold, session(3, 2));
     let former = ledger_of(Vec::new());
@@ -1292,6 +1302,18 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
         ..successor
     };
     assert_eq!(six(&sharing, &misses()), Err(Six::Sessions));
+    let mut mixed = vec![session(3, 6); at + 1];
+    mixed[0] = session(3, 2);
+    let borrowed = ledger_of(lines(&later[..=at], &mixed));
+    let borrowing = Scene {
+        ledger: &borrowed,
+        ..successor
+    };
+    assert_eq!(
+        six(&borrowing, &misses()),
+        Err(Six::Sessions),
+        "the successor's ledger holds a line under the former's session"
+    );
 
     let newer = opening(Opened::Cold, session(3, 8));
     let first = ledger_of(lines(
@@ -1842,5 +1864,17 @@ fn a_version_filled_ahead_of_the_last_invalidation_stays_covered_after_a_refill(
     assert!(
         covered(&[&fill, &gone, &again], 1),
         "a later fill clears no cover"
+    );
+    let (second, last) = (
+        Line {
+            version: 2,
+            ..line(2, Op::Fill)
+        },
+        line(3, Op::Invalidate),
+    );
+    assert!(!covered(&[&fill, &gone, &second], 2));
+    assert!(
+        covered(&[&fill, &gone, &second, &last], 2),
+        "a second invalidation covers the fill between the two"
     );
 }

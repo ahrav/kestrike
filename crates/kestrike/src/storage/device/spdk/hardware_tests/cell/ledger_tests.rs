@@ -63,7 +63,7 @@ fn a_create_publishes_its_whole_header_under_the_name_alone() {
     let names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(names, [LEDGER]);
+    assert_eq!(names, ["ledger"]);
     assert_eq!(
         std::fs::read_to_string(dir.join(LEDGER)).unwrap(),
         "{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"seed\":11,\"keys\":12}\n"
