@@ -701,6 +701,7 @@ fn sourced(
         return Err("Session");
     }
     let record = ShardRecord {
+        shard: authority.session().shard(),
         generation: authority.session().generation(),
         checkpoint: Some(file.captured.named),
         cut: 0,
@@ -888,7 +889,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         entries.extend(storage.capture_next(counter).map_err(capture)?);
     }
     entries.extend(storage.capture_saved(counter).map_err(capture)?);
-    let shard = crate::storage::store_tests::shard();
+    let shard = volume.tenure().shard();
     state::retire(dir, state::OWNER).map_err(failed)?;
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {

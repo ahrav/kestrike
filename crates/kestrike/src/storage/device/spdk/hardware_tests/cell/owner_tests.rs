@@ -1,6 +1,6 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
-use super::binding::{RecordStep, SCRIPT, Script, Scripted};
+use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
@@ -431,6 +431,48 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     assert!(
         state::read(scratch.path(), state::OWNER).unwrap().is_some(),
         "reads acknowledge nothing, so the owner file stands"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Both sessions share a shard distinct from `store_tests::shard()` so the warm reopen tests checkpoint recovery on the attach shard.
+#[test]
+fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
+    let scratch = super::device_tests::BuildScratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    Record::sample().write(scratch.path());
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let drawn = super::device::authorities(&mut lock, 2);
+    let shards: Vec<_> = (drawn.iter())
+        .map(|draw| draw.as_ref().map(|authority| authority.session().shard()))
+        .collect();
+    let attached = shards[0].unwrap();
+    assert_ne!(attached, crate::storage::store_tests::shard());
+    assert_eq!(shards[1], Ok(attached));
+    rig.drawn = Some(drawn);
+
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold);
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    assert!(
+        acked.iter().all(|&outcome| outcome == Outcome::Acked),
+        "{acked:?}"
+    );
+    clean_stop(&mut rig, tenure).unwrap();
+
+    let storages = Storages::default();
+    let (second, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Warm, "Open", false)
+    );
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
+    assert!(
+        hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "{hits:?}"
     );
     stop(&mut rig, tenure).unwrap();
 }
