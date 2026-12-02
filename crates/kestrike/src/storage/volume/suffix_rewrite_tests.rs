@@ -46,10 +46,10 @@ use super::metadata::{JOURNAL, Target};
 use super::warm::sim_tests::{PREFIX, predecessor_session, storage, tenure};
 
 /// The first prefix unit of `layout`'s delta region, `9 + K * S`, which holds the block of LSN 0.
-const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
+pub(super) const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
 /// The LSN of the tenure's first block.
-const LSN: u64 = 0;
+pub(super) const LSN: u64 = 0;
 
 /// The durable prefix, the journal words' prefix word, and whether the log still holds a record.
 type Words = (u64, u64, bool);
@@ -65,7 +65,7 @@ fn words(storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> Words {
 }
 
 /// The writes `control` accepted inside the delta region, as `(token, prefix unit)`.
-fn delta_writes(control: &SimControl) -> Vec<(CommandToken, u64)> {
+pub(super) fn delta_writes(control: &SimControl) -> Vec<(CommandToken, u64)> {
     (submitted(control, Operation::Write).into_iter())
         .map(|(token, start)| (token, start / IO_UNIT as u64))
         .filter(|(_, unit)| (DELTA..PREFIX).contains(unit))
@@ -92,7 +92,7 @@ fn unit_on_media(control: &SimControl) -> Vec<u8> {
 }
 
 /// The records `unit` decodes to as the tenure's block of LSN 0, or `None` when it is no such block.
-fn records(unit: &[u8]) -> Option<Vec<Record>> {
+pub(super) fn records(unit: &[u8]) -> Option<Vec<Record>> {
     let expected = Block {
         shard: shard(),
         session: predecessor_session().get(),

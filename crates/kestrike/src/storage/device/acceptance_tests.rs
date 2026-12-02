@@ -5,7 +5,7 @@ use super::acceptance::{
 };
 use std::mem::offset_of;
 
-use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
+use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
@@ -64,6 +64,7 @@ fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 const ACCEPTED_S1: SupplyVerdict = ACCEPTED[0];
 const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
+const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
@@ -553,7 +554,7 @@ fn local_under(
 }
 
 #[test]
-fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
+fn the_sealed_rule_alone_changes_s2_of_a_full_local_row_below_4096_bytes() {
     let row = [
         Some(Mechanism::CompletionWithoutVolatileCache),
         Some(Mechanism::IdentifyAtomicUnit),
@@ -570,20 +571,24 @@ fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let record = local_under(kind, row, &below);
         let mut expected = accepted;
-        expected[1] = NO_MECHANISM;
+        expected[1] = SEALED;
         assert_eq!(record.verdicts(), expected, "{kind}");
-        assert!(record.unsupplied(), "{kind}");
+        assert!(!record.unsupplied(), "{kind}");
+        assert_eq!(record.block_write(), BlockWrite::Sealed, "{kind}");
+        assert_eq!(
+            Mechanism::Sealed.supply(),
+            Supply::Atomic,
+            "{kind}: the mechanism the sealed rule puts in the S2 slot names the supply S2"
+        );
         let record = local_under(kind, row, &at_floor);
         assert_eq!(record.verdicts(), accepted, "{kind}");
         assert!(!record.unsupplied(), "{kind}");
+        assert_eq!(record.block_write(), BlockWrite::Atomic, "{kind}");
     }
 }
 
-/// On `nvme` and `hdd` a derived unit below 4096 bytes reads `NoMechanism`
-/// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
-/// stays unsupplied.
 #[test]
-fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_s2() {
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4096_bytes() {
     let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
     let cached = derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
@@ -630,7 +635,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             "nvme cd01: one 512-byte block",
             facts(NVME_CD01),
             Some((1, UnitSource::OneBlock)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -641,7 +646,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -652,7 +657,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -664,7 +669,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -675,7 +680,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..HDD_8061
             }),
             Some((7, UnitSource::Vendor)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -751,6 +756,15 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
             assert_eq!(
+                record.block_write() == BlockWrite::Sealed,
+                expected[1] == SEALED,
+                "{name} on {kind}"
+            );
+            assert!(
+                kind != DeviceKind::Ebs || record.block_write() == BlockWrite::Atomic,
+                "{name}: ebs never reads Sealed"
+            );
+            assert_eq!(
                 record.unsupplied(),
                 kind != DeviceKind::Ebs,
                 "{name} on {kind}"
@@ -772,6 +786,127 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             [malformed, malformed],
             "malformed on {kind}"
         );
+    }
+}
+
+/// Every case enters through the Identify pages: the decode, the profile's
+/// derivation and the S2 verdict run as at attach. `lbads` 8 is a 256-byte
+/// logical block, which the decode refuses; `lbads` 13 is an 8,192-byte block,
+/// which the profile refuses because a sector size must divide 4,096.
+#[test]
+fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes() {
+    let mut sealed_units = std::collections::BTreeSet::new();
+    let mut atomic_at_boundary = false;
+    for lbads in 8..=13u8 {
+        for blocks in 0..=15u16 {
+            let standard = Fields {
+                lbads,
+                awun: blocks,
+                awupf: blocks,
+                ..NVME_CD01
+            };
+            let vendor = Fields {
+                lbads,
+                nsfeat: 0x10,
+                vendor: Some((blocks, blocks, 0)),
+                ..HDD_8061
+            };
+            for (source, fields) in [("standard", standard), ("vendor", vendor)] {
+                let facts = facts(fields);
+                for kind in KINDS {
+                    let record = record(kind, &facts, true);
+                    let name = format!("lbads {lbads}, {source} {blocks} on {kind}");
+                    let reading = *record.atomic().reading();
+                    assert_eq!(
+                        reading == Observation::Undecodable(IdentifyMalformed::SectorSize(8)),
+                        lbads == 8,
+                        "{name}"
+                    );
+                    let unit_bytes = match reading {
+                        Observation::Read(AtomicReading {
+                            sector_size,
+                            unit: Some((unit, _)),
+                            ..
+                        }) => Some(unit * u64::from(sector_size)),
+                        Observation::Read(_) | Observation::Undecodable(_) => None,
+                    };
+                    if lbads == 13 {
+                        assert_eq!(unit_bytes, None, "{name}");
+                    }
+                    let sealed = record.block_write() == BlockWrite::Sealed;
+                    assert_eq!(sealed, record.verdicts()[1] == SEALED, "{name}");
+                    let credited = unit_bytes
+                        .is_some_and(|bytes| (512..4096).contains(&bytes) && bytes % 512 == 0);
+                    assert_eq!(sealed, kind != DeviceKind::Ebs && credited, "{name}");
+                    if sealed {
+                        sealed_units.insert(unit_bytes.unwrap());
+                    }
+                    if unit_bytes == Some(4096) && kind != DeviceKind::Ebs {
+                        assert_eq!(record.verdicts()[1], ACCEPTED_S2, "{name}");
+                        atomic_at_boundary = true;
+                    }
+                }
+            }
+        }
+    }
+    let whole_sectors: std::collections::BTreeSet<u64> = (1..8).map(|k| 512 * k).collect();
+    assert_eq!(sealed_units, whole_sectors);
+    assert!(
+        atomic_at_boundary,
+        "a derived unit of 4,096 bytes was judged"
+    );
+
+    let literal: [(u8, u16, u64, SupplyVerdict); 6] = [
+        (10, 0, 1024, SEALED),
+        (10, 1, 2048, SEALED),
+        (10, 2, 3072, SEALED),
+        (10, 3, 4096, ACCEPTED_S2),
+        (11, 0, 2048, SEALED),
+        (11, 1, 4096, ACCEPTED_S2),
+    ];
+    for (lbads, blocks, bytes, local) in literal {
+        let standard = Fields {
+            lbads,
+            awun: blocks,
+            awupf: blocks,
+            ..NVME_CD01
+        };
+        let vendor = Fields {
+            lbads,
+            nsfeat: 0x10,
+            vendor: Some((blocks, blocks, 0)),
+            ..HDD_8061
+        };
+        let sources = [("standard", standard), ("vendor", vendor)];
+        let three_blocks = blocks == 2;
+        for (source, fields) in sources {
+            if three_blocks && source == "standard" {
+                continue;
+            }
+            let facts = facts(fields);
+            for kind in KINDS {
+                let record = record(kind, &facts, true);
+                let name = format!("lbads {lbads}, {source} {blocks} on {kind}: {bytes} bytes");
+                let Observation::Read(reading) = *record.atomic().reading() else {
+                    panic!("{name}: the pages decode");
+                };
+                assert_eq!(reading.sector_size, 1 << lbads, "{name}");
+                let unit = reading
+                    .unit
+                    .map(|(unit, _)| unit * u64::from(reading.sector_size));
+                assert_eq!(unit, Some(bytes), "{name}");
+                let expected = match kind {
+                    DeviceKind::Ebs => ACCEPTED_S2,
+                    DeviceKind::Nvme | DeviceKind::Hdd => local,
+                };
+                assert_eq!(record.verdicts()[1], expected, "{name}");
+                assert_eq!(
+                    record.block_write() == BlockWrite::Sealed,
+                    expected == SEALED,
+                    "{name}"
+                );
+            }
+        }
     }
 }
 
@@ -1064,4 +1199,50 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         ),
         "{row}"
     );
+}
+
+#[test]
+fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
+    for (kind, fields, expected) in [
+        (DeviceKind::Nvme, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Hdd, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Ebs, NVME_CD01, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_8061, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_CD02, BlockWrite::Atomic),
+    ] {
+        for held in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let mut given = facts(fields);
+            given.block_write = held;
+            let (returned, record) = DeviceAcceptance::form_over(
+                kind,
+                "0000:00:1f.0".to_owned(),
+                "Amazon Elastic Block Store".to_owned(),
+                (0x1d0f, 0x8061),
+                given.clone(),
+                true,
+            );
+            assert_eq!(returned.block_write, expected, "{kind}");
+            assert_eq!(record.block_write(), expected, "{kind}");
+            given.block_write = expected;
+            assert_eq!(returned, given, "{kind}: every other fact stands");
+        }
+    }
+}
+
+#[test]
+fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_alone() {
+    use crate::failover::rollout::{Family, FormatSet};
+    let below = facts(NVME_CD01);
+    for kind in KINDS {
+        let record = record(kind, &below, true);
+        let sealed = record.block_write() == BlockWrite::Sealed;
+        assert!(
+            !(sealed && (attaches_kind(kind) || !record.unsupplied())),
+            "{kind} attaches under the sealed verdict, so this build originates a sealed root"
+        );
+    }
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    assert_eq!(versions.reads, (atomic, atomic));
+    assert_eq!(versions.writes, (atomic, atomic));
 }
