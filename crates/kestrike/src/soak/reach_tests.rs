@@ -1800,14 +1800,14 @@ fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_wri
                 "another shard",
                 ShardRecord {
                     shard: Shard::new(session.shard().get() + 1).unwrap(),
-                    ..naming.clone()
+                    ..naming
                 },
             ),
             (
                 "another active volume",
                 ShardRecord {
                     active: VolumeId::new("vol-0fedcba9876543210").unwrap(),
-                    ..naming.clone()
+                    ..naming
                 },
             ),
             (
