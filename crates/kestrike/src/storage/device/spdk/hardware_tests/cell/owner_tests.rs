@@ -3677,6 +3677,39 @@ fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failur
 }
 
 #[test]
+fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal() {
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let state = setup.state.clone();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    crate::soak::plant_shard_value(&state, vec![0xff; 7]);
+    let started = std::time::Instant::now();
+    let served = super::exercise::serve(
+        &mut rig,
+        scratch.path(),
+        (&shape(), 7),
+        ("made-run-1", 1),
+        tenure,
+        || started.elapsed() > std::time::Duration::from_secs(10),
+        (|| Some(0), 60),
+    );
+    let cut = served.expect_err("a shard record that does not decode gave a clean stop");
+    assert!(
+        cut.what.starts_with("read-step Records"),
+        "the loop ends on the store's refusal: {cut:?}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the refusal ended the loop ahead of the stop request"
+    );
+}
+
+#[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
