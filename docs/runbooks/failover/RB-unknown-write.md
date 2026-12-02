@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -165,10 +165,12 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   as above. An unknown first bump of its fresh acquisition (`check` `bump`, `next` `stop`) ends the incarnation
   `Rerun::Unactivated` (`host/exit.rs`) with no request, and the record of step 2 decides. While it holds
   `E = 0`, the next incarnation runs the fresh acquisition again, and its bump commits only at the version it
-  read. Once it names this host owner at `E = 1`, a bump committed: go to step 4's first branch. The read shows
-  the tenure that exists now, not which request committed. The fresh acquisition runs only at `E = 0`, so a
-  rerun that finds `E = 1` runs the same-host restart, which bumps again; the record's binding names the
-  incarnation whose bump committed. An unknown
+  read. Once it names this host owner at `E = 1`, a bump committed, and the read shows the tenure that exists
+  now, not which request committed: the record's binding names the incarnation whose bump committed. A read of
+  `E = 1` is no proof that a restart follows. Where the bump is a fresh rerun's own and that incarnation still
+  runs, it goes on to its connect and its confirm and serves as the fresh acquisition: watch its entry for kind
+  `fresh` and `serving`. Where the incarnation whose bump committed has ended, the next incarnation finds
+  `E = 1` and runs the same-host restart, which bumps again: go to step 4's first branch. An unknown
   enrollment write (`check` `enroll-write`, `next` `stop`) leaves the shard record at `E = 0`, as above. An
   unknown confirm of the fresh acquisition (`check` `confirm`, `next` `restart`) followed its acknowledged
   bump: read the record's owner as for a coverage fence above. An unknown coverage write reaches this step as
@@ -241,7 +243,10 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Timeout:** `{restart_wait}`, a parameter of the operator file: `TBD - BLOCKS EXECUTION` until the owner sets the
   supervisor's rerun period (no supervisor ships on this tree; see [RB-activation](RB-activation.md)).
 - **Deviation:** the successor of the branch for the former standby reads no `serving` entry past the timeout:
-  open [RB-blocker](RB-blocker.md) at step 1 for the shard, whose record names that successor. The restart
+  open [RB-blocker](RB-blocker.md) at step 1 for the shard, whose record names that successor. The fresh
+  acquisition of the `E = 0` branch refuses or parks: route its entry through
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose single-reach row carries a
+  record of single reach. The restart
   refuses: route its entry through [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) by its
   check and `next`. That table sends a refusal that holds to its check's section, one with `next` `flip`
   (`exhausted` at `ATTEMPTS_MAX`, a volume-record trigger or a retained refusal), which parks with a retirement

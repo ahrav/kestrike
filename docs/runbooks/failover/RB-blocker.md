@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -85,9 +85,9 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 1 named the shard.
-- **Target proof:** the owner host and active volume the shard record names
+- **Target proof:** the owner host, the active volume and the reach the shard record names
   ([reading a store record](README.md#reading-a-store-record)); `target` in `status.json` is the census slot's,
-  `null` without a slot.
+  `null` without a slot. Step 3's single-reach row reads the reach.
 - **Action:** read that host's entry for the shard: `entries.recovery.kind`, `.outcome`, `.check`, `.store`,
   `.next`, `.attempts`, `.age_us`, and `entries.phase`, `entries.ended`, `entries.hold`, `entries.withdrawal`,
   `entries.flip`, `entries.metadata` and `entries.load_refusal`
@@ -140,12 +140,12 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
   | any, with `entries.recovery.store` `unknown` | any | [RB-unknown-write](RB-unknown-write.md) |
+  | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
   | `recorded-holder`, kind `lineage` | `hold` | [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused) |
   | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold) |
   | any | `flip` | [RB-retirement](RB-retirement.md) |
-  | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
   | `records`, `fresh`, `local` | `stop` | [Record read failed](#a-record-read-failed-or-a-host-local-refusal) |
@@ -977,8 +977,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
 
 - `deposed` and `superseded` end the process `Deposed`. `deposed` is a record that names another owner or
   another active volume. `superseded` comes from the fresh acquisition's read of the record behind its bump: it
-  covers a later tenure, and also a record of the same generation, owner and attempt whose label or binding
-  changed, which is no later tenure. A coverage refusal on a newer fence of an activated session ends `Deposed`
+  covers a later tenure, and also a record of the same generation, owner and attempt whose label, binding,
+  standby or reach changed, which is no later tenure. A coverage refusal on a newer fence of an activated session ends `Deposed`
   too ([a coverage fencing refusal](#a-coverage-fencing-refusal)). Read the shard record before standing down.
   Where it names another owner, a later generation or a later attempt, a later tenure exists: confirm on a
   later report that the owner the record names reads `serving`, and stand down. Where it names another active
@@ -997,7 +997,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where
   the fresh acquisition's admission refused the SPDK configuration before its bump (`SpdkAttachError::Config`),
   and a coverage refusal of the classes that [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No
-  retirement request stands behind a park: escalate to `{escalation_owner}` with the entry and the shard record. A parked `confirm` reads one of two store classes.
+  retirement request stands behind a park: escalate to `{escalation_owner}` with the entry, the shard record and
+  the volume record's layout, which bounds a named checkpoint's slot and unit count. A parked `confirm` reads one of two store classes.
   With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
