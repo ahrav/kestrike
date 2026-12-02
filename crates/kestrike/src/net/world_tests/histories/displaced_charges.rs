@@ -236,28 +236,22 @@ pub(super) const DISPLACED_CHARGES: [History; 4] = [
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::turn::End;
-
-    use super::super::tests::run_end;
+    use super::super::tests::ends_as_declared_at;
     use super::{DISPLACED_CHARGES, Expect};
 
-    /// Each run of both passing histories at roots 1, 2 and 3 must reach `Done` with an empty first
-    /// failure. A run stopped by a limit also leaves that field empty, so `Done` confirms the judgment
-    /// ran.
+    /// Both passing histories end in the pass they declare, and replay equal, at root 2. A recorded pass
+    /// needs the run's end at its goal, no first failure and a passing audit of the links and the device.
+    /// The scenario tests of `histories.rs` record every scenario history at root 3, the sample
+    /// manifest's, and every passing one at roots 1, 250 and 500.
     #[test]
-    fn the_pinned_roots_of_both_histories_end_done_with_no_failure() {
-        let passing = DISPLACED_CHARGES
+    fn both_passing_histories_end_as_declared_at_root_2() {
+        let passing: Vec<_> = DISPLACED_CHARGES
             .iter()
-            .filter(|history| history.expect == Expect::Pass);
+            .filter(|history| history.expect == Expect::Pass)
+            .collect();
+        assert_eq!(passing.len(), 2);
         for history in passing {
-            for root in [1, 2, 3] {
-                assert_eq!(
-                    run_end(history, root),
-                    (End::Done, None),
-                    "{} under root {root}",
-                    history.name
-                );
-            }
+            ends_as_declared_at(history, 2);
         }
     }
 }

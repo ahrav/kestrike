@@ -2263,10 +2263,12 @@ fn each_blocker_names_a_refusal_of_its_own() {
     }
 }
 
-/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED`. An unserved shard with `blocker: None` yields
-/// `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss report lacks prober quorum,
-/// `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over `Verdict::Unrun("premise prober-quorum missing")`,
-/// which takes precedence over `UNSETTLED`.
+/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED` from either of its sources: an unserved shard
+/// with `blocker: None`, and a settle count past the bound, which reads `None` where the phase's last sample found a
+/// shard unsettled and a count above the bound where the settled rounds began late. An unserved shard with
+/// `blocker: None` yields `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss
+/// report lacks prober quorum, `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over
+/// `Verdict::Unrun("premise prober-quorum missing")`, which takes precedence over `UNSETTLED`.
 #[test]
 fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
     // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
@@ -2281,6 +2283,10 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         shard: shard(1),
         served: false,
         blocker: None,
+    };
+    let serving = oracles::Settled {
+        served: true,
+        ..silent
     };
     let stale = oracles::Settled {
         shard: shard(2),
@@ -2307,31 +2313,42 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
     backed.enter(2, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
     let mut unbacked = log.clone();
     unbacked.blockers.push((1, 2, Blocker::CensusFull, None));
-    let mut late = backed.clone();
-    late.settle = Some(SettlePhase {
-        started: 0,
-        turns: None,
-    });
     let mut closed = backed.clone();
     closed.enter(
         2,
         Refused::row(Blocker::AttachClosed),
         Blocker::AttachClosed,
     );
+    // A copy of a log with its settle count past the bound, in the count's two forms: `None`, and a count one above
+    // the bound.
+    let past = |log: &ReconLog, turns| {
+        let mut late = log.clone();
+        late.settle = Some(SettlePhase { started: 0, turns });
+        late
+    };
+    let over = Some(reconcile::REPAIR_SETTLE_ROUNDS + 1);
+    let late = [past(&backed, None), past(&backed, over)];
+    let unbacked_late = [past(&unbacked, None), past(&unbacked, over)];
+    let closed_late = [past(&closed, None), past(&closed, over)];
+    let entry = "shard 2 CensusFull";
     let cases = [
         ([silent, stale], &backed, stale_rule, stale_at),
-        (
-            [silent, held],
-            &unbacked,
-            unbacked_rule,
-            "shard 2 CensusFull",
-        ),
+        ([silent, held], &unbacked, unbacked_rule, entry),
         ([silent, held], &closed, unbacked_rule, stale_at),
-        ([held, stale], &late, stale_rule, stale_at),
+        // No shard below ends unserved with no blocker, so the count past the bound is the one source of `UNSETTLED`
+        // left. Beside each form of it the stale row, the entry with no refusal and the final blocker that is not
+        // the last one entered each fail by their own rule.
+        ([serving, stale], &late[0], stale_rule, stale_at),
+        ([serving, stale], &late[1], stale_rule, stale_at),
+        ([serving, held], &unbacked_late[0], unbacked_rule, entry),
+        ([serving, held], &unbacked_late[1], unbacked_rule, entry),
+        ([serving, held], &closed_late[0], unbacked_rule, stale_at),
+        ([serving, held], &closed_late[1], unbacked_rule, stale_at),
     ];
-    for (shards, log, rule, at) in &cases {
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
         let judged = oracles::settled(shards, log, unfaulted);
-        assert_eq!(judged, Verdict::Fail(rule, (*at).into()), "{shards:?}");
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(judged, expected, "case {case}: {shards:?} {:?}", log.settle);
     }
     let mut entered = backed.clone();
     entered.enter(1, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
@@ -2349,7 +2366,9 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         // reconcilers run: the case's rows of shards 1 and 2, then the run's own rows of the other four.
         let kept = &double.evidence.settled[shards.len()..];
         report.evidence.settled = [shards, kept].concat();
-        assert_eq!(report.evidence.settled.len(), report.shards.len());
+        let rows = report.evidence.settled.iter().map(|row| row.shard);
+        let placed = report.shards.iter().map(|row| row.placement.shard);
+        assert!(rows.eq(placed), "{:?}", report.evidence.settled);
         let faults = report.end_faults();
         report.verdicts.settles = oracles::settled(
             &report.evidence.settled,
@@ -2358,8 +2377,9 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         );
         report.credit()
     };
-    for (shards, log, rule, at) in &cases {
-        assert_eq!(rejudged(shards, log), Verdict::Fail(rule, (*at).into()));
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(rejudged(shards, log), expected, "case {case}");
     }
     let premise = Verdict::Unrun("premise prober-quorum missing");
     assert_eq!(rejudged(&[silent, held], &backed), premise);
