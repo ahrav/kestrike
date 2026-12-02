@@ -1,4 +1,7 @@
-use super::tests::{Planted, other_encoding_block, overlong_volume, owner};
+use super::tests::{
+    Planted, commits, limit_volume, other_encoding_block, other_encoding_volume, overlong_volume,
+    owner,
+};
 use super::{Fallback, Held, Plant, fall_back};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Ancestry, CoveragePage, ShardRecord};
@@ -24,7 +27,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, row_unit, storage};
 use crate::storage::{
     CacheVersion, DeviceStatus, EngineBudget, LoadCause, LoadRefusal, MetadataOutcome,
-    PhysicalClock, Storage,
+    PhysicalClock, Readiness, Storage,
 };
 
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
@@ -586,5 +589,86 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
             };
             assert_eq!(owner.recovery_report().warm.installed, 4, "control {at}");
         });
+    }
+}
+
+type Volume = fn() -> (Shared, Media);
+
+#[test]
+fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_and_drops() {
+    let gate = HostGate::qualified();
+    let limit = Some(LoadCause::Limit);
+    let rows: [(Volume, &str, Option<LoadCause>, &str); 3] = [
+        (
+            || limit_volume(false),
+            "LoadRefusal::StaleWrite cause=Limit",
+            limit,
+            "LoadRefusal::StaleWrite cause=Limit",
+        ),
+        (
+            other_encoding_volume,
+            "LoadRefusal::OtherEncoding cause=Limit",
+            limit,
+            "LoadRefusal::OtherEncoding cause=Limit",
+        ),
+        (
+            || limit_volume(true),
+            "LoadRefusal::Unrestorable cause=Limit",
+            Some(LoadCause::Clock),
+            "LoadRefusal::Unrestorable cause=Clock",
+        ),
+    ];
+    for (make, trusted, cause, untrusted) in rows {
+        for trust in [true, false] {
+            let clock = || match trust {
+                true => ScriptedClock::trusted(),
+                false => ScriptedClock::untrusted(),
+            };
+            let (cause, reason) = match trust {
+                true => (limit, trusted),
+                false => (cause, untrusted),
+            };
+            let row = format!("{reason}, a trusted clock {trust}");
+            let (store, media) = make();
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let volume = storage(1);
+            let fallen = Host::over(world, &volume)
+                .clocked(clock())
+                .run(|brought, _, _| {
+                    let Err(unbrought) = brought else {
+                        panic!("{row}: the load reached Live");
+                    };
+                    let owner = owner(unbrought);
+                    assert_eq!(owner.open_reason().to_string(), reason, "{row}");
+                    let warm = owner.recovery_report().warm;
+                    assert_eq!(warm.cause, cause, "{row}");
+                    let counts = (warm.unread_units, warm.suffix_missed, warm.suffix_overlong);
+                    assert_eq!(counts, (0, 0, 0), "{row}");
+                    let at = commits(&store);
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store));
+                    let dropped = usize::from(cause == limit);
+                    assert_eq!(commits(&store) - at, dropped, "{row}");
+                    fallen
+                });
+            if cause != limit {
+                assert_eq!(fallen, Fallback::Held(Held::Cause), "{row}");
+                assert_eq!(shard_now(&store), bumped(before), "{row}");
+                continue;
+            }
+            assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+            let volume = storage(1);
+            Host::over(world, &volume)
+                .clocked(clock())
+                .run(|brought, _, _| {
+                    let Ok(owner) = brought else {
+                        panic!("{row}: the cold incarnation ended short of Live");
+                    };
+                    assert_eq!(owner.readiness(), Readiness::Live, "{row}");
+                    assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
+                });
+            assert_eq!(shard_now(&store), cleared(before, 2), "{row}");
+        }
     }
 }
