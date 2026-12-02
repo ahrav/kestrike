@@ -355,6 +355,8 @@ struct Probe {
     resident: Vec<u8>,
 }
 
+type Probed = Option<Result<Vec<u8>, MetadataOutcome>>;
+
 /// One capture pass's progress through staging, its unit writes and their
 /// read-back.
 #[derive(Default)]
@@ -911,10 +913,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// After an `Open` load of `named`, the probe returns the published keys
 /// resident in its storage.
-fn probe_published(
-    world: &mut Mixed<'_, '_, '_>,
-    named: Named<'_>,
-) -> Option<Result<Vec<u8>, MetadataOutcome>> {
+fn probe_published(world: &mut Mixed<'_, '_, '_>, named: Named<'_>) -> Probed {
     let keys: Vec<u8> = warm_state(world).published.iter().map(|p| p.0).collect();
     world.probe_warm(named, |storage| {
         let held = |&&n: &&u8| resident_unit(storage, n).is_some();
@@ -964,22 +963,43 @@ fn probe_under(
     next: bool,
     probing: Option<(ShardRecord, Option<CutId>, Session)>,
 ) -> u64 {
+    match probe_loaded(world, next, probing) {
+        Some((reader, probed)) => probe_kept(world, reader, probed),
+        None => 0,
+    }
+}
+
+fn probe_loaded(
+    world: &mut Mixed<'_, '_, '_>,
+    next: bool,
+    probing: Option<(ShardRecord, Option<CutId>, Session)>,
+) -> Option<((u64, Option<CutId>), Probed)> {
     let premise = if next {
         NEXT_GENERATION
     } else {
         SAME_GENERATION
     };
     let Some((first, cut, session)) = probing else {
-        return premised(world, false, premise);
+        premised(world, false, premise);
+        return None;
     };
     let reader = session.get();
     let named = first.checkpoint;
     let formed = named.is_some_and(|named| pairs(reader, named.session, next));
     if premised(world, formed, premise) == 0 {
-        return 0;
+        return None;
     }
     let layout = warm_state(world).layout;
-    let (resident, witness) = match probe_published(world, (&first, layout, session)) {
+    let probed = probe_published(world, (&first, layout, session));
+    Some(((reader, cut), probed))
+}
+
+fn probe_kept(
+    world: &mut Mixed<'_, '_, '_>,
+    (session, cut): (u64, Option<CutId>),
+    probed: Probed,
+) -> u64 {
+    let (resident, witness) = match probed {
         Some(Ok(resident)) => (resident, PROBE_OPEN),
         Some(Err(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite))) => {
             (Vec::new(), STALE_REFUSED)
@@ -987,7 +1007,7 @@ fn probe_under(
         None | Some(Err(_)) => return premised(world, false, PROBED),
     };
     warm_state(world).probe = Some(Probe {
-        session: reader,
+        session,
         cut,
         resident,
     });

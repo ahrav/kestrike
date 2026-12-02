@@ -823,15 +823,18 @@ fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
 
 /// `probe_capped` probes under the family's own bump of generation `g` with
 /// a layout whose entry cap of 1 lies below the two published keys.
-fn probe_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    plant_once(world, |world| {
-        warm_state(world).layout = Layout {
-            entries: 1,
-            ..LAYOUT
-        };
-        true
-    });
-    probe_same_generation(world, now)
+fn probe_capped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    warm_state(world).layout = Layout {
+        entries: 1,
+        ..LAYOUT
+    };
+    let probing = probing_session(world, false);
+    let Some((reader, probed)) = probe_loaded(world, false, probing) else {
+        return 0;
+    };
+    let refused = Some(Err(MetadataOutcome::Unloadable(LoadRefusal::Entries)));
+    plant_once(world, |_| probed == refused);
+    probe_kept(world, reader, probed)
 }
 
 static PROBE_CAPPED: [Step; 14] = replaced(
