@@ -971,11 +971,9 @@ fn role_of_the_closed_streams() {
     let help = run(&top(), &[OsString::from("--help")]);
     let check = run(&top(), &[OsString::from("check")]);
     let usage = run(&top(), &[]);
-    fs::write(
-        Path::new(&scratch).join("result"),
-        format!("{state} {help} {check} {usage}"),
-    )
-    .expect("the result is written");
+    File::create_new(Path::new(&scratch).join("result"))
+        .and_then(|mut result| write!(result, "{state} {help} {check} {usage}"))
+        .expect("the result is written");
 }
 
 /// A directory opens for reading alone, so a write to a stream on it returns `EBADF`: the command exits
@@ -986,8 +984,8 @@ fn role_of_the_closed_streams() {
 fn a_written_stream_on_a_directory_exits_120() {
     let scratch = Scratch::new("recovery-command");
     let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
-    create(&out_path, b"");
-    create(&err_path, b"");
+    let out = File::create_new(&out_path).expect("the output file is new");
+    let err = File::create_new(&err_path).expect("the error file is new");
     let directory = File::open(&scratch.0).expect("the directory opens for reading");
     let run = |args: &[&str], out: &File, err: &File| {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -998,7 +996,6 @@ fn a_written_stream_on_a_directory_exits_120() {
             &mut Unbuffered(err.as_fd()),
         )
     };
-    let (out, err) = (opened(&out_path, true), opened(&err_path, true));
     assert_eq!(run(&["check"], &directory, &err), 120);
     let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
     assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);

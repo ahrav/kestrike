@@ -875,11 +875,9 @@ fn role_of_the_closed_streams() {
     let help = run(&top(), &[OsString::from("--help")]);
     let usage = run(&top(), &[OsString::from("frob")]);
     let refusal = run(&top(), &["check", "--base", ""].map(OsString::from));
-    std::fs::write(
-        Path::new(&scratch).join("result"),
-        format!("{state} {help} {usage} {refusal}"),
-    )
-    .expect("the result is written");
+    File::create_new(Path::new(&scratch).join("result"))
+        .and_then(|mut result| write!(result, "{state} {help} {usage} {refusal}"))
+        .expect("the result is written");
 }
 
 #[test]

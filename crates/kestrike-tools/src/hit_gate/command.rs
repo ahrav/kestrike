@@ -126,10 +126,9 @@ fn usage(help: &str) -> &str {
 }
 
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the process's
-/// standard output and standard error, each written through [`Unbuffered`]. A path an argument names is
-/// opened as given; the manifest and the catalog that no argument names stand under `top`. `judge` writes
-/// its receipt to the file an `--output` names that is neither empty nor exactly `--`, and `run` returns
-/// the command's exit.
+/// standard output and standard error. `run` opens argument-supplied paths as given; the manifest and
+/// the catalog that no argument names stand under `top`. `judge` writes its receipt to the file an
+/// `--output` names that is neither empty nor exactly `--`, and `run` returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(

@@ -484,7 +484,9 @@ closed at the process's start, the interpreter runs the script with that stream 
 script's text for it goes to the other stream or nowhere; the Rust runtime opens a closed descriptor 0,
 1 or 2 on the null device, so the tool writes that text there and returns its ordinary exit. With
 descriptor 0, 1 or 2 on a directory, the interpreter ends with exit 1 ahead of the script's first line;
-the tool runs, with exit 120 where it writes that stream and its ordinary exit where it does not.
+the tool runs, and its write to that stream fails with `EBADF`. The commands of the hit gate, the
+measurement frame, the recovery packages and the sizing worksheet, which were measured, return 120
+where they write that stream and their ordinary exit where they do not.
 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every

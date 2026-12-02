@@ -3,8 +3,9 @@
 //! directory, and the role writes what it found to files in that directory.
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::thread::JoinHandleExt;
@@ -27,8 +28,7 @@ const WRITERS: [(&str, Writer); 2] = [("emit", emit), ("unbuffered", unbuffered)
 
 fn unbuffered(stream: BorrowedFd<'_>, text: &str) -> io::Result<()> {
     let mut writer = Unbuffered(stream);
-    let wrote = writer.write(text.as_bytes())?;
-    assert_eq!(wrote, text.len(), "`write` returns the slice's length");
+    writer.write_all(text.as_bytes())?;
     writer.flush()
 }
 
@@ -41,17 +41,12 @@ fn role_args(role: &str) -> [String; 3] {
 }
 
 /// `played` starts this executable on the one case `role` with a new scratch directory and returns the
-/// directory once the role has exited with success.
+/// directory once the role has exited with success. The role gets `SIGKILL` where it runs past 120 s.
 fn played(role: &str) -> Scratch {
     let scratch = Scratch::new("stream");
-    let output = Command::new(std::env::current_exe().expect("the test executable is named"))
-        .args(role_args(role))
-        .env(ROLE, &scratch.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the role starts");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command.args(role_args(role)).env(ROLE, &scratch.0);
+    let output = crate::restart::bounded(command, Duration::from_secs(120));
     assert!(
         output.status.success(),
         "{role}: {}{}",
@@ -89,8 +84,45 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn errno(result: io::Result<()>) -> Result<(), Option<i32>> {
+fn errno<T>(result: io::Result<T>) -> Result<T, Option<i32>> {
     result.map_err(|error| error.raw_os_error())
+}
+
+/// `soft_limit` sets the soft limit of `resource` to `soft` and returns the soft limit it replaced.
+fn soft_limit(resource: libc::__rlimit_resource_t, soft: libc::rlim_t) -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(resource, &mut limit), 0);
+        let replaced = limit.rlim_cur;
+        limit.rlim_cur = soft;
+        assert_eq!(libc::setrlimit(resource, &limit), 0);
+        replaced
+    }
+}
+
+/// `no_free_slot` lowers the soft limit of open descriptors to the process's lowest free slot, so each
+/// slot under the limit is taken and the descriptors opened ahead of the call stay open. It returns the
+/// soft limit it replaced and the error number of one duplication of descriptor 0 behind the change.
+fn no_free_slot() -> (libc::rlim_t, Option<i32>) {
+    let held = (0..libc::c_int::MAX)
+        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor and touches no memory of the caller.
+        .find(|&slot| unsafe { libc::fcntl(slot, libc::F_GETFD) } < 0)
+        .expect("a slot is free");
+    let held = libc::rlim_t::try_from(held).expect("a slot's number is a limit");
+    let replaced = soft_limit(libc::RLIMIT_NOFILE, held);
+    // SAFETY: `fcntl` with `F_DUPFD` takes a descriptor and an integer and touches no memory of the
+    // caller.
+    let duplicate = unsafe { libc::fcntl(0, libc::F_DUPFD, 0) };
+    let refused = if duplicate < 0 {
+        io::Error::last_os_error().raw_os_error()
+    } else {
+        None
+    };
+    (replaced, refused)
 }
 
 #[test]
@@ -139,7 +171,7 @@ fn a_closed_descriptor_takes_every_byte_and_returns_ok() {
     let scratch = played("role_with_closed_descriptors");
     assert_eq!(
         read(&scratch.0.join("result")),
-        "closed Ok(()) Ok(()) Ok(()) Ok(())"
+        format!("closed Ok(()) Ok(()) Ok(()) Ok(()) Ok({})", TEXT.len())
     );
 }
 
@@ -156,6 +188,8 @@ fn role_with_closed_descriptors() {
         found.push(format!("{:?}", write(io::stdout().as_fd(), TEXT)));
         found.push(format!("{:?}", write(io::stderr().as_fd(), TEXT)));
     }
+    let direct = Unbuffered(io::stdout().as_fd()).write(TEXT.as_bytes());
+    found.push(format!("{direct:?}"));
     noted(&scratch.join("result"), &found.join(" "));
 }
 
@@ -171,8 +205,8 @@ fn a_write_with_no_free_descriptor_slot_puts_every_byte_in_its_file() {
     }
 }
 
-/// The role lowers its soft limit of open descriptors to its lowest free slot, so each slot under the
-/// limit is taken: a duplication fails with `EMFILE`, and the files opened ahead of the limit stay open.
+/// The role calls `no_free_slot` behind the opens of its files: a duplication fails with `EMFILE`, and
+/// each writer puts its text into a file opened ahead of the limit.
 #[test]
 fn role_with_no_free_descriptor_slot() {
     let Some(scratch) = playing("role_with_no_free_descriptor_slot") else {
@@ -180,38 +214,13 @@ fn role_with_no_free_descriptor_slot() {
     };
     let files = WRITERS.map(|(name, _)| created(&scratch.join(name)));
     let mut result = created(&scratch.join("result"));
-    let held = (0..libc::c_int::MAX)
-        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor and touches no memory of the caller.
-        .find(|&slot| unsafe { libc::fcntl(slot, libc::F_GETFD) } < 0)
-        .expect("a slot is free");
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
-    let soft = unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-        let soft = limit.rlim_cur;
-        limit.rlim_cur = libc::rlim_t::try_from(held).expect("a slot's number is a limit");
-        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-        soft
-    };
-    // SAFETY: `fcntl` with `F_DUPFD` takes a descriptor and an integer and touches no memory of the
-    // caller.
-    let duplicate = unsafe { libc::fcntl(files[0].as_raw_fd(), libc::F_DUPFD, 0) };
-    let refused = if duplicate < 0 {
-        io::Error::last_os_error().raw_os_error()
-    } else {
-        None
-    };
+    let (soft, refused) = no_free_slot();
     let wrote: Vec<String> = WRITERS
         .iter()
         .zip(&files)
         .map(|((_, write), file)| format!("{:?}", write(file.as_fd(), TEXT)))
         .collect();
-    limit.rlim_cur = soft;
-    // SAFETY: `limit` is one initialized `rlimit` that outlives the call.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    soft_limit(libc::RLIMIT_NOFILE, soft);
     write!(result, "{refused:?} {}", wrote.join(" ")).expect("the result is written");
 }
 
@@ -304,13 +313,35 @@ fn role_that_asks_who_holds_the_lock() {
     noted(&scratch.join(answer), &found);
 }
 
+/// The role inherits the starter's signal mask, which blocks SIGUSR1, and the role's `blocked` says
+/// that the role unblocked the signal itself.
 #[test]
 fn a_text_longer_than_a_pipes_room_arrives_whole_behind_a_short_write_and_eintr() {
+    let blocked = sigusr1(libc::SIG_BLOCK);
     let scratch = played("role_with_an_interrupted_write");
+    if !blocked {
+        sigusr1(libc::SIG_UNBLOCK);
+    }
     assert_eq!(
         read(&scratch.0.join("result")),
-        "installed; 2 Ok(()) true; 2 Ok(()) true"
+        "installed blocked; 2 Ok(()) true; 2 Ok(()) true"
     );
+}
+
+/// `sigusr1` applies `how` to SIGUSR1 in the calling thread's signal mask and returns whether the mask
+/// held the signal before the call.
+fn sigusr1(how: libc::c_int) -> bool {
+    // SAFETY: all-zero bytes are a valid `sigset_t`, and `sigemptyset` initializes each set.
+    // `pthread_sigmask` reads `set` and writes `old`, and both outlive the call.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigemptyset(&mut old);
+        libc::sigaddset(&mut set, libc::SIGUSR1);
+        assert_eq!(libc::pthread_sigmask(how, &set, &mut old), 0);
+        libc::sigismember(&old, libc::SIGUSR1) == 1
+    }
 }
 
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
@@ -323,8 +354,9 @@ extern "C" fn counted(_signal: libc::c_int) {
 /// sends that thread SIGUSR1 twice. The first signal goes out once the pipe is full: the thread's
 /// `write(2)` has put a pipe's room of bytes and returns that count, a short write. The second goes out
 /// once the handler has run and the thread sleeps again: its next `write(2)` has put no byte and returns
-/// `EINTR`. `interrupted` then reads the pipe to its end in pieces of 1,000 bytes and returns the count
-/// of signals handled, the result of `write` and whether the bytes read are the text.
+/// `EINTR`. `interrupted` then reads up to 1,000 bytes at a time until EOF or until the reader has
+/// collected more bytes than the text, closes the reader and returns the count of signals handled, the
+/// result of `write` and whether the bytes read are the text.
 fn interrupted(write: Writer) -> String {
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
     // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
@@ -346,7 +378,10 @@ fn interrupted(write: Writer) -> String {
     let deadline = Instant::now() + Duration::from_secs(60);
     let wait = |ready: &dyn Fn() -> bool| {
         while !ready() && !thread.is_finished() {
-            assert!(Instant::now() < deadline, "the writer reaches its wait");
+            assert!(
+                Instant::now() < deadline,
+                "the writer reaches its wait, which /proc/self/task/{id}/stat shows"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     };
@@ -379,13 +414,14 @@ fn interrupted(write: Writer) -> String {
     signal();
     wait(&|| handled(2));
     let (mut taken, mut piece) = (Vec::new(), [0_u8; 1000]);
-    loop {
+    while taken.len() <= text.len() {
         let count = reader.read(&mut piece).expect("the pipe reads");
         if count == 0 {
             break;
         }
         taken.extend_from_slice(&piece[..count]);
     }
+    drop(reader);
     let result = thread.join().expect("the writer returns");
     let signals = SIGNALS.load(Ordering::SeqCst) - before;
     format!("{signals} {result:?} {}", taken == text.as_bytes())
@@ -405,14 +441,16 @@ fn role_with_an_interrupted_write() {
         libc::sigemptyset(&mut action.sa_mask);
         libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut())
     };
-    let mut found = vec![
+    let blocked = sigusr1(libc::SIG_UNBLOCK);
+    let mut found = vec![format!(
+        "{} {}",
         if installed == 0 {
             "installed"
         } else {
             "refused"
-        }
-        .to_owned(),
-    ];
+        },
+        if blocked { "blocked" } else { "open" }
+    )];
     for (_, write) in WRITERS {
         found.push(interrupted(write));
     }
@@ -422,17 +460,19 @@ fn role_with_an_interrupted_write() {
 #[test]
 fn a_write_past_the_soft_file_size_limit_keeps_its_first_bytes_and_returns_efbig() {
     let scratch = played("role_past_the_file_size_limit");
+    let refused = Err::<(), _>(Some(libc::EFBIG));
     assert_eq!(
         read(&scratch.0.join("result")),
-        format!("Ok(()) {0:?} {0:?}", Err::<(), _>(Some(libc::EFBIG)))
+        format!("Ok(()) {refused:?} {refused:?} Ok(4) {refused:?}")
     );
-    for (name, _) in WRITERS {
+    for name in ["emit", "unbuffered", "direct"] {
         assert_eq!(read(&scratch.0.join(name)), TEXT[..4], "{name}");
     }
 }
 
-/// The role catches SIGXFSZ and lowers its soft file size limit to four bytes. A write of a longer
-/// text puts four bytes, a short write, and its next `write(2)` fails with `EFBIG`.
+/// The role catches SIGXFSZ and lowers its soft file size limit to four bytes. A whole write of a
+/// longer text puts four bytes and returns `EFBIG`. One `write` of `Unbuffered` returns 4, the count
+/// of that call, and its next `write` returns `EFBIG` with the file still at four bytes.
 #[test]
 fn role_past_the_file_size_limit() {
     let Some(scratch) = playing("role_past_the_file_size_limit") else {
@@ -440,28 +480,115 @@ fn role_past_the_file_size_limit() {
     };
     let caught = super::catch_file_size_signal();
     let files = WRITERS.map(|(name, _)| created(&scratch.join(name)));
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
-    let soft = unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
-        let soft = limit.rlim_cur;
-        limit.rlim_cur = 4;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
-        soft
-    };
-    let wrote: Vec<String> = WRITERS
+    let direct = created(&scratch.join("direct"));
+    let soft = soft_limit(libc::RLIMIT_FSIZE, 4);
+    let mut wrote: Vec<String> = WRITERS
         .iter()
         .zip(&files)
         .map(|((_, write), file)| format!("{:?}", errno(write(file.as_fd(), TEXT))))
         .collect();
-    limit.rlim_cur = soft;
-    // SAFETY: `limit` is one initialized `rlimit` that outlives the call.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+    let mut writer = Unbuffered(direct.as_fd());
+    wrote.push(format!("{:?}", errno(writer.write(TEXT.as_bytes()))));
+    let rest = writer.write(&TEXT.as_bytes()[4..]).map(drop);
+    wrote.push(format!("{:?}", errno(rest)));
+    soft_limit(libc::RLIMIT_FSIZE, soft);
     noted(
         &scratch.join("result"),
         &format!("{caught:?} {}", wrote.join(" ")),
     );
+}
+
+type Run = fn(&Path, &[OsString]) -> u8;
+
+/// The four commands whose `run` writes the process's descriptors 1 and 2, each under its program name.
+const COMMANDS: [(&str, Run); 4] = [
+    ("hit-gate", crate::hit_gate::run),
+    ("measurement-frame", crate::measurement_frame::run),
+    ("recovery-packages", crate::recovery_packages::run),
+    ("sizing-worksheet", crate::sizing_worksheet::run),
+];
+
+#[test]
+fn each_commands_run_writes_descriptor_1_and_descriptor_2_with_no_free_descriptor_slot() {
+    let scratch = played("role_of_the_commands_on_two_files");
+    let mut expected = format!("{:?}", Some(libc::EMFILE));
+    for (name, _) in COMMANDS {
+        expected.push_str(&format!(
+            "\n{name}: help 0 true true; fault 2 true true; reading 120 true true"
+        ));
+    }
+    assert_eq!(read(&scratch.0.join("result")), expected);
+}
+
+fn taken(file: &mut File) -> String {
+    let mut text = String::new();
+    file.rewind().expect("the file seeks");
+    file.read_to_string(&mut text).expect("the file reads");
+    file.set_len(0).expect("the file empties");
+    file.rewind().expect("the file seeks");
+    text
+}
+
+/// `placed` puts `stream` on the descriptor `slot`, which then shares the offset of `stream`.
+fn placed(stream: BorrowedFd<'_>, slot: libc::c_int) {
+    // SAFETY: `dup2` takes two descriptors and touches no memory of the caller; this process runs the
+    // role alone on one test thread, so no other thread writes to `slot` meanwhile.
+    assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), slot) }, slot);
+}
+
+/// The role puts one scratch file on descriptor 1 and another on descriptor 2, calls `no_free_slot`,
+/// and starts each command's `run`: help exits 0 with the usage on descriptor 1 alone, and an unknown
+/// word exits 2 with the usage and the error line on descriptor 2 alone. With descriptor 1 opened for
+/// reading, help exits 120 and descriptor 2 takes the line that names standard output. The role puts
+/// the process's first descriptors 1 and 2 back before it returns.
+#[test]
+fn role_of_the_commands_on_two_files() {
+    let Some(scratch) = playing("role_of_the_commands_on_two_files") else {
+        return;
+    };
+    let (mut out, mut err) = (created(&scratch.join("out")), created(&scratch.join("err")));
+    let reading = File::open(scratch.join("out")).expect("the file opens for reading");
+    let mut result = created(&scratch.join("result"));
+    let kept = [io::stdout().as_fd(), io::stderr().as_fd()].map(|stream| {
+        stream
+            .try_clone_to_owned()
+            .expect("the descriptor duplicates")
+    });
+    placed(out.as_fd(), 1);
+    placed(err.as_fd(), 2);
+    let (soft, refused) = no_free_slot();
+    let mut found = vec![format!("{refused:?}")];
+    for (name, run) in COMMANDS {
+        let usage = format!("usage: {name} [-h]");
+        let help = run(&scratch, &[OsString::from("--help")]);
+        let (text, other) = (taken(&mut out), taken(&mut err));
+        let mut line = format!(
+            "{name}: help {help} {} {}",
+            text.starts_with(&usage),
+            other.is_empty()
+        );
+        let fault = run(&scratch, &[OsString::from("frob")]);
+        let (other, text) = (taken(&mut out), taken(&mut err));
+        line.push_str(&format!(
+            "; fault {fault} {} {}",
+            text.starts_with(&usage) && text.contains(&format!("\n{name}: error: ")),
+            other.is_empty()
+        ));
+        placed(reading.as_fd(), 1);
+        let unwritten = run(&scratch, &[OsString::from("--help")]);
+        placed(out.as_fd(), 1);
+        let (other, text) = (taken(&mut out), taken(&mut err));
+        line.push_str(&format!(
+            "; reading {unwritten} {} {}",
+            text == format!("{name}: standard output: Bad file descriptor (os error 9)\n"),
+            other.is_empty()
+        ));
+        found.push(line);
+    }
+    soft_limit(libc::RLIMIT_NOFILE, soft);
+    placed(kept[0].as_fd(), 1);
+    placed(kept[1].as_fd(), 2);
+    result
+        .write_all(found.join("\n").as_bytes())
+        .expect("the result is written");
 }

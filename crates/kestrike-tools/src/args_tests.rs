@@ -815,10 +815,11 @@ fn an_integer_is_read_as_python_3_9_reads_a_text_and_refused_with_the_texts_repr
         Ok(ones.clone())
     );
     let over = format!("0{most}");
-    let refused: [(&str, &str); 12] = [
+    let refused: [(&str, &str); 13] = [
         ("", "''"),
         ("x", "'x'"),
         ("1x", "'1x'"),
+        ("\u{664}x", "'\u{664}x'"),
         ("--", "'--'"),
         ("1__0", "'1__0'"),
         ("_1", "'_1'"),

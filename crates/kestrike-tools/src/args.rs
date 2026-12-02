@@ -20,7 +20,8 @@ pub fn any(_: &Text) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// For a text that `int` refuses, `integer` returns `invalid int value: ` and the text's `repr`.
+/// For a text that `int` refuses, `integer` returns `invalid int value: ` and the text as
+/// [`Text::repr`] writes it, which keeps a code point that Unicode 13.0 leaves unassigned as it is.
 #[cfg(target_os = "linux")]
 pub(crate) fn integer(text: &Text) -> Result<crate::json::Integer, String> {
     let digits = text.to_str().map_or_else(
