@@ -201,9 +201,10 @@ fn refused(plants: Plants<'_>, name: &str, holds: &str) -> Value {
     refused_at(&top(), plants, name, holds)
 }
 
-/// Asserts that the check over `plants` refuses `name` with exactly `message`.
+/// Asserts that the check over `plants` exits 1, credits nothing and refuses `name` with exactly
+/// `message`.
 fn sentence(plants: Plants<'_>, name: &str, message: &str) {
-    let report = checked(plants).0;
+    let report = refused(plants, name, message);
     assert!(
         messages_of(&report, name)
             .iter()
@@ -2790,7 +2791,8 @@ fn a_loom_failure_in_no_string_literal_is_refused() {
     let run = format!("{FILL_MODEL}two_owners_on_one_key_and_a_servicer_observing_the_run");
     let one = [run.as_str()];
     let two = [run.as_str(), scan];
-    let plants: [(&str, &str, &str, &[&str]); 6] = [
+    let reversed = [scan, run.as_str()];
+    let plants: [(&str, &str, &str, &[&str]); 7] = [
         ("absent", "unrun", "a record departed twice", &one),
         ("a kill row", "kill", "a record departed twice", &one),
         ("code text, not a literal", "unrun", "fill::depart", &one),
@@ -2799,6 +2801,12 @@ fn a_loom_failure_in_no_string_literal_is_refused() {
             "unrun",
             "a departed record whose owner had not ended",
             &two,
+        ),
+        (
+            "in one model file of two, the other file's test first",
+            "unrun",
+            "a departed record whose owner had not ended",
+            &reversed,
         ),
         ("a substring of a literal", "unrun", "a", &one),
         (
@@ -4520,7 +4528,9 @@ fn with_extra(function: &str, planted: Vec<Value>) -> Plants<'static> {
 /// that blank is refused as covering test-only text, with exit 1 and no credit. With the same code
 /// points written as spaces in the source, the same find and replace are accepted, as is a find that
 /// stands beside the blank and covers none of it. A find that covers the blank's last or first code
-/// point alone, and one that holds no site, draw the same refusal.
+/// point alone, and one that holds no site, draw the same refusal. The checker accepts a find that
+/// abuts the blank after a two-byte character that the production text keeps, where byte offsets
+/// exceed code-point offsets.
 #[test]
 fn a_find_across_a_blanked_test_only_statement_is_refused() {
     let call = "std::sync::atomic::fence(Ordering::SeqCst);";
@@ -4551,7 +4561,10 @@ fn a_find_across_a_blanked_test_only_statement_is_refused() {
     let function = format!("fn extra() {{\n    #[cfg(test)]\n    {statement}\n    {call}\n}}");
     let adjacent =
         format!("fn extra() {{\n    #[cfg(test)] {statement}{call}#[cfg(test)] {statement}\n}}");
-    for function in [function.clone(), adjacent] {
+    let kept = format!(
+        "fn extra() {{\n    let kept = \"\u{e9}\";\n    #[cfg(test)]\n    {statement}\n    {call}\n}}"
+    );
+    for function in [function.clone(), adjacent, kept] {
         accepted(with_extra(&function, vec![planted_row(&beside)]));
     }
     let covers = format!("planted: its find covers test-only text of {FILL}");
@@ -5590,6 +5603,8 @@ fn a_production_file_a_source_named_dot_rs_includes_and_files_lacks_is_refused()
 /// A path holder that `read` refuses holds no path attribute: with the fill module moved by a path
 /// attribute, the holder's own attribute for `fill.rs` gives the refusal of a file declared elsewhere
 /// while it reads, and the refusal of a file no module file declares while it is refused.
+/// The checker takes the holder's declarations from `read` even when the holder declares `fill.rs`
+/// through a `#[path]` attribute on disk.
 #[test]
 fn an_unreadable_path_holder_drops_its_declarations() {
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
@@ -5602,23 +5617,33 @@ fn an_unreadable_path_holder_drops_its_declarations() {
         "{}\n#[path = \"../storage/fill.rs\"]\nmod decoy;\n",
         committed(holder)
     );
-    for (plant, head) in [
+    let scratch = crate::paths::tests::Scratch::new("check-holder");
+    let tree = scratch.0.join("top");
+    let planted = "crates/kestrike/src/planted_holder.rs";
+    let attribute = "#[path = \"storage/fill.rs\"]\nmod decoy;\n";
+    fs::create_dir_all(tree.join("crates/kestrike/src")).expect("the directory is made");
+    create(&tree.join(planted), attribute);
+    let elsewhere = format!("{FILL} is declared only by a path attribute outside its module files");
+    let undeclared = format!("the kernel package includes {FILL} and no module file declares it");
+    for (tree, holder, plant, head) in [
+        (top(), holder, text(decoy), &elsewhere),
+        (top(), holder, Plant::Refused, &undeclared),
         (
-            text(decoy),
-            format!("{FILL} is declared only by a path attribute outside its module files"),
+            tree.clone(),
+            planted,
+            text(attribute.to_owned()),
+            &elsewhere,
         ),
-        (
-            Plant::Refused,
-            format!("the kernel package includes {FILL} and no module file declares it"),
-        ),
+        (tree, planted, Plant::Refused, &undeclared),
     ] {
-        let (report, code) = checked(vec![(STORAGE, text(moved.clone())), (holder, plant)]);
+        let read = reader(vec![(STORAGE, text(moved.clone())), (holder, plant)]);
+        let (report, code) = check(&read, &top(), &tree, EXTERNAL, &package_sources);
         assert_eq!(code, 1, "{report:?}");
         let messages = messages_of(&report, "scope file");
         assert_eq!(
-            (messages.len(), messages[0].starts_with(&head)),
+            (messages.len(), messages[0].starts_with(head.as_str())),
             (2, true),
-            "{messages:?}"
+            "{holder}: {messages:?}"
         );
     }
 }
@@ -5724,7 +5749,9 @@ fn a_find_and_a_call_of_one_lone_surrogate_draw_the_find_refusal_alone() {
 /// A GenMC kill entry whose cases come from two families is held to one `check!` message of each
 /// family's kernel file: the join family's message alone is accepted for `join-production`, and the
 /// same entry with `credit-seq-empty` beside it is refused, which leaves the decided catalog
-/// uncredited.
+/// uncredited. The checker rejects the entry in either order of its two cases. With the message
+/// planted once in the credit family's kernel file, the checker accepts the entry in either order and
+/// credits the catalog.
 #[test]
 fn a_genmc_failure_is_held_to_each_family_kernel() {
     let killed = |cases: &[&str]| {
@@ -5736,24 +5763,52 @@ fn a_genmc_failure_is_held_to_each_family_kernel() {
     };
     let report = accepted(killed(&["join-production"]));
     assert_eq!(*member(&report, "credited"), Value::Bool(true));
-    let (report, code) = checked(killed(&["join-production", "credit-seq-empty"]));
-    assert_eq!(
-        (code, member(&report, "credited"), messages_of(&report, "reference")),
-        (
-            1,
-            &Value::Bool(false),
-            vec![
-                "row-observers: the failure \"a follower's record was freed or reissued under it\" is no one check! message of its cases' kernel file"
-                    .to_owned()
-            ]
-        )
-    );
+    let message = "a follower's record was freed or reissued under it";
+    let scratch = planted_package(&[], Some(""));
+    let kernel = package_of(&scratch).join("src/credit_kernel.rs");
+    let held = fs::read_to_string(&kernel).expect("the kernel file reads");
+    assert!(!held.contains(message));
+    let planted = format!("{held}\nfn planted() {{\n    check!(false, c\"{message}\");\n}}\n");
+    fs::write(&kernel, planted).expect("the kernel file is written");
+    for cases in [
+        ["join-production", "credit-seq-empty"],
+        ["credit-seq-empty", "join-production"],
+    ] {
+        let (report, code) = checked(killed(&cases));
+        assert_eq!(
+            (
+                code,
+                member(&report, "credited"),
+                messages_of(&report, "reference")
+            ),
+            (
+                1,
+                &Value::Bool(false),
+                vec![format!(
+                    "row-observers: the failure \"{message}\" is no one check! message of its \
+                     cases' kernel file"
+                )]
+            ),
+            "{cases:?}"
+        );
+        let (report, code) = checked_at(&root_of(&scratch), killed(&cases), EXTERNAL);
+        assert_eq!(
+            (
+                code,
+                member(&report, "refusals"),
+                member(&report, "credited")
+            ),
+            (0, &Value::Array(Vec::new()), &Value::Bool(true)),
+            "{cases:?}"
+        );
+    }
 }
 
 /// The report holds its six members in order and its rows in catalog order, and a plant that draws a
 /// refusal in each of six passes gives them in the order of the passes: a listed file that cannot be
 /// read, a hidden spelling, a row's disposition and its binding, a row that is no object, and an
 /// unrowed site.
+/// The checker ignores a hidden spelling quoted in a first-line comment.
 #[test]
 fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     let report = accepted(vec![]);
@@ -5775,17 +5830,15 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     assert_eq!(ids_of(&report), catalog_ids);
     let peek =
         "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire)\n}\n\n";
-    let fill = source(
-        FILL,
-        ANCHOR,
-        &format!("use std::sync::atomic::Ordering::*;\n{peek}{ANCHOR}"),
+    let import = "use std::sync::atomic::Ordering::*;";
+    let fill = format!(
+        "// {import}\n{}",
+        source(FILL, ANCHOR, &format!("{import}\n{peek}{ANCHOR}"))
     );
-    let line = fill[..fill
-        .find("use std::sync::atomic::Ordering::*;")
-        .expect("the plant stands")]
+    assert_eq!(fill.matches(peek).count(), 1);
+    let line = fill[..fill.find(peek).expect("the plant stands")]
         .matches('\n')
-        .count()
-        + 1;
+        .count();
     let planted = catalog_with(|catalog| {
         rows(catalog).push(string("it is no object"));
         let visit = row(catalog, "grace-visit");
@@ -5799,16 +5852,7 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
         (GRACE, Plant::Refused),
         (CATALOG, text(planted)),
     ]);
-    let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
-        .iter()
-        .map(|entry| {
-            let field = |key: &str| match get(entry, key) {
-                Value::String(field) => field.to_string(),
-                field => panic!("{key} is a string: {field:?}"),
-            };
-            (field("refusal"), field("message"))
-        })
-        .collect();
+    let refusals = refusal_pairs(&report);
     let expected = [
         ("scope file", format!("{GRACE} cannot be read")),
         (

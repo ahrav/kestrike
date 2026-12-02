@@ -133,7 +133,10 @@ fn a_body_span_gives_the_offsets_of_each_body() {
     let text = "fn f() { a } fn g() { a } fn f() { a }";
     let spans = body_spans(text, "fn f");
     assert_eq!(spans, [(7, 12), (33, 38)]);
-    let texts: Vec<&str> = spans.iter().map(|&(start, end)| &text[start..end]).collect();
+    let texts: Vec<&str> = spans
+        .iter()
+        .map(|&(start, end)| &text[start..end])
+        .collect();
     assert_eq!(texts, bodies(text, "fn f"));
     assert_eq!(
         body_spans("fn f() { fn f() { x } }", "fn f"),
