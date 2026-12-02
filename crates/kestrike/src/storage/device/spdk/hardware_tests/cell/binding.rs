@@ -553,3 +553,12 @@ macro_rules! head_form {
     };
 }
 pub(crate) use head_form;
+
+macro_rules! forward_single_reach {
+    () => {
+        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+            self.disk.single_reach()
+        }
+    };
+}
+pub(crate) use forward_single_reach;

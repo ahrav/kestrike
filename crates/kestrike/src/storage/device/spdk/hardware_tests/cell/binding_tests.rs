@@ -242,7 +242,7 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 11] = [
+    const ROWS: [&str; 12] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -254,10 +254,13 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "window_open",
         "staged_checksum",
         "head_form",
+        "forward_single_reach",
     ];
+    const MACROS: [&str; 2] = ["head_form", "forward_single_reach"];
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut named = std::collections::BTreeSet::new();
+    let mut head_forms = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&cell).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
@@ -266,6 +269,10 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
+        let uses = text.matches(concat!("head_form", "!")).count();
+        if uses > 0 {
+            head_forms.insert(name.clone(), uses);
+        }
         for (at, _) in text.match_indices("crate::soak::") {
             let item: String = text[at + "crate::soak::".len()..]
                 .chars()
@@ -279,6 +286,19 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
+    let expected: std::collections::BTreeMap<String, usize> =
+        [("owner_tests.rs".to_owned(), 1), ("sim.rs".to_owned(), 1)].into();
+    assert_eq!(head_forms, expected, "the uses of the head form's macro");
+    for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        assert_eq!(source.matches("macro_rules!").count(), MACROS.len());
+        for name in MACROS {
+            assert_eq!(
+                source.matches(&format!("macro_rules! {name} {{")).count(),
+                1,
+                "{name}"
+            );
+        }
+    }
     let recipe = include_str!("start-commit-recipe.md");
     for row in ROWS {
         for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
