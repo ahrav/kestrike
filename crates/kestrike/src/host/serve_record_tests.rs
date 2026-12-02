@@ -1802,9 +1802,16 @@ fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sam
     });
 }
 
-fn stepped_ahead(
-    event: impl FnOnce(u64) -> crate::failover::serving::Event,
-) -> (bool, Option<u64>, u64) {
+type Stepped = (
+    bool,
+    Option<u64>,
+    u64,
+    (Option<u64>, Option<u64>, Option<u64>),
+    (Option<u64>, Option<u64>, Option<u64>),
+    u64,
+);
+
+fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
@@ -1815,31 +1822,52 @@ fn stepped_ahead(
             owner.record_window_open(world.now()),
             "premise: an open window"
         );
+        world.clock.set(world.now() + 7);
+        let before = owner.serving_window();
         let ahead = world.now() + (1 << 40);
         owner.authority_event(event(ahead), world.now());
         let open = owner.record_window_open(world.now());
-        (open, owner.withhold().refreshed_at(), ahead)
+        let after = owner.serving_window();
+        let refreshed = owner.withhold().refreshed_at();
+        (open, refreshed, ahead, before, after, world.serving())
     })
 }
 
 #[test]
 fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, _, _) = stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
+    let (open, _, _, (start, _, _), after, sample) =
+        stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
     assert!(!open, "the failed read closes the window now");
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
 }
 
 #[test]
 fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, _, _) = stepped_ahead(|now| Event::Expire { now });
+    let (open, _, _, (start, _, _), after, sample) = stepped_ahead(|now| Event::Expire { now });
     assert!(!open, "the expiry closes the window now");
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
 }
 
 #[test]
 fn a_bare_refresh_sampled_past_the_authority_s_own_refreshes_the_withhold_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, refreshed, ahead) = stepped_ahead(|at| Event::Refresh { at });
+    let (open, refreshed, ahead, before, after, sample) = stepped_ahead(|at| Event::Refresh { at });
+    assert_eq!(
+        refreshed,
+        Some(sample),
+        "the withhold refreshes at the authority's sample"
+    );
+    assert_eq!(after, before, "a bare refresh moves no window bound");
     assert!(
         open,
         "a bare refresh leaves the window as the naming read set it"

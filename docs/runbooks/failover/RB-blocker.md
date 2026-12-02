@@ -496,8 +496,11 @@ successor observation or a planned exit closed the flip first. It ends at its ne
 - `holder-volume`: a record-basis tenure read a holder that names another volume than the one its bump committed
   (`Cause::HolderVolume` in `failover/serving.rs`). The cause requests no flip and names no successor, and the
   incarnation ends `fault` with the text `duties: the holder names another volume than the bump committed`
-  (`withdrawn` in `host/serve.rs`). Escalate to `{escalation_owner}` with the entry, the shard record's `active`
-  volume and the host's mappings file.
+  (`withdrawn` in `host/serve.rs`). In the serving loop the duties' guard reads the same mismatch first and ends the
+  incarnation with the same fault text (`Duties::turn` in `host/duties.rs`), publishing an idle status with no
+  entry for the shard, so an operator reads either this entry or that fault text with no entry. This label skips
+  step W1: escalate to `{escalation_owner}` with the entry or the fault text, the shard record's `active` volume
+  and the host's mappings file.
 - `planned`: a planned exit withdrew the tenure and keeps the volume for the shard's next tenure; the exit's own
   rows ticket (`exit-restarting`, `exit-stuck`), and [RB-handoff](RB-handoff.md#step-3-watch-the-exit) watches
   it.
