@@ -961,10 +961,7 @@ fn counted<T>(work: impl FnOnce() -> T) -> (T, Work) {
 }
 
 /// The marks of one logical line: tags that each hold a line end, with nothing between them in the
-/// first text and an `x` ahead of each in the second. `KESTRIKE_HIDDEN_SHARES` lists comma-separated
-/// shares and defaults to `256`. For each share, the test repeats each unit
-/// `INPUT_LIMIT / share / unit.len()` times. The test prints one line per text with the work counts
-/// and elapsed seconds for the `counted` call.
+/// first text and an `x` ahead of each in the second.
 ///
 /// Each order reads once every `<` behind the first tag that has a nonblank prefix: the second tag
 /// of the first text, whose prefix is the `>` of the first, and the first tag of the second text.
@@ -975,10 +972,9 @@ fn counted<T>(work: impl FnOnce() -> T) -> (T, Work) {
 /// `count * (count - 1)`.
 #[test]
 fn hidden_reports_its_work_over_marks_that_each_hold_a_line_end() {
+    const SHARES: [usize; 2] = [256, 128];
     let limit = usize::try_from(INPUT_LIMIT).expect("the limit fits a usize");
-    let shares = std::env::var("KESTRIKE_HIDDEN_SHARES").unwrap_or_else(|_| "256".to_owned());
-    for share in shares.split(',') {
-        let share: usize = share.parse().expect("a share is a whole number");
+    for share in SHARES {
         for unit in ["<\n>", "x<\n>"] {
             let marks = limit / share / unit.len();
             let content = unit.repeat(marks);
