@@ -126,7 +126,16 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
         );
         assert!(disk.medium_withheld(), "row {row}");
         ready_reads(1);
-        assert!(disk.single_reach().is_some(), "row {row}");
+        let expected = match row {
+            1 | 2 => crate::failover::records::Reach::Instance,
+            3 => crate::failover::records::Reach::Attached,
+            _ => unreachable!("row {row}"),
+        };
+        assert_eq!(
+            disk.single_reach().map(|statement| statement.reach()),
+            Some(expected),
+            "row {row}"
+        );
         assert_eq!(device_commands(&calls()), 0, "row {row}");
         finish(disk, registration);
     }

@@ -113,6 +113,24 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
     },
 ];
 
+const _: () = {
+    let mut i = 0;
+    while i < IDENTITIES.len() {
+        let mut j = i + 1;
+        while j < IDENTITIES.len() {
+            let (a, b) = (&IDENTITIES[i], &IDENTITIES[j]);
+            assert!(
+                a.kind as u8 != b.kind as u8
+                    || a.identity.pci.0 != b.identity.pci.0
+                    || a.identity.pci.1 != b.identity.pci.1,
+                "two IDENTITIES rows hold one kind and PCI pair"
+            );
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
 pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {

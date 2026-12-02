@@ -247,11 +247,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     ///
     /// # Errors
     ///
-    /// Construction succeeds when `mechanism(mapped.kind, Supply::Ownership)` is `Some(Mechanism::SingleReach)` and
-    /// `identity_reach` classifies the entry's kind and PCI identity as `Instance` or `Attached`. Before running `connect`,
-    /// `single_reach` returns `SingleReachCheck::Statement(Statement::Limits)` on `Some(Mechanism::NvmeReservations)`
-    /// and `SingleReachCheck::Statement(Statement::Neither)` on each remaining result and on a `Shared` reach.
-    /// `Fencer::single_reach` requires the build to supply `mapped.kind`.
+    /// Before running `connect`, `single_reach` runs three checks in order. It returns
+    /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, Supply::Ownership)` is
+    /// `Some(Mechanism::NvmeReservations)` and `SingleReachCheck::Statement(Statement::Neither)` on each result other
+    /// than `Some(Mechanism::SingleReach)`. Under single-reach ownership, it returns
+    /// `SingleReachCheck::Statement(Statement::Neither)` when `identity_reach` classifies the entry's kind and PCI
+    /// identity as `Shared`. It then returns `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind)` is false
+    /// for the build.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
