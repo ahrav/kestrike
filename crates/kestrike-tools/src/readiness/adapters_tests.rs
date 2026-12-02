@@ -331,11 +331,8 @@ fn sorted_texts(value: &Value) -> Value {
     Value::Array(texts.into_iter().map(Value::String).collect())
 }
 
-fn texts_of(paths: &std::collections::BTreeSet<PathBuf>) -> Value {
-    let mut texts: Vec<Text> = paths
-        .iter()
-        .map(|path| Text::from_os(path.as_os_str()))
-        .collect();
+fn texts_of(paths: &std::collections::BTreeSet<OsString>) -> Value {
+    let mut texts: Vec<Text> = paths.iter().map(|path| Text::from_os(path)).collect();
     texts.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     Value::Array(texts.into_iter().map(Value::String).collect())
 }
