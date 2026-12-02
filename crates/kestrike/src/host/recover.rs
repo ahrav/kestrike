@@ -59,7 +59,7 @@ use crate::net::ownership::Shard;
 use crate::storage::Labeled;
 use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
 };
@@ -265,22 +265,27 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) enrolled: Option<Enrollment>,
 }
 
-/// `Enrollment` carries the shard read returned by a successful single-reach fresh or restart sequence.
+/// `Enrollment` carries the acknowledged shard write returned by a successful single-reach fresh or restart sequence.
 #[derive(Debug, Clone)]
-pub(crate) struct Enrollment(Read<ShardRecord>);
+pub(crate) struct Enrollment(Enrolled);
 
 impl Enrollment {
-    pub(crate) fn read(&self) -> &Read<ShardRecord> {
-        &self.0
+    /// The enrollment of a witness the store minted from an acknowledged write of the shard record.
+    pub(crate) fn of(enrolled: Enrolled) -> Self {
+        Self(enrolled)
     }
 
-    pub(crate) fn into_read(self) -> Read<ShardRecord> {
+    pub(crate) fn read(&self) -> &Read<ShardRecord> {
+        self.0.read()
+    }
+
+    pub(crate) fn into_enrolled(self) -> Enrolled {
         self.0
     }
 
     #[cfg(test)]
     pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
-        Self(read)
+        Self(Enrolled::planted(read))
     }
 }
 
@@ -393,10 +398,10 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
                     (
-                        enrolled(authority, &read),
+                        enrolled(authority, read.read()),
                         fencing,
                         lineage,
-                        Some(Enrollment(read)),
+                        Some(Enrollment::of(read)),
                     )
                 })
                 .map_err(|refused| single_exit(&refused, role))
@@ -408,10 +413,10 @@ where
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
                     (
-                        enrolled(authority, &read),
+                        enrolled(authority, read.read()),
                         fencing,
                         false,
-                        Some(Enrollment(read)),
+                        Some(Enrollment::of(read)),
                     )
                 })
                 .map_err(|refused| single_exit(&refused, role))

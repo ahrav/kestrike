@@ -249,7 +249,7 @@ fn restarted(
 ) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
     restart_for(restart_holder(), instance())
         .run(&mut client(store), &restart_fixture::sample(), script)
-        .map(|(acquired, read)| (acquired, read.value().label))
+        .map(|(acquired, read)| (acquired, read.read().value().label))
 }
 
 fn activated(
@@ -259,7 +259,7 @@ fn activated(
 ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
     fresh_for(instance())
         .run(&mut client(store), local, script)
-        .map(|(acquired, read)| (acquired, read.value().label))
+        .map(|(acquired, read)| (acquired, read.read().value().label))
 }
 
 fn restart_script() -> Script {

@@ -308,6 +308,17 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     identity(record, session)
 }
 
+fn named_by<'e>(
+    enrolled: &'e Enrolled,
+    session: &crate::storage::Session,
+) -> Result<&'e Read<ShardRecord>, StoreError> {
+    if identity(&enrolled.0.value, session) {
+        Ok(&enrolled.0)
+    } else {
+        Err(StoreError::Stale(Stale::Target))
+    }
+}
+
 fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     record.shard == session.shard()
         && Target::of(record) == session.target()
@@ -376,6 +387,29 @@ impl Bumped {
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
+    }
+
+    /// The bump's acknowledged write as the label writers' witness.
+    pub(crate) fn enrolled(&self) -> Enrolled {
+        Enrolled(self.committed.clone())
+    }
+}
+
+/// `Enrolled` holds a shard record read that the client returned from its own acknowledged write of that record:
+/// the bump ([`Bumped::enrolled`]), the confirming write ([`Client::confirm_shard`]) or a label write. The label
+/// writers [`Client::label_pending`] and [`Client::label_commit`] take it, so an ordinary read of the record reaches
+/// neither writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled(Read<ShardRecord>);
+
+impl Enrolled {
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
     }
 }
 
@@ -1112,38 +1146,58 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         Ok(Bumped { committed })
     }
 
-    /// The client marks `id` pending on `target`'s shard record using an exact-version compare-and-swap on `read`'s
-    /// version ([`label_pending`]).
+    /// The client marks `id` pending on the shard record of `session`'s tenure using an exact-version compare-and-swap
+    /// on `enrolled`'s version ([`label_pending`]), and returns the acknowledged write as the next witness.
     ///
     /// # Errors
     ///
-    /// If [`label_pending`] refuses the transition, the client returns the error before calling `shard_write`.
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_pending`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
     pub(crate) fn label_pending(
         &mut self,
-        read: &Read<ShardRecord>,
-        (shard, target): (Shard, Target),
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
         id: FormatId,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Enrolled, StoreError> {
         self.admit()?;
-        let next = label_pending(&read.value, (shard, target), id)?;
-        self.shard_write(read, &next)
+        let read = named_by(enrolled, session)?;
+        let next = label_pending(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
     }
 
-    /// The client marks `id` committed on `target`'s shard record using an exact-version compare-and-swap on
-    /// `read`'s version ([`label_committed`]).
+    /// The client marks `id` committed on the shard record of `session`'s tenure using an exact-version
+    /// compare-and-swap on `enrolled`'s version ([`label_committed`]), and returns the acknowledged write as the next
+    /// witness.
     ///
     /// # Errors
     ///
-    /// If [`label_committed`] refuses the transition, the client returns the error before calling `shard_write`.
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_committed`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
     pub(crate) fn label_commit(
         &mut self,
-        read: &Read<ShardRecord>,
-        (shard, target): (Shard, Target),
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
         id: FormatId,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Enrolled, StoreError> {
         self.admit()?;
-        let next = label_committed(&read.value, (shard, target), id)?;
-        self.shard_write(read, &next)
+        let read = named_by(enrolled, session)?;
+        let next = label_committed(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    /// The single-reach fresh sequence's confirming write: [`Client::replace`] of `read`'s record with itself, whose
+    /// acknowledged write is the label writers' witness.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::replace`].
+    pub(crate) fn confirm_shard(
+        &mut self,
+        read: &Read<ShardRecord>,
+    ) -> Result<Enrolled, StoreError> {
+        self.replace(read, read.value).map(Enrolled)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised
