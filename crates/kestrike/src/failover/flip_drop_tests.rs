@@ -218,6 +218,50 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
 }
 
 #[test]
+fn a_plain_replace_over_the_cleared_record_names_only_a_checkpoint_of_the_current_session() {
+    use crate::failover::records::SuccessorRule;
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let dropped = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    let cleared = *dropped.value();
+    let naming = |checkpoint| ShardRecord {
+        checkpoint: Some(checkpoint),
+        ..cleared
+    };
+    let later_capture = NamedCheckpoint {
+        capture: NAMED.capture + 1,
+        ..NAMED
+    };
+    let mut fresh = client(&store);
+    let reread = fresh.read::<ShardRecord>(key()).unwrap();
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
+    let requests = store.0.borrow().requests(&key());
+    for named in [NAMED, later_capture] {
+        for (writer, read) in [(&mut owner, &dropped), (&mut fresh, &reread)] {
+            assert_eq!(writer.replace(read, naming(named)).map(drop), refused);
+            let all = writer.replace_all([(read, naming(named))]);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all.into_iter().next().unwrap().map(drop), refused);
+        }
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(stored(&store), cleared);
+    let current = (cleared.generation.get() << 32) | (2 * u64::from(cleared.attempts));
+    let own = NamedCheckpoint {
+        session: current,
+        ..NAMED
+    };
+    let published = owner.replace(&dropped, naming(own)).unwrap();
+    assert_eq!(published.value().checkpoint, Some(own));
+    assert_eq!(stored(&store), naming(own));
+}
+
+#[test]
 fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_one_version_commit_one()
  {
     let store = named_store();
