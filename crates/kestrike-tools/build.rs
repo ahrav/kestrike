@@ -13,10 +13,13 @@
 //! `<id>/`. The script stops the build on the first mismatch and reports the entry's path. The script
 //! checks entries in ascending order of their names' bytes, so for a fixed set of failing candidates it
 //! reports the same path regardless of directory enumeration order. The script reads listings and file
-//! types alone, so an untracked file counts as a tracked one does. It writes only under `OUT_DIR`.
+//! types and the bytes of the files `judges` hashes, so an untracked file counts as a tracked one does.
+//! It writes only under `OUT_DIR`.
 
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -78,7 +81,177 @@ fn write_lists() -> Result<(), String> {
         "const CASES: &[&str] = &[{}];\n",
         entries.join(", ")
     ));
-    write(&out.join("cases.rs"), &text)
+    write(&out.join("cases.rs"), &text)?;
+    write(&out.join("judges.rs"), &judges(&package)?)
+}
+
+/// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
+const JUDGES: [&str; 8] = [
+    "acceptance",
+    "hardware_lane",
+    "hit_gate",
+    "measurement_frame",
+    "readiness",
+    "recovery_packages",
+    "selector",
+    "sizing_worksheet",
+];
+
+/// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
+const TEST_ONLY: &[&str] = &[
+    "src/hardware_lane/committed-rows.json",
+    "src/hardware_lane/copies.json",
+    "src/measurement_frame/replay.rs",
+    "src/measurement_frame/tracked_tree.rs",
+    "src/recovery_packages/filled.rs",
+];
+
+/// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
+/// name ends in neither `.rs` nor `.json`.
+const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
+
+fn test_named(name: &[u8]) -> bool {
+    [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]
+        .iter()
+        .any(|ending| name.ends_with(ending))
+        || (name.starts_with(b"recorded") && name.ends_with(b".json"))
+}
+
+fn judges(package: &Path) -> Result<String, String> {
+    let mut met = Vec::new();
+    let mut text = format!(
+        "const JUDGES: [(&str, &str, &[&str]); {}] = [\n",
+        JUDGES.len()
+    );
+    for judge in JUDGES {
+        let mut found = Vec::new();
+        walk(package, &Path::new("src").join(judge), &mut found)?;
+        let mut hashed = Vec::new();
+        for path in found {
+            let shown = path.display();
+            let named = path.to_str();
+            met.extend(named.map(str::to_owned));
+            let on = |list: &[&str]| named.is_some_and(|named| list.contains(&named));
+            let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+            let by_name = (name.ends_with(b".rs") || name.ends_with(b".json")) && !test_named(name);
+            if on(TEST_ONLY) && !by_name {
+                return Err(format!(
+                    "{shown}: TEST_ONLY names a file the name rule leaves out"
+                ));
+            }
+            if on(PRODUCTION) && by_name {
+                return Err(format!(
+                    "{shown}: PRODUCTION names a file the name rule hashes"
+                ));
+            }
+            if !(by_name && !on(TEST_ONLY) || on(PRODUCTION)) {
+                continue;
+            }
+            match named {
+                Some(named) if !named.contains(['\\', '\n', '\r']) => hashed.push(named.to_owned()),
+                _ => {
+                    return Err(format!(
+                        "{shown}: a hashed path is UTF-8 and holds no backslash or line feed, which \
+                         sha256sum escapes, and no carriage return, which splits the line a reader compares"
+                    ));
+                }
+            }
+        }
+        if hashed.is_empty() {
+            return Err(format!(
+                "src/{judge}: the judge's directory holds no hashed file"
+            ));
+        }
+        hashed.sort_unstable();
+        let mut lines = String::new();
+        for path in &hashed {
+            let absolute = package.join(path);
+            println!("cargo::rerun-if-changed={}", absolute.display());
+            let bytes = read_regular(&absolute)
+                .map_err(|error| format!("{}: {error}", absolute.display()))?
+                .ok_or_else(|| {
+                    format!("{}: the hashed file is no regular file", absolute.display())
+                })?;
+            lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&bytes))));
+        }
+        text.push_str(&format!(
+            "    ({judge:?}, {:?}, &{hashed:?}),\n",
+            hex(&Sha256::digest(lines.as_bytes()))
+        ));
+    }
+    for (list, entries) in [("TEST_ONLY", TEST_ONLY), ("PRODUCTION", PRODUCTION)] {
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| !met.iter().any(|path| path == *entry))
+        {
+            return Err(format!(
+                "{entry}: {list} names no regular file of a judge's directory"
+            ));
+        }
+    }
+    text.push_str("];\n");
+    Ok(text)
+}
+
+/// `walk` pushes onto `files` the path under `package` of each regular file of `directory` at every
+/// depth, listing each directory in ascending order of its names' bytes and passing over names that
+/// begin with `.`. It prints `cargo::rerun-if-changed` for each directory it lists, so an added or removed
+/// file reruns the build script.
+fn walk(package: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let absolute = package.join(directory);
+    let failed = |error: io::Error| format!("{}: {error}", absolute.display());
+    println!("cargo::rerun-if-changed={}", absolute.display());
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&absolute).map_err(failed)? {
+        names.push(entry.map_err(failed)?.file_name());
+    }
+    names.sort_unstable();
+    for name in names {
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = directory.join(&name);
+        let at = package.join(&path);
+        let kind = fs::symlink_metadata(&at)
+            .map_err(|error| format!("{}: {error}", at.display()))?
+            .file_type();
+        if kind.is_dir() {
+            walk(package, &path, files)?;
+        } else if kind.is_file() {
+            files.push(path);
+        } else {
+            return Err(format!(
+                "{}: an entry of a judge's directory is a regular file or a directory",
+                at.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `read_regular` opens `path` once and reads it through that descriptor where the opened file is regular.
+/// It returns `None` where `path` is a link, which `O_NOFOLLOW` refuses to open, or where the file is of
+/// another type; `O_NONBLOCK` opens a FIFO without waiting for a writer.
+fn read_regular(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// The strict and reserved keywords of edition 2024 that match `[a-z][a-z0-9_]*`; `list` refuses each as
@@ -208,7 +381,12 @@ fn variable(name: &str) -> Result<String, String> {
 /// `write` writes `text` to a new file beside `path`, under the first free name of `.NAME.PID-N`, and
 /// renames it over `path`, so an entry at `path` that is no regular file, a link included, is replaced or
 /// refused and never written through.
+/// A regular file at `path` that holds `text` already keeps its time, so Cargo finds no change in the
+/// generated file and the crate that includes it stays compiled.
 fn write(path: &Path, text: &str) -> Result<(), String> {
+    if read_regular(path).is_ok_and(|old| old.as_deref() == Some(text.as_bytes())) {
+        return Ok(());
+    }
     let failed = |at: &Path, error: std::io::Error| format!("{}: {error}", at.display());
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let parent = path.parent().unwrap_or(Path::new("."));
