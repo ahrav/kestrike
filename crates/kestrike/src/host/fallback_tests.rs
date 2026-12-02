@@ -244,9 +244,11 @@ fn incarnation_clocked<R>(
     )
 }
 
+type Faults<'f> = &'f [(u32, Fault)];
+
 struct Run<'f> {
     identity: Identity,
-    faults: &'f [(u32, Fault)],
+    faults: Faults<'f>,
     physical: Box<dyn PhysicalClock>,
 }
 
@@ -873,7 +875,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     let (inside, next) = (block_unit(lap + 1), block_unit(lap + 2));
     let named = shard_now(&overlong_volume().0).checkpoint;
     let row = row_unit(named.expect("the record names a checkpoint"), 0);
-    let rows: [(&str, &[(u32, Fault)], (u32, u64)); 5] = [
+    let rows: [(&str, Faults<'_>, (u32, u64)); 5] = [
         ("every read passes", &[], (0, 0)),
         ("a status failure of one block", &[(inside, STATUS)], (0, 1)),
         ("a short read of one block", &[(inside, SHORT)], (0, 1)),
