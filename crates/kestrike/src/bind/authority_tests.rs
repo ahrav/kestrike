@@ -2298,9 +2298,18 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
-        let persisted =
-            (setup.lock).persist_standby(&setup.host.host, &Placement, record().pair().key);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some((setup.lock).persist_standby(
+                &setup.host.host,
+                &Placement,
+                record().pair().key,
+            ));
+        });
+        let persisted = persisted.unwrap();
         assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+        assert_eq!(steps, WRITE, "{kind} on {pci:04x?}: the durable write");
+        assert_eq!(local(&setup), Ok(record()), "{kind} on {pci:04x?}");
     }
 }
 
@@ -2324,7 +2333,13 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
-        let persisted = fresh_records(&setup).persist(&holder(), 0, record().pair().key);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some(fresh_records(&setup).persist(&holder(), 0, record().pair().key));
+        });
+        let persisted = persisted.unwrap();
         assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+        assert_eq!(steps, WRITE, "{kind} on {pci:04x?}: the durable write");
+        assert_eq!(local(&setup), Ok(record()), "{kind} on {pci:04x?}");
     }
 }

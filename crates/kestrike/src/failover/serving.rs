@@ -137,6 +137,7 @@ pub enum Cause {
     LaterTenure,
     /// A store result below the local watermark.
     Regression,
+    /// The holder names a volume other than the one the bump committed.
     HolderVolume,
 }
 

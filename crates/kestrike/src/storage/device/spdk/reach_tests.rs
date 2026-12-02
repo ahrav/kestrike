@@ -160,7 +160,12 @@ fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the
     let mut registration = registration_tests::ready(&env, &arena);
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert!(
-        matches!(refused, Some(SpdkAttachError::Identity(_))),
+        matches!(
+            refused,
+            Some(SpdkAttachError::Identity(
+                super::checks::IdentityPart::Serial { .. }
+            ))
+        ),
         "{refused:?}"
     );
     assert_eq!(device_commands(&calls()), 0);

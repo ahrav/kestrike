@@ -271,7 +271,6 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     let store = restart_store(record);
     let arena = arena_with(16, 9);
     let gate = HostGate::qualified();
-    let _assumed = attached_s3();
     let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> = Fencer::single_reach(
         &gate,
         &mapped(DeviceKind::Nvme),
@@ -379,7 +378,6 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
     let connected = Rc::new(std::cell::Cell::new(false));
     let called = Rc::clone(&connected);
     let gate = HostGate::qualified();
-    let _assumed = attached_s3();
     let built = Fencer::single_reach(
         &gate,
         &mapped(DeviceKind::Ebs),
@@ -817,7 +815,6 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
     let (disk, control) = disk_over(&device, Some(Reach::Instance), own);
     let arena = arena_with(16, 9);
     let gate = HostGate::qualified();
-    let _assumed = attached_s3();
     let mut fencer = Fencer::single_reach(
         &gate,
         &mapped(DeviceKind::Nvme),
@@ -905,7 +902,6 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
     let mut off_table = mapped(DeviceKind::Nvme);
     off_table.pci = (0x1d0f, 0x8061);
     let arena = arena_with(16, 9);
-    let _assumed = attached_s3();
     let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
         &HostGate::qualified(),
         &off_table,

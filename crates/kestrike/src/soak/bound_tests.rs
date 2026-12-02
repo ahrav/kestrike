@@ -1009,6 +1009,8 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
+/// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
+/// `hdd` binding always refuses. A soak over one refuses before its session:
 /// a state directory without a soak store gains none, and a store an `ebs`
 /// run left keeps every byte, so the next `ebs` run takes the session that
 /// follows the first `ebs` run's.
@@ -1019,7 +1021,6 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
         binding(DeviceKind::Nvme, 0xcd01, STATED),
         binding(DeviceKind::Hdd, 0xcd02, STATED),
         binding(DeviceKind::Hdd, 0x8061, "vol0a"),
-        binding(DeviceKind::Ebs, 0xcd01, "vol0a"),
     ];
     let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
     let state = state("unattachable-kind");

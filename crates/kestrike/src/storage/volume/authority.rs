@@ -1248,9 +1248,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// A machine that renews its window on shard-record reads takes its renewals through
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
-        self.authority_deadlines();
+        let faulted = self.authority_deadlines();
         let own = self.authority.now;
         let event = match event {
+            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
+                Event::Metadata {
+                    token,
+                    now: now.max(own),
+                    kind,
+                }
+            }
             _ if !self.record_basis() => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
             Event::Expire { now } => Event::Expire { now: now.min(own) },

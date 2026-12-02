@@ -442,10 +442,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        if mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume != self.binding.volume {
+        let mapped = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
+        if mapped.volume != self.binding.volume {
             return Err(AdmissionError::Volume);
         }
-        attached(mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?)?;
+        attached(mapped)?;
         if self
             .lock
             .retained_refusal(owner, &self.binding, self.key.incarnation())?

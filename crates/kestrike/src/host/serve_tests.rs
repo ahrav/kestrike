@@ -938,7 +938,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         for state in [State::Withdrawn, State::Closed] {
             let withdrawn = authority(state, 10, Some(cause));
             assert_eq!(
-                short_of_live(&withdrawn, foreign, (target, false)),
+                short_of_live(&withdrawn, foreign, target),
                 held,
                 "{cause:?} {state:?}"
             );
@@ -947,7 +947,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
         let standing = authority(state, 10, None);
         assert_eq!(
-            short_of_live(&standing, foreign, (target, false)),
+            short_of_live(&standing, foreign, target),
             Exit::Retire(target),
             "{state:?}"
         );
@@ -956,7 +956,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         slot: crate::storage::Slot::B,
     };
     let standing = authority(State::Recovering, 10, None);
-    assert_eq!(short_of_live(&standing, unread, (target, false)), held);
+    assert_eq!(short_of_live(&standing, unread, target), held);
     let other = Target {
         attempts: target.attempts + 1,
         ..target
@@ -966,8 +966,35 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         ..authority(State::Withdrawn, 10, Some(Cause::ForceDetach))
     };
     assert_eq!(
-        short_of_live(&requested, foreign, (target, false)),
+        short_of_live(&requested, foreign, target),
         Exit::Retire(other)
+    );
+    let record = |report: crate::storage::AuthorityReport| crate::storage::AuthorityReport {
+        basis: Some(crate::storage::Basis::Record),
+        ..report
+    };
+    let fault = Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned());
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let standing = record(authority(state, 10, None));
+        assert_eq!(
+            short_of_live(&standing, foreign, target),
+            fault,
+            "{state:?}"
+        );
+        assert_eq!(short_of_live(&standing, unread, target), held, "{state:?}");
+    }
+    for state in [State::Withdrawn, State::Closed] {
+        let withdrawn = record(authority(state, 10, Some(Cause::Flipped)));
+        assert_eq!(
+            short_of_live(&withdrawn, foreign, target),
+            held,
+            "{state:?}"
+        );
+    }
+    assert_eq!(
+        short_of_live(&record(requested), foreign, target),
+        Exit::Retire(other),
+        "a withdrawal's flip request parks ahead of the single-reach fault"
     );
 }
 

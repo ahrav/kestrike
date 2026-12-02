@@ -294,10 +294,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         _ => Rising::Short(short_of_live(
             &owner.authority_report(),
             owner.volume_metadata_outcome(),
-            (
-                owner.tenure().target(),
-                owner.window_basis() == Some(crate::storage::Basis::Record),
-            ),
+            owner.tenure().target(),
         )),
     }
 }
@@ -404,12 +401,9 @@ fn planted(plant: Plant) -> bool {
 /// runs in the next incarnation's sequence, so it holds as well. A lapsed deferral's withdrawal
 /// (`Cause::Unverified`) requests no flip and holds the same way: no owner poll of this incarnation judges the pair,
 /// and the next incarnation's sequence does.
-fn short_of_live(
-    authority: &AuthorityReport,
-    metadata: MetadataOutcome,
-    (target, single_reach): (Target, bool),
-) -> Exit {
+fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target: Target) -> Exit {
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
+    let single_reach = authority.basis == Some(crate::storage::Basis::Record);
     let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
