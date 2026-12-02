@@ -7,11 +7,14 @@
 //! [`Refusal::fault`]. The functions take values nested at most [`crate::json::MAX_DEPTH`] levels,
 //! the depth the JSON reader admits.
 
+use std::borrow::Cow;
+use std::ops::ControlFlow;
+
 use super::verdict::day_number;
 use super::{
     CELL_GRADES, Committed, Confirm, DELEGATE, GAMEDAY, GAMEDAYS, HIT_GRADES, PRESERVATION,
-    REAL_PATH, acceptance_cell, bound, dated_source, fis_grade, gameday_grade, graded, unjudged,
-    unlived, unusable,
+    REAL_PATH, acceptance_cell, acceptance_stop, bound, dated_source, fis_grade, gameday_grade,
+    graded, unjudged, unlived, unusable,
 };
 use crate::acceptance::{LaneEntry, lane_verdict};
 use crate::hit_gate::Refusal;
@@ -43,20 +46,21 @@ fn subscript<'v>(value: &'v Value, key: &str, what: &str) -> Result<&'v Value, R
 }
 
 fn is(value: &Value, word: &str) -> bool {
-    python::equal(value, &Value::String(Text::from(word)))
+    matches!(value, Value::String(text) if *text == word)
 }
 
 fn unhashable(value: &Value) -> bool {
     matches!(value, Value::Array(_) | Value::Object(_))
 }
 
-/// `joined` returns the text members of `value` in iteration order, with `separator` between each
-/// two.
-fn joined(value: &Value, separator: &str, what: &str) -> Result<Text, Refusal> {
-    let members = python::iterated(value)
-        .ok_or_else(|| Refusal::fault(text!(what, " cannot be iterated")))?;
+fn iterated<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
+    python::iterated(value).ok_or_else(|| Refusal::fault(text!(what, " cannot be iterated")))
+}
+
+/// `joined` returns the texts of `members` in order, separated by `; `.
+fn joined<'v>(members: impl IntoIterator<Item = &'v Value>, what: &str) -> Result<Text, Refusal> {
     let texts = members
-        .iter()
+        .into_iter()
         .map(|member| match member {
             Value::String(member) => Ok(member),
             _ => Err(Refusal::fault(text!(
@@ -65,9 +69,11 @@ fn joined(value: &Value, separator: &str, what: &str) -> Result<Text, Refusal> {
             ))),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Text::join(separator, texts))
+    Ok(Text::join("; ", texts))
 }
 
+/// `graded_as` returns the grade [`graded`] builds under `identity`, with its `grade` and `reason`
+/// fields set to the JSON values `grade` and `reason`, since [`graded`] takes them as texts.
 fn graded_as(grade: &Value, reason: &Value, identity: Value) -> Object {
     let mut built = graded("", Text::new(), identity);
     built.insert("grade", grade.clone());
@@ -86,18 +92,15 @@ fn regraded(mut result: Object, grade: &str, reason: Text) -> Object {
     result
 }
 
-/// `hit_stop` returns the grade [`unusable`] gives the hit-gate evidence `ev`, or else the grade
-/// [`bound`] gives the receipt's `candidate` against `revision` under the evidence's `identity`, or
-/// `None` for a receipt whose candidate is `revision`.
-///
-/// # Errors
-///
-/// `hit_stop` propagates faults from [`unusable`]. If [`unusable`] returns `None`, `hit_stop`
-/// returns a fault for evidence that is no object or lacks `receipt` or `identity`, and for a
-/// receipt that is no object.
-pub fn hit_stop(ev: Option<&Value>, revision: &Text) -> Result<Option<Object>, Refusal> {
+/// `hit_checked` returns `Break` with the grade [`unusable`] gives the hit-gate evidence `ev` or the
+/// grade [`bound`] gives the receipt's `candidate` against `revision` under the evidence's
+/// `identity`, and otherwise `Continue` with the receipt and that identity.
+fn hit_checked<'v>(
+    ev: Option<&'v Value>,
+    revision: &Text,
+) -> Result<ControlFlow<Object, (&'v Object, &'v Value)>, Refusal> {
     if let Some(stopped) = unusable(ev, Text::from(NO_CAMPAIGN))? {
-        return Ok(Some(stopped));
+        return Ok(ControlFlow::Break(stopped));
     }
     let ev = object(ev.unwrap_or(&Value::Null), "the hit-gate evidence")?;
     let receipt = object(
@@ -110,24 +113,39 @@ pub fn hit_stop(ev: Option<&Value>, revision: &Text) -> Result<Option<Object>, R
         receipt.get("candidate").cloned().unwrap_or(Value::Null),
     );
     let identity = member(ev, "identity", "the hit-gate evidence")?;
-    bound(&Value::Object(candidate), revision, Some(identity))
+    Ok(
+        match bound(&Value::Object(candidate), revision, Some(identity))? {
+            Some(stale) => ControlFlow::Break(stale),
+            None => ControlFlow::Continue((receipt, identity)),
+        },
+    )
+}
+
+/// `hit_stop` returns the grade [`unusable`] gives the hit-gate evidence `ev`, or else the grade
+/// [`bound`] gives the receipt's `candidate` against `revision` under the evidence's `identity`, or
+/// `None` for a receipt whose candidate is `revision`.
+///
+/// # Errors
+///
+/// `hit_stop` propagates faults from [`unusable`]. If [`unusable`] returns `None`, `hit_stop`
+/// returns a fault for evidence that is no object or lacks `receipt` or `identity`, and for a
+/// receipt that is no object.
+pub fn hit_stop(ev: Option<&Value>, revision: &Text) -> Result<Option<Object>, Refusal> {
+    Ok(hit_checked(ev, revision)?.break_value())
 }
 
 /// `handoff_of` returns `None` where [`hit_stop`] gives a grade or the receipt holds no `handoff`,
 /// and otherwise the receipt's `handoff` as it stands, `null` included; its callers test the
 /// handoff with [`python::truthy`].
+///
+/// # Errors
+///
+/// `handoff_of` returns the faults of [`hit_stop`].
 pub fn handoff_of(ev: Option<&Value>, revision: &Text) -> Result<Option<Value>, Refusal> {
-    if hit_stop(ev, revision)?.is_some() {
-        return Ok(None);
-    }
-    let receipt = subscript(
-        ev.unwrap_or(&Value::Null),
-        "receipt",
-        "the hit-gate evidence",
-    )?;
-    Ok(object(receipt, "the hit-gate receipt")?
-        .get("handoff")
-        .cloned())
+    Ok(match hit_checked(ev, revision)? {
+        ControlFlow::Break(_) => None,
+        ControlFlow::Continue((receipt, _)) => receipt.get("handoff").cloned(),
+    })
 }
 
 /// `phase` returns the part of a cell's name between its first and its second `/`, or the rest of
@@ -159,12 +177,14 @@ fn failed_outside(cells: &Value, publish: &Value) -> Result<bool, Refusal> {
 
 /// `hit_grade` returns the grade [`hit_stop`] gives, and otherwise the [`HIT_GRADES`] grade of the
 /// receipt's `verdict`, or `UNVERIFIED` for a verdict missing from [`HIT_GRADES`], under the
-/// evidence's `identity`. A `handoff` verdict with a truthy receipt `handoff` becomes `fail` if
-/// `pacing.verdict` is `handoff` or [`failed_outside`] returns `true` for the receipt's `cells` and
-/// `publish`; otherwise the verdict becomes `inconclusive`. In either case, `hit_grade` appends the
-/// handoff sentence to the reasons. The output reason names the verdict and joins the truthy
-/// entries from the receipt's `reasons`, the pacing's `reason`, and the appended handoff sentence
-/// with `; `.
+/// evidence's `identity`. `publish` is the pacing phase the caller supplies; the phase of a cell is
+/// the text between the first and the second `/` of its name, or all of the name behind a sole
+/// `/`. A `handoff` verdict with a truthy receipt `handoff` becomes `fail` if `pacing.verdict` is
+/// `handoff` or a cell whose phase differs from `publish` has a `verdict` of `fail`, and otherwise
+/// `inconclusive`, since the preservation gate's item grades the handoff itself; in either case
+/// `hit_grade` appends the handoff sentence to the reasons. The output reason names the verdict
+/// and joins the truthy entries from the receipt's `reasons`, the pacing's `reason`, and the
+/// appended handoff sentence with `; `.
 ///
 /// # Errors
 ///
@@ -175,42 +195,40 @@ fn failed_outside(cells: &Value, publish: &Value) -> Result<bool, Refusal> {
 /// `publish` that is no object or lacks `verdict`; where it writes the handoff's sentence, for a
 /// handoff that is no object or lacks `obligation` or `reason`.
 pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result<Object, Refusal> {
-    if let Some(stopped) = hit_stop(ev, revision)? {
-        return Ok(stopped);
-    }
-    let ev = object(ev.unwrap_or(&Value::Null), "the hit-gate evidence")?;
-    let receipt = object(
-        member(ev, "receipt", "the hit-gate evidence")?,
-        "the hit-gate receipt",
-    )?;
+    let (receipt, identity) = match hit_checked(ev, revision)? {
+        ControlFlow::Break(stopped) => return Ok(stopped),
+        ControlFlow::Continue(checked) => checked,
+    };
     let mut verdict = member(receipt, "verdict", "the hit-gate receipt")?.clone();
     let pacing = match receipt.get("pacing") {
         Some(pacing) if python::truthy(pacing) => Some(object(pacing, "the hit-gate pacing")?),
         _ => None,
     };
     let paced = |key: &str| pacing.and_then(|pacing| pacing.get(key));
-    let mut reasons: Vec<Value> = match receipt.get("reasons") {
-        Some(reasons) => python::iterated(reasons)
-            .ok_or_else(|| fault("the hit-gate reasons cannot be iterated"))?
-            .into_owned(),
-        None => Vec::new(),
+    let listed = match receipt.get("reasons") {
+        Some(reasons) => iterated(reasons, "the hit-gate reasons")?,
+        None => Cow::Borrowed(&[][..]),
     };
-    reasons.push(paced("reason").cloned().unwrap_or(Value::Null));
+    let mut handed = None;
     let handoff = receipt.get("handoff");
     if is(&verdict, "handoff") && handoff.is_some_and(python::truthy) {
         let failed = paced("verdict").is_some_and(|paced| is(paced, "handoff"))
             || failed_outside(member(receipt, "cells", "the hit-gate receipt")?, publish)?;
         verdict = Value::String(Text::from(if failed { "fail" } else { "inconclusive" }));
         let handoff = handoff.unwrap_or(&Value::Null);
-        reasons.push(Value::String(text!(
+        handed = Some(Value::String(text!(
             "preservation ",
             str_of(subscript(handoff, "obligation", "the handoff")?),
             " hands off: ",
             str_of(subscript(handoff, "reason", "the handoff")?)
         )));
     }
-    let truthy: Vec<Value> = reasons.into_iter().filter(python::truthy).collect();
-    let why = joined(&Value::Array(truthy), "; ", "the hit-gate reasons")?;
+    let reasons = listed
+        .iter()
+        .chain([paced("reason").unwrap_or(&Value::Null)])
+        .chain(handed.as_ref())
+        .filter(|reason| python::truthy(reason));
+    let why = joined(reasons, "the hit-gate reasons")?;
     if unhashable(&verdict) {
         return Err(fault("the hit-gate verdict is an array or an object"));
     }
@@ -223,11 +241,11 @@ pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result
         reason.push_str(": ");
         reason.push_text(&why);
     }
-    let identity = member(ev, "identity", "the hit-gate evidence")?;
     Ok(graded(grade, reason, identity.clone()))
 }
 
-/// `runbook_grade` uses the first entry in `entries` whose `id` equals `name`. For a truthy
+/// `runbook_grade` uses the first entry in `entries` whose `id` equals `name`; `entries` is the
+/// first list that [`read_index`](super::read_index) returns for the runbook index. For a truthy
 /// `rehearsal`, the identity contains its `record_sha256` and `date`; otherwise the identity equals
 /// `rehearsal`. The first matching rule determines the result:
 ///
@@ -260,17 +278,7 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
         .get_text(name)
         .ok_or_else(|| Refusal::fault(text!("no runbook status names ", name.repr())))?;
     let supplied = object(member(ev, "runbooks", "the evidence")?, "the runbooks")?.get_text(name);
-    let mut entry = None;
-    for found in entries {
-        if python::equal(
-            subscript(found, "id", "a runbook index entry")?,
-            &Value::String(name.clone()),
-        ) {
-            entry = Some(object(found, "a runbook index entry")?);
-            break;
-        }
-    }
-    let entry = entry.ok_or_else(|| Refusal::fault(text!("no index entry names ", name.repr())))?;
+    let entry = index_entry(entries, name)?;
     let recorded = member(entry, "rehearsal", "the runbook index entry")?;
     let identity = if python::truthy(recorded) {
         let mut identity = Object::new();
@@ -282,16 +290,10 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
         recorded.clone()
     };
     let grade = |grade: &str, reason: Text| Ok(graded(grade, reason, identity.clone()));
-    if is(status, "STALE") || is(status, "DRAFT") {
+    let stale = is(status, "STALE");
+    if stale || is(status, "DRAFT") {
         let reason = text!("runbook ", name, " is ", str_of(status));
-        return grade(
-            if is(status, "STALE") {
-                "STALE"
-            } else {
-                "UNVERIFIED"
-            },
-            reason,
-        );
+        return grade(if stale { "STALE" } else { "UNVERIFIED" }, reason);
     }
     let absent = text!("no rehearsal record for runbook ", name);
     if let Some(stopped) = unusable(supplied, absent)? {
@@ -317,7 +319,10 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
     }
     if !is(status, "VERIFIED") {
         let limitations = member(entry, "limitations", "the runbook index entry")?;
-        let limitations = joined(limitations, "; ", "the limitations")?;
+        let limitations = joined(
+            iterated(limitations, "the limitations")?.iter(),
+            "the limitations",
+        )?;
         return grade(
             "UNVERIFIED",
             text!("runbook ", name, " is ", str_of(status), ": ", limitations),
@@ -326,21 +331,36 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
     let mut prefix = unlived(name, &str_of(status));
     prefix.push_str(",");
     let open = member(ev, "runbook_open", "the evidence")?;
-    let open =
-        python::iterated(open).ok_or_else(|| fault("the open runbook items cannot be iterated"))?;
-    let mut unheld = None;
+    match first_opening(open, &prefix)? {
+        Some(why) => grade("UNVERIFIED", why),
+        None => grade("VERIFIED", text!("runbook ", name, " is ", str_of(status))),
+    }
+}
+
+fn index_entry<'v>(entries: &'v [Value], name: &Text) -> Result<&'v Object, Refusal> {
+    for found in entries {
+        if matches!(subscript(found, "id", "a runbook index entry")?, Value::String(id) if id == name)
+        {
+            return object(found, "a runbook index entry");
+        }
+    }
+    Err(Refusal::fault(text!("no index entry names ", name.repr())))
+}
+
+/// `first_opening` reads every member of `open` before it returns the first that starts with
+/// `prefix`, so a member that is no text faults wherever it stands.
+fn first_opening(open: &Value, prefix: &Text) -> Result<Option<Text>, Refusal> {
+    let open = iterated(open, "the open runbook items")?;
+    let mut first = None;
     for why in open.iter() {
         let Value::String(why) = why else {
             return Err(fault("an open runbook item is no text"));
         };
-        if unheld.is_none() && why.starts_with(&prefix) {
-            unheld = Some(why.clone());
+        if first.is_none() && why.starts_with(prefix) {
+            first = Some(why.clone());
         }
     }
-    match unheld {
-        Some(why) => grade("UNVERIFIED", why),
-        None => grade("VERIFIED", text!("runbook ", name, " is ", str_of(status))),
-    }
+    Ok(first)
 }
 
 fn publish_phase(ctx: &Committed) -> Result<&Value, Refusal> {
@@ -388,14 +408,17 @@ fn gate_grade(
 ) -> Result<Object, Refusal> {
     if *name == PRESERVATION {
         let hit = member(ev, "hit_gate", "the evidence")?;
-        if let Some(handoff) = handoff_of(Some(hit), revision)?.filter(python::truthy) {
+        if let ControlFlow::Continue((receipt, identity)) = hit_checked(Some(hit), revision)?
+            && let Some(handoff) = receipt
+                .get("handoff")
+                .filter(|handoff| python::truthy(handoff))
+        {
             let reason = text!(
                 "the hit gate at the revision hands off preservation ",
-                str_of(subscript(&handoff, "obligation", "the handoff")?),
+                str_of(subscript(handoff, "obligation", "the handoff")?),
                 ": ",
-                str_of(subscript(&handoff, "reason", "the handoff")?)
+                str_of(subscript(handoff, "reason", "the handoff")?)
             );
-            let identity = subscript(hit, "identity", "the hit-gate evidence")?;
             return Ok(graded("FAILED", reason, identity.clone()));
         }
     }
@@ -511,18 +534,16 @@ fn record_grade(
     {
         return Ok(stale);
     }
-    let grade = match &verdict {
-        Value::String(verdict) => CELL_GRADES.iter().find(|(name, _)| *verdict == *name),
-        verdict if unhashable(verdict) => return Err(fault("a lane verdict is no key")),
-        _ => None,
-    };
-    let (_, grade) = grade.ok_or_else(|| {
-        Refusal::fault(text!(
-            "no cell grade reads the lane verdict ",
-            str_of(&verdict)
-        ))
-    })?;
-    let mut reason = joined(&Value::Array(reasons), "; ", "the lane reasons")?;
+    let (_, grade) = CELL_GRADES
+        .iter()
+        .find(|(name, _)| is(&verdict, name))
+        .ok_or_else(|| {
+            Refusal::fault(text!(
+                "no cell grade reads the lane verdict ",
+                str_of(&verdict)
+            ))
+        })?;
+    let mut reason = joined(&reasons, "the lane reasons")?;
     if reason.is_empty() {
         reason = Text::from("credited");
     }
@@ -579,41 +600,42 @@ fn gameday_item_grade(
     Ok(marked(result, "run_record_graded"))
 }
 
-fn kind_of(item: &Object) -> Result<&Text, Refusal> {
-    match member(item, "kind", "the item")? {
-        Value::String(kind) => Ok(kind),
-        _ => Err(fault("an item's kind is no text")),
-    }
-}
-
-/// `source_grade` grades one applicable item from the evidence its `source` names. The first branch
-/// whose condition matches determines the grade:
+/// `source_grade` grades one applicable item from the evidence its `source` names. `entries` holds
+/// the runbook index's entries, which [`runbook_grade`] reads; `confirms` holds the package ids and
+/// confirming functions that [`gameday_grade`] reads, and [`CONFIRMS`](super::CONFIRMS) is the
+/// committed table. The first branch whose condition matches determines the grade:
 ///
 /// 1. a null `source` returns `MISSING` with a reason that names the item's `gap_owner`;
 /// 2. `review`: `MISSING` without a truthy entry of `reviews` for the item's id, else the grade
 ///    [`bound`] gives the entry under its `reviewer`, `date`, `artifact_sha256` and `revision`, or
 ///    the entry's own `grade` and `reason`; either marked `reviewer_graded`;
 /// 3. `gate:<name>`: for [`PRESERVATION`], `FAILED` where [`handoff_of`] gives a truthy handoff;
-///    `MISSING` for a gate the record does not lift; for [`REAL_PATH`], the [`hit_grade`] under the
-///    phase `qualification.pacing.phase` of `ctx.document` when the hit grade differs from
-///    `VERIFIED`; otherwise `VERIFIED`;
-/// 4. `<DELEGATE>:<class>/<column>`: [`acceptance_cell`] for the item's `kind`;
+///    `MISSING` for a gate the record does not lift; each lifted gate then reads
+///    `ctx.document.qualification.pacing.phase`; for [`REAL_PATH`], a [`hit_grade`] under that
+///    phase other than `VERIFIED` keeps its grade and identity and takes a reason naming the gate,
+///    the hit grade's grade and its reason; otherwise `VERIFIED`;
+/// 4. `<DELEGATE>:<class>/<column>`: [`acceptance_cell`] for an item whose `kind` is a text, and
+///    the grade [`acceptance_stop`] gives for a `kind` of another type;
 /// 5. `record:<id>`: the catalog record's lane, the last member of `lanes` with its `job` and
-///    `module`; the grade [`unusable`] gives that lane, then [`lane_verdict`], then the grade
-///    [`bound`] gives the lane under the verdict's identity, else the [`CELL_GRADES`] grade with the
-///    reasons joined by `; ` or `credited`;
+///    `module`; for a lane that is not null, the grade [`unusable`] gives it; then
+///    [`lane_verdict`]; for a lane that is not null, the grade [`bound`] gives it under the
+///    verdict's identity; else the [`CELL_GRADES`] grade with the reasons joined by `; ` or
+///    `credited`;
 /// 6. `runbook:<id>`: [`runbook_grade`] over `entries`;
 /// 7. `<GAMEDAY>:<package>`: [`gameday_grade`] uses the catalog entry at the package's position in
 ///    [`GAMEDAYS`], marked `run_record_graded` when [`unusable`] returns `None` for the run;
-/// 8. `hit-gate`: [`hit_grade`]; 9. `fis:<profile>`: [`fis_grade`].
+/// 8. `hit-gate`: [`hit_grade`] under `ctx.document.qualification.pacing.phase` for any hit-gate
+///    evidence; 9. `fis:<profile>`: [`fis_grade`].
 ///
 /// # Errors
 ///
 /// `source_grade` refuses unrecognized sources. It returns a fault for an item without `source`, a
 /// `source` other than text or null, or a required member of the selected branch that is missing
-/// or has the wrong type; for a delegate item whose `kind` or a game-day item whose `id` has a
-/// non-text value. Each member of `lanes` must be an object with a text `job`, a null or text
-/// `module` and a `lane`. It passes on the errors of the functions it calls.
+/// or has the wrong type; for a document without `qualification.pacing.phase` behind a lifted gate
+/// or a `hit-gate` source; for a delegate item whose `kind` is no text over a receipt bound to
+/// `revision`, and for a game-day item whose `id` is no text. Each member of `lanes` must be an
+/// object with a text `job`, a null or text `module` and a `lane`. It passes on the errors of the
+/// functions it calls.
 pub fn source_grade(
     item: &Object,
     record: &Object,
@@ -642,7 +664,11 @@ pub fn source_grade(
     if head == DELEGATE {
         let (class, column) = rest.partition(b'/');
         let accepted = member(ev, "acceptance", "the evidence")?;
-        return acceptance_cell(Some(accepted), &class, &column, kind_of(item)?, revision);
+        return match member(item, "kind", "the item")? {
+            Value::String(kind) => acceptance_cell(Some(accepted), &class, &column, kind, revision),
+            _ => acceptance_stop(Some(accepted), revision)?
+                .ok_or_else(|| fault("an item's kind is no text")),
+        };
     }
     if head == "record" {
         return record_grade(&rest, ctx, ev, revision);
@@ -674,7 +700,7 @@ pub fn source_grade(
     )))
 }
 
-fn date_of(value: &Value, what: &str) -> Result<i64, Refusal> {
+fn day_of(value: &Value, what: &str) -> Result<i64, Refusal> {
     let Value::String(date) = value else {
         return Err(Refusal::fault(text!(what, " is no text")));
     };
@@ -688,7 +714,9 @@ fn date_of(value: &Value, what: &str) -> Result<i64, Refusal> {
 /// [`unjudged`]. Otherwise the age is the count of calendar days from the identity's `date` to the
 /// inputs' `date`: either date null or absent reads `UNVERIFIED`, a negative age reads
 /// `UNVERIFIED`, an age above `max_age_days` reads `STALE`, and any other age returns through
-/// [`unjudged`]. An aged grade keeps its identity and marks.
+/// [`unjudged`]. An aged grade keeps its identity and marks. `entries` and `confirms` reach
+/// [`source_grade`], and `confirms` also reaches [`unjudged`], where a `VERIFIED` game-day grade
+/// of a package that `confirms` names no function for reads `UNVERIFIED`.
 ///
 /// # Errors
 ///
@@ -742,7 +770,7 @@ pub fn grade_item(
         let reason = Text::from("the inputs or the evidence name no date to age it by");
         return Ok(regraded(result, "UNVERIFIED", reason));
     }
-    let days = date_of(today, "the judging day")? - date_of(when, "the evidence's date")?;
+    let days = day_of(today, "the judging day")? - day_of(when, "the evidence's date")?;
     if days < 0 {
         let reason = text!(
             "the evidence is dated ",
