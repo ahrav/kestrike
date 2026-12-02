@@ -7,6 +7,9 @@ mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
 mod gamedays;
+mod inputs;
+#[cfg(test)]
+pub(crate) mod inputs_support;
 mod marks;
 mod reads;
 mod record;
@@ -25,6 +28,12 @@ pub use classes::{
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
+pub use inputs::{
+    CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
+    INPUT_KEYS, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES, REVIEW_KEYS,
+    VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs, dated_source, graded,
+    unusable, worst,
+};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
