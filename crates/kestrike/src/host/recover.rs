@@ -275,7 +275,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         self.lineage
     }
 
-    pub fn named(&self) -> Option<&Read<ShardRecord>> {
+    #[cfg(test)]
+    pub(crate) fn named(&self) -> Option<&Read<ShardRecord>> {
         self.named.as_ref()
     }
 
