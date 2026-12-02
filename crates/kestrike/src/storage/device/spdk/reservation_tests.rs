@@ -276,6 +276,11 @@ fn connect_options_replace_the_process_default_with_the_persisted_exhid() {
     assert_eq!(opts.extended_host_id, *b"persisted-exhid!");
     assert_eq!(opts.opts_size, std::mem::size_of_val(&opts));
     assert_ne!(opts.num_io_queues, 0);
+    // SAFETY: `&mut opts` grants `Spdk::connect_options` exclusive write access for the duration of the call.
+    unsafe {
+        Spdk::connect_options(&mut opts, None);
+    }
+    assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
     assert_eq!(
         Exhid::new([0; 16]),
         Err(crate::failover::identity::IdentityError::ExhidZero)

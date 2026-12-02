@@ -252,6 +252,16 @@ ROW_LINES = {
         "cycles: discovery: 16 seeds of 32 cycles, unpowered; every run passed its four verdicts and its quiescent conservation, "
         "and no run is a confirmation",
     ],
+    "torn-row-units": [
+        *(f"cycles: seed {seed} cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
+          f"publish-aligned conservation inconclusive [no checkpoint or frontier publication follows a quiescent boundary]; "
+          f"plateau inconclusive [no accepted plateau band]; identity {identity}"
+          for seed, identity in ((1, "a7cf6b64d59c1df4"), (8, "6b7ea9e9db09ab55"), (11, "cda07ef286b40c31"))),
+        *(f"cycles: torn: seed {seed} tore one row unit before cycle {cycle}; every later recovery counted 1 failed unit and "
+          "exposed none of its 41 entries"
+          for seed, cycle in ((1, 1), (8, 2), (11, 4))),
+        "cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+    ],
     "publishing-cycles": [
         "publishing: seed 1 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 5ab696ba1ee89fca",
         "publishing: seed 2 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 378c0418eced25bb",
@@ -2079,6 +2089,39 @@ class SelectTests(unittest.TestCase):
                 edited = [after if line == before else line for line in cycles]
                 code, report, blocked = self.blocked("long-run", lines=others + edited)
                 self.assertEqual((code, list(blocked)), (4, ["warm-cycles"]), report)
+
+    def test_an_edited_torn_row_unit_line_blocks_only_its_row(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "torn-row-units" for line in ROW_LINES[row["id"]]]
+        torn = ROW_LINES["torn-row-units"]
+        summaries, tears, closing = torn[:3], torn[3:6], torn[6]
+        verdicts = ("safety", "containment", "retention", "progress", "quiescent conservation")
+        edits = [(f"a failed {verdict} verdict of {line.split(' cycles ')[0]}", line,
+                  line.replace(f"{verdict} pass", f"{verdict} FAIL [a rule] at cycle 1"))
+                 for line in summaries for verdict in verdicts]
+        for line in tears:
+            seed = line.split(" tore ")[0]
+            cycle = line.split("before cycle ")[1].split(";")[0]
+            edits += [(f"another cycle of {seed}", line, line.replace(f"before cycle {cycle};", f"before cycle {int(cycle) + 1};")),
+                      (f"a loss of 2 units of {seed}", line, line.replace("counted 1 failed unit", "counted 2 failed unit")),
+                      (f"a loss of 0 units of {seed}", line, line.replace("counted 1 failed unit", "counted 0 failed unit")),
+                      (f"an exposed entry of {seed}", line, line.replace("exposed none", "exposed 1")),
+                      (f"another entry count of {seed}", line, line.replace("its 41 entries", "its 40 entries"))]
+        edits.append(("a seed fewer", closing, closing.replace("3 seeds", "2 seeds")))
+        for name, before, after in edits:
+            with self.subTest(edit=name):
+                self.assertNotEqual(before, after)
+                edited = [after if line == before else line for line in torn]
+                code, report, blocked = self.blocked_in_row("long-run", "torn-row-units", others, edited)
+                self.assertEqual((code, list(blocked)), (4, ["torn-row-units"]), report)
+
+    def test_the_torn_row_unit_record_alone_names_the_rows_case(self):
+        case = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11"
+        row = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "torn-row-units")
+        self.assertEqual(row["tests"], [case])
+        naming = [(record["id"], record["job"], record["tests"]) for record in CATALOG["records"]
+                  if case in record["tests"] or record["id"] == "warm-cycles-expose-no-entry-of-a-torn-row-unit"]
+        self.assertEqual(naming, [("warm-cycles-expose-no-entry-of-a-torn-row-unit", "long-run", [case])])
 
     def test_an_edited_publishing_cycle_line_blocks_only_its_row(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
