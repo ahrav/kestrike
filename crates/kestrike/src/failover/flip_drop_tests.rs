@@ -885,3 +885,63 @@ fn a_checkpoint_of_the_reserved_generation_is_neither_dropped_nor_cleared_for_a_
         assert_eq!(cleared(&captured, &above), admitted, "epoch {epoch:#x}");
     }
 }
+
+#[test]
+fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_session_or_another_generation()
+ {
+    use crate::failover::records::SuccessorRule;
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let dropped = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    let cleared = *dropped.value();
+    let (generation, epoch) = (cleared.generation.get(), 2 * u64::from(cleared.attempts));
+    assert_eq!((generation, epoch), (3, 4));
+    let of = |generation: u64, epoch: u64| NamedCheckpoint {
+        session: (generation << 32) | epoch,
+        ..NAMED
+    };
+    let naming = |checkpoint| ShardRecord {
+        checkpoint: Some(checkpoint),
+        ..cleared
+    };
+    let mut fresh = client(&store);
+    let reread = fresh.read::<ShardRecord>(key()).unwrap();
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
+    let requests = store.0.borrow().requests(&key());
+    let foreign = [
+        of(generation, epoch + 2),
+        of(
+            generation,
+            u64::from(crate::net::ownership::ActivatedEpoch::MAX),
+        ),
+        of(generation - 1, epoch),
+        of(generation + 1, epoch),
+    ];
+    for named in foreign {
+        for (writer, read) in [(&mut owner, &dropped), (&mut fresh, &reread)] {
+            assert_eq!(
+                writer.replace(read, naming(named)).map(drop),
+                refused,
+                "{named:?}"
+            );
+            let all = writer.replace_all([(read, naming(named))]);
+            assert_eq!(all.len(), 1);
+            assert_eq!(
+                all.into_iter().next().unwrap().map(drop),
+                refused,
+                "{named:?}"
+            );
+        }
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(stored(&store), cleared);
+    let own = of(generation, epoch);
+    let published = fresh.replace(&reread, naming(own)).unwrap();
+    assert_eq!(published.value().checkpoint, Some(own));
+    assert_eq!(stored(&store), naming(own));
+}
