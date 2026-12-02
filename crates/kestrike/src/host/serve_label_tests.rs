@@ -730,3 +730,225 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
         assert_eq!((run.writes, resident), (0, 0), "{label:?}");
     }
 }
+
+const ROOT_SLOTS: usize = 8192;
+
+/// `AtShardWrites` copies the root slots of `media` before each write on the shard key, and schedules `arm.1` for
+/// the shard write numbered `arm.0`, counted from 1.
+struct AtShardWrites {
+    inner: crate::storage::store::sim::Shared,
+    media: Media,
+    seen: Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
+    arm: Option<(usize, crate::storage::store::sim::Arm)>,
+}
+
+impl crate::storage::store::Store for AtShardWrites {
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(
+        &mut self,
+        key: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> Outcome {
+        if *key == super::key() {
+            let mut seen = self.seen.borrow_mut();
+            seen.push(self.media.borrow()[..ROOT_SLOTS].to_vec());
+            if let Some((at, arm)) = self.arm
+                && at == seen.len()
+            {
+                self.inner.schedule(arm);
+            }
+        }
+        self.inner.write(key, write)
+    }
+}
+
+struct Enrolled {
+    live: bool,
+    seen: Vec<Vec<u8>>,
+    writes: usize,
+    label: Option<Label>,
+}
+
+fn enroll_through(
+    store: &crate::storage::store::sim::Shared,
+    device: &Media,
+    arm: Option<(usize, crate::storage::store::sim::Arm)>,
+) -> Enrolled {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::turns;
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(store, (device, true), &arena);
+    let tenure = tenure(recovery);
+    assert!(
+        tenure.enrolled.is_some(),
+        "premise: the fresh sequence's read"
+    );
+    let seen = Rc::default();
+    let watch = AtShardWrites {
+        inner: store.clone(),
+        media: Rc::clone(device),
+        seen: Rc::clone(&seen),
+        arm,
+    };
+    let mut client =
+        crate::storage::store::Client::open(watch, crate::storage::store::sim::MemLog::default())
+            .expect("a client");
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let brought = inline(|| {
+        crate::host::serve::bring_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+            turns(&control),
+        )
+    });
+    let live = match brought {
+        Ok(owner) => owner.readiness() == Readiness::Live,
+        Err(unbrought) => {
+            assert!(
+                matches!(unbrought.exit, Exit::Held { .. }),
+                "{:?}",
+                unbrought.exit
+            );
+            false
+        }
+    };
+    Enrolled {
+        live,
+        seen: seen.take(),
+        writes: control.accepted(Operation::Write),
+        label: shard_now(store).1.label,
+    }
+}
+
+fn both_roots(at: &[u8], end: &[u8], blank: &[u8]) -> bool {
+    let slot = ROOT_SLOTS / 2;
+    at[..ROOT_SLOTS] == end[..ROOT_SLOTS]
+        && at[..slot] != blank[..slot]
+        && at[slot..ROOT_SLOTS] != blank[slot..ROOT_SLOTS]
+}
+
+fn store_copy(store: &crate::storage::store::sim::Shared) -> crate::storage::store::sim::Shared {
+    crate::storage::store::sim::Shared(Rc::new(std::cell::RefCell::new(store.0.borrow().clone())))
+}
+
+fn rerun(store: &crate::storage::store::sim::Shared, device: &Media) -> Run {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    let store = store_copy(store);
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&store, (device, true), &arena);
+    live_from(tenure(recovery), &control, &store)
+}
+
+fn single_store() -> crate::storage::store::sim::Shared {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{fresh_store, single};
+    fresh_store(single(
+        crate::failover::fresh::tests::shard_record(0),
+        Reach::Instance,
+    ))
+}
+
+#[test]
+fn a_driven_enrollment_writes_its_label_pending_over_blank_roots_and_commits_it_over_both_roots() {
+    let store = single_store();
+    let device = media(MEDIA);
+    let blank = device.borrow().clone();
+    let enrolled = enroll_through(&store, &device, None);
+    assert!(enrolled.live, "premise: the enrollment reaches Live");
+    assert_eq!(enrolled.seen.len(), 2, "the pending write and the commit");
+    let end = device.borrow().clone();
+    assert_eq!(
+        enrolled.seen[0][..],
+        blank[..ROOT_SLOTS],
+        "the pending write precedes every RESET root"
+    );
+    assert!(
+        both_roots(&enrolled.seen[1], &end, &blank),
+        "the commit follows both RESET roots"
+    );
+    let mut first_only = end.clone();
+    first_only[ROOT_SLOTS / 2..ROOT_SLOTS].copy_from_slice(&blank[ROOT_SLOTS / 2..ROOT_SLOTS]);
+    assert!(
+        !both_roots(&first_only, &end, &blank) && !both_roots(&enrolled.seen[0], &end, &blank),
+        "control: a commit sent behind one root or none fails the check"
+    );
+    assert_eq!(
+        enrolled.label.map(|label| label.state),
+        Some(LabelState::Committed)
+    );
+}
+
+#[test]
+fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
+    use crate::storage::store::sim::Arm;
+    for commit in [true, false] {
+        let store = single_store();
+        let device = media(MEDIA);
+        let cut = enroll_through(&store, &device, Some((1, Arm::Timeout { commit })));
+        assert!(!cut.live, "{commit}: the bring-up holds");
+        assert_eq!(
+            cut.writes, 0,
+            "{commit}: no device write behind the pending write"
+        );
+        let pending = cut.label.filter(|_| commit);
+        assert_eq!(
+            cut.label.map(|label| label.state),
+            commit.then_some(LabelState::Pending),
+            "{commit}: the pending write applied only when its arm commits"
+        );
+        let own = enrolled(&rerun(&store, &cut_with(&device, None)));
+        assert_ne!(Some(own), pending.map(|label| label.id), "{commit}");
+        let blank = enrolled(&rerun(&store, &media(MEDIA)));
+        assert_ne!(Some(blank), pending.map(|label| label.id), "{commit}");
+        let other = other_device();
+        let run = unchanged(&other, || rerun(&store, &other));
+        assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
+        assert!(held_short(&run), "{commit}: {run:?}");
+    }
+    for commit in [true, false] {
+        let store = single_store();
+        let device = media(MEDIA);
+        let cut = enroll_through(&store, &device, Some((2, Arm::Timeout { commit })));
+        assert!(!cut.live, "{commit}: the bring-up holds short of Live");
+        let label = cut.label.expect("the pending label");
+        let state = if commit {
+            LabelState::Committed
+        } else {
+            LabelState::Pending
+        };
+        assert_eq!(label.state, state, "{commit}");
+        let own = enrolled(&rerun(&store, &cut_with(&device, None)));
+        assert_eq!(own, label.id, "{commit}: the own device keeps its ID");
+        let blank = media(MEDIA);
+        if commit {
+            let run = unchanged(&blank, || rerun(&store, &blank));
+            assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{run:?}");
+            assert!(held_short(&run), "{run:?}");
+        } else {
+            assert_ne!(enrolled(&rerun(&store, &blank)), label.id);
+        }
+        let other = other_device();
+        let run = unchanged(&other, || rerun(&store, &other));
+        assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
+        assert!(held_short(&run), "{commit}: {run:?}");
+    }
+}
