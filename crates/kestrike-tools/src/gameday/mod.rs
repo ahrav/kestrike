@@ -42,6 +42,7 @@ mod window_controls;
 
 pub use crate::decimal::Decimal;
 pub use catalog::gd2_entry;
+pub(crate) use constants::PACKAGE;
 pub use constants::{CATALOG, FILE_LIMIT, PROFILES, TBD};
 pub use evidence::{
     Evidence, admit, collected, layout_of, load_evidence, package_of, read_evidence,
