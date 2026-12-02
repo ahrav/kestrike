@@ -12,7 +12,7 @@ use super::campaign::campaign_id;
 use super::frame_support::Tree;
 use super::records::{RecordKind, Records, canonical, pin};
 use super::records_support::{build, committed, object};
-use super::report::{Binding, Held, Reader, report_by};
+use super::report::{Binding, Held, Judges, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
@@ -42,6 +42,11 @@ pub(crate) fn digest() -> &'static Text {
 
 pub(crate) const CAMPAIGN_SHA256: &str =
     "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+/// The report cases use distinct digests: `GATE_JUDGE` for the hit gate judge and [`JUDGE`] for
+/// the frame judge.
+pub(crate) const GATE_JUDGE: &str =
+    "9999999999999999999999999999999999999999999999999999999999999999";
 
 pub(crate) const UNBOUND: [&str; 2] = [
     "no hit-gate run binds a recovery class, so the cell's class is the campaign's statement",
@@ -348,7 +353,8 @@ impl Campaign {
     }
 
     /// `report` judges the campaign under its own records, `log` and `document`, with the digests
-    /// [`CAMPAIGN_SHA256`], [`digest`] and [`JUDGE`].
+    /// [`CAMPAIGN_SHA256`] and [`digest`], [`JUDGE`] as the frame judge's and [`GATE_JUDGE`] as the
+    /// hit gate judge's.
     pub(crate) fn report(
         &mut self,
         log: &Value,
@@ -370,6 +376,7 @@ impl Campaign {
         seams: Seams<'_>,
     ) -> Result<Value, Refusal> {
         let judge = Text::from(JUDGE);
+        let gate = Text::from(GATE_JUDGE);
         let real = |reference: Option<&Value>, commit: &Value, hosts: &Object| {
             hit_gate(
                 reference,
@@ -379,7 +386,7 @@ impl Campaign {
                 digest(),
                 &IDS,
                 &stand_in,
-                &judge,
+                &gate,
             )
         };
         let mut held = seams.held.unwrap_or_else(|| holding(&committed().0));
@@ -399,7 +406,10 @@ impl Campaign {
             &Text::from(CAMPAIGN_SHA256),
             document,
             digest(),
-            &judge,
+            Judges {
+                frame: &judge,
+                hit_gate: &gate,
+            },
             held.as_mut(),
             binding,
             reader,
@@ -423,6 +433,28 @@ impl Campaign {
         document: &Value,
         lane: &crate::hit_gate::Lane<'_>,
     ) -> Result<Value, Refusal> {
+        self.published_under(
+            log,
+            document,
+            digest(),
+            lane,
+            Judges {
+                frame: &Text::from(JUDGE),
+                hit_gate: &Text::from(GATE_JUDGE),
+            },
+        )
+    }
+
+    /// `published_under` is [`Campaign::published`] under the manifest digest `manifest_sha256`
+    /// and the judge digests `judges`.
+    pub(crate) fn published_under(
+        &mut self,
+        log: &Value,
+        document: &Value,
+        manifest_sha256: &Text,
+        lane: &crate::hit_gate::Lane<'_>,
+        judges: Judges<'_>,
+    ) -> Result<Value, Refusal> {
         super::report(
             &mut self.sources,
             &self.records,
@@ -430,19 +462,24 @@ impl Campaign {
             &self.value,
             &Text::from(CAMPAIGN_SHA256),
             document,
-            digest(),
+            manifest_sha256,
             &IDS,
             lane,
-            &Text::from(JUDGE),
+            judges,
         )
     }
 }
 
 pub(crate) fn id_of(records: &Records, patch: &str) -> Text {
+    id_at(records, COMMIT, patch)
+}
+
+/// The id of a campaign of `records` at `commit` and `patch` with no baseline.
+pub(crate) fn id_at(records: &Records, commit: &str, patch: &str) -> Text {
     let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
     campaign_id(
         [&digests[0], &digests[1], &digests[2]],
-        &Text::from(COMMIT),
+        &Text::from(commit),
         &Text::from(patch),
         None,
     )
