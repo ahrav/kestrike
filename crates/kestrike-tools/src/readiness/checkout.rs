@@ -68,7 +68,9 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// returns `Ok(None)` or an error other than `ECHILD`; a failed kill or wait replaces the read's error
 /// in the refusal. A name of `environ` that holds `=` after its first byte makes `modified_files`
 /// return a fault before it spawns `git`. A NUL byte in `root` or in `environ`, which the standard
-/// library refuses at the spawn, and a status that reports a stopped child are faults.
+/// library refuses at the spawn, is a fault. A status that is neither an exit nor a signal's end is
+/// the fault `invalid wait status: ` and the raw status, returned once `git::drained` has killed and
+/// reaped the child.
 pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
@@ -170,7 +172,7 @@ fn printed(
             " was lost"
         )));
     };
-    if status.stopped_signal().is_some() {
+    if status.code().is_none() && status.signal().is_none() {
         return Err(Refusal::fault(text!(
             "invalid wait status: ",
             status.into_raw()

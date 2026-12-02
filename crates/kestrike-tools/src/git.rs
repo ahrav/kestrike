@@ -18,6 +18,7 @@ use std::{
     fs::File,
     io::Read,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::unix::process::ExitStatusExt,
     process::ExitStatus,
 };
 
@@ -392,6 +393,8 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 /// where it is lost. The function takes both pipes from `child` and closes them on return. `drained`
 /// can run indefinitely: 50 milliseconds bounds one poll, and the final wait can block indefinitely.
 /// The returned vectors hold every byte read from both pipes.
+/// Where `look` or the wait reports a status that is neither an exit nor a signal's end, `drained`
+/// calls [`reaped`] and returns its error or that status with the bytes already read.
 ///
 /// # Errors
 ///
@@ -433,6 +436,11 @@ pub(crate) fn drained(
         if settled.is_none() {
             match look(child) {
                 Ok(None) => {}
+                Ok(Some(status)) if status.code().is_none() && status.signal().is_none() => {
+                    reaped(child)?;
+                    settled = Some(Some(status));
+                    break;
+                }
                 Ok(Some(status)) => settled = Some(Some(status)),
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => settled = Some(None),
                 Err(error) => return Err(error),
@@ -471,6 +479,10 @@ pub(crate) fn drained(
     let status = match settled {
         Some(status) => status,
         None => match child.wait() {
+            Ok(waited) if waited.code().is_none() && waited.signal().is_none() => {
+                reaped(child)?;
+                Some(waited)
+            }
             Ok(waited) => Some(waited),
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => None,
             Err(error) => return Err(error),
@@ -514,6 +526,34 @@ fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Optio
         return Ok(None);
     }
     Err(error)
+}
+
+/// `reaped` sends SIGKILL to `child`'s process id, then calls `waitpid` on that id until it reports an
+/// exit or a signal's end, retries it on `EINTR`, and returns `Ok(())` on `ECHILD`.
+#[cfg(target_os = "linux")]
+fn reaped(child: &Child) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    // SAFETY: `kill` reads two integers and no memory. `drained` calls `reaped` only behind a wait of
+    // `child` that reported a status other than an exit or a signal's end, so no wait has reaped `pid`
+    // and the id still names `child`.
+    if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        if unsafe { libc::waitpid(pid, &raw mut status, 0) } == -1 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ECHILD) => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return Ok(());
+        }
+    }
 }
 
 /// `batch_texts` reads the reply of [`blob_texts`] for `specs`: a blob's text, and an empty text for a missing

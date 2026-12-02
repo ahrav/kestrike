@@ -8,6 +8,7 @@ use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
@@ -649,6 +650,133 @@ fn a_stand_in_a_signal_ends_gives_a_negative_code() {
     );
 }
 
+const TRACED: &str = "KESTRIKE_TOOLS_CHECKOUT_TRACED_STARTED";
+const TRACED_DIRECTORY: &str = "KESTRIKE_TOOLS_CHECKOUT_TRACED_DIRECTORY";
+const TRACED_PROGRAM: &str = "KESTRIKE_TOOLS_CHECKOUT_TRACED_PROGRAM";
+const TRACED_ROLE: &str = "readiness::checkout::tests::role_of_the_traced_git";
+
+/// In its role the test executable writes its process id into the file `pid` of the directory
+/// `TRACED_DIRECTORY` names. Where the file `mode` there starts with `stop`, the role calls
+/// `trace_me` and replaces itself with `/usr/bin/sleep`, and that `execve` stops it for its tracer;
+/// where `mode` holds `stop-closed`, the sleep's standard output and standard error are `/dev/null`.
+/// For any other `mode` the test function returns and the role exits 0.
+#[test]
+fn role_of_the_traced_git() {
+    if started_again(TRACED).is_none() {
+        return;
+    }
+    let directory =
+        PathBuf::from(std::env::var_os(TRACED_DIRECTORY).expect("the role is given a directory"));
+    let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    fs::write(directory.join("pid"), std::process::id().to_string())
+        .expect("the role's id is recorded");
+    if mode.starts_with("stop") {
+        crate::restart::trace_me();
+        let mut sleep = Command::new("/usr/bin/sleep");
+        sleep.arg("30");
+        if mode == "stop-closed" {
+            sleep.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        panic!("the role is replaced: {}", sleep.exec());
+    }
+}
+
+/// `traced` writes `mode` into the scratch tree and a stand-in `git` whose `status` replaces itself
+/// with the test executable in the traced role, and returns its environment with the role's start.
+fn traced(scratch: &Scratch, mode: &str) -> (Environ, Start) {
+    fs::write(scratch.0.join("mode"), mode).expect("the mode is written");
+    let mut environ = stand_in(
+        scratch,
+        &format!("exec \"${TRACED_PROGRAM}\" --exact {TRACED_ROLE} --test-threads=1 >/dev/null"),
+        "exit 0",
+    );
+    let start = Start::new(TRACED);
+    for (name, value) in [
+        (TRACED, start.place().as_os_str().to_owned()),
+        (TRACED_DIRECTORY, scratch.0.clone().into_os_string()),
+        (
+            TRACED_PROGRAM,
+            std::env::current_exe()
+                .expect("the test executable is named")
+                .into_os_string(),
+        ),
+        ("LLVM_PROFILE_FILE", OsString::from("/dev/null")),
+    ] {
+        environ.push((OsString::from(name), value));
+    }
+    (environ, start)
+}
+
+/// `listed` returns the fault `invalid wait status: 1407`, the raw status of a stop by SIGTRAP, for
+/// both stopping modes, and after it returns, `Stat::read` of the child's id returns `Ok(None)`. Under
+/// `stop` the sleep holds the pipe of standard error and the closure passed to `listed` reads the
+/// state `t`, a stop for a tracer, when it reports the stop. Under `stop-closed` that closure reports
+/// no status, so the stop reaches the wait behind both pipes' end. Under `exit` the role exits 0 and
+/// `modified_files` returns an empty list.
+#[test]
+fn a_git_that_stops_for_its_tracer_is_killed_and_reaped_behind_the_fault() {
+    let gone = |scratch: &Scratch| {
+        let pid: libc::pid_t = fs::read_to_string(scratch.0.join("pid"))
+            .expect("the role recorded its id")
+            .parse()
+            .expect("the id is a number");
+        assert!(
+            matches!(Stat::read(pid), Ok(None)),
+            "the child {pid} is gone and reaped"
+        );
+    };
+    let stop = (Kind::Fault, "invalid wait status: 1407".to_owned());
+
+    let scratch = Scratch::new("checkout-traced");
+    let (environ, start) = traced(&scratch, "stop");
+    let mut stopped = None;
+    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+        let found = child.try_wait()?;
+        if found.is_some_and(|status| status.stopped_signal().is_some()) {
+            let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+            stopped = Some(Stat::read(pid).map(|stat| stat.map(|stat| stat.state)));
+        }
+        Ok(found)
+    });
+    start.expect_taken();
+    assert_eq!(refused(outcome), stop);
+    assert!(
+        matches!(stopped, Some(Ok(Some(b't')))),
+        "the look saw the child stopped for its tracer: {stopped:?}"
+    );
+    gone(&scratch);
+
+    let scratch = Scratch::new("checkout-traced-closed");
+    let (environ, start) = traced(&scratch, "stop-closed");
+    let mut looks = 0;
+    let outcome = listed(&scratch.0, &environ, &mut |_: &mut Child| {
+        looks += 1;
+        Ok(None)
+    });
+    start.expect_taken();
+    assert_eq!(refused(outcome), stop);
+    assert!(looks > 0, "the read looked while the pipes stood open");
+    gone(&scratch);
+
+    let scratch = Scratch::new("checkout-traced-control");
+    let (environ, start) = traced(&scratch, "exit");
+    assert_eq!(modified_files(&scratch.0, &environ), texts(&[]));
+    start.expect_taken();
+    gone(&scratch);
+}
+
+#[test]
+fn the_traced_role_runs_only_with_the_token_of_its_start() {
+    role_needs_its_token(
+        module_path!(),
+        "role_of_the_traced_git",
+        TRACED,
+        &[TRACED_DIRECTORY],
+        &|directory| fs::write(directory.join("mode"), "exit").expect("the mode is written"),
+        "the mode is read",
+    );
+}
+
 /// `modified_files` splits `status` output at CR, CRLF, or LF; a tab in the same place leaves one
 /// line, and a last line with no line end is a line. A line shorter than three bytes and an entry of
 /// one byte give the empty name, each alone and together; an entry tagged `H` and an empty entry give
@@ -748,6 +876,27 @@ fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
             .starts_with("the checkout's commit cannot be read: git rev-parse HEAD exited 128: "),
         "{sentence}"
     );
+}
+
+/// `checkout_commit` starts `git` in `<top>/scripts` and `modified_files` starts it at `<top>`, so a
+/// repository of its own at `scripts` gives the commit while the outer tree gives the list.
+#[test]
+fn a_second_repository_at_scripts_gives_the_commit_and_the_outer_tree_the_list() {
+    let outer = tree("checkout-nested", &[b"tracked.txt"]);
+    let outer_head = git(&outer.0, &["rev-parse", "HEAD"]).stdout;
+    let inner = outer.0.join("scripts");
+    scripts(&outer.0);
+    write(&inner, b"tool.sh", b"inner\n");
+    tracked_tree(&inner);
+    let inner_head = commit(&inner, "the inner repository's commit");
+    assert_ne!(
+        String::from_utf8_lossy(&outer_head).trim(),
+        inner_head,
+        "the two repositories stand at different commits"
+    );
+    write(&outer.0, b"tracked.txt", b"edited\n");
+    assert_eq!(checkout_commit(&outer.0, &environ()), Ok(inner_head));
+    assert_eq!(read(&outer.0), texts(&["tracked.txt"]));
 }
 
 fn rev_parse(scratch: &Scratch, body: &str) -> Environ {
