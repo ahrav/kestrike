@@ -178,8 +178,16 @@ fn entries_of(entries: &Value) -> Option<Vec<&Object>> {
 
 /// `check_package` checks the first seven rules of one entry in order, through its injection, and
 /// refuses the first failure under `game-day catalog`; it returns the injection's profile, which
-/// [`check_steps`] reads for the nine rules behind them. The caller has held `entry` to the keys of
-/// [`GAMEDAY_KEYS`] and its id to one of [`GAMEDAYS`], and `budgets` to the budgets of [`BUDGETS`].
+/// [`check_steps`] reads for the nine rules behind them. `check_package` faults for an id outside
+/// [`GAMEDAYS`] before the mode rule, for an entry without `class` at the class rule, and for a
+/// manifest that [`check_fis`] refuses at the read of the profile row an entry names. Any other
+/// absent member reads as null and breaks its rule.
+///
+/// [`check_gameday_catalog`] has held `entry` to the keys of [`GAMEDAY_KEYS`], its id to one of
+/// [`GAMEDAYS`] and `budgets` to [`BUDGETS`], so only the manifest fault is possible.
+/// [`check_shape`] has held the id of `entry` to the key the package stands under and `budgets` to
+/// an object; `check_package` receives the package's own keys and id, so that call can return any
+/// of the three faults.
 fn check_package<'a>(
     entry: &'a Object,
     budgets: &Object,
@@ -191,7 +199,8 @@ fn check_package<'a>(
         fixed(&GAMEDAY_MODES, &name).ok_or_else(|| fault("an entry's id has no fixed mode"))?;
     required!(python::equal(at("mode"), &value(mode)), CATALOG_WHAT;
         name, " mode is not ", mode, ", the mode GAMEDAY_MODES fixes")?;
-    required!(matches!(at("class"), Value::Null) || filled(at("class")), CATALOG_WHAT;
+    let class = held(entry, "class", "a package")?;
+    required!(matches!(class, Value::Null) || filled(class), CATALOG_WHAT;
         name, " class is neither null nor a text")?;
     let claimed = filled(at("claim")) && texts(at("not_claimed")) && all_filled(at("not_claimed"));
     required!(claimed, CATALOG_WHAT; name, " claim and not_claimed")?;
@@ -432,11 +441,19 @@ fn budget_units() -> String {
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
-/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. It faults at a member it reads whose
-/// kind it cannot read, which the earlier checks refuse; where a package's mode has no kind, an item a
-/// package grades is absent from the record, or a bound names no budget; where [`package_digest`]
-/// finds no part it reads; and for a package whose digest document nests deeper than
-/// [`DIGEST_DEPTH`] levels.
+/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. `check_gamedays` reads the catalog
+/// budgets of `ctx.gamedays` before the package checks for their rules and afterward for the
+/// blocking reasons and the digests.
+///
+/// `check_gamedays` faults if a member it reads has the wrong type, a condition the earlier checks
+/// reject, and before the package checks if `ctx.gamedays` or its budgets are no object. At each
+/// package's turn, before checking its rules, it faults if the entry's id differs from the key it
+/// stands under or is outside [`GAMEDAYS`], if the entry holds no `class`, if a package rule of the
+/// catalog from the mode through the prerequisites refuses the entry, if the entry names a profile
+/// and [`check_fis`] refuses `ctx.fis`, and if the entry's runbooks are no list of filled texts.
+/// After the package checks, it faults if a member required by [`package_digest`] is missing or of
+/// the wrong type, and for a package whose digest document nests deeper than 988 levels, an object
+/// of two or more members counting one level below its own.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
         let absent = text!(

@@ -340,8 +340,8 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     assert!(admitted_rows(&ROWS.replacen("acef4513", "acef4514", 1), CONTEXT).is_err());
     let counts = [
         ("check_fis", 18),
-        ("check_gameday_catalog", 200),
-        ("check_gamedays", 217),
+        ("check_gameday_catalog", 201),
+        ("check_gamedays", 238),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -370,17 +370,15 @@ fn the_owning_judges_are_the_recorded_pair() {
 
 /// The row's inputs as one value: the record, the pinned files, the manifest, the catalog, the packages
 /// the row reads, the runbook ids and the table of owning judges. Packages read from the catalog stand
-/// as one marker, so an edit of the catalog counts once.
+/// as the recorded packages, so an edit of the catalog counts once. Packages a row edits stand as
+/// edited, so each edited member of a package counts.
 fn input_value(row: &Value) -> Value {
     let [record, context] = edited_documents(row);
     let (_, ctx, runbooks) = inputs(row);
-    let deep_packages =
-        (members(row).get("deep")).is_some_and(|deep| members(deep).get("packages").is_some());
     let packages = match members(row).get("packages") {
         None | Some(Value::Null) => Value::Null,
-        Some(_) if deep_packages => Value::Object(ctx.packages.clone().expect("the packages")),
-        Some(Value::Array(steps)) if !steps.is_empty() => Value::Array(steps.clone()),
-        Some(_) => text("entries"),
+        Some(Value::String(_)) => Value::Object(crate::readiness::record_support::packages()),
+        Some(_) => Value::Object(ctx.packages.clone().expect("the packages")),
     };
     let mut table = Object::new();
     for (package, judge) in owners(row) {
@@ -446,7 +444,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 289);
+    assert_eq!(controlled, 302);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -1460,7 +1458,7 @@ fn each_fault_row_faults_where_the_recorded_run_raised() {
             Some(differs) => differs == "fault",
         })
         .collect();
-    assert_eq!(faults.len(), 105);
+    assert_eq!(faults.len(), 120);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
@@ -1527,7 +1525,7 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         .filter(|row| differs(row).as_deref() == Some("fault"))
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 34);
+    assert_eq!(differing.len(), 46);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
@@ -1763,9 +1761,8 @@ fn the_catalog_reads_the_owning_judges_from_the_table_its_caller_passes() {
     );
 }
 
-/// Three rows of `unchecked` call [`check_gamedays`] directly with a judge, a run rule or a budget's
-/// value nested near the depth bounds, and the fourth with GD-1 alone; the rows of `admitted` read
-/// packages equal to the result of [`check_gameday_catalog`].
+/// Four rows of `unchecked` call [`check_gamedays`] directly with a judge, a run rule, a budget's
+/// value or an added member nested near the depth bounds, and one with GD-1 alone.
 #[test]
 fn a_row_of_package_steps_reads_packages_the_catalog_check_returns_but_for_the_nested_ones() {
     let mut unchecked = Vec::new();
@@ -1790,6 +1787,7 @@ fn a_row_of_package_steps_reads_packages_the_catalog_check_returns_but_for_the_n
             "the run rule nested 987 deep",
             "origin-load's value nested 985 deep",
             "GD-1 alone, judged",
+            "GD-9 holds an extra member nested 986 deep",
         ]
     );
 }
@@ -1807,7 +1805,7 @@ fn a_refusal_ahead_of_a_later_fault_read_is_the_answer() {
         assert!(faults(beside), "{} faults alone", name(beside));
         paired += 1;
     }
-    assert_eq!(paired, 17);
+    assert_eq!(paired, 19);
 }
 
 #[test]
@@ -1859,4 +1857,294 @@ fn the_reasons_and_the_lists_of_a_sentence_keep_the_order_their_rule_gives() {
         assert_outcome(row(named));
         refuses(row(named), words);
     }
+}
+
+fn fault_of(row: &Value) -> String {
+    let refusal = outcome(row).expect_err("a fault");
+    assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
+    refusal.sentence().to_string()
+}
+
+fn packages_of(row: &Value) -> Object {
+    let (_, ctx, _) = inputs(row);
+    ctx.packages.expect("the row's packages")
+}
+
+#[test]
+fn a_package_without_its_class_is_a_fault_at_its_turn_ahead_of_the_items_refusal() {
+    let refused = row("GD-1 grading an item more");
+    assert_outcome(refused);
+    refuses(refused, "package GD-1 grades");
+    let classless =
+        row("the gamedays over a package without its class beside GD-1 grading an item more");
+    assert_outcome(classless);
+    assert_eq!(expected(classless), expected(refused));
+    assert_eq!(
+        differences(&input_value(classless), &input_value(refused)),
+        1
+    );
+    let packages = packages_of(classless);
+    let gd1 = members(packages.get("GD-1").expect("GD-1"));
+    assert!(gd1.get("class").is_none());
+    assert_eq!(fault_of(classless), "a package holds no member class");
+    let matched = row("the gamedays over a package without its class");
+    assert_outcome(matched);
+    assert_eq!(expected(matched).get("fault"), Some(&text("KeyError")));
+    assert_eq!(fault_of(matched), "a package holds no member class");
+}
+
+#[test]
+fn a_shape_fault_of_the_first_package_comes_ahead_of_a_refusal_of_the_last() {
+    let refused = row("GD-14 grading an item more");
+    assert_outcome(refused);
+    refuses(refused, "package GD-14 grades");
+    let first =
+        row("the gamedays over prerequisites that are a number beside GD-14 grading an item more");
+    assert_outcome(first);
+    assert_eq!(expected(first), expected(refused));
+    assert_eq!(differences(&input_value(first), &input_value(refused)), 1);
+    let packages = packages_of(first);
+    let ids: Vec<String> = packages.iter().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(ids.first().map(String::as_str), Some("GD-1"));
+    assert_eq!(ids.last().map(String::as_str), Some("GD-14"));
+    let gd1 = members(packages.get("GD-1").expect("GD-1"));
+    assert!(matches!(gd1.get("prerequisites"), Some(Value::Integer(_))));
+    assert_eq!(
+        fault_of(first),
+        "the package GD-1 is off the catalog's shape: malformed game-day catalog: GD-1 \
+         prerequisites are not 11 distinct texts"
+    );
+}
+
+#[test]
+fn an_id_outside_the_fixed_list_and_a_refused_manifest_are_faults_at_the_packages_turn() {
+    let outside = row("the gamedays over a package under an id outside the fixed list");
+    assert_outcome(outside);
+    let packages = packages_of(outside);
+    let added = members(packages.get("GD-99").expect("GD-99"));
+    assert_eq!(added.get("id"), Some(&text("GD-99")));
+    assert!(GAMEDAYS.iter().all(|id| *id != "GD-99"));
+    assert_eq!(
+        expected(outside).get("refusal"),
+        Some(&text(
+            "malformed readiness record: package GD-99 grades ['census-full-staging'], but the \
+             items citing it are []"
+        ))
+    );
+    assert_eq!(fault_of(outside), "an entry's id has no fixed mode");
+    let manifest = row("the gamedays over a manifest with a null row beside fis-pause");
+    assert_outcome(manifest);
+    let (_, ctx, _) = inputs(manifest);
+    assert!(check_fis(&ctx).is_err());
+    let base = crate::readiness::record_support::context(top());
+    let pause = |fis: &Value| {
+        members(members(fis).get("profiles").expect("profiles"))
+            .get("fis-pause")
+            .expect("fis-pause")
+            .clone()
+    };
+    assert_eq!(pause(&ctx.fis), pause(&base.fis));
+    assert_eq!(
+        recorded_value(manifest),
+        recorded_value(row("the base context"))
+    );
+    assert_eq!(
+        fault_of(manifest),
+        "the fault-injection profiles are of a shape check_fis refuses"
+    );
+    for fault in [outside, manifest] {
+        let earlier = row(&format!("{} beside GD-1 grading an item more", name(fault)));
+        assert_outcome(earlier);
+        refuses(earlier, "package GD-1 grades");
+    }
+}
+
+#[test]
+fn the_digest_faults_over_a_manifest_it_cannot_read_and_an_entry_nested_past_the_bound() {
+    for (named, class, words) in [
+        (
+            "GD-1 alone, judged over a manifest that is a list",
+            "TypeError",
+            "the digest of GD-1: the fault-injection profiles are no object",
+        ),
+        (
+            "GD-1 alone, judged over a manifest without its profiles",
+            "KeyError",
+            "the digest of GD-1: no member profiles in the fault-injection profiles",
+        ),
+    ] {
+        assert_outcome(row(named));
+        assert_eq!(
+            expected(row(named)).get("fault"),
+            Some(&text(class)),
+            "{named}"
+        );
+        assert_eq!(fault_of(row(named)), words, "{named}");
+    }
+    let within = "GD-9 holds an extra member nested 986 deep";
+    let packages = packages_of(row(within));
+    let gd9 = members(packages.get("GD-9").expect("GD-9"));
+    assert_eq!(depth(gd9.get("extra").expect("the added member")), 986);
+    assert_outcome(row(within));
+    assert_eq!(changed(within), ["GD-9"]);
+    let past = "GD-9 holds an extra member nested 987 deep";
+    assert_outcome(row(past));
+    assert_eq!(
+        expected(row(past)).get("fault"),
+        Some(&text("RecursionError"))
+    );
+    assert_eq!(
+        fault_of(row(past)),
+        "the digest document of GD-9 nests deeper than 988 levels"
+    );
+}
+
+#[test]
+fn each_edited_member_of_a_package_counts_as_one_difference() {
+    let stepped = |steps: &str| {
+        json::parse(&format!(
+            r#"{{"name": "a row", "function": "check_gamedays", "packages": {steps}}}"#
+        ))
+        .expect("a row")
+    };
+    let recorded = input_value(row("the recorded packages, judged"));
+    let base = input_value(row("the base context"));
+    assert_eq!(differences(&base, &recorded), 0);
+    let claim = r#"["set", ["GD-1", "claim"], "another claim"]"#;
+    let class = r#"["drop", ["GD-9", "class"]]"#;
+    let one = input_value(&stepped(&format!("[{claim}]")));
+    assert_eq!(differences(&one, &recorded), 1);
+    assert_eq!(differences(&one, &base), 1);
+    let two = input_value(&stepped(&format!("[{claim}, {class}]")));
+    assert_eq!(differences(&two, &recorded), 2);
+    assert_eq!(differences(&two, &base), 2);
+    let catalog = input_value(row("GD-9 names class store-outage"));
+    assert_eq!(differences(&catalog, &base), 1);
+}
+
+#[test]
+fn each_value_rule_of_a_package_is_a_fault_through_the_gamedays_alone() {
+    let rules = [
+        (
+            "a package whose claim is blank",
+            "GD-9",
+            "claim and not_claimed",
+        ),
+        (
+            "a package that binds a budget its id does not fix",
+            "GD-11",
+            "binds the budgets [('alarm-delivery-time', 'unknown-write-tabletop')] to its items, \
+             not the bindings [] GAMEDAY_BOUNDS fixes",
+        ),
+        (
+            "a package that names no abort guardrail",
+            "GD-9",
+            "names no abort guardrail",
+        ),
+        (
+            "a host-stopping package without a guardrail of its stop",
+            "GD-2",
+            "stops or restarts hosts, a partition or an AZ without the abort guardrails ['any \
+             generation change', 'any CreateVolume by the reconciler principal']",
+        ),
+        (
+            "a package whose restoration is of no fixed class",
+            "GD-9",
+            "restoration is no class of ['automatic', 'persistent-manual', 'destructive'] with its \
+             steps",
+        ),
+        (
+            "a host-stopping package whose restoration is automatic",
+            "GD-2",
+            "stops or restarts hosts, which stay down until an operator step, so its restoration \
+             is not automatic",
+        ),
+        (
+            "a tabletop whose restoration is destructive",
+            "GD-11",
+            "is a tabletop, which injects no fault and changes no state",
+        ),
+        (
+            "a package with a prerequisite more than its id fixes",
+            "GD-9",
+            "prerequisites are not 5 distinct texts",
+        ),
+    ];
+    for (label, package, words) in rules {
+        let named = format!("the gamedays over {label}");
+        let row = row(&named);
+        assert_outcome(row);
+        assert!(recorded_value(row).is_some(), "{named} records a value");
+        assert_eq!(
+            members(row).get("control"),
+            Some(&text("the base context")),
+            "{named}"
+        );
+        assert_eq!(
+            fault_of(row),
+            format!(
+                "the package {package} is off the catalog's shape: malformed game-day catalog: \
+                 {package} {words}"
+            ),
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn a_package_admitted_under_a_callers_table_of_owning_judges_is_judged() {
+    let named = "GD-2 names another judge under a table that names it, judged";
+    assert_eq!(owners(row(named)), [("GD-2", "another-judge")]);
+    let (_, ctx, runbooks) = inputs(row(named));
+    let packages = ctx.packages.as_ref().expect("the admitted packages");
+    let gd2 = members(packages.get("GD-2").expect("GD-2"));
+    assert_eq!(gd2.get("judge"), Some(&text("another-judge")));
+    let fixed = check_gameday_catalog(&ctx, &runbooks, &GAMEDAY_JUDGES).expect_err("a refusal");
+    assert_eq!(fixed.kind(), Kind::Refused);
+    assert!(
+        fixed
+            .sentence()
+            .to_string()
+            .contains("GD-2 judge is not 'gameday-judge'"),
+        "{fixed}"
+    );
+    assert_outcome(row(named));
+    assert!(changed(named).is_empty());
+}
+
+#[test]
+fn a_class_that_cites_its_package_under_another_kinds_cell_first_is_held_to_its_own_cell() {
+    let named = "census-full cites GD-9 under rehearsal ahead of staging";
+    let (record, _, _) = inputs(row(named));
+    let classes = members(record.get("classes").expect("classes"));
+    let evidence = members(classes.get("census-full").expect("census-full"))
+        .get("evidence")
+        .expect("evidence");
+    assert_eq!(
+        json::dump(evidence),
+        "{\"rehearsal\":[\"gameday:GD-9\"],\"staging\":[\"gameday:GD-9\"]}\n"
+    );
+    assert_outcome(row(named));
+    assert!(outcome(row(named)).is_ok());
+    let alone = row("census-full cites GD-9 under rehearsal alone");
+    assert_outcome(alone);
+    refuses(
+        alone,
+        "class census-full holds items GD-9 grades and cites it under no staging cell",
+    );
+}
+
+#[test]
+fn a_runbook_the_index_holds_may_stand_twice_in_a_package() {
+    let named = "GD-8 lists an indexed runbook twice";
+    let (_, ctx, runbooks) = inputs(row(named));
+    let catalog = entries(ctx.gamedays.as_ref().expect("a catalog"));
+    let gd8 = members(catalog.get("GD-8").expect("GD-8"));
+    assert_eq!(
+        texts_of(gd8.get("runbooks").expect("runbooks")),
+        ["RB-hold-device", "RB-hold-device"]
+    );
+    assert_eq!(runbooks.len(), 1);
+    assert_outcome(row(named));
+    assert_eq!(outcome(row(named)), Ok(text("entries")));
 }
