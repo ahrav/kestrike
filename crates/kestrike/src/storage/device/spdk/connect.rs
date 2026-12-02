@@ -8,7 +8,7 @@
 //! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
 //! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
-//! registered ([`hold`]), since a command the controller still owns may write its buffer.
+//! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
 use std::sync::Arc;

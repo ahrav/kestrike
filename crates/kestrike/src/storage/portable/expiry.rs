@@ -13,7 +13,7 @@ pub const NANOS_PER_SECOND: u64 = 1_000_000_000;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const NANOS_PER_MILLI: u64 = 1_000_000;
 
-/// Why [`portable`] yields no pair, in the order it checks.
+/// Why `portable` yields no pair, in the order it checks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Absent {
