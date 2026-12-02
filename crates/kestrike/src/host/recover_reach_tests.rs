@@ -1566,10 +1566,12 @@ fn an_admitted_connector_handed_no_entry_refuses_and_stays_uncalled() {
     use crate::storage::SpdkAttachError;
     use crate::storage::device::connect::ConnectError;
     let called = std::cell::Cell::new(false);
-    let connect = super::fencer::Admitted(|_| -> crate::storage::device::connect::SingleConnected<SimDisk> {
-        called.set(true);
-        Err(ConnectError::Attach(SpdkAttachError::Config))
-    });
+    let connect = super::fencer::Admitted(
+        |_| -> crate::storage::device::connect::SingleConnected<SimDisk> {
+            called.set(true);
+            Err(ConnectError::Attach(SpdkAttachError::Config))
+        },
+    );
     let refused = connect.connect(None);
     assert!(
         matches!(

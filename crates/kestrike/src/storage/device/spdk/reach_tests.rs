@@ -719,7 +719,8 @@ fn restart_over_native<'l>(
     store: &crate::storage::store::sim::Shared,
     connect: impl FnOnce(
         &crate::bind::NvmeBinding,
-    ) -> crate::storage::device::connect::SingleConnected<SpdkDisk<'l, Scripted>>,
+    )
+        -> crate::storage::device::connect::SingleConnected<SpdkDisk<'l, Scripted>>,
     arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
     entry: crate::bind::NvmeBinding,
 ) -> Run<'l> {
