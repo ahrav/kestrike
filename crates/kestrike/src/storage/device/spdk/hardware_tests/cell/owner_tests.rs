@@ -5285,3 +5285,19 @@ fn a_recovery_cut_at_any_sync_keeps_the_live_records_until_the_kept_store_stands
         "{second_cuts} syncs of a second recovery were cut"
     );
 }
+
+/// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
+#[test]
+fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one_owner_poll() {
+    let usage = super::inputs::USAGE;
+    for warm in [false, true] {
+        let (_, config, _) = shape().plan(warm).unwrap();
+        let adopt = config.volume().recovery.adopt;
+        let stated = format!(
+            "waits up to 60 seconds at each receive of a running job's terminal,\nand one poll of the owner makes up to {adopt} such receives back to back, the tenure's adoption bound,"
+        );
+        assert!(usage.contains(&stated), "{stated}");
+    }
+    assert!(!usage.contains("at each poll of the owner, up to 60 seconds"));
+    assert!(usage.contains("shipped build's receive returns at once"));
+}
