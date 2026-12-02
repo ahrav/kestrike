@@ -698,6 +698,23 @@ fn a_mended_tear_stays_unapplied_without_an_intact_second_row_unit_or_a_later_cy
 }
 
 #[test]
+fn a_mended_tear_planted_at_the_largest_cycle_stays_unplanted() {
+    let sibling = run(&Config::discovery(CONTROL_SEED, 2));
+    let report = run(&Config {
+        plant: Some((Plant::MendedTear, u32::MAX)),
+        ..Config::discovery(CONTROL_SEED, 2)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    assert!(report.torn.is_empty(), "{:?}", report.torn);
+    let unplanted = Report {
+        identity: sibling.identity.clone(),
+        config: sibling.config,
+        ..report.clone()
+    };
+    assert_eq!(unplanted, sibling);
+}
+
+#[test]
 fn a_tear_beside_a_tape_tear_adds_no_tear_and_no_planted_credit() {
     let report = run(&Config {
         torn: true,
