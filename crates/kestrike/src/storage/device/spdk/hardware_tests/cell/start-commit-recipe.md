@@ -121,6 +121,9 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 - Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
   the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
   records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
+  A kind's first build fixes its lock file. A first build made later may resolve other versions of packages
+  outside the closure, so its lock file can read another digest; the listing's digest is the one that must
+  be equal between the two forms, and between the builds of one kind on two hosts.
 - Each `--no-run` build prints the path of its test executable. The `--release` test executable of each form
   is the one a measured run starts, by its ignored case
   `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable built with the lane's values

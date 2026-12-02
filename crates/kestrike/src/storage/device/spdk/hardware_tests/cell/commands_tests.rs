@@ -790,7 +790,7 @@ fn a_measures_mark_behind_a_failed_start_stays() {
     started(dir, 1);
     let refused = taken(dir, 1, BOOT, true).unwrap_err();
     assert!(
-        matches!(&refused, super::measure::Untenured::Marked(why) if why.contains("reboot the host")),
+        refused.is_marked() && refused.why().contains("reboot the host"),
         "{refused:?}"
     );
     assert!(!dir.join(super::exercise::record_name("took", 1)).exists());

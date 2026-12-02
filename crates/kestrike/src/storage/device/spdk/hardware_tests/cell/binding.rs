@@ -389,7 +389,12 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
 
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
-    request.device.is_some() && request.eni.is_none() && request.others.is_empty()
+    let named = DeviceRequest {
+        kind: DeviceKind::Ebs,
+        volume: serial,
+        serial: None,
+    };
+    request.device == Some(named) && request.eni.is_none() && request.others.is_empty()
 }
 
 impl Binder {
@@ -434,7 +439,7 @@ impl Binder {
     ///
     /// # Errors
     ///
-    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release keeps the cell's record while the handoff copy exists, including when the product restored a device and failed to unlink the copy. `release` removes the cell's record when the product's release returned `Ok` or the copy is gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -451,10 +456,16 @@ impl Binder {
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
         let released = self.product_at(dir.clone()).release(&[]);
-        // The product's release unlinks its record behind the restore of every recorded device, so a copy that is gone marks them restored.
-        let restored = released.is_ok()
-            || matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
-        let removed = match restored {
+        // The product reaches the `mappings` removal step after restoring every recorded device. If that step fails, `release` uses the handoff copy's absence to decide whether to discard the matching cell record.
+        let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let unlinked = matches!(
+            &released,
+            Err(BindError::Step {
+                step: "mappings",
+                ..
+            })
+        );
+        let removed = match released.is_ok() || (unlinked && gone) {
             true => discarded(&lock, &record),
             false => Ok(()),
         };

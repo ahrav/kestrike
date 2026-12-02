@@ -447,7 +447,7 @@ pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result
     custody_begun(dir, boot, early)?;
     let took = took_record(ordinal, boot);
     state::publish(dir, &record_name("took", ordinal), took.as_bytes())
-        .map_err(|error| Untenured::Refused(format!("the took record: {:?}", error.kind())))
+        .map_err(|error| Untenured::refused(format!("the took record: {:?}", error.kind())))
 }
 
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
@@ -492,13 +492,14 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     drop(lock);
     let (mut lock, env) = match bound(dir, &binding, &boot) {
         Ok(bound) => bound,
-        Err(Untenured::Marked(why)) => {
-            eprintln!("cell: {why}");
+        Err(untenured) if untenured.is_marked() => {
+            eprintln!("cell: {}", untenured.why());
             noted(&refusal("custody"));
             return false;
         }
-        Err(Untenured::Refused(code)) => {
-            noted(&refusal(&code));
+        Err(untenured) => {
+            let code = untenured.why();
+            noted(&refusal(code));
             if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(dir)) {
                 handed(lock, false);
             }
@@ -508,9 +509,9 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     if let Err(refused) = taken(dir, ordinal, &boot, no_iommu_allowed()) {
         eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
-        match (unbound(env), refused) {
-            (Ok(()), Untenured::Refused(_)) => handed(lock, false),
-            (Ok(()), Untenured::Marked(_)) => drop(lock),
+        match (unbound(env), refused.is_marked()) {
+            (Ok(()), false) => handed(lock, false),
+            (Ok(()), true) => drop(lock),
             (Err(unfinished), _) => eprintln!("cell: {unfinished}"),
         }
         return false;

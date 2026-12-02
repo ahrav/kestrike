@@ -20,7 +20,10 @@ use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, 
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, Tools, Unpinned, judged, sha256_of, sha256_through, taped};
+use super::tools::{
+    MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
+    sha256_through, taped,
+};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -632,11 +635,11 @@ fn standing_of(step: Binding) -> Standing {
 }
 
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), Untenured> {
-    marked(state, boot).map_err(Untenured::Marked)?;
+    marked(state, boot).map_err(Untenured::marked)?;
     match early {
         true => mark(state, boot).map_err(|error| {
             let _ = state::remove(state, UNSTOPPED);
-            Untenured::Refused(format!("{UNSTOPPED}: {:?}", error.kind()))
+            Untenured::refused(format!("{UNSTOPPED}: {:?}", error.kind()))
         }),
         false => Ok(()),
     }
@@ -678,42 +681,87 @@ pub(crate) enum Stopped {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Untenured {
-    Marked(String),
-    Refused(String),
+pub(crate) struct Untenured {
+    why: String,
+    marked: bool,
+    teardown: Option<String>,
 }
 
 impl From<String> for Untenured {
     fn from(why: String) -> Self {
-        Self::Refused(why)
+        Self::refused(why)
     }
 }
 
 impl Untenured {
-    pub(crate) fn why(&self) -> &str {
-        match self {
-            Self::Marked(why) | Self::Refused(why) => why,
+    pub(crate) fn marked(why: String) -> Self {
+        Self {
+            why,
+            marked: true,
+            teardown: None,
         }
     }
 
-    fn behind(self, ended: Result<(), String>) -> Self {
-        match self {
-            Self::Marked(why) => Self::Marked(joined(why, ended)),
-            Self::Refused(why) => Self::Refused(joined(why, ended)),
+    pub(crate) fn refused(why: String) -> Self {
+        Self {
+            why,
+            marked: false,
+            teardown: None,
+        }
+    }
+
+    pub(crate) fn why(&self) -> &str {
+        &self.why
+    }
+
+    pub(crate) fn is_marked(&self) -> bool {
+        self.marked
+    }
+
+    pub(crate) fn behind(self, ended: Result<(), String>) -> Self {
+        Self {
+            teardown: ended.err(),
+            ..self
         }
     }
 }
 
-/// `advanced` draws until a session above `last` is returned, for at most `tries` draws, and stops at the first refused draw.
-pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: usize) -> bool {
-    for _ in 0..tries {
-        match draw() {
-            Some(session) if session > last => return true,
-            Some(_) => {}
-            None => return false,
+/// `Late` means the time limit expired before the next draw. Earlier draws may have observed sessions at or below `last`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Advance {
+    Passed,
+    Behind,
+    Late,
+}
+
+impl Advance {
+    pub(crate) fn unfinished(self) -> Option<&'static str> {
+        match self {
+            Self::Passed => None,
+            Self::Behind => Some("the soak store stayed behind the run's sessions"),
+            Self::Late => Some("the limit passed ahead of the store's advance"),
         }
     }
-    false
+}
+
+/// `advanced` returns `Late` if `timely()` is false before a draw. A draw above `last` yields `Passed`; `None` yields `Behind`. If all `tries` draws yield sessions at or below `last`, the result is `Behind`.
+pub(crate) fn advanced(
+    mut draw: impl FnMut() -> Option<u64>,
+    mut timely: impl FnMut() -> bool,
+    last: u64,
+    tries: usize,
+) -> Advance {
+    for _ in 0..tries {
+        if !timely() {
+            return Advance::Late;
+        }
+        match draw() {
+            Some(session) if session > last => return Advance::Passed,
+            Some(_) => {}
+            None => return Advance::Behind,
+        }
+    }
+    Advance::Behind
 }
 
 pub(crate) struct Tenures<'t> {
@@ -733,15 +781,23 @@ pub(crate) fn tenures<T>(
 ) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
-        return Err(Untenured::Refused(late));
+        return Err(Untenured::refused(late));
     }
     let (lock, env) = bound(of.state, of.binding, of.boot)?;
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = driven(of, io, (lock, env), custody, run, last);
-    closed(of.state, of.boot, early, driven).map_err(Untenured::Refused)
+    let (held, driven) = driven(of, io, (lock, env), custody, run, last);
+    let (driven, teardown) = match driven {
+        Ok(ran) => (Ok(ran), None),
+        Err(refused) => (Err(refused.why), refused.teardown),
+    };
+    let closed = closed(of.state, of.boot, early, (held, driven));
+    closed.map_err(|why| Untenured {
+        teardown,
+        ..Untenured::refused(why)
+    })
 }
 
 pub(crate) fn closed<T>(
@@ -755,13 +811,6 @@ pub(crate) fn closed<T>(
     ended
 }
 
-fn joined(what: String, ended: Result<(), String>) -> String {
-    match ended {
-        Ok(()) => what,
-        Err(unfinished) => format!("{what}; {unfinished}"),
-    }
-}
-
 /// `driven` runs `run` over the bench of the bound volume. It draws no session ahead of the bench: a store that an earlier process left aside is put back first, the bench draws behind each zeroing, and behind the run the store is advanced past the last session an open took. It returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
 fn driven<T>(
     of: &Tenures<'_>,
@@ -770,13 +819,14 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> (Option<OwnerLock>, Result<(T, Stopped), String>) {
+) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
+    let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     if let Err(cut) = recover_store(of.state) {
-        return (Some(lock), Err(joined(cut.what, unbound(env))));
+        return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => return (Some(lock), Err(joined(refused.code, unbound(env)))),
+        Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
     let guard = AbortOnUnwind;
     let mut bench = Bound {
@@ -803,17 +853,15 @@ fn driven<T>(
         return (None, Ok((ran, Stopped::Unproven(unproven))));
     }
     let last = last(&ran);
-    let behind = last.is_some_and(|last| {
+    let advance = last.map_or(Advance::Passed, |last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
-        let timely = || clock_us().filter(|now| inside(Some(*now), of.limit_us));
-        !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
+        let timely = || inside(clock_us(), of.limit_us);
+        advanced(|| drawn(&mut lock), timely, last, tries)
     });
-    let stopped = match finish(env, arena) {
-        Err(unfinished) => Stopped::Unfinished(unfinished),
-        Ok(()) if behind => {
-            Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
-        }
-        Ok(()) => Stopped::Clean,
+    let stopped = match (finish(env, arena), advance.unfinished()) {
+        (Err(unfinished), _) => Stopped::Unfinished(unfinished),
+        (Ok(()), Some(behind)) => Stopped::Unfinished(behind.to_owned()),
+        (Ok(()), None) => Stopped::Clean,
     };
     (Some(lock), Ok((ran, stopped)))
 }
@@ -848,8 +896,7 @@ pub(crate) fn concluded(
         Ok((ran, Stopped::Clean)) => (Ok(ran), None, false),
         Ok((ran, Stopped::Unfinished(what))) => (Ok(ran), Some(what), false),
         Ok((ran, Stopped::Unproven(what))) => (Ok(ran), Some(what), true),
-        Err(Untenured::Refused(why)) => (Err(why), None, false),
-        Err(Untenured::Marked(why)) => (Err(why), None, true),
+        Err(refused) => (Err(refused.why), refused.teardown, refused.marked),
     };
     let released = if unstopped {
         Err("no release behind an unproven driver stop".to_owned())
@@ -1078,8 +1125,8 @@ pub(crate) fn guarded(
     }
 }
 
-/// `found` records each distinct canonical parent directory visited while resolving `path`, including symlink targets.
-fn holders(path: &Path, links: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
+/// For each level of `path` with a parent, `walked` passes the canonical parent and the level to `visit`, in that order. At a symlink, `walked` also visits the target path, resolving relative targets against the canonical parent.
+fn walked(path: &Path, links: usize, visit: &mut dyn FnMut(&Path, &Path)) -> io::Result<()> {
     let levels: Vec<&Path> = path.ancestors().collect();
     for level in levels.into_iter().rev() {
         let Some(parent) = level.parent() else {
@@ -1090,9 +1137,7 @@ fn holders(path: &Path, links: usize, found: &mut Vec<PathBuf>) -> io::Result<()
             false => parent,
         };
         let holder = fs::canonicalize(parent)?;
-        if !found.contains(&holder) {
-            found.push(holder.clone());
-        }
+        visit(&holder, level);
         let linked = match fs::symlink_metadata(level) {
             Ok(meta) => meta.file_type().is_symlink(),
             Err(error) if error.kind() == io::ErrorKind::NotFound && level == path => false,
@@ -1101,7 +1146,7 @@ fn holders(path: &Path, links: usize, found: &mut Vec<PathBuf>) -> io::Result<()
         if linked {
             let fewer = links.checked_sub(1);
             let fewer = fewer.ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
-            holders(&holder.join(fs::read_link(level)?), fewer, found)?;
+            walked(&holder.join(fs::read_link(level)?), fewer, visit)?;
         }
     }
     Ok(())
@@ -1115,8 +1160,12 @@ pub(crate) fn persisted_by(
     dir: &Path,
     sync: &mut dyn FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut found = Vec::new();
-    holders(dir, 40, &mut found)?;
+    let mut found: Vec<PathBuf> = Vec::new();
+    walked(dir, 40, &mut |holder, _| {
+        if !found.iter().any(|known| known == holder) {
+            found.push(holder.to_owned());
+        }
+    })?;
     found.iter().try_for_each(|holder| sync(holder))
 }
 
@@ -1183,14 +1232,19 @@ fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-/// `collides` reports a collision if either the named entry or its resolved path lies in an owned subtree, even when a symlink crosses the subtree boundary.
+/// `collides` reports a collision when `owned` accepts an entry visited by `walked`, including entries of symlink targets, or the path `located` returns.
 fn collides(state: &Path, path: &Path) -> io::Result<bool> {
-    let target = located(path)?;
-    let entry = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => located(parent)?.join(name),
-        _ => target.clone(),
-    };
-    Ok(owned(state, &entry) || owned(state, &target))
+    let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
+    let mut crossed = false;
+    walked(
+        standing.unwrap_or(Path::new("/")),
+        40,
+        &mut |holder, level| {
+            let entry = level.file_name().map(|name| holder.join(name));
+            crossed |= entry.is_some_and(|entry| owned(state, &entry));
+        },
+    )?;
+    Ok(crossed || owned(state, &located(path)?))
 }
 
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
@@ -1253,6 +1307,9 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
 }
 
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
     let Checked {
         inputs,
         workload,
@@ -1331,7 +1388,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
             );
-            let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));
+            let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
                 let of = Tenures {
@@ -1373,7 +1430,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
-            tools.unchanged().map(|()| lines)
+            tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
     };

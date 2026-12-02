@@ -3,22 +3,26 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
 use super::inputs::Workload;
+use super::measure::published;
 use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, memory_file, relayed,
-    sha256_of, sha256_through, taped, tool, turn, watched,
+    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
+    imaged, limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
+    sha256_within, taped, tool, turn, watched,
 };
 
-fn staged(scratch: &Scratch) -> Vec<String> {
+fn staged_names(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     names.filter(|name| name.starts_with('.')).collect()
@@ -54,8 +58,135 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let child = std::fs::read_to_string(&pid).unwrap();
     let gone = !std::path::Path::new(&format!("/proc/{}", child.trim())).exists();
     assert!(gone, "{child}");
-    assert_eq!(staged(&scratch), Vec::<String>::new());
+    assert_eq!(staged_names(&scratch), Vec::<String>::new());
     assert!(!scratch.path().join("cell-out").exists());
+}
+
+/// A writer's copy that faults leaves the pipe a slot of 0 bytes, which `poll` reports as readable while the writer stays open. The capture's reader is non-blocking, so the read behind that poll finds no byte and the turn reads `Quiet` at once; the capture's deadline check then runs. The writer closes two seconds later, which is when a blocking read would have returned.
+#[test]
+fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
+    let (mut pipe, out) = piped().unwrap();
+    // SAFETY: the kernel checks the address as it copies and returns `EFAULT`; the call reads and writes no memory of this process.
+    let faulted = unsafe { libc::write(out.as_raw_fd(), std::ptr::null(), 4096) };
+    let fault = io::Error::last_os_error().raw_os_error();
+    assert_eq!((faulted, fault), (-1, Some(libc::EFAULT)));
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut left = 9;
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(out);
+    });
+    let began = Instant::now();
+    let first = drained(&mut pipe, &mut stage, &mut left).ok();
+    let took = began.elapsed();
+    assert_eq!(first, Some(Output::Quiet));
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    closer.join().unwrap();
+    let last = drained(&mut pipe, &mut stage, &mut left).ok();
+    assert_eq!((last, left), (Some(Output::Ended), 9));
+}
+
+extern "C" fn noted(_signal: libc::c_int) {}
+
+// The case runs in a fresh child of the test executable that runs only this case, since a signal's handler is the process's.
+#[test]
+fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit",
+        Duration::from_secs(60),
+        a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit,
+    );
+}
+
+/// A second thread sends the capturing thread a handled signal each 200 microseconds for three seconds, which interrupts every `poll` of 5 milliseconds. Each interrupted `poll` returns to the turn, so the capture of a silent child ends at its limit of 300 milliseconds.
+fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let held = sh();
+    let pid = scratch.path().join("pid");
+    stand_in(
+        &inputs,
+        &format!("echo $$ > {}; exec sleep 30", pid.display()),
+    );
+    // SAFETY: `noted` returns at once and touches no state, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
+    let installed =
+        unsafe { libc::signal(libc::SIGUSR1, noted as *const () as libc::sighandler_t) };
+    assert_ne!(installed, libc::SIG_ERR);
+    // SAFETY: `pthread_self` reads the calling thread's own handle.
+    let capturing = unsafe { libc::pthread_self() };
+    let began = Instant::now();
+    let sender = std::thread::spawn(move || {
+        while began.elapsed() < Duration::from_secs(3) {
+            if pid.exists() {
+                // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
+                unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    let mut clock = || Some(began.elapsed().as_micros() as u64);
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &held),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 300_000),
+    );
+    let took = began.elapsed();
+    sender.join().unwrap();
+    assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+
+// The case runs in a child of the test executable that a shell starts with `SIGCHLD` ignored, since a disposition is the process's and an ignored one passes through the shell's `exec`.
+#[test]
+fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    if is_child(AWAITED) {
+        report(&entered(AWAITED));
+        return a_child_keeps_its_number_until_the_wait_behind_the_default_disposition();
+    }
+    let ignoring = ["-c", "trap '' CHLD; exec \"$@\"", "sh"];
+    let child = ExactChild::spawn_under("/bin/sh", &ignoring, AWAITED, &[]).unwrap();
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    assert!(credited(AWAITED, &outcome), "{outcome:?}");
+}
+
+/// Whether `/proc/self/status` lists `signal` as ignored by this process.
+fn ignored(signal: libc::c_int) -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let mask = u64::from_str_radix(mask.unwrap().trim(), 16).unwrap();
+    mask & (1 << (signal - 1)) != 0
+}
+
+/// The process starts with `SIGCHLD` ignored: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
+fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
+    assert!(ignored(libc::SIGCHLD));
+    let state = |id: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
+        let (_, state) = stat.rsplit_once(") ")?;
+        state.chars().next()
+    };
+    let ended = |last: Option<char>| {
+        let exits = ["-c", "exit 3"];
+        let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        let child = child.as_mut().unwrap();
+        let began = Instant::now();
+        while state(child.id()) != last {
+            assert!(began.elapsed() < Duration::from_secs(20), "{last:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child.wait().map(|status| status.code())
+    };
+    let reaped = ended(None).map_err(|error| error.raw_os_error());
+    assert_eq!(reaped, Err(Some(libc::ECHILD)));
+    assert_eq!(children_awaited(), Ok(()));
+    assert!(!ignored(libc::SIGCHLD));
+    assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
 }
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
@@ -84,7 +215,7 @@ fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
     let (mut turns, mut kept, mut named) = (0, None, Vec::new());
     let mut clock = || {
         turns += 1;
-        named.extend(staged(&scratch));
+        named.extend(staged_names(&scratch));
         if kept.is_none() {
             kept = unnamed_stage(&scratch);
             if kept.is_some() {
@@ -123,6 +254,7 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         Ok(Output::Quiet),
         Ok(Output::Staged),
         Ok(Output::Over),
+        Ok(Output::Ended),
         Err(fault()),
     ] {
         for timely in [true, false] {
@@ -142,20 +274,27 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         assert_eq!(turn(named, Ok(Output::Over), waited, false), over);
     }
     assert_eq!(
-        turn(named, Ok(Output::Quiet), ended(3 << 8), true),
+        turn(named, Ok(Output::Ended), ended(3 << 8), true),
         Ok(Some(3))
     );
     assert_eq!(
-        turn(named, Ok(Output::Quiet), ended(libc::SIGKILL), true),
+        turn(named, Ok(Output::Ended), ended(libc::SIGKILL), true),
         refused("ended by a signal")
     );
     assert_eq!(turn(named, Ok(Output::Staged), ended(0), true), Ok(None));
     assert_eq!(turn(named, Ok(Output::Quiet), running(), true), Ok(None));
-    for output in [Output::Quiet, Output::Staged] {
-        assert_eq!(
-            turn(named, Ok(output), ended(0), false),
-            refused("ended at or past the limit")
-        );
+    for (output, late) in [
+        (Output::Ended, "ended at or past the limit"),
+        (
+            Output::Quiet,
+            "exited with its output open at or past the limit",
+        ),
+        (
+            Output::Staged,
+            "exited with its output open at or past the limit",
+        ),
+    ] {
+        assert_eq!(turn(named, Ok(output), ended(0), false), refused(late));
         assert_eq!(
             turn(named, Ok(output), running(), false),
             refused("unfinished at the limit")
@@ -200,11 +339,12 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
     let named = ("cell-out", 9);
     let unwaited = Err(format!("cell-out: its wait: {:?}", lost().kind()));
-    let outputs: [fn() -> io::Result<Output>; 4] = [
+    let outputs: [fn() -> io::Result<Output>; 5] = [
         || Ok(Output::Quiet),
         || Ok(Output::Staged),
         || Ok(Output::Over),
         || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        || Ok(Output::Ended),
     ];
     for output in outputs {
         for timely in [true, false] {
@@ -231,9 +371,61 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
         assert_eq!(child.calls, ["try_wait", "kill", "wait"], "{text}");
     }
     let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
-    let ended = watched(named, &mut child, || Ok(Output::Quiet), || true);
+    let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
     assert_eq!(ended, Ok(3));
     assert_eq!(child.calls, ["try_wait"; 2]);
+}
+
+/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a pipe that such a process holds open to the limit is named and yields no output.
+#[test]
+fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends_it() {
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let named = ("cell-out", 9);
+    assert_eq!(turn(named, Ok(Output::Quiet), exited(), true), Ok(None));
+    assert_eq!(turn(named, Ok(Output::Ended), Ok(None), true), Ok(None));
+
+    let mut child = Scripted::new([Ok(None), exited(), exited(), exited(), exited()]);
+    let mut turns = [
+        Output::Quiet,
+        Output::Quiet,
+        Output::Staged,
+        Output::Quiet,
+        Output::Ended,
+    ]
+    .into_iter();
+    let output = || Ok(turns.next().expect("an output for each turn"));
+    let ended = watched(named, &mut child, output, || true);
+    assert_eq!(ended, Ok(3));
+    assert_eq!(child.calls, ["try_wait"; 5]);
+    let mut child = Scripted::new([exited(), exited(), exited()]);
+    let mut readings = 0;
+    let timely = || {
+        readings += 1;
+        readings < 3
+    };
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
+    let open = "cell-out: exited with its output open at or past the limit".to_owned();
+    assert_eq!(ended, Err(open.clone()));
+    assert_eq!(
+        child.calls,
+        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
+    );
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let run = |body: &str, limit: u64| {
+        stand_in(&inputs, body);
+        tool(
+            (&inputs, &sh()),
+            &words,
+            ("cell-out", 4096),
+            (&mut clock(), limit),
+        )
+    };
+    let whole = Ok((0, "early\nlate\n".to_owned()));
+    assert_eq!(run("(sleep 0.3; echo late) & echo early", u64::MAX), whole);
+    assert_eq!(run("sleep 2 & echo early", 40), Err(open));
 }
 
 #[test]
@@ -264,6 +456,42 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let short = TAPE.len() as u64 - 1;
     let over = format!("cell-tape: printed more than {short} bytes");
     assert_eq!(run(short), Err(over));
+}
+
+/// The parse of a staged tape takes a clock reading ahead of each block of 65,536 bytes. A reading at the limit ends the parse there with the limit's name, ahead of the refusal a tape cut at that block would read, and leaves the later blocks unread.
+#[test]
+fn the_tape_s_parse_reads_the_clock_ahead_of_each_block_and_ends_at_the_limit() {
+    let header = TAPE.lines().next().unwrap();
+    let rows = 6000u64;
+    let mut text = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
+    (0..rows).for_each(|key| text.push_str(&format!("[null,\"fill\",{key},0,1]\n")));
+    text.push_str("{\"section\":\"open\",\"rows\":1,\"rate\":1}\n[0,\"get\",0,0,1]\n");
+    text.push_str(&format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n"));
+    (0..rows).for_each(|key| text.push_str(&format!("[null,\"get\",{key},0,1]\n")));
+    let (len, block) = (text.len() as u64, 1u64 << 16);
+    let blocks = len.div_ceil(block);
+    assert!(blocks >= 4, "{len}");
+    let scratch = Scratch::new();
+    let path = scratch.path().join("staged");
+    std::fs::write(&path, &text).unwrap();
+    let mut stage = File::open(&path).unwrap();
+    let mut read = |limit: u64| {
+        stage.seek(SeekFrom::Start(0)).unwrap();
+        let mut readings = 0;
+        let mut counted = || {
+            readings += 1;
+            Some(readings)
+        };
+        let tape = parsed(&stage, ([rows, 1, rows], len), (&mut counted, limit));
+        (tape, readings, stage.stream_position().unwrap())
+    };
+    let whole = Tape::parse(&text).unwrap();
+    assert_eq!(read(u64::MAX), (Ok(whole.clone()), blocks + 1, len));
+    assert_eq!(read(blocks + 2), (Ok(whole), blocks + 1, len));
+    let late = || Err("cell-tape: its parse reached the limit".to_owned());
+    assert_eq!(read(blocks + 1), (late(), blocks + 1, len));
+    assert_eq!(read(3), (late(), 3, 2 * block));
+    assert_eq!(read(1), (late(), 1, 0));
 }
 
 #[test]
@@ -327,6 +555,49 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], named.as_str());
     assert_eq!(end.record["kernel_read"], "ok");
+}
+
+// The case runs in a fresh child of the test executable that runs only this case, since the file size limit and the disposition of `SIGXFSZ` are the process's.
+#[test]
+fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal",
+        Duration::from_secs(60),
+        the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit,
+    );
+}
+
+/// Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
+fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
+    assert_eq!(limits_as_errors(), Ok(()));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let held = sh();
+    stand_in(&inputs, "head -c 1000000 /dev/zero");
+    let limit = libc::rlimit {
+        rlim_cur: 4096,
+        rlim_max: 4096,
+    };
+    // SAFETY: `limit` is a valid `rlimit` for the call, which reads it and lowers the file size limit of this process alone. The standard library has no call that sets a resource limit.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let staged = tool(
+        (&inputs, &held),
+        &words,
+        ("cell-out", 1 << 21),
+        (&mut clock(), u64::MAX),
+    );
+    let named = "cell-out: its output: FileTooLarge".to_owned();
+    assert_eq!(staged, Err(named));
+    let copied = Tools::pinned(std::path::Path::new("/bin/sh")).err();
+    let named = "the tools image: copy: FileTooLarge".to_owned();
+    assert_eq!(copied, Some(Unpinned::Image(named)));
+    let text = "0".repeat(1 << 16);
+    let (lock, digest) = published(scratch.path(), &text, None);
+    assert!(lock.is_some() && digest.is_none());
+    assert!(!scratch.path().join(super::record::SAMPLES).exists());
+    assert_eq!(staged_names(&scratch), Vec::<String>::new());
 }
 
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {
@@ -473,7 +744,7 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
     assert_eq!(held.sha256(), shell);
 
     std::fs::write(&file, std::fs::read("/bin/false").unwrap()).unwrap();
-    assert!(held.unchanged().is_err());
+    assert!(held.unchanged((&mut clock(), u64::MAX)).is_err());
     let path = file.display();
     let body = format!(
         "sha256sum < /proc/$$/exe; cat /bin/sh > {path}; cat /bin/false > {path}; \
@@ -493,9 +764,124 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
         .collect();
     assert_eq!(code, 0, "{text}");
     assert_eq!(printed, [shell.as_str(), other.as_str(), shell.as_str()]);
-    assert_eq!(held.unchanged(), Ok(()));
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
     assert_eq!(image_digest(&held), shell);
     assert_eq!(held.sha256(), shell);
+}
+
+/// The recheck reads the file that the pin opened, through that descriptor. A file put at the pinned path behind the pin is not read, so the recheck passes over it; other bytes in the opened file, which has no name by then, are refused. The usage text says which file is read.
+#[test]
+fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let held = Tools::pinned(&file).unwrap();
+    let opened = OpenOptions::new().write(true).open(&file).unwrap();
+    let other = scratch.path().join("other");
+    std::fs::copy("/bin/false", &other).unwrap();
+    std::fs::rename(&other, &file).unwrap();
+    assert_eq!(digest_of(file.to_str().unwrap()), digest_of("/bin/false"));
+    assert_ne!(held.sha256(), digest_of("/bin/false"));
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
+    opened.write_all_at(b"\x00", 0).unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), changed);
+    for stated in [
+        "the file that was opened for the copy is read again through that descriptor, under the limit",
+        "a file put at KESTRIKE_CELL_TOOLS behind the copy is not read",
+    ] {
+        assert!(super::inputs::USAGE.contains(stated), "{stated}");
+    }
+}
+
+/// The read position of this process's one descriptor on `file`, from its `/proc/self/fdinfo` entry.
+fn position_on(file: &std::path::Path) -> u64 {
+    let named = std::fs::canonicalize(file).unwrap();
+    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let on: Vec<_> = (held.map(|entry| entry.unwrap()))
+        .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == named))
+        .collect();
+    assert_eq!(on.len(), 1, "{on:?}");
+    let info = std::path::Path::new("/proc/self/fdinfo").join(on[0].file_name());
+    let info = std::fs::read_to_string(info).unwrap();
+    let pos = info.lines().find_map(|line| line.strip_prefix("pos:"));
+    pos.unwrap().trim().parse().unwrap()
+}
+
+/// The recheck of the operator's file compares its length with the image's first: a file that grew behind the pin is refused with no clock reading and its descriptor's position where it stood. A file of the image's length is hashed under the clock, and a clock at the limit ends the recheck with the limit's name ahead of the first block.
+#[test]
+fn a_tools_file_that_grows_behind_the_pin_is_refused_by_its_length_with_no_byte_read() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let held = Tools::pinned(&file).unwrap();
+    let len = held.image().metadata().unwrap().len();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    let mut readings = 0;
+    let mut counted = || {
+        readings += 1;
+        Some(readings)
+    };
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), Ok(()));
+    let blocks = len.div_ceil(1 << 16);
+    let grow = OpenOptions::new().write(true).open(&file).unwrap();
+    grow.set_len(len + (1 << 30)).unwrap();
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), changed);
+    grow.set_len(len - 1).unwrap();
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), changed);
+    drop(grow);
+    assert_eq!((readings, position_on(&file)), (blocks + 1, len));
+
+    let rewrite = |bytes: &[u8]| {
+        let again = OpenOptions::new().write(true).truncate(true).open(&file);
+        again.unwrap().write_all(bytes).unwrap();
+    };
+    let mut shell = std::fs::read("/bin/sh").unwrap();
+    rewrite(&shell);
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
+    let late = Err("the tools binary: its recheck reached the limit".to_owned());
+    assert_eq!(held.unchanged((&mut || Some(20), 20)), late);
+    assert_eq!(held.unchanged((&mut || None, 20)), late);
+    assert_eq!(position_on(&file), 0);
+    assert_eq!(held.unchanged((&mut || Some(19), 20)), Ok(()));
+    *shell.last_mut().unwrap() ^= 1;
+    rewrite(&shell);
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), changed);
+    assert_eq!(position_on(&file), len);
+}
+
+/// `sha256_within` reads no byte past its bound but one: a file of the bound's length is hashed whole, and a longer file reads `Longer` with the position one byte past the bound. A refusal of `timely` ends it ahead of the next block.
+#[test]
+fn a_bounded_hash_reads_one_byte_past_its_bound_and_asks_the_clock_ahead_of_each_block() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("bytes");
+    let bytes: Vec<u8> = (0..200_000u32).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut file = File::open(&path).unwrap();
+    let mut within = |bound: u64, blocks: u64| {
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut asked = 0;
+        let mut timely = || {
+            asked += 1;
+            asked <= blocks
+        };
+        let hashed = sha256_within(&file, bound, &mut timely).unwrap();
+        (hashed, file.stream_position().unwrap())
+    };
+    let whole = Hashed::Whole(sha256_of(&bytes));
+    assert_eq!(within(200_000, u64::MAX), (whole.clone(), 200_000));
+    assert_eq!(within(u64::MAX, u64::MAX), (whole, 200_000));
+    assert_eq!(within(199_999, u64::MAX), (Hashed::Longer, 200_000));
+    assert_eq!(within(70_000, u64::MAX), (Hashed::Longer, 70_001));
+    assert_eq!(within(0, u64::MAX), (Hashed::Longer, 1));
+    assert_eq!(within(200_000, 0), (Hashed::Late, 0));
+    assert_eq!(within(200_000, 2), (Hashed::Late, 2 << 16));
+    assert_eq!(within(200_000, 4), (Hashed::Late, 200_000));
+    let unreadable = OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(sha256_within(&unreadable, 200_000, &mut || true).is_err());
+    assert!(sha256_through(&unreadable).is_err());
 }
 
 /// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.
@@ -570,13 +956,38 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         let named = format!("the tools image: memfd_create: {kind}");
         assert_eq!((refused, calls.take()), (image(named), asked));
     }
-    let older = |flags: libc::c_uint| match flags & libc::MFD_EXEC {
-        0 => anonymous(flags),
-        _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    // The second call's file is the case's input and no policy of the running kernel: `memory_file(anonymous)` yields a file with the execute right on every kernel, as a kernel without the flag does, and the other input clears that right.
+    let executable = |_flags: libc::c_uint| memory_file(anonymous);
+    let plain_mode = |flags: libc::c_uint| {
+        let file = anonymous(flags)?;
+        file.set_permissions(PermissionsExt::from_mode(0o666))?;
+        Ok(file)
     };
-    let (kept, digest) = imaged(&source, older).unwrap();
-    assert_eq!(digest, digest_of("/bin/sh"));
-    assert!(kept.metadata().unwrap().mode() & 0o111 != 0);
+    type Second<'a> = &'a dyn Fn(libc::c_uint) -> io::Result<File>;
+    let seconds: [(Second<'_>, bool); 2] = [(&executable, true), (&plain_mode, false)];
+    for (second, kept) in seconds {
+        let older = |flags: libc::c_uint| {
+            calls.borrow_mut().push(flags);
+            match flags & libc::MFD_EXEC {
+                0 => second(flags),
+                _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            }
+        };
+        let made = imaged(&source, older);
+        assert_eq!(calls.take(), [plain | libc::MFD_EXEC, plain]);
+        let right = made
+            .as_ref()
+            .map(|(image, _)| image.metadata().unwrap().mode() & 0o111 != 0);
+        let digest = made.as_ref().map(|(_, digest)| digest.clone());
+        let unexecutable = "the tools image: its size or its execute right".to_owned();
+        match kept {
+            true => assert_eq!(
+                (right.ok(), digest.ok()),
+                (Some(true), Some(digest_of("/bin/sh")))
+            ),
+            false => assert_eq!(digest.map_err(Clone::clone), image(unexecutable)),
+        }
+    }
 
     let unsealable = |flags: libc::c_uint| anonymous(flags & !libc::MFD_ALLOW_SEALING);
     let refused = imaged(&source, unsealable).map(|(_, digest)| digest);
