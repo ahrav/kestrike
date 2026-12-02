@@ -4,7 +4,9 @@
 //! 0, 1, 2 or 120.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
 use super::{check, judge, parse};
@@ -73,44 +75,77 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
     }
 }
 
+/// `run` returns 0 for help and `check`, 0 or 1 by the receipt's `credited` for `judge`, 2 for a usage
+/// fault or a refusal, and 120 for a failed write to either stream. `top` locates the default manifest.
+/// Under SIGXFSZ's default action, a write to a standard stream past the soft file size limit ends the
+/// process.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
         top,
         args,
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
+        &mut Standard(stdout.as_fd()),
+        &mut Standard(stderr.as_fd()),
     )
 }
 
+/// `Standard` writes each slice to a fresh duplicate of a descriptor, so a write to a descriptor opened
+/// for reading returns `EBADF`. Where the descriptor is closed, `Standard` takes every byte.
+struct Standard<'fd>(BorrowedFd<'fd>);
+
+impl Write for Standard<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.try_clone_to_owned() {
+            Ok(owned) => File::from(owned).write(bytes),
+            Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Check,
+    Judge,
+}
+
+const OPERATIONS: [(&str, Operation); 2] =
+    [("check", Operation::Check), ("judge", Operation::Judge)];
+
+fn reader(operation: Operation) -> Reader<'static> {
+    match operation {
+        Operation::Check => Reader::new(
+            "recovery-packages check",
+            CHECK_USAGE,
+            CHECK_HELP,
+            Prefixes::Select,
+            &CHECK,
+        ),
+        Operation::Judge => Reader::new(
+            "recovery-packages judge",
+            JUDGE_USAGE,
+            JUDGE_HELP,
+            Prefixes::Select,
+            &JUDGE,
+        ),
+    }
+}
+
 fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let words = [
-        Word {
-            word: "check",
-            reader: Reader::new(
-                "recovery-packages check",
-                CHECK_USAGE,
-                CHECK_HELP,
-                Prefixes::Select,
-                &CHECK,
-            ),
-        },
-        Word {
-            word: "judge",
-            reader: Reader::new(
-                "recovery-packages judge",
-                JUDGE_USAGE,
-                JUDGE_HELP,
-                Prefixes::Select,
-                &JUDGE,
-            ),
-        },
-    ];
+    let words = OPERATIONS.map(|(word, operation)| Word {
+        word,
+        reader: reader(operation),
+    });
     let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
         Parsed::Help(text) => (Some(text), 0),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
-        Parsed::Run((word, values)) => match commanded(top, words[word].word, &values) {
+        Parsed::Run((at, values)) => match commanded(top, OPERATIONS[at].1, &values) {
             Ok(done) => done,
             Err(refusal) => return refused(err, &refusal),
         },
@@ -125,15 +160,18 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
     }
 }
 
-fn commanded(top: &Path, word: &str, values: &Values) -> Result<(Option<String>, u8), Refusal> {
+fn commanded(
+    top: &Path,
+    operation: Operation,
+    values: &Values,
+) -> Result<(Option<String>, u8), Refusal> {
     let manifest = values
         .get("--manifest")
         .map_or_else(|| top.join(MANIFEST), PathBuf::from);
     let (document, digest) = hit_gate::read_document(&manifest, Form::Text)?;
-    match word {
-        "check" => checked(&document),
-        "judge" => judged(values, &document, digest),
-        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
+    match operation {
+        Operation::Check => checked(&document),
+        Operation::Judge => judged(values, &document, digest),
     }
 }
 
@@ -160,6 +198,8 @@ fn judged(
     );
     let data = hit_gate::read_file(&campaign, Form::Text, &Text::from("campaign"), None)?;
     let parsed = parse(&data, &text!("campaign ", campaign.as_os_str()))?;
+    let campaign_sha256 = Text::from(hexdigest(&data));
+    drop(data);
     let judge_sha256 = judges::digest("recovery_packages")
         .ok_or_else(|| Refusal::fault(Text::from("the judge recovery_packages has no digest")))?;
     let receipt = judge(
@@ -167,11 +207,14 @@ fn judged(
         &Text::from(digest),
         &parsed,
         &lane,
-        Some(&Text::from(hexdigest(&data))),
+        Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
     let text = hit_gate::render(&receipt);
-    match values.get("--output").filter(|path| !path.is_empty()) {
+    match values
+        .get("--output")
+        .filter(|path| !path.is_empty() && *path != "--")
+    {
         Some(path) => {
             hit_gate::write_receipt(Path::new(path), &text)?;
             Ok((None, exit(&receipt)))
