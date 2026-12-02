@@ -196,9 +196,7 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
     let t = fx.commit(&[(SCRIPT, &taught())]);
     let read = fx.logged(".batch");
     fx.wrap_git_around(&format!(
-        "case \" $* \" in *' cat-file --batch '*) if [ -e '{}' ]; then {REFUSED}; fi; : > '{}';; esac",
-        read.display(),
-        read.display()
+        "case \" $* \" in *' cat-file --batch '*) if [ -e \"$STUB_LOG.batch\" ]; then {REFUSED}; fi; : > \"$STUB_LOG.batch\";; esac"
     ));
     let run = fx.push(&[(&t, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);

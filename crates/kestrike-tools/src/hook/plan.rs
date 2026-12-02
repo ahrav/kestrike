@@ -131,7 +131,9 @@ impl Plan {
     }
 
     /// `admission_base` returns the base that the admission of `tip` names, as the first line of `tip`
-    /// whose checks hold `Check::Admit` read it.
+    /// whose checks hold `Check::Admit` read it. `admission_base` matches `tip` against the full
+    /// lowercase object id that [`Plan::checks`] gives. `None` stands for a tip the plan holds no entry
+    /// for, a tip whose checks hold no `Check::Admit`, or a first admitting line that read no base.
     pub fn admission_base(&self, tip: &Text) -> Option<&Text> {
         self.planned
             .iter()
@@ -170,8 +172,8 @@ impl Plan {
 
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
-    /// line's later reads. A line whose checks hold `Check::Admit` reads the admission's base, in up to
-    /// three Git reads, before its pushed commits.
+    /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
+    /// in up to three Git reads, before its pushed commits.
     ///
     /// # Errors
     ///
@@ -201,7 +203,7 @@ impl Plan {
             }
         };
         let mut admitted = if checks.contains(&Check::Admit) {
-            Some(admission_base(reads, &local)?)
+            admission_base(reads, &local)?
         } else {
             None
         };
@@ -232,7 +234,7 @@ impl Plan {
         for check in checks {
             if !planned.contains(&check) {
                 if check == Check::Admit {
-                    *planned_base = admitted.take().flatten();
+                    *planned_base = admitted.take();
                 }
                 planned.push(check);
             }
