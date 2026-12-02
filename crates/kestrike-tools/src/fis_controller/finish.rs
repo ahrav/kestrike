@@ -373,9 +373,9 @@ fn read_receipt(
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
     let mut file = File::open(pure(Path::new(&named))).ok()?;
     let mut data = Vec::new();
-    let read = file.read_to_end(&mut data);
+    let read = file.read_to_end(&mut data).map(|_| data);
     close(file).ok()?;
-    read.ok()?;
+    let data = read.ok()?;
     let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
         return None;
     };

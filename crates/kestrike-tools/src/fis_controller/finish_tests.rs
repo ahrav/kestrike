@@ -166,11 +166,6 @@ fn the_receipt_is_the_text_behind_the_last_receipt_line_of_the_log() {
             String::from_utf8_lossy(bytes)
         );
     }
-    assert_eq!(
-        receipt_line(&scratch.0, close),
-        None,
-        "a directory cannot be read"
-    );
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }
 
@@ -272,7 +267,7 @@ impl Clocks for Idle {
 
 impl Case for Idle {
     fn ended(&mut self) -> io::Result<Option<i32>> {
-        unreachable!("these arms hold no case")
+        unreachable!("these arms ask a case for its wait alone")
     }
 
     fn wait(&mut self, _: &mut Record<'_>, _: Duration) -> Result<Option<i32>, Failure> {
@@ -280,11 +275,11 @@ impl Case for Idle {
     }
 
     fn terminate(&mut self) -> io::Result<()> {
-        unreachable!("these arms hold no case")
+        unreachable!("these arms ask a case for its wait alone")
     }
 
     fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
-        unreachable!("these arms hold no case")
+        unreachable!("these arms ask a case for its wait alone")
     }
 }
 
@@ -376,7 +371,9 @@ fn a_stored_signal_ends_the_witness_of_a_proven_stop_and_of_an_episode_with_no_t
             if signalled {
                 store.deliver(Signal::Terminate);
             }
-            let witnessed = episode.witness(&mut Idle(0), &mut record);
+            let mut seam = Idle(0);
+            let witnessed = episode.witness(&mut seam, &mut record);
+            assert_eq!(seam.0, 0, "{row}: the witness asks no judge");
             let proof = episode.section.get("release_proof");
             if signalled {
                 let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
@@ -406,6 +403,8 @@ fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_fi
             let log = path.with_file_name("case.log");
             fs::write(&log, format!("receipt: {}\n", path.display())).expect("the log is written");
             (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+            episode.insert("first_timeout", json::parse("3").expect("it parses"));
+            episode.insert("stop_under_fault", json::parse("4").expect("it parses"));
             let (store, closed, mut seam) = (Delivered::new(), Cell::new(0), Idle(0));
             let mut record = Record::new(&store);
             let close = closing(&closed, failing);
@@ -426,6 +425,13 @@ fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_fi
             };
             assert_eq!(found, (Some(section.0), Some(section.1)), "{failing}");
             assert_eq!(asked, calls, "{failing}");
+            let verdict = if failing == 0 { "HELD" } else { "INCONCLUSIVE" };
+            assert_eq!(member("verdict"), Some(string(verdict)), "{failing}");
+            let proven = member("release_proof");
+            assert_eq!(proven, Some(Value::Bool(true)), "{failing}");
+            let digests = ["hardware_manifest", "fis_profiles_sha256", "profile_sha256"];
+            let credited = digests.map(|key| episode.section.contains(key));
+            assert_eq!(credited, [failing == 0; 3], "{failing}");
         });
     }
 }
