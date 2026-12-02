@@ -23,6 +23,9 @@ mod rerun;
 mod scan;
 mod sections;
 mod sources;
+mod verdict;
+#[cfg(test)]
+pub(crate) mod verdict_support;
 
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
@@ -72,3 +75,4 @@ pub use sources::{
     Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
     check_sections, source_text,
 };
+pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};
