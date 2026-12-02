@@ -580,9 +580,7 @@ pub(crate) mod single_reach {
         let attached = single(Reach::Attached);
         let shared = ShardRecord {
             reach: Reach::Shared,
-            label: None,
-            binding: None,
-            ..record()
+            ..instance
         };
         let pending = ShardRecord {
             label: Some(Label {

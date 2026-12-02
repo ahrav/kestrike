@@ -56,6 +56,7 @@
 
 use std::marker::PhantomData;
 
+use crate::failover::flip::next_generation;
 use crate::failover::records::{
     CodecError, Host, Label, LabelState, Layout, Namespace, Reach, Reader, Record, ShardRecord,
     SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
@@ -110,13 +111,11 @@ pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize)
 /// `next` returns the request for generation `g + 1` of `record` when `g + 1 <= 2^32 - 2`, the last generation a
 /// session activates, and `None` otherwise.
 fn next(record: &ShardRecord) -> Option<Request> {
-    ShardGeneration::new(record.generation.get() + 1)
-        .filter(|next| next.get() < u64::from(u32::MAX))
-        .map(|generation| Request {
-            namespace: record.namespace,
-            shard: record.shard,
-            generation,
-        })
+    next_generation(record).map(|generation| Request {
+        namespace: record.namespace,
+        shard: record.shard,
+        generation,
+    })
 }
 
 /// Loss evidence about the device of a single-reach shard. [`single_reach`] reads three forms: an open outcome
@@ -125,6 +124,18 @@ fn next(record: &ShardRecord) -> Option<Request> {
 ///
 /// The external `compile_fail` doctests enforce the constructors' configuration boundary. `Evidence` is move-only
 /// and bound to its originating thread.
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn sent<T: Send>() {}
+/// sent::<Evidence>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn cloned<T: Clone>() {}
+/// cloned::<Evidence>();
+/// ```
 ///
 /// ```
 /// # use kestrike::failover::loss::Evidence;

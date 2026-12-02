@@ -394,7 +394,9 @@ mod verification {
         kani::cover!(next.is_ok() && takeover);
         kani::cover!(next.is_ok() && designation);
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::NoSpare)));
-        kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)));
+        kani::cover!(
+            next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)) && writer == Writer::Flip
+        );
         kani::cover!(next == exhausted && writer == Writer::Bump);
         kani::cover!(next.is_ok() && bound_single_reach && read.binding.is_none());
         kani::cover!(next.is_ok() && bound_single_reach && over_another_instance);
@@ -460,6 +462,14 @@ mod verification {
         kani::cover!(next == stale && owner_alone);
         let successor = matches!(writer, Writer::Successor { .. });
         kani::cover!(next.is_ok() && successor && populated && read.label.is_some());
+        kani::cover!(
+            next.is_ok()
+                && successor
+                && read.standby.is_none()
+                && read.checkpoint.is_some()
+                && read.label.is_some()
+                && read.binding.is_some()
+        );
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::Shared)));
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::Active)));
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)) && successor);

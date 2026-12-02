@@ -820,9 +820,18 @@ device with valid roots would serve nothing of a lower generation: with
 witnesses reach it, one under no label, one under a pending label, one
 under a committed label and one on a device that holds saved state of a
 lower generation, and a witness shows that a refusal is reachable,
-not that every such open refuses. The model
-is not enrolled in [the model links registry](../verification/models/links.json),
-so its pairing with code is unchecked. The
+not that every such open refuses. Each action of `Next` maps to the code
+that performs it, or to a declared abstraction, in one row of
+[the model links registry](../verification/models/links.json), under
+`python3 scripts/model-links.py check`, which
+[the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
+of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
+`RefuseOther` and `RefuseBlank` to the label compare of the cold decision
+(`decide_under`), the last three also to the compare ahead of a warm load
+(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+`Decide`, `Succeed` and `Lose` to the successor step, its rule and its
+writer. The other eleven are abstractions, each with its reason in its row.
+The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
 

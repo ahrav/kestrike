@@ -46,15 +46,29 @@ exit B has no volume to activate. Its generation changes by one rule and one wri
   zone impaired or lost, on `Attached` reach.
 
 Every other evidence retains the tenure: `stopping`, `shutting-down`, silence, absence from a listing, another
-instance or incarnation, a record with no binding, an outcome under no label or a pending one, and a lost volume
-beside another impaired one. `Reconciler::supersede` then commits `(g + 1, V', host, E = 0)` by one write at the
-exact version of its read. That write clears the label, the binding and the saved-state names and keeps the
-coverage pages. The successor's first start formats and enrolls its device, and a device that carries roots of
-generation `g` ends `other-device` at every open of `g + 1`.
+instance or incarnation, a record with no binding under the ended-instance form, an outcome under no label or a
+pending one, and a lost volume beside another impaired one. The three forms provision `g + 1` only where a next
+generation can activate: at the last generation a session activates, qualifying evidence holds with no successor
+(`Exhausted`), and an operator diagnoses the shard. `Reconciler::supersede` then commits
+`(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
+and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is:
+while that volume lists impaired or lost, it counts as an unnamed volume of the zone, and each later loss in the
+zone holds beside it until it is retired ([RB-volume-unnamed](RB-volume-unnamed.md)). Between the successor write
+and the creation of the record of `V'`, the zone loop reads the shard as unread, so it judges no shard of the zone
+complete until a rerun of the step completes the creation. The name `V'` is the
+caller's to keep exclusive: the step refuses a name that a volume record holds at its read and reserves nothing.
+
+The successor's first start formats and enrolls a device whose two root slots are invalid. A device that holds a
+valid root, of generation `g` or of another enrollment, the device whose `other-device` outcome was the evidence
+included, is refused at `g + 1` until its root slots are cleared: it ends `other-device` when its roots pass root
+validation and reach the label comparison, and an earlier refusal of root validation keeps its own code
+([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
 
 No shipped build performs this change in this increment: evidence values are built in the crate's test build
 alone, and a shipped composition that meets `other-device` or `blank-device` ends held with that code
-([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). For a single-reach shard whose
+`volume-lost` page stays open ([RB-route-device](RB-route-device.md), step G1), escalate to `{escalation_owner}`
+with the shard row and the zone's list of volumes in state `error`.
 
 ### Step 1: Confirm the request
 

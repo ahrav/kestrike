@@ -62,7 +62,8 @@ pub enum StoreError {
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
-    /// The read value admits no flip; no request was made.
+    /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
+    /// read value, ending the operation before request dispatch.
     Flip(FlipRefusal),
     /// The client returns `Stale` before issuing a request if any condition holds:
     /// - Retirement admission rejects the read.
@@ -594,7 +595,7 @@ impl Tracked for Receipt {
 /// the one its log holds.
 ///
 /// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
-/// methods. `Client::flip` and `Client::retire` are crate-private:
+/// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -607,6 +608,13 @@ impl Tracked for Receipt {
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
 /// fn named<S: Store, L: WatermarkLog>() {
 ///     let _ = Client::<S, L>::retire;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::supersede;
 /// }
 /// ```
 ///
@@ -965,7 +973,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
-    /// A single-reach successor write advances the shard generation.
+    /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
+    /// `read`'s version.
+    ///
+    /// # Errors
+    ///
+    /// Before request dispatch, `supersede` can return either [`StoreError::Withdrawn`] or [`StoreError::Flip`].
     pub(crate) fn supersede(
         &mut self,
         read: &Read<ShardRecord>,

@@ -216,12 +216,19 @@ fn lost_then<T>(
 
 fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let before = commits(&lost.store);
+    let superseded = Key::Volume(lost.held.active);
+    let left = lost.store.0.borrow().commit_count(&superseded);
     let started = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
     assert!(
         matches!(started, Ok(Supersession::Started(_))),
         "{started:?}"
     );
     assert_eq!(commits(&lost.store), before + 1, "one write starts g + 1");
+    assert_eq!(
+        lost.store.0.borrow().commit_count(&superseded),
+        left,
+        "the superseded volume's record stays as it is"
+    );
     shard_now(&lost.store)
 }
 
@@ -365,7 +372,8 @@ fn late_invalidation(
     let late = entry(20, 21);
     assert_eq!(
         page_of(&late.0, next.pages),
-        page_of(&entry(3, 5).0, next.pages)
+        page_of(&late.0, lost.held.pages),
+        "the successor keeps the page a key maps to"
     );
     assert_eq!(
         old.cover_page(&mut old_client, &[late]),

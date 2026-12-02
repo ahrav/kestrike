@@ -105,6 +105,8 @@
 //!   volume that held a tenure is never named again (`RetiredVolumeNeverReturns`). [`Reconciler::create_shard`]
 //!   relies on its caller to name a newly provisioned volume active. [`Reconciler`] flips only through those two
 //!   steps, which share one unused-spare check, and [`Reconciler::retire_spare`] admits only a spare's removal.
+//!   [`Reconciler::supersede`] requires its read to find the successor volume record absent and the successor name
+//!   to differ from the active volume's name. It preserves the superseded volume's record.
 //! - FLIP-ONCE-PER-TENURE: [`Reconciler::flip`] flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -136,8 +138,8 @@ use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
-    VolumeState, attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
+    VolumeRecord, VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -1714,6 +1716,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
     /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
+    ///
+    /// The caller keeps `successor.volume` exclusive to this shard. The step reads `Key::Volume(successor.volume)`
+    /// once before its write. From the read until creation, two shards' steps or a concurrent create can name one
+    /// volume; the creation entries accept a record of equal layout whatever [`VolumeRecord::shard`] holds.
     pub fn supersede(
         &mut self,
         shard: Shard,
@@ -1805,12 +1811,39 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             Err(error) => return Err(error),
         }
-        let attached = self.record_attach(successor.volume, successor.host, successor.era)?;
+        let attached = match self.record_attach(successor.volume, successor.host, successor.era) {
+            Err(ReconcileError::Conflict) => self.enrolled(successor)?,
+            attached => attached?,
+        };
         let now = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         match successor.names(now.value()) {
             true => Ok(Supersession::Started(attached)),
             false => Err(ReconcileError::Stale),
         }
+    }
+
+    fn enrolled(&mut self, successor: Successor) -> Result<AttachRecorded, ReconcileError> {
+        let read = self
+            .client
+            .read::<VolumeRecord>(Key::Volume(successor.volume))?;
+        let held = read.value();
+        let attach = AttachmentEvent {
+            seq: 0,
+            kind: EventKind::Attach,
+            host: successor.host,
+            era: successor.era,
+            instance: None,
+        };
+        let pinned = |pair: &RecordedPair| (pair.host, pair.attach) == (attach.host, attach.seq);
+        let own = !held.pairs.is_empty() && held.pairs.iter().all(pinned);
+        let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
+        let intact = held.uncompacted() && held.fence == 0 && origin_intact(held);
+        (attached && own && intact && held.layout == successor.layout)
+            .then_some(AttachRecorded {
+                volume: successor.volume,
+                host: successor.host,
+            })
+            .ok_or(ReconcileError::Conflict)
     }
 
     fn flip_of(

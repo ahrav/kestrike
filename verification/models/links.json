@@ -781,23 +781,26 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Admit",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "c4394d8af8b16eba7d33c95d5e7a201e3ce997e105efa275112ea61461ffab39"}
       ],
-      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path."
+      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path; on a cold open that decision resets and serves no saved state. `warm_gate_under` is the compare ahead of a warm load: it admits the load only under a committed label that every valid root carries, with at least one valid root."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseOther",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "c4394d8af8b16eba7d33c95d5e7a201e3ce997e105efa275112ea61461ffab39"}
       ],
-      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label."
+      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label; a refusal of root validation, such as `FormatMismatch`, comes first on the cold path and keeps its own code. `warm_gate_under`, the compare ahead of a warm load, ends `OtherDevice` under no label or a pending one and for a valid root of another ID under a committed label."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseBlank",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "c4394d8af8b16eba7d33c95d5e7a201e3ce997e105efa275112ea61461ffab39"}
       ],
-      "note": "`decide_under` returns `BlankDevice` for two invalid roots under a committed label."
+      "note": "`decide_under` returns `BlankDevice` for two invalid roots under a committed label. `warm_gate_under`, the compare ahead of a warm load, ends `BlankDevice` under a committed label with no valid root and no unreadable slot, and `SlotUnreadable` for an unreadable slot beside no valid root."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Save",
@@ -842,7 +845,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8741061a56a02c2f870c0330c6d12d9f5dfb01d8bb2dd6b652565e1f48fdeb32"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "467245fc1c69c9a98d64b108948a4ef0fa572ecea99fe5cb6e165440cac2d215"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "978e6dd6c7dfac4855df292a37431e9367229c9d5811cfd718033b62c5b29473"}
       ],
       "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists, and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks."
@@ -850,17 +853,17 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "ff33b8c0571b655933f88717d8a289e018f6c988bdaffbcd9de79267b6155d93"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"}
       ],
-      "note": "`superseded` computes the record of the next generation with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names."
+      "note": "`superseded` computes the record of the next generation with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names. The model leaves an owner that is at its open across `Succeed`, and that open can then draw under `g + 1` with no new attach; in the code such an open loses its bump or its exact-version label write and starts again. The states the carried open reaches are those a fresh attach of the same mount reaches behind the write, so the checked predicates read the same."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Lose",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8741061a56a02c2f870c0330c6d12d9f5dfb01d8bb2dd6b652565e1f48fdeb32"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "467245fc1c69c9a98d64b108948a4ef0fa572ecea99fe5cb6e165440cac2d215"}
       ],
-      "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and applies the rule to the new read: it returns `Retained` where the rule retains, as on a successor's record or a bumped tenure's new binding, and `Retry` with no write where the rule still provisions."
+      "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and applies the rule to the new read with no further write and no creation: it returns `Retained` where the rule retains, as on a successor's record or a bumped tenure's new binding, `Retry` where the rule still provisions and `Exhausted` where it holds."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Done",

@@ -176,7 +176,7 @@ mod route_tests;
 mod stale_suspicion_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod successor_rule_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod supersede_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod superseded_flip_tests;
