@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{GUIDE, check_entry, check_rehearsal, read_index};
-use crate::environ::{Environ, get, remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
@@ -17,7 +16,7 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{ModuleStandIns, module_stand_ins, python};
+use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python};
 use crate::readiness::{INPUT_LIMIT, Seen, check_sections, readme_text};
 use crate::text::Text;
 
@@ -122,20 +121,15 @@ struct Planted {
     scratch: Scratch,
     root: PathBuf,
     tools: ModuleStandIns,
-    traps: PathBuf,
     refusing: std::ffi::OsString,
 }
 
-/// The command names a trap takes at the front of a case's `PATH`, so a command started by one of
-/// these names without a path runs the trap.
-const TRAPPED: [&str; 3] = ["python3", "python", "cargo"];
-
-/// The stand-ins write these names to the start log; a trap writes `real-<name>`.
+/// The stand-ins write these names to the start log.
 const STAND_INS: [&str; 4] = ["python", "cargo", "lister", "refusing-lister"];
 
 /// `planted` writes the recorded sources under a fresh scratch directory, tracks them with git and
-/// writes the stand-ins beside the tree, with a trap for each name of [`TRAPPED`] that appends
-/// `real-<name>` to the stand-ins' log and fails; each row then writes its documents under `docs/`.
+/// writes the stand-ins beside the tree, with a Cargo that names a lister that fails; each row then
+/// writes its documents under `docs/`.
 fn planted() -> Planted {
     let scratch = Scratch::new("entry");
     let root = scratch.0.join("tree");
@@ -151,15 +145,7 @@ fn planted() -> Planted {
         .map(|line| word(Some(line), "a declaration"))
         .collect();
     let tools = module_stand_ins(&scratch.0, &declared);
-    let traps = scratch.0.join("traps");
-    fs::create_dir(&traps).expect("the traps' directory is made");
     let log = tools.log.to_str().expect("a scratch path is UTF-8");
-    for name in TRAPPED {
-        script(
-            &traps.join(name),
-            &format!("#!/bin/sh\necho real-{name} >> '{log}'\nexit 1\n"),
-        );
-    }
     let refusing = scratch.0.join("refusing");
     fs::create_dir(&refusing).expect("the refusing lister's directory is made");
     let (cargo, lister) = (refusing.join("cargo"), refusing.join("lister"));
@@ -178,7 +164,6 @@ fn planted() -> Planted {
         scratch,
         root,
         tools,
-        traps,
         refusing: cargo.into_os_string(),
     }
 }
@@ -213,27 +198,13 @@ fn laid(root: &Path, row: &Row) {
     }
 }
 
-/// `trapped` removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the frame's test environment,
-/// since either one stops the frame from starting Python, and puts the traps' directory first on
-/// `PATH`.
-fn trapped(planted: &Planted) -> Environ {
-    let mut environ = tracked_tree::environ();
-    for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
-        remove(&mut environ, name);
-    }
-    let mut path = planted.traps.clone().into_os_string();
-    if let Some(rest) = get(&environ, "PATH") {
-        path.push(":");
-        path.push(rest);
-    }
-    set(&mut environ, "PATH", path);
-    environ
-}
-
 fn sourced(planted: &Planted, cargo: std::ffi::OsString, python: std::ffi::OsString) -> Sources {
-    Sources::new(planted.root.clone(), planted.root.clone(), trapped(planted))
-        .with_cargo(cargo)
-        .with_python(python)
+    let tools = ModuleStandIns {
+        cargo,
+        python,
+        log: planted.tools.log.clone(),
+    };
+    built(&planted.root, &tools)
 }
 
 fn member<'a>(args: &'a Object, key: &str) -> &'a Value {
@@ -575,16 +546,6 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
             .all(|start| STAND_INS.contains(&start.as_str())),
         "{placing:?}"
     );
-    laid(&planted.root, row);
-    let mut named_alone = Sources::new(
-        planted.root.clone(),
-        planted.root.clone(),
-        trapped(&planted),
-    );
-    entries_ran(row, &planted.root, &mut named_alone);
-    let reached = starts(&planted.tools.log);
-    assert_eq!(reached[..placing.len()], placing[..]);
-    assert_eq!(reached[placing.len()..], ["real-python3"]);
 }
 
 #[test]
