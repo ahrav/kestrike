@@ -319,13 +319,15 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
-# The variable that names Cargo's target runner for the pinned stable's host target.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
+# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
+# would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
   host=${host^^}
-  printf 'CARGO_TARGET_%s_RUNNER\n' "${host//-/_}"
+  RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
 
 # Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
@@ -348,9 +350,11 @@ workspace() {
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
   listings --cfg ordinary
   # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt.
-  RUNNER=$(runner_variable)
-  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
+  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
+  # whitespace and then resolves a program path that holds a slash against its working directory, so the
+  # checkout's own path is no part of the value and may hold whitespace.
+  runner_variable
+  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
     "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
