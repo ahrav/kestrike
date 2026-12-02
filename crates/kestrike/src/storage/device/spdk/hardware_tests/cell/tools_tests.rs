@@ -16,7 +16,8 @@ use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
     Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, limits_as_errors,
-    memory_file, relayed, sha256_of, sha256_through, sha256_within, taped, tool, turn, watched,
+    memory_file, parsed, relayed, sha256_of, sha256_through, sha256_within, taped, tool, turn,
+    watched,
 };
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
@@ -328,6 +329,42 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let short = TAPE.len() as u64 - 1;
     let over = format!("cell-tape: printed more than {short} bytes");
     assert_eq!(run(short), Err(over));
+}
+
+/// The parse of a staged tape takes a clock reading ahead of each block of 65,536 bytes. A reading at the limit ends the parse there with the limit's name, ahead of the refusal a tape cut at that block would read, and leaves the later blocks unread.
+#[test]
+fn the_tape_s_parse_reads_the_clock_ahead_of_each_block_and_ends_at_the_limit() {
+    let header = TAPE.lines().next().unwrap();
+    let rows = 6000u64;
+    let mut text = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
+    (0..rows).for_each(|key| text.push_str(&format!("[null,\"fill\",{key},0,1]\n")));
+    text.push_str("{\"section\":\"open\",\"rows\":1,\"rate\":1}\n[0,\"get\",0,0,1]\n");
+    text.push_str(&format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n"));
+    (0..rows).for_each(|key| text.push_str(&format!("[null,\"get\",{key},0,1]\n")));
+    let (len, block) = (text.len() as u64, 1u64 << 16);
+    let blocks = len.div_ceil(block);
+    assert!(blocks >= 4, "{len}");
+    let scratch = Scratch::new();
+    let path = scratch.path().join("staged");
+    std::fs::write(&path, &text).unwrap();
+    let mut stage = File::open(&path).unwrap();
+    let mut read = |limit: u64| {
+        stage.seek(SeekFrom::Start(0)).unwrap();
+        let mut readings = 0;
+        let mut counted = || {
+            readings += 1;
+            Some(readings)
+        };
+        let tape = parsed(&stage, ([rows, 1, rows], len), (&mut counted, limit));
+        (tape, readings, stage.stream_position().unwrap())
+    };
+    let whole = Tape::parse(&text).unwrap();
+    assert_eq!(read(u64::MAX), (Ok(whole.clone()), blocks + 1, len));
+    assert_eq!(read(blocks + 2), (Ok(whole), blocks + 1, len));
+    let late = || Err("cell-tape: its parse reached the limit".to_owned());
+    assert_eq!(read(blocks + 1), (late(), blocks + 1, len));
+    assert_eq!(read(3), (late(), 3, 2 * block));
+    assert_eq!(read(1), (late(), 1, 0));
 }
 
 #[test]

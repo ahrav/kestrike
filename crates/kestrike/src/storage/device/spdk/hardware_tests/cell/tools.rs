@@ -425,11 +425,48 @@ fn captured(
     })
 }
 
+/// `Timely` reads `from` under a clock. Each read takes a clock reading first; a reading at or past the limit sets `late` and fails that read and every later one.
+struct Timely<'c, R> {
+    from: R,
+    clock: Clock<'c>,
+    late: bool,
+}
+
+impl<R: Read> Read for Timely<'_, R> {
+    fn read(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        let (clock, limit_us) = &mut self.clock;
+        self.late |= !clock().is_some_and(|now| now < *limit_us);
+        match self.late {
+            true => Err(io::ErrorKind::TimedOut.into()),
+            false => self.from.read(block),
+        }
+    }
+}
+
+/// `parsed` reads the tape from the first `budget` bytes of `stage` in blocks of `BLOCK` bytes, with a clock reading ahead of each block. A reading at or past the limit ends the parse, and `Err` then names the limit ahead of any refusal of the tape's text.
+pub(crate) fn parsed(
+    stage: &File,
+    (rows, budget): ([u64; 3], u64),
+    clock: Clock<'_>,
+) -> Result<Tape, String> {
+    let timely = Timely {
+        from: stage.take(budget),
+        clock,
+        late: false,
+    };
+    let mut lines = BufReader::with_capacity(BLOCK, timely);
+    let tape = Tape::read(&mut lines, rows);
+    match lines.get_ref().late {
+        true => Err(format!("{TAPE}: its parse reached the limit")),
+        false => tape,
+    }
+}
+
 pub(crate) fn taped(
     (inputs, tools): (&Inputs, &Tools),
     (kind, workload_sha256): (&str, &str),
     (rows, budget): ([u64; 3], u64),
-    clock: Clock<'_>,
+    (clock, limit_us): Clock<'_>,
 ) -> Result<Tape, String> {
     let seed = inputs.seed.to_string();
     let words: [&OsStr; 6] = [
@@ -440,11 +477,12 @@ pub(crate) fn taped(
         "--seed".as_ref(),
         seed.as_ref(),
     ];
-    let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), clock)?;
+    let capture: Clock<'_> = (&mut *clock, limit_us);
+    let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), capture)?;
     if code != 0 {
         return Err(format!("measure-tape exited {code}"));
     }
-    let tape = Tape::read(BufReader::new((&stage).take(budget)), rows)?;
+    let tape = parsed(&stage, (rows, budget), (clock, limit_us))?;
     let header = &tape.header();
     if header.workload_sha256 != workload_sha256
         || header.kind != kind
