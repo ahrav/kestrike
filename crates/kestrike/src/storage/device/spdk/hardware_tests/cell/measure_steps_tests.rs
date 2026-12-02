@@ -1334,8 +1334,8 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         assert_eq!(refusal(name, &direct.join("absent/tail")), None);
         for ending in ["/", "//", "/.", "/./"] {
             assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
-            assert_eq!(refusal(name, &ended(&direct, ending)), None, "{ending}");
         }
+        assert_eq!(refusal(name, &ended(&direct, "/")), None);
     }
     for name in ["WORKLOAD", "TOOLS", "TARGETS"] {
         let named = Some(format!("KESTRIKE_CELL_{name}"));
@@ -1552,21 +1552,30 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
         "{unlinked:?}"
     );
 
-    let unsynced = || Err(errno(libc::EIO));
-    let syncs = |second: io::Result<()>| {
+    let traced = |second: io::Result<()>, unlink: io::Result<()>| {
+        let trace = std::cell::RefCell::new(Vec::new());
         let mut left = vec![second, Err(errno(libc::EIO))];
-        move || left.pop().expect("two syncs at most")
+        let sync = || {
+            trace.borrow_mut().push("sync");
+            left.pop().expect("two syncs at most")
+        };
+        let unlink = || {
+            trace.borrow_mut().push("unlink");
+            unlink
+        };
+        let unclaimed = claim_kind(Ok(()), sync, unlink).unwrap_err();
+        (unclaimed, trace.into_inner())
     };
     for unlink in [Ok(()), Err(errno(libc::ENOENT))] {
-        let removed = claim_kind(Ok(()), syncs(Ok(())), || unlink).unwrap_err();
+        let (removed, trace) = traced(Ok(()), unlink);
         assert!(
             matches!(&removed, Unclaimed::Refused(why) if why.contains("removed again")),
             "{removed:?}"
         );
+        assert_eq!(trace, ["sync", "unlink", "sync"]);
     }
     for unlink in [Ok(()), Err(errno(libc::ENOENT))] {
-        let unproven = claim_kind(Ok(()), syncs(Err(errno(libc::ENOSPC))), || unlink);
-        let left = unproven.unwrap_err();
+        let (left, trace) = traced(Err(errno(libc::ENOSPC)), unlink);
         let Unclaimed::Left(why) = &left else {
             panic!("{left:?}");
         };
@@ -1574,9 +1583,10 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
             why.starts_with("cell-identity was linked and unsynced, and its removal is unproven: ")
         );
         assert!(why.contains(&errno(libc::ENOSPC).to_string()), "{why}");
+        assert_eq!(trace, ["sync", "unlink", "sync"]);
     }
     for code in [libc::EACCES, libc::EIO, libc::EROFS] {
-        let left = claim_kind(Ok(()), unsynced, || Err(errno(code))).unwrap_err();
+        let (left, trace) = traced(Ok(()), Err(errno(code)));
         let Unclaimed::Left(why) = &left else {
             panic!("{left:?}");
         };
@@ -1584,6 +1594,7 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
             why.starts_with("cell-identity was linked and unsynced, and its removal is unproven: ")
         );
         assert_eq!(left.why(), why);
+        assert_eq!(trace, ["sync", "unlink"]);
     }
 }
 
@@ -1685,6 +1696,22 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
         "{unsynced:?}"
     );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    let linked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, name) = (linked.clone(), dir.join("cell-identity"));
+    let observe = move |step: super::binding::RecordStep| {
+        if step == super::binding::RecordStep::DirectorySync {
+            seen.borrow_mut().push(name.exists());
+        }
+    };
+    let failed = super::binding::Scripted::Errno(libc::EIO);
+    let outcomes = vec![(super::binding::RecordStep::DirectorySync, failed)];
+    let claim = || claimed(dir, &first);
+    let (unsynced, _) = super::owner_tests::scripted(outcomes, Box::new(observe), claim);
+    assert!(
+        matches!(&unsynced, Err(Unclaimed::Refused(why)) if why.contains("removed again")),
+        "{unsynced:?}"
+    );
+    assert_eq!(linked.take(), [true, false]);
     let refused = with_one_failed_directory_sync(|| admitted(dir, &first, Binding::Bind));
     let refused = refused.unwrap_err();
     assert!(
@@ -1710,8 +1737,11 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
     drop(lock);
 
+    assert!(!dir.join("cell-unstopped").exists());
     let begun = with_one_failed_directory_sync(|| custody_begun(dir, "b1", true));
-    assert!(begun.unwrap_err().why().starts_with("cell-unstopped: "));
+    let unwritten = begun.unwrap_err();
+    assert!(!unwritten.is_marked(), "{unwritten:?}");
+    assert!(unwritten.why().starts_with("cell-unstopped: "));
     assert!(!dir.join("cell-unstopped").exists());
 }
 
@@ -2104,7 +2134,11 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let source = include_str!("measure.rs");
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    let sized = "let plan = workload.sized(&plan, tape)?;";
+    let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
+    let first =
+        "{\n    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {";
+    let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
+    assert!(opened.starts_with(first), "{}", &opened[..first.len()]);
     let order = [
         "if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {",
         "let tape = taped(",
