@@ -447,7 +447,9 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
     }
     let id = match label {
         Labeled::Shared => return None,
-        Labeled::Unlabeled | Labeled::Pending(_) => return Some(MetadataOutcome::OtherDevice),
+        Labeled::Unlabeled | Labeled::Pending(_) => {
+            return Some(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice));
+        }
         Labeled::Committed(id) => id,
     };
     let formats = [a, b]

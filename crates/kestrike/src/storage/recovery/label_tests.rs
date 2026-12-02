@@ -172,8 +172,12 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (Pending(OWN), below(OWN), below(OWN), Some(OtherDevice)),
         (Pending(OWN), invalid(), invalid(), Some(OtherDevice)),
+        (Pending(OWN), UNREADABLE, below(OWN), unreadable(Slot::A)),
+        (Pending(OWN), layout(), invalid(), Some(FormatMismatch)),
         (Unlabeled, below(OWN), below(OWN), Some(OtherDevice)),
         (Unlabeled, invalid(), invalid(), Some(OtherDevice)),
+        (Unlabeled, UNREADABLE, UNREADABLE, unreadable(Slot::A)),
+        (Unlabeled, invalid(), UNREADABLE, unreadable(Slot::B)),
     ];
     for (label, a, b, expected) in rows {
         assert_eq!(
