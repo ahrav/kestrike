@@ -103,6 +103,29 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
 }
 
 #[test]
+fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    for (record, held) in [(true, true), (false, false)] {
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, _control) = device_with(7, BUFFER);
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        let own = super::gate_fixture::own();
+        authority.pending_fence = Some(match record {
+            true => Fenced::assumed_record_for(own),
+            false => Fenced::assumed_for(own),
+        });
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        let (_, _, expired) = volume.serving_window();
+        assert_eq!(
+            expired.is_some_and(|at| at < u64::MAX),
+            held,
+            "record basis {record}: {expired:?}"
+        );
+    }
+}
+
+#[test]
 fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_withdraws_it_on_a_later_tenure()
  {
     use std::cell::Cell;
