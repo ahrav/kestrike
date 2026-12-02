@@ -20,7 +20,10 @@
 //! file that a symbolic link under the crate's source directory leads to,
 //! or that lies below a directory such a link leads to, counts as production wherever the
 //! declarations found would exclude it, since a declaration by the link's name can stand in a module
-//! file the search does not visit.
+//! file the search does not visit. While a path holder of the tree holds a path attribute with an
+//! escape, or one that pairs with no declaration, every file the declarations found would exclude
+//! counts as production, since such an attribute can load a file whose name the holder's text
+//! lacks.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. The confinement check
@@ -1006,6 +1009,9 @@ struct Modules {
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
+    /// Whether a path attribute holds an escape or pairs with no declaration, so the search for a
+    /// file's name in this text cannot judge what the attribute loads.
+    unpaired: bool,
 }
 
 fn modules(
@@ -1145,6 +1151,7 @@ fn modules(
                     attribute.line
                 )));
                 found.undecided.insert(name.clone());
+                found.unpaired = true;
                 continue;
             }
             let recorded = under(&base, target);
@@ -1178,6 +1185,7 @@ fn modules(
         found.loads.refusals.push(Refusal::scope(format!(
             "{module} holds a path attribute the scope rule cannot read"
         )));
+        found.unpaired = true;
     }
     found.opaque = read.opaque;
     Ok(found)
@@ -1907,7 +1915,8 @@ fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
 }
 
 /// The places that the symbolic links under the crate's source directory of `tree` lead to, each
-/// relative to `tree`: a file or a directory. A link that leaves `tree` or cannot be followed has
+/// relative to `tree`: a file or a directory. A link that leaves `tree`, or that the operating
+/// system cannot follow, has
 /// none.
 ///
 /// # Errors
@@ -1919,6 +1928,7 @@ fn linked(tree: &Path) -> io::Result<Vec<String>> {
     let mut places = Vec::new();
     for path in walk(&directory)? {
         if path.is_symlink()
+            && path.exists()
             && let Ok(place) = reached(tree, &path)
             && let Some(place) = place.to_str()
         {
@@ -2112,7 +2122,8 @@ impl Classifier<'_> {
     /// The module files whose bare declarations load from `directory`, a directory searched for the
     /// declaration of `file`. For a subdirectory `D` of `CRATE`, `searched` starts with `D/mod.rs`
     /// and its sibling `D.rs`. For `CRATE` itself, it starts with the crate roots. Outside `CRATE`,
-    /// it starts directly with the path-attribute candidates: in component order
+    /// it starts with the path-attribute candidates in component order, including `mod.rs` if a
+    /// path attribute names it:
     /// each file of the directory that a path attribute of a path holder or of those module files names.
     fn searched(
         &mut self,
@@ -2142,9 +2153,10 @@ impl Classifier<'_> {
             .cloned()
             .collect();
         names.extend(lent.iter().cloned());
+        let conventional = directory == CRATE || directory.starts_with(&format!("{CRATE}/"));
         let mut others: Vec<String> = names
             .iter()
-            .filter(|name| *name != "mod.rs" && single(name.as_ref()))
+            .filter(|name| (*name != "mod.rs" || !conventional) && single(name.as_ref()))
             .map(|name| joined(directory, name))
             .filter(|module| module != file && !named.contains(module))
             .collect();
@@ -2155,6 +2167,28 @@ impl Classifier<'_> {
             .cloned()
             .collect();
         Ok((named.into_iter().chain(others).collect(), lent))
+    }
+
+    /// Returns `true` when `holder` contains a path attribute that the search for an included
+    /// file's name in its text cannot judge: an escape in the literal, or an attribute that pairs
+    /// with no declaration, such as one on an inline module. `unjudged` parses `holder` only when
+    /// `path_attributes(text).len()` differs from the count of `DECLARED` matches whose path
+    /// contains no backslash. For a lone `\r` or a token-reader refusal, `unjudged` returns `false`;
+    /// the classifier reports the refusal where it reads the holder.
+    fn unjudged(&self, holder: &str) -> bool {
+        let Some(Source::Text(text, None)) = self.texts.get(holder) else {
+            return false;
+        };
+        let plain = DECLARED
+            .captures_iter(text)
+            .filter(|declared| {
+                let path = declared.name("path").expect("DECLARED has path");
+                !path.as_str().contains('\\')
+            })
+            .count();
+        path_attributes(text).len() != plain
+            && modules(self.root, holder, &parent(holder), text, Reading::Full)
+                .is_ok_and(|found| found.unpaired)
     }
 
     fn vouched(&mut self, name: &str) -> bool {
@@ -2211,7 +2245,9 @@ impl Classifier<'_> {
     /// and those module files. With `own` set, `directory` is the one `file` is declared from, the
     /// search also reads the roots and path holders, and a path attribute gives a standing: that of
     /// its module file in a root or a module file of `directory`, and `Standing::Elsewhere` in
-    /// another path holder, whose bare declarations the search of their own directory reads. When
+    /// another path holder. A bare declaration in such a holder gives `Standing::Elsewhere` too,
+    /// unless the holder is the `mod.rs` or the sibling of a directory under the crate's source
+    /// directory, which the search of that directory reads with its own load base. When
     /// `own` is false, `loaded` visits the module files of `directory` alone: a bare declaration
     /// gives its module file's standing, and a path attribute outside a root gives
     /// `Standing::Elsewhere`.
@@ -2291,7 +2327,9 @@ impl Classifier<'_> {
                     }
                     Some(Standing::Elsewhere)
                 } else if !home && !is_root {
-                    if !attribute {
+                    let above = child == CRATE || child.starts_with(&format!("{CRATE}/"));
+                    let named = name(module) == "mod.rs" || *module == sibling(&child)?;
+                    if !attribute && above && named {
                         continue;
                     }
                     Some(Standing::Elsewhere)
@@ -2335,7 +2373,9 @@ impl Classifier<'_> {
 /// holders are searched first; until a production standing is found, the module files that load from
 /// each ancestor directory are searched for a declaration inside inline modules.
 /// A file the declarations exclude is listed as production where [`linked`] gives its place or
-/// a directory above it. A module file of a searched directory that cannot be read is refused by
+/// a directory above it, or when [`Classifier::unjudged`] returns `true` for any path holder in the
+/// tree. The classifier applies the guard tree-wide because the name search cannot determine the
+/// attribute's target. The classifier refuses each unreadable module file in a searched directory by
 /// name, and the
 /// file takes the standing its other declarations give it, in neither list when they give none.
 /// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
@@ -2393,6 +2433,10 @@ pub fn scope_files(
         }
     }
     let linked = linked(tree)?;
+    let unjudged = classifier
+        .holders
+        .iter()
+        .any(|holder| classifier.unjudged(holder));
     for path in package_walk(package, root)? {
         let resolved = resolve(&path)?;
         if resolved.starts_with(resolve(package)?) {
@@ -2418,7 +2462,7 @@ pub fn scope_files(
                 let led = linked
                     .iter()
                     .any(|place| relative == *place || relative.starts_with(&format!("{place}/")));
-                let listed = if led {
+                let listed = if led || unjudged {
                     &mut classifier.scope.included
                 } else {
                     &mut classifier.scope.excluded

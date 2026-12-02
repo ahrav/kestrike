@@ -319,7 +319,12 @@ beside the link's name. A file that a symbolic link under
 `crates/kestrike/src` leads to, or that lies below a directory such a
 link leads to, is never excluded: it counts as production, since a
 declaration by the link's name can stand in a module file the search
-does not read. Inside inline `mod` blocks both load from
+does not read. While a path holder of the tree holds a path attribute
+with an escape in its literal, or one that pairs with no declaration
+(on an inline module, under `cfg_attr`, a second one on an item), no
+file is excluded: every file the declarations found would exclude
+counts as production, since the search for a file's name in a holder's
+text cannot tell what such an attribute loads. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's

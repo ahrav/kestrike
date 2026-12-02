@@ -2387,6 +2387,7 @@ fn a_word_inside_a_path_attribute_belongs_to_its_refusal() {
     assert_eq!(
         messages_of(&report, "scope file"),
         [
+            lacks(STEPS),
             format!(
                 "{FILL}:{line}: #[cfg_attr(include, path = can load source that the catalog does not scope"
             ),
@@ -4463,6 +4464,7 @@ fn a_word_after_a_path_attribute_is_its_own_refusal() {
     assert_eq!(
         messages_of(&report, "scope file"),
         [
+            lacks(STEPS),
             format!(
                 "{FILL}:{line}: #[cfg_attr(x, path = can load source that the catalog does not scope"
             ),
