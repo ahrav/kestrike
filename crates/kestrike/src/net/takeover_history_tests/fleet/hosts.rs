@@ -265,6 +265,9 @@ pub(crate) enum Scenario {
     /// its deposed tenures withdrawn; once it has run for [`RESUMED_ROUNDS`] rounds, every host of zone 1 stops for
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
+    ColdFallback {
+        damaged: bool,
+    },
 }
 
 /// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
@@ -457,6 +460,7 @@ impl Scenario {
             Self::Cycles => 80,
             Self::ZonePaused => 81,
             Self::EarlierFormat { .. } => 50,
+            Self::ColdFallback { .. } => 51,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -469,6 +473,7 @@ impl Scenario {
             Self::Takeover(cell) => cell.code(),
             Self::Successive(cell) => cell.code(),
             Self::EarlierFormat { warm } => u8::from(warm),
+            Self::ColdFallback { damaged } => u8::from(damaged),
             _ => 0,
         };
         [code, cell]
@@ -502,6 +507,7 @@ impl Scenario {
                 | Self::ServingUnknown
                 | Self::Restart(_)
                 | Self::Takeover(_)
+                | Self::ColdFallback { .. }
         )
     }
 
@@ -600,13 +606,17 @@ impl Scenario {
             false => 0,
         };
         // The faulted boot tenure of a store-result scenario reruns on its host once its duties end at their exit.
-        let rerun = u32::from(self.duty_faulted());
+        let rerun = u32::from(self.duty_faulted() || self.falls_back());
         // A returning host restarts each shard it held on a slot of its own, beside the tenure its crash dropped.
         let returned = if self.returns() { shape.shards } else { 0 };
         (shape.shards.saturating_mul(2))
             .saturating_add(repair)
             .saturating_add(rerun)
             .saturating_add(returned)
+    }
+
+    pub(crate) fn falls_back(self) -> bool {
+        self == Self::ColdFallback { damaged: true }
     }
 
     /// Whether the scenario's crashed owner returns to restart its shards, which takes one more slot per shard.
@@ -667,11 +677,16 @@ impl Scenario {
             Self::EarlierFormat { warm } if at == FAULTED => Some((warm, false)),
             _ => None,
         };
+        let suffix = match self {
+            Self::ColdFallback { damaged } if at == FAULTED => Some(damaged),
+            _ => None,
+        };
         super::Seed {
             standby,
             third: third.then_some(1),
             keyed: self.repairs(),
             earlier,
+            suffix,
         }
     }
 
@@ -725,6 +740,14 @@ impl Scenario {
             | Self::OwnerIsolation => verdict != "settle or blocker",
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
+            }
+            Self::ColdFallback { damaged } => {
+                let unswept = damaged && verdict == "retained set";
+                !unswept
+                    && !matches!(
+                        verdict,
+                        "settle or blocker" | "untouched shards" | "volume kept"
+                    )
             }
             Self::Successive(cell) if !cell.repairs() => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
@@ -847,6 +870,7 @@ impl Scenario {
                 vec![owners(fault)]
             }
             Self::Restart(cell) => restart_script(cell),
+            Self::ColdFallback { .. } => Vec::new(),
             Self::Takeover(cell) => takeover_script(cell),
             Self::Successive(cell) => super::successive::script(cell),
             // `Fleet::seeded` draws the script from the run's root.
@@ -1871,6 +1895,9 @@ pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
 pub(crate) const DEPOSED_FENCED: &str = "witness deposed-fenced missing";
 pub(crate) const RERUN_AFTER_REFUSED_RECORDS: &str = "witness rerun-after-refused-records missing";
+pub(crate) const CHECKPOINT_DROPPED: &str = "witness checkpoint-dropped missing";
+pub(crate) const COLD_REOPENED: &str = "witness cold-reopened missing";
+pub(crate) const SUFFIX_RESTORED: &str = "witness suffix-restored missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -2109,10 +2136,13 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     for (shard, versions) in &report.evidence.histories {
         // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
         // name a checkpoint of a session that a tenure of the shard activated, at or before the tenure the version
-        // itself names; no version drops the checkpoint. Each version that names another checkpoint than the version
+        // itself names. Each version that names another checkpoint than the version
         // before it names a later one, by session and then by capture: none returns to an earlier checkpoint, the
         // seed's included, and none changes a checkpoint's slot or units under one session and capture.
         // A history of a shard the report holds no row of reads no activation.
+        // Starting with the version that clears the checkpoint in the pair `drop_of` recognizes, each version of the
+        // same generation has either an empty checkpoint field or a published checkpoint later than the cleared
+        // checkpoint in (session, capture) order.
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let published = |record: &ShardRecord| {
@@ -2131,11 +2161,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
-            let earlier = (seeded.windows(2)).any(|pair| {
-                pair[1].checkpoint != pair[0].checkpoint && order(pair[1]) <= order(pair[0])
+            let dropped = (1..seeded.len()).find(|&at| drop_of(row, seeded[at - 1], seeded[at]));
+            let earlier = (seeded.windows(2).enumerate()).any(|(before, pair)| {
+                Some(before + 1) != dropped
+                    && pair[1].checkpoint != pair[0].checkpoint
+                    && order(pair[1]) <= order(pair[0])
             });
-            let unpublished = (seeded.iter())
-                .any(|record| record.checkpoint != seed.checkpoint && !published(record));
+            let unpublished = (seeded.iter().enumerate()).any(|(at, record)| {
+                match dropped.filter(|&dropped| at >= dropped) {
+                    Some(_) if record.checkpoint.is_none() => false,
+                    Some(dropped) => {
+                        !published(record) || order(record) <= order(seeded[dropped - 1])
+                    }
+                    None => record.checkpoint != seed.checkpoint && !published(record),
+                }
+            });
             unpublished || earlier
         });
         if changed {
@@ -2857,6 +2897,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             super::oracles::serving_witnesses(report)
         }
         Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
+        Scenario::ColdFallback { damaged } => fallback_witnesses(report, damaged),
         Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
         Scenario::Cycles => super::cycles::witnesses(report),
@@ -2919,6 +2960,76 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
 /// outcome names, empty when an outcome broke first.
 pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
     outcome(report).unwrap_or_default()
+}
+
+/// [`Scenario::ColdFallback`] uses committed shard-record versions and recoveries for `FAULTED` as evidence. The
+/// drop spans two consecutive versions with the same tenure: the first names a checkpoint and a suffix with
+/// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
+/// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
+fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'static str)> {
+    let (_, versions) = &report.evidence.histories[FAULTED];
+    let tenure = |record: &ShardRecord| (record.generation.get(), u64::from(record.attempts) * 2);
+    let certified = |record: &ShardRecord| {
+        let suffixes = record.ancestry.as_slice().iter();
+        record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
+    };
+    let drop = versions.windows(2).find(|pair| {
+        tenure(&pair[0]) == tenure(&pair[1]) && certified(&pair[0]) && pair[1].checkpoint.is_none()
+    });
+    let shard = &report.shards[FAULTED];
+    let last = shard
+        .recoveries
+        .last()
+        .filter(|last| last.host == shard.owner);
+    if damaged {
+        let judged = report.evidence.retention[FAULTED].judged;
+        let reopened = drop.zip(last).is_some_and(|(pair, last)| {
+            let (g, a) = tenure(&pair[1]);
+            (last.tenure.g, last.tenure.a) == (g, a + 2)
+                && last.sweep == Some((0, 0))
+                && judged == super::oracles::Judged::Passed
+        });
+        return vec![
+            (drop.is_some(), CHECKPOINT_DROPPED),
+            (reopened, COLD_REOPENED),
+        ];
+    }
+    let restored = last.is_some_and(|last| {
+        let bump = versions
+            .iter()
+            .find(|record| tenure(record) == (last.tenure.g, last.tenure.a));
+        let served =
+            (last.sweep).is_some_and(|(eligible, served)| eligible > 0 && served == eligible);
+        served && bump.is_some_and(certified)
+    });
+    vec![(drop.is_none() && restored, SUFFIX_RESTORED)]
+}
+
+/// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
+/// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
+/// checkpoint ordering.
+fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &ShardRecord) -> bool {
+    let tenure = Tenure {
+        g: cleared.generation.get(),
+        a: u64::from(cleared.attempts) * 2,
+    };
+    let same = (named.generation, named.attempts, named.owner, named.active)
+        == (
+            cleared.generation,
+            cleared.attempts,
+            cleared.owner,
+            cleared.active,
+        );
+    let emptied =
+        cleared.checkpoint.is_none() && cleared.cut == 0 && cleared.ancestry.as_slice().is_empty();
+    let refused = row.is_some_and(|row| {
+        row.activated.iter().any(|(of, _)| *of == tenure)
+            && row
+                .recoveries
+                .iter()
+                .all(|recovered| recovered.tenure != tenure)
+    });
+    named.checkpoint.is_some() && same && emptied && refused
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
@@ -5253,7 +5364,7 @@ impl<'c> Fleet<'c> {
         rounds: u64,
         (after_loss, dropped): (bool, bool),
     ) -> Result<(), Stopped> {
-        let retained = match self.cells[at].cold {
+        let retained = match self.cells[at].cold || self.cells[at].dropped {
             true => 0,
             false => self.config.shape.objects,
         };

@@ -147,6 +147,8 @@ mod degraded_tests;
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
+mod fallback_tests;
+#[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
@@ -1162,6 +1164,13 @@ impl Config {
     pub(crate) fn takeover(root: u64, cell: restarting::Takeover) -> Self {
         Self {
             scenario: Scenario::Takeover(cell),
+            ..Self::small(root)
+        }
+    }
+
+    pub(crate) fn cold_fallback(root: u64, damaged: bool) -> Self {
+        Self {
+            scenario: Scenario::ColdFallback { damaged },
             ..Self::small(root)
         }
     }
@@ -2714,6 +2723,7 @@ struct Cell {
     period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
+    dropped: bool,
     /// Whether no tenure has served the cell's replacement volume yet: a first activation sets it as it installs the
     /// replacement, and the first tenure whose client session opens there takes it and counts the replacement's cold
     /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
@@ -2747,6 +2757,33 @@ pub(crate) struct Seed {
     /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
     /// format with both roots' version fields damaged in place of the earlier format.
     pub(crate) earlier: Option<(bool, bool)>,
+    /// [`seeded_suffix`] writes one removal block and returns a suffix for the capturing session with
+    /// `certified = start + 1`.
+    pub(crate) suffix: Option<bool>,
+}
+
+/// `seeded_suffix` writes a delta block for `a.named.session` to `a`'s media at `block_unit(region())`: the removal
+/// of the last object `a`'s checkpoint captured. It returns the suffix that certifies the block, the object's
+/// number and the block's device unit.
+fn seeded_suffix(
+    a: &crate::storage::warm_sim::TenureA,
+    shard: crate::net::ownership::Shard,
+) -> (crate::failover::records::Suffix, u8, u32) {
+    use crate::storage::warm_sim::{block_unit, region, removal_of, suffix_block_on};
+    let entry = a.entries.last().expect("a captured object");
+    let n = (1..=u8::MAX).find(|&n| object_key(n) == entry.key);
+    let start = region();
+    let block = suffix_block_on(shard, a.named.session, start, &[removal_of(entry)]);
+    let unit = block_unit(start);
+    let at = unit as usize * crate::storage::IO_UNIT;
+    a.media.borrow_mut()[at..at + crate::storage::IO_UNIT].copy_from_slice(&block);
+    let suffix = crate::failover::records::Suffix {
+        session: a.named.session,
+        start,
+        certified: start + 1,
+        end: start + 1,
+    };
+    (suffix, n.expect("a published key"), unit)
 }
 
 /// Root slot A's whole root of encoding version `0x8003`, which a volume an earlier build formatted carries.
@@ -2801,14 +2838,25 @@ impl Cell {
             earlier_format(&a.media, damaged);
         }
         let cold = seed.earlier.is_some_and(|(warm, _)| !warm);
+        let suffixed = seed.suffix.map(|_| seeded_suffix(&a, placement.shard));
+        let unsuffixed = restart_tests::shard_record(4);
+        let (cut, ancestry) = match suffixed {
+            Some((suffix, ..)) => {
+                let ancestry = crate::failover::records::Ancestry::new(&[suffix]);
+                (suffix.start, ancestry.expect("one suffix"))
+            }
+            None => (unsuffixed.cut, unsuffixed.ancestry),
+        };
         let record = ShardRecord {
             shard: placement.shard,
             active: placement.volume,
             owner,
             spare: None,
             checkpoint: (!cold).then_some(a.named),
+            cut,
+            ancestry,
             standby: seed.standby.then_some(standby),
-            ..restart_tests::shard_record(4)
+            ..unsuffixed
         };
         let mut successors = Vec::new();
         if seed.standby {
@@ -2862,6 +2910,13 @@ impl Cell {
         let held = (placement.shard, store.clone(), reservation);
         let mut world = World::assemble(a, held, Arc::clone(routes), |_| None);
         world.set_moving_clock(honest(0));
+        if let Some((_, n, unit)) = suffixed {
+            let (label, durable) = (first(n), true);
+            world.events.push(super::Event::Evict { n, label, durable });
+            if seed.suffix == Some(true) {
+                world.corrupt(unit);
+            }
+        }
         Self {
             world,
             placement,
@@ -2873,7 +2928,7 @@ impl Cell {
             standby_local: Stored(Ok(other)),
             holder: placement.owner,
             acknowledged: false,
-            invalidated: BTreeSet::new(),
+            invalidated: suffixed.iter().map(|&(_, n, _)| n).collect(),
             unsettled: Vec::new(),
             lost_at: None,
             pages: record.pages.get(),
@@ -2908,6 +2963,7 @@ impl Cell {
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
             cold: false,
+            dropped: false,
             cold_start_due: false,
             fresh_refused: false,
             fresh_unread: None,
@@ -3165,7 +3221,9 @@ impl Cell {
     /// The recoveries the history oracle accounts for. A cold activation on a replacement volume names no cut, so
     /// the oracle holds no account of its tenure, and its sweep counts no object eligible.
     fn warm(&self) -> Vec<Recovered> {
-        let cold = |r: &Recovered| self.cold && r.sweep.is_some_and(|(eligible, _)| eligible == 0);
+        let cold = |r: &Recovered| {
+            (self.cold || self.dropped) && r.sweep.is_some_and(|(eligible, _)| eligible == 0)
+        };
         (self.recoveries.iter())
             .filter(|r| !cold(r))
             .copied()
@@ -3878,6 +3936,9 @@ impl<'c> Fleet<'c> {
         }
         if fleet.config.scenario.duty_faulted() {
             members.push(fleet.cells[hosts::DUTY_CELL].placement.owner);
+        }
+        if fleet.config.scenario.falls_back() {
+            members.push(fleet.cells[hosts::FAULTED].placement.owner);
         }
         if fleet.config.scenario.returns() {
             members.extend(fleet.cells.iter().map(|cell| cell.placement.owner));
@@ -4856,6 +4917,11 @@ impl<'c> Fleet<'c> {
             _ => None,
         };
         if outcome != MetadataOutcome::Open || short.is_some() {
+            if let Some(exit) = &short {
+                self.fall_back(live, at, exit);
+            }
+            let cell = &mut self.cells[at];
+            let serving = live[at].as_mut().expect("the recovered tenure");
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
@@ -4889,6 +4955,52 @@ impl<'c> Fleet<'c> {
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
         true
+    }
+
+    /// The holder's owner process supplies the store client for a bring-up that ends with `Rising::Short(exit)`.
+    /// On `Fallback::Dropped` the cell's world records the drop under the tenure of the cleared record and the
+    /// checkpoint the tenure's warm source named.
+    fn fall_back(&mut self, live: &mut Live<'_>, at: usize, exit: &crate::host::Exit) {
+        use crate::host::fallback::{Fallback, fall_back_owner};
+        let member = self.cells[at].holder;
+        let gate = crate::host::HostGate::qualified();
+        let serving = live[at].as_mut().expect("the recovered tenure");
+        let cause = serving.owner.recovery_report().warm.cause;
+        let owner = &mut serving.owner;
+        let fallback = match self.hosts.is_empty() {
+            true => {
+                let mut client = crate::storage::store_tests::client(&self.store);
+                fall_back_owner(&gate, owner, exit, &mut client)
+            }
+            false => {
+                let mut client = self.owner_client(member, at);
+                fall_back_owner(&gate, owner, exit, &mut client)
+            }
+        };
+        let Fallback::Dropped(read) = fallback else {
+            return;
+        };
+        let record = read.value();
+        let cell = &mut self.cells[at];
+        assert_eq!(
+            (record.shard, record.checkpoint),
+            (cell.placement.shard, None),
+            "the drop cleared the checkpoint of the cell's shard"
+        );
+        let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
+        let named = serving
+            .restores
+            .expect("a warm source named the dropped checkpoint");
+        let cause = match cause.expect("a dropped load recorded its cause") {
+            crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
+            crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
+            crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+        };
+        cell.world.record_drop(tenure, named, cause);
+        cell.dropped = true;
+        self.refused.insert((at, member), (self.round, false));
+        self.recurred.remove(&(at, member));
+        self.rerun_starts.remove(&(at, member));
     }
 
     /// The volumes whose record reads `Active` while no shard record names them active or spare, read without a store
