@@ -1860,7 +1860,7 @@ that root (`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`)
 clears the group's and other users' write bits of those two directories,
 each where the run's user owns it and it has no sticky bit, and asks for no
 other change; the kernel also clears the set-group-ID bit of a directory
-whose group the run's user is not in. The run's user loses no access, and
+whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
 another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
 mode: where the group or other users can write one that is not sticky, the

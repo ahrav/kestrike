@@ -268,7 +268,7 @@ fn narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_0
         module_path!(),
         "narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_002_and_of_022",
     );
-    for mask in [0o002, 0o022] {
+    for (mask, probe) in [(0o002, 0o775), (0o022, 0o755)] {
         let own = Own::new();
         #[cfg(target_os = "linux")]
         crate::pre_push_checks::row_place::clear_default_list(&own.0);
@@ -296,7 +296,7 @@ fn narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_0
         let made = ["probe", "first", "first/second", "first/second/root"];
         assert_eq!(
             made.map(|name| mode(&own.0.join(name)) & 0o777),
-            [0o777 & !mask, 0o755, 0o755, 0o755],
+            [probe, 0o755, 0o755, 0o755],
             "umask {mask:o}"
         );
     }
@@ -333,17 +333,16 @@ fn this_file_alone_names_the_variable_of_the_root_in_a_string() {
     let mut readers = Vec::new();
     let mut pending = vec![tests.clone()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).expect("a directory of cases lists") {
-            let entry = entry.expect("a directory of cases lists");
+        let failed = |error: io::Error| -> ! { panic!("{}: {error}", directory.display()) };
+        for entry in fs::read_dir(&directory).unwrap_or_else(|error| failed(error)) {
+            let entry = entry.unwrap_or_else(|error| failed(error));
             let path = entry.path();
-            let below = path
-                .strip_prefix(&tests)
-                .expect("the entry is below tests/");
-            let kind = entry.file_type().expect("the entry's type reads");
+            let below = path.strip_prefix(&tests).expect("below tests/");
             let dotted = entry.file_name().as_encoded_bytes().starts_with(b".");
             if dotted || below == Path::new("measure") {
                 continue;
             }
+            let kind = entry.file_type().unwrap_or_else(|error| failed(error));
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs")
