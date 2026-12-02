@@ -3,9 +3,8 @@
 //! writes each command's text once, behind every read and check; it returns 0, 2 or 120.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::check::check;
@@ -14,12 +13,14 @@ use super::level::level;
 use super::records::{RecordKind, Records, load};
 use super::repository::{Sources, prior_log};
 use super::vocabulary::RECORDS_PATH;
-use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
+use crate::args::{
+    Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
+};
 use crate::environ::Environ;
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, QUANTILES, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
-use crate::python;
+use crate::stream::Unbuffered;
 use crate::text::{self, Text, text};
 
 const TOOL: &str = "measurement-frame";
@@ -83,7 +84,7 @@ const FLOORS: [Opt; 5] = [
         names: &["--requests"],
         kind: Kind::Value {
             required: true,
-            check: count_check,
+            check: integer_check,
         },
     },
 ];
@@ -107,7 +108,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// default action that write ends the process.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
-    let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
+    let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
     match checkout_sources(top, std::env::vars_os().collect()) {
         Ok(mut sources) => {
             let root = sources.root().to_path_buf();
@@ -119,32 +120,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 /// `unresolved` is the refusal of a `top` that does not resolve. It escapes each unprintable character
 /// of `error`'s text, so the refusal is one line.
-fn unresolved(top: &Path, error: &io::Error) -> Refusal {
+pub(crate) fn unresolved(top: &Path, error: &io::Error) -> Refusal {
     Refusal::fault(text!(
         "the checkout ",
         Text::from_os(top.as_os_str()).repr(),
         " does not resolve: ",
         text::escaped(&error.to_string())
     ))
-}
-
-/// `Standard` writes each slice to a fresh duplicate of a standard stream's descriptor, so a write to
-/// a descriptor opened for reading returns `EBADF`. Where the descriptor is closed, `Standard` takes
-/// every byte.
-struct Standard<'fd>(BorrowedFd<'fd>);
-
-impl Write for Standard<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match self.0.try_clone_to_owned() {
-            Ok(owned) => File::from(owned).write(bytes),
-            Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// `checkout_sources` returns the `Sources` whose root and build directory are `top` resolved by
@@ -281,7 +263,7 @@ fn floors(
     qualification: &Value,
 ) -> Result<String, Refusal> {
     let given = Text::from_os(values.get("--requests").unwrap_or_default());
-    let requests = count(&given).map_err(|error| Refusal::fault(Text::from(error)))?;
+    let requests = integer(&given).map_err(|error| Refusal::fault(Text::from(error)))?;
     if requests < Integer::from(0_u64) {
         return Err(Refusal::refused(Text::from("--requests is negative")));
     }
@@ -311,20 +293,6 @@ fn floors(
     printed.insert("per_tail", Value::Float(tail));
     printed.insert("z", Value::Float(z));
     Ok(format!("{}\n", json::line(&Value::Object(printed))))
-}
-
-/// `count` reads `text` as Python 3.9's `int` reads a text under its default limit of 4,300 digits,
-/// leading zeros counted, each non-ASCII decimal digit as its ASCII digit.
-fn count(text: &Text) -> Result<Integer, String> {
-    let digits = text.to_str().map_or_else(
-        || text.clone(),
-        |spelled| Text::from(python::ascii_digits(spelled)),
-    );
-    python::int(&Value::String(digits)).map_err(|_| format!("invalid int value: {}", text.repr()))
-}
-
-fn count_check(text: &Text) -> Result<(), String> {
-    count(text).map(drop)
 }
 
 fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {

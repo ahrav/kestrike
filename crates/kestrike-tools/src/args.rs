@@ -14,6 +14,29 @@ pub fn any(_: &Text) -> Result<(), String> {
     Ok(())
 }
 
+/// `integer` reads `text` as Python 3.9's `argparse` reads a value of `type=int`: as `int` reads a text
+/// under its default limit of 4,300 digits, leading zeros counted, each non-ASCII decimal digit as its
+/// ASCII digit.
+///
+/// # Errors
+///
+/// For a text that `int` refuses, `integer` returns `invalid int value: ` and the text as
+/// [`Text::repr`] writes it, which keeps a code point that Unicode 13.0 leaves unassigned as it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn integer(text: &Text) -> Result<crate::json::Integer, String> {
+    let digits = text.to_str().map_or_else(
+        || text.clone(),
+        |spelled| Text::from(crate::python::ascii_digits(spelled)),
+    );
+    crate::python::int(&crate::json::Value::String(digits))
+        .map_err(|_| format!("invalid int value: {}", text.repr()))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn integer_check(text: &Text) -> Result<(), String> {
+    integer(text).map(drop)
+}
+
 /// One row of an option table: the names that select it, long names of the form `--name` and, on the help
 /// row alone, `-h`, and what it takes. [`Values::get`] looks a row up by any of its names.
 #[derive(Clone, Copy, Debug)]
