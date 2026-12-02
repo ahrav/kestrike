@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "69d106d868c0db1fd32b91f84cd00464499c50d4",
+  "commit": "a727e65c38a2515214cf8efd2cda05cad0f96e11",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -5381,6 +5381,76 @@
      ]
     }
    ]
+  },
+  {
+   "name": "a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text",
+   "trees": [
+    {
+     "label": "bytes",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "// \udcff\udcfe stands in a comment\npub fn real() {}\npub const NOTE: &str = \"caf\udce9\";\n"
+      ],
+      [
+       "tool.py",
+       "# \udcff\udcfe stands in a comment\ndef real():\n    pass\n\n\nNOTE = \"caf\udce9\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub const NOTE"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "src/lib.rs declares no 'pub fn absent' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tool.py",
+        "symbol": "def absent"
+       },
+       "problem": "tool.py declares no 'def absent' outside docstrings and test items"
+      }
+     ]
+    }
+   ]
   }
  ],
  "rows": {
@@ -5388,6 +5458,7 @@
   "0c45d9104f7e07b6045ec5d4d0fdc11db16c4165d15c67d063b5eeb8aced0626": "production\titem\tmod hidden\nproduction\tpath\tmod hidden = orphan.rs\nproduction\tmodule\tmod child\n",
   "0fd54888f804cbed6bb8397f25cf607d13b48d5c1241bfb265410f89fbe0849d": "gated\tmodule\tmod fixture\nproduction\titem\tpub fn real\n",
   "1ec13c5f236a9d14ca4d70c38630b86cab1dda1d982529f4382ba7cfc05a41ab": "production\titem\tpub fn real\n",
+  "25a9f696724cf519918b608d96f917b81059a305d2db63467ccc49136ad230aa": "production\titem\tpub fn real\nproduction\titem\tpub const NOTE\n",
   "2b6c7e5b3a79d145397de539f3ab00a2eb1253b14f6d2d734107dffd60855c19": "production\titem\tmod early\nproduction\tpath\tmod early = shared_part.rs\nproduction\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\n",
   "33cfab5d51fa0b069e21728b1203097dfaad4c6d6057cb589f1bec717d93f6fd": "production\tmodule\tmod part\nproduction\titem\tmod other\nproduction\tpath\tmod other = moved.rs\n",
   "35a84fe8aecb99a472d90dae76bd36127d2f5dc34435f4644f082c5654c2ee79": "gated\tmodule\tmod fixture\nproduction\tmodule\tpub mod live\nproduction\tmodule\tmod deep\nproduction\tmodule\tmod alt\nproduction\tmodule\tmod r#type\ngated\tmodule\tpub(crate) mod r#match\ngated\tmodule\tmod gated_tree\ngated\tmodule\tmod shared\nproduction\tmodule\tmod broken\ngated\tmodule\tmod support\nproduction\titem\tpub mod client\nproduction\titem\tpub mod support\n",
@@ -5427,6 +5498,7 @@
   "77186eb4cc97a5c9c3579e09985bb3f4d2a7c83fef515d2fd3a110327918478e": "declared\ndef real\n",
   "843414394a88c2302215da690c9e57ab67075222d10654aaec2ac3b36dbd8133": "declared\ndef given\n",
   "8ad4a36fd1589fea0d75f32238011add8df0323b9b875be72988538b9aea27b6": "declared\ndef real\n",
+  "8e48a13ab66a7a998e49950c12b41c52b36f4ba466393df7d60365b24db54c79": "declared\ndef real\n",
   "92cdd6711249ae6516b7d34fd435dff69366c62012cd6e0155e5c977e1a9cb89": "declared\ndef real\n",
   "b0cd7ae47ab2af2d9b72b56a5462bd4b50e83a0c0246feb31849dc5b6a149e68": "refused\nEOF while scanning triple-quoted string literal (<unknown>, line 3)\n",
   "be32daf0541777581057a521f4b337f6e0b480cdc615aed0aa7dbda602f5a723": "declared\ndef real\n"
