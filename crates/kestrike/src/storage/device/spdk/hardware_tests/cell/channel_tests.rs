@@ -273,12 +273,39 @@ fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_r
 }
 
 #[test]
+fn each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone() {
+    let scratch = Scratch::new();
+    let replies = [0, 1, 1].map(|id| format!("{}\n", told(id, 9, "acked")).into_bytes());
+    let peer = answering(scratch.path(), replies.to_vec(), |_| {});
+    let mut remote = remote(scratch.path());
+    for key in [1, 2] {
+        let reply = remote.call(asked(Op::Fill, key, 1));
+        let replied = reply.map(|reply| reply.replied);
+        assert_eq!(replied, Ok(Replied::Acked), "key {key}");
+    }
+    let stale = remote.call(asked(Op::Fill, 3, 1));
+    assert!(
+        stale.as_ref().is_err_and(|error| error.contains("id 1")),
+        "{stale:?}"
+    );
+    drop(remote);
+    let heard = peer.join().unwrap();
+    let sent = [(0, 1), (1, 2), (2, 3)]
+        .map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
+    assert_eq!(heard[1..], sent, "{heard:?}");
+}
+
+#[test]
 fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed() {
     let scratch = Scratch::new();
     let acked = told(0, 9, "acked");
     let padded = format!("{acked}{}\n", " ".repeat(2048)).into_bytes();
     let twice = format!("{acked}\n{acked}\n").into_bytes();
-    let peer = peer(scratch.path(), vec![padded, twice]);
+    let bound = 2 * 8 + 1024;
+    let padded_to = |length: usize| format!("{acked}{}\n", " ".repeat(length - acked.len()));
+    let (whole, over) = (padded_to(bound), padded_to(bound + 1));
+    let replies = vec![padded, twice, whole.into_bytes(), over.into_bytes()];
+    let peer = peer(scratch.path(), replies);
     let long = remote(scratch.path()).call(asked(Op::Get, 1, 0));
     assert!(
         long.as_ref().is_err_and(|error| error.contains("bound")),
@@ -288,6 +315,14 @@ fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_fee
     assert!(
         two.as_ref().is_err_and(|error| error.contains("one line")),
         "{two:?}"
+    );
+    let whole = remote(scratch.path()).call(asked(Op::Get, 1, 0));
+    let whole = whole.map(|reply| reply.replied);
+    assert_eq!(whole, Ok(Replied::Acked), "a reply of {bound} bytes");
+    let over = remote(scratch.path()).call(asked(Op::Get, 1, 0));
+    assert!(
+        over.as_ref().is_err_and(|error| error.contains("bound")),
+        "one byte past the bound: {over:?}"
     );
     peer.join().unwrap();
 }
@@ -635,6 +670,7 @@ fn the_request_and_reply_lines_keep_their_bytes() {
         desk.ended(Outcome::Hit, Some(verified), Some(7)),
         format!("{hit}\n")
     );
+    assert_eq!(SOCKET, "owner.sock");
 }
 
 #[test]
