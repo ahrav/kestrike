@@ -790,6 +790,127 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
     }
 }
 
+/// Every case enters through the Identify pages: the decode, the profile's
+/// derivation and the S2 verdict run as at attach. `lbads` 8 is a 256-byte
+/// logical block, which the decode refuses; `lbads` 13 is an 8,192-byte block,
+/// which the profile refuses because a sector size must divide 4,096.
+#[test]
+fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes() {
+    let mut sealed_units = std::collections::BTreeSet::new();
+    let mut atomic_at_boundary = false;
+    for lbads in 8..=13u8 {
+        for blocks in 0..=15u16 {
+            let standard = Fields {
+                lbads,
+                awun: blocks,
+                awupf: blocks,
+                ..NVME_CD01
+            };
+            let vendor = Fields {
+                lbads,
+                nsfeat: 0x10,
+                vendor: Some((blocks, blocks, 0)),
+                ..HDD_8061
+            };
+            for (source, fields) in [("standard", standard), ("vendor", vendor)] {
+                let facts = facts(fields);
+                for kind in KINDS {
+                    let record = record(kind, &facts, true);
+                    let name = format!("lbads {lbads}, {source} {blocks} on {kind}");
+                    let reading = *record.atomic().reading();
+                    assert_eq!(
+                        reading == Observation::Undecodable(IdentifyMalformed::SectorSize(8)),
+                        lbads == 8,
+                        "{name}"
+                    );
+                    let unit_bytes = match reading {
+                        Observation::Read(AtomicReading {
+                            sector_size,
+                            unit: Some((unit, _)),
+                            ..
+                        }) => Some(unit * u64::from(sector_size)),
+                        Observation::Read(_) | Observation::Undecodable(_) => None,
+                    };
+                    if lbads == 13 {
+                        assert_eq!(unit_bytes, None, "{name}");
+                    }
+                    let sealed = record.block_write() == BlockWrite::Sealed;
+                    assert_eq!(sealed, record.verdicts()[1] == SEALED, "{name}");
+                    let credited = unit_bytes
+                        .is_some_and(|bytes| (512..4096).contains(&bytes) && bytes % 512 == 0);
+                    assert_eq!(sealed, kind != DeviceKind::Ebs && credited, "{name}");
+                    if sealed {
+                        sealed_units.insert(unit_bytes.unwrap());
+                    }
+                    if unit_bytes == Some(4096) && kind != DeviceKind::Ebs {
+                        assert_eq!(record.verdicts()[1], ACCEPTED_S2, "{name}");
+                        atomic_at_boundary = true;
+                    }
+                }
+            }
+        }
+    }
+    let whole_sectors: std::collections::BTreeSet<u64> = (1..8).map(|k| 512 * k).collect();
+    assert_eq!(sealed_units, whole_sectors);
+    assert!(
+        atomic_at_boundary,
+        "a derived unit of 4,096 bytes was judged"
+    );
+
+    let literal: [(u8, u16, u64, SupplyVerdict); 6] = [
+        (10, 0, 1024, SEALED),
+        (10, 1, 2048, SEALED),
+        (10, 2, 3072, SEALED),
+        (10, 3, 4096, ACCEPTED_S2),
+        (11, 0, 2048, SEALED),
+        (11, 1, 4096, ACCEPTED_S2),
+    ];
+    for (lbads, blocks, bytes, local) in literal {
+        let standard = Fields {
+            lbads,
+            awun: blocks,
+            awupf: blocks,
+            ..NVME_CD01
+        };
+        let vendor = Fields {
+            lbads,
+            nsfeat: 0x10,
+            vendor: Some((blocks, blocks, 0)),
+            ..HDD_8061
+        };
+        let sources = [("standard", standard), ("vendor", vendor)];
+        let three_blocks = blocks == 2;
+        for (source, fields) in sources {
+            if three_blocks && source == "standard" {
+                continue;
+            }
+            let facts = facts(fields);
+            for kind in KINDS {
+                let record = record(kind, &facts, true);
+                let name = format!("lbads {lbads}, {source} {blocks} on {kind}: {bytes} bytes");
+                let Observation::Read(reading) = *record.atomic().reading() else {
+                    panic!("{name}: the pages decode");
+                };
+                assert_eq!(reading.sector_size, 1 << lbads, "{name}");
+                let unit = reading
+                    .unit
+                    .map(|(unit, _)| unit * u64::from(reading.sector_size));
+                assert_eq!(unit, Some(bytes), "{name}");
+                let expected = match kind {
+                    DeviceKind::Ebs => ACCEPTED_S2,
+                    DeviceKind::Nvme | DeviceKind::Hdd => local,
+                };
+                assert_eq!(record.verdicts()[1], expected, "{name}");
+                assert_eq!(
+                    record.block_write() == BlockWrite::Sealed,
+                    expected == SEALED,
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
 /// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
 /// closing `)` as pattern context, including any guard expression. In a match arm, pattern context runs from
 /// the arm's start to its guard's `if`, or to its `=>` when it has no guard. `patterns` marks every token inside
@@ -1107,4 +1228,22 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
             assert_eq!(returned, given, "{kind}: every other fact stands");
         }
     }
+}
+
+#[test]
+fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_alone() {
+    use crate::failover::rollout::{Family, FormatSet};
+    let below = facts(NVME_CD01);
+    for kind in KINDS {
+        let record = record(kind, &below, true);
+        let sealed = record.block_write() == BlockWrite::Sealed;
+        assert!(
+            !(sealed && (attaches_kind(kind) || !record.unsupplied())),
+            "{kind} attaches under the sealed verdict, so this build originates a sealed root"
+        );
+    }
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    assert_eq!(versions.reads, (atomic, atomic));
+    assert_eq!(versions.writes, (atomic, atomic));
 }

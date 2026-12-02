@@ -166,7 +166,10 @@ fn staged_capture(
     entries: &[crate::storage::recovery::CaptureEntry],
 ) -> Result<super::super::checkpoint::StagedCheckpoint, super::super::checkpoint::StageRefusal> {
     super::super::checkpoint::StagedCheckpoint::new(
-        super::super::record::Crc32c::detect(),
+        (
+            super::super::record::Crc32c::detect(),
+            crate::storage::device::BlockWrite::Atomic,
+        ),
         possible,
         (checkpoint(capture), entries),
         &crate::storage::EngineBudget::unlimited(),
@@ -886,7 +889,13 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
             capture,
         };
         let budget = EngineBudget::unlimited();
-        StagedCheckpoint::new(Crc32c::detect(), possible, (checkpoint, &entries), &budget).unwrap()
+        StagedCheckpoint::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            possible,
+            (checkpoint, &entries),
+            &budget,
+        )
+        .unwrap()
     };
     let mut first = stage_of(&mut possible, 1);
     let slot = first.slot();

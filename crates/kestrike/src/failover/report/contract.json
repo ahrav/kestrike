@@ -807,7 +807,8 @@
       "entries",
       "stale-write",
       "unreadable",
-      "unrestorable"
+      "unrestorable",
+      "other-encoding"
     ],
     "recovery.kind": [
       "restart",

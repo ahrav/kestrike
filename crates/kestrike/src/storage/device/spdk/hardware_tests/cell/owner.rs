@@ -895,8 +895,9 @@ fn checkpoint<'a, R: CellRig<'a>>(
         session,
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
+    let block_write = (storage.block_write()).ok_or_else(|| Cut::new("checkpoint block-write"))?;
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), block_write),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
