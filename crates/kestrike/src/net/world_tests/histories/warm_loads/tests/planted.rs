@@ -781,3 +781,72 @@ fn an_open_probe_ends_unsuccessful_under_the_refusal_witness() {
         assert_eq!(first, Ok(expect.failure()), "at {root}");
     }
 }
+
+/// `probe_opened_as_next` loads under the family's own bump of generation
+/// `g`, then replaces the recorded probe's session and cut with those of
+/// the generation `g + 1` session. The change is planted when the load kept
+/// keys 1 and 2 resident.
+fn probe_opened_as_next(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let next = probing_session(world, true);
+    let same = probing_session(world, false);
+    let ran = probe_under(world, false, same);
+    plant_once(world, |world| {
+        let probe = warm_state(world).probe.as_mut();
+        let (Some((_, cut, session)), Some(probe)) = (next, probe) else {
+            return false;
+        };
+        (probe.session, probe.cut) = (session.get(), cut);
+        probe.resident == [1, 2]
+    });
+    ran
+}
+
+static NEXT_OPENED: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-opened-as-next", relaunchable, probe_opened_as_next),
+);
+
+/// A probe that kept keys 1 and 2 resident, judged under the generation
+/// `g + 1` session, fails `Obligation::History` by `UNNAMED` under each
+/// pinned root.
+#[test]
+fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
+    let expect = Expect::Violation(Obligation::History, UNNAMED);
+    for root in ROOTS {
+        let witnessed = (&NEXT_OPENED[..], WL6_REFUSED_WITNESSES);
+        let first = run_witnessed("next-opened", witnessed, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "next-opened at {root}");
+        assert_eq!(first, Ok(expect.failure()), "next-opened at {root}");
+    }
+}
+
+/// `probe_capped` probes under the family's own bump of generation `g` with
+/// a layout whose entry cap of 1 lies below the two published keys.
+fn probe_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        warm_state(world).layout = Layout {
+            entries: 1,
+            ..LAYOUT
+        };
+        true
+    });
+    probe_same_generation(world, now)
+}
+
+static PROBE_CAPPED: [Step; 14] = replaced(
+    WL6_SAME,
+    "probe-same-generation",
+    step("probe-capped", relaunchable, probe_capped),
+);
+
+#[test]
+fn a_probe_refused_by_the_entry_cap_ends_unsuccessful_under_probed() {
+    let expect = Expect::Unsuccessful(PROBED);
+    for root in ROOTS {
+        let witnessed = (&PROBE_CAPPED[..], WL6_SAME_WITNESSES);
+        let first = run_witnessed("probe-capped", witnessed, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "probe-capped at {root}");
+        assert_eq!(first, Ok(expect.failure()), "probe-capped at {root}");
+    }
+}

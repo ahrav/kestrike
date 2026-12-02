@@ -5751,22 +5751,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// Each `wl6` warm-load history must reach its declared outcome on all three pinned roots.
     #[ignore = "the wl6 warm-load histories on the family's 3 pinned roots; the long-run lane runs it with --ignored"]
     fn a_next_generation_load_is_refused_on_the_pinned_roots() -> Result<(), String> {
-        use crate::net::world_tests::histories::warm_loads::tests::{
-            NEXT_GENERATION_LOADS, ROOTS, next_generation_loads,
-        };
-        let (declared, failed) = next_generation_loads();
-        for line in &declared {
-            println!("{line}");
-        }
-        if !failed.is_empty() {
-            return Err(failed.join("\n"));
-        }
-        println!(
-            "warm-loads: wl6: {} histories on {} roots, each as declared",
-            NEXT_GENERATION_LOADS.len(),
-            ROOTS.len()
-        );
-        Ok(())
+        use crate::net::world_tests::histories::warm_loads::tests::next_generation_loads;
+        next_generation_loads(|line| println!("{line}"))
     }
 
     /// Every pinned fleet run's digest line, then the crash table's line over all its cells.

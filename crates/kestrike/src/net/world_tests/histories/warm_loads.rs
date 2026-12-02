@@ -2210,57 +2210,92 @@ pub(super) const WARM_LOADS: [History; 17] = [
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::oracle::Obligation;
-    use crate::sim::trace::{Terminal, load};
+    use crate::sim::trace::{Infrastructure, Loaded, Outcome, Terminal, load};
 
     use super::super::super::bundle::{admit, run_settled};
-    use super::super::super::replay::{Replayed, replay};
+    use super::super::super::replay::{Refused, Replayed, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
     use super::super::tests::{ends_as_declared_at, first_failure, manifest};
     use super::super::{Failure, History, named};
     use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED, WARM_LOADS, pairs};
 
     /// The roots the seeded tests pin.
-    pub(crate) const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
+    const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
 
     /// The long-run case prints `wl6` histories in array order.
-    pub(crate) const NEXT_GENERATION_LOADS: [&str; 3] = [
+    const NEXT_GENERATION_LOADS: [&str; 3] = [
         "wl6-next-generation-load-refused",
         "wl6-same-generation-probe-restored",
         "wl6-next-generation-judged-restored",
     ];
 
-    /// Runs each `wl6` history under each pinned root. The first list holds
-    /// one line for each run that recorded its declared first failure, ended
-    /// as declared and replayed to an equal digest; the second holds one
-    /// line for each other run, with the failure it recorded.
-    pub(crate) fn next_generation_loads() -> (Vec<String>, Vec<String>) {
-        let (mut declared, mut failed) = (Vec::new(), Vec::new());
+    /// Runs each `wl6` history under each pinned root through `fault`. For
+    /// each run that ends as declared, `line` receives
+    /// `warm-loads: wl6: root R: NAME ended as declared`, in root order.
+    /// When every run ends as declared, `line` receives
+    /// `warm-loads: wl6: 3 histories on 3 roots, each as declared`.
+    ///
+    /// # Errors
+    ///
+    /// The error contains one diagnostic per unlisted history and root pair
+    /// or failing run.
+    pub(crate) fn next_generation_loads(line: impl FnMut(String)) -> Result<(), String> {
+        reported(fault, line)
+    }
+
+    fn reported(
+        fault: impl Fn(&History, u64) -> Option<String>,
+        mut line: impl FnMut(String),
+    ) -> Result<(), String> {
+        let mut failed = Vec::new();
         for root in ROOTS {
             for name in NEXT_GENERATION_LOADS {
                 let run = format!("warm-loads: wl6: root {root}: {name}");
                 let listed = WARM_LOADS.iter().find(|history| history.name == name);
                 match listed.map(|history| fault(history, root)) {
                     None => failed.push(format!("{run} is not listed")),
-                    Some(None) => declared.push(format!("{run} ended as declared")),
+                    Some(None) => line(format!("{run} ended as declared")),
                     Some(Some(fault)) => failed.push(format!("{run} {fault}")),
                 }
             }
         }
-        (declared, failed)
+        if !failed.is_empty() {
+            return Err(failed.join("\n"));
+        }
+        line(format!(
+            "warm-loads: wl6: {} histories on {} roots, each as declared",
+            NEXT_GENERATION_LOADS.len(),
+            ROOTS.len()
+        ));
+        Ok(())
     }
 
-    fn fault(history: &History, root: u64) -> Option<String> {
-        let mut manifest = manifest(history.name);
+    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+        let mut manifest = manifest(name);
         manifest.root = root;
         let admitted = admit(&manifest).expect("admitted");
         let chooser = admitted.recorder();
         let (closed, .., settled) = run_settled(admitted, Vec::new(), chooser, ());
         let bytes = closed.sink;
         let loaded = load(&bytes, manifest.capacity().records()).expect("a loadable bundle");
+        (settled.and_then(|settled| settled.first), loaded, bytes)
+    }
+
+    fn fault(history: &History, root: u64) -> Option<String> {
+        let (first, loaded, bytes) = ran(history.name, root);
+        let replayed = || replay(&bytes).map(|replayed| replayed.0);
+        departure(history, first, &loaded, replayed)
+    }
+
+    fn departure(
+        history: &History,
+        first: Option<Failure>,
+        loaded: &Loaded,
+        replayed: impl FnOnce() -> Result<Replayed, Refused>,
+    ) -> Option<String> {
         if !matches!(loaded.terminal, Terminal::Complete { .. }) {
             return Some(format!("recorded the terminal {:?}", loaded.terminal));
         }
-        let first = settled.and_then(|settled| settled.first);
         if first != history.expect.failure() {
             let ended = match &first {
                 Some(Failure::Violation(obligation, rule)) => {
@@ -2273,28 +2308,87 @@ pub(crate) mod tests {
             };
             return Some(format!("ended {ended}, declared {:?}", history.expect));
         }
-        if let Err(ending) = history.ends_as_declared(&loaded) {
+        if let Err(ending) = history.ends_as_declared(loaded) {
             return Some(format!("recorded a bundle that {ending}"));
         }
-        match replay(&bytes).map(|replayed| replayed.0) {
+        match replayed() {
             Ok(Replayed::Reproduced) => None,
             other => Some(format!("replayed as {other:?}")),
         }
     }
 
+    fn listed(name: &str) -> History {
+        let listed = WARM_LOADS.into_iter().find(|history| history.name == name);
+        listed.expect("a listed history")
+    }
+
     #[test]
     fn a_run_that_ends_other_than_declared_is_reported_with_its_rule() {
-        let control = WARM_LOADS
-            .into_iter()
-            .find(|history| history.name == NEXT_GENERATION_LOADS[2]);
         let passing = History {
             expect: Expect::Pass,
-            ..control.expect("the listed control")
+            ..listed(NEXT_GENERATION_LOADS[2])
         };
         let reported = fault(&passing, ROOTS[0]).expect("a fault");
         let rule = format!("in a violation of History by the rule \"{UNNAMED}\"");
         assert!(reported.contains(&rule), "{reported}");
         assert!(reported.ends_with("declared Pass"), "{reported}");
+    }
+
+    #[test]
+    fn each_departure_of_a_recorded_run_from_its_declaration_is_reported() {
+        let case = listed(NEXT_GENERATION_LOADS[0]);
+        let (first, loaded, bytes) = ran(case.name, ROOTS[0]);
+        assert_eq!(first, None);
+        let reproduced = || Ok(Replayed::Reproduced);
+        let replayed = || replay(&bytes).map(|replayed| replayed.0);
+        assert_eq!(departure(&case, None, &loaded, replayed), None);
+        let Terminal::Complete {
+            fired, required, ..
+        } = loaded.terminal
+        else {
+            panic!("{:?}", loaded.terminal);
+        };
+        let truncated = Loaded {
+            terminal: Terminal::Infrastructure(Infrastructure::Truncated),
+            ..loaded.clone()
+        };
+        let stalled = Loaded {
+            terminal: Terminal::Complete {
+                outcome: Outcome::Inconclusive,
+                fired,
+                required,
+            },
+            ..loaded.clone()
+        };
+        let diverged = || {
+            Ok(Replayed::Diverged {
+                at: Some(1),
+                reason: String::from("another record"),
+            })
+        };
+        let refused = || Err(Refused::Input(String::from("no manifest")));
+        let reported = [
+            (
+                departure(&case, None, &truncated, reproduced),
+                "recorded the terminal Infrastructure(Truncated)",
+            ),
+            (
+                departure(&case, None, &stalled, reproduced),
+                "recorded a bundle that ",
+            ),
+            (
+                departure(&case, None, &loaded, diverged),
+                "replayed as Ok(Diverged",
+            ),
+            (
+                departure(&case, None, &loaded, refused),
+                "replayed as Err(Input",
+            ),
+        ];
+        for (departure, start) in reported {
+            let departure = departure.expect(start);
+            assert!(departure.starts_with(start), "{departure}");
+        }
     }
 
     #[test]
@@ -2316,11 +2410,11 @@ pub(crate) mod tests {
         assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
     }
 
-    /// The `wl6` report contains nine lines in root order.
     #[test]
     fn the_next_generation_loads_report_one_line_a_history_and_root_and_no_failure() {
-        let (declared, failed) = next_generation_loads();
-        assert_eq!(failed, Vec::<String>::new());
+        let mut declared = Vec::new();
+        let ended = next_generation_loads(|line| declared.push(line));
+        assert_eq!(ended, Ok(()));
         let lines = [
             "root 1: wl6-next-generation-load-refused",
             "root 1: wl6-same-generation-probe-restored",
@@ -2333,7 +2427,26 @@ pub(crate) mod tests {
             "root 4302617955180736441: wl6-next-generation-judged-restored",
         ];
         let lines = lines.map(|run| format!("warm-loads: wl6: {run} ended as declared"));
-        assert_eq!(declared, lines);
+        assert_eq!(declared[..9], lines);
+        let closing = "warm-loads: wl6: 3 histories on 3 roots, each as declared";
+        assert_eq!(declared[9..], [closing]);
+    }
+
+    #[test]
+    fn a_faulted_run_ends_the_report_in_its_line_and_withholds_the_closing_line() {
+        let faulted = |history: &History, root: u64| {
+            let faulted = root == ROOTS[1] && history.name == NEXT_GENERATION_LOADS[0];
+            faulted.then(|| String::from("ended other than declared"))
+        };
+        let mut declared = Vec::new();
+        let ended = reported(faulted, |line| declared.push(line));
+        let run = "warm-loads: wl6: root 2: wl6-next-generation-load-refused";
+        assert_eq!(ended, Err(format!("{run} ended other than declared")));
+        assert_eq!(declared.len(), 8, "{declared:?}");
+        for line in &declared {
+            assert!(!line.starts_with(run), "{line}");
+            assert!(line.ends_with(" ended as declared"), "{line}");
+        }
     }
 
     /// The family lists each named control once, and each declares its rule
