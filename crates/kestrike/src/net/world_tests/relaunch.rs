@@ -341,6 +341,7 @@ impl Mixed<'_, '_, '_> {
     pub(super) fn probe_warm<R>(
         &self,
         named: Named<'_>,
+        coverage: Option<&Coverage>,
         open: impl FnOnce(&Storage<TestPlatform>) -> R,
     ) -> Option<Result<R, MetadataOutcome>> {
         assert!(
@@ -353,7 +354,7 @@ impl Mixed<'_, '_, '_> {
         );
         let media = self.scene.control.shared_media().borrow().clone();
         let media = Rc::new(RefCell::new(media));
-        loaded_over(&media, named, None, |storage, _| open(storage))
+        loaded_over(&media, named, (None, coverage), |storage, _| open(storage))
     }
 }
 
@@ -367,7 +368,7 @@ impl Mixed<'_, '_, '_> {
 pub(super) fn loaded_over<R>(
     media: &Media,
     named: Named<'_>,
-    clock: Option<LoadClock>,
+    (clock, coverage): (Option<LoadClock>, Option<&Coverage>),
     open: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Device<'s, '_>) -> R,
 ) -> Option<Result<R, MetadataOutcome>> {
     let (shape, chunk_len) = Geometry::Warm.shape();
@@ -375,7 +376,7 @@ pub(super) fn loaded_over<R>(
     let (k0, k1) = PRIVATE_PAIR;
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
     let buffers = arena(8);
-    let mut device = warm_device(&storage, &buffers, media, named, clock, None)?;
+    let mut device = warm_device(&storage, &buffers, media, named, clock, coverage)?;
     let outcome = device.volume.metadata_outcome();
     if outcome != MetadataOutcome::Open {
         return Some(Err(outcome));

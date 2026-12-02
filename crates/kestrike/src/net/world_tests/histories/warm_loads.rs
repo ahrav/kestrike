@@ -125,7 +125,7 @@ use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
 };
 use crate::storage::owner_fixture::units_free;
-use crate::storage::page_coverage::{Entry, Fencing, Interval, page_of};
+use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
@@ -137,7 +137,7 @@ use crate::storage::{
     LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
 };
 
-use super::super::relaunch::loaded_over;
+use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
 use super::*;
@@ -301,6 +301,7 @@ pub(super) struct Warm {
     /// The published keys resident in the probe's storage after the probe
     /// read the successor's load.
     probed: Option<Vec<u8>>,
+    probe_kept: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
@@ -394,6 +395,7 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         read_foreign: Vec::new(),
         waiting: None,
         probed: None,
+        probe_kept: None,
         deadline_ns: None,
         burst: Vec::new(),
     }));
@@ -811,14 +813,27 @@ fn probed_open(
     world: &Mixed<'_, '_, '_>,
     (record, layout): (&ShardRecord, Layout),
     successor: u64,
-) -> Option<Result<(), MetadataOutcome>> {
+    coverage: Option<&Coverage>,
+) -> Option<Result<Vec<u8>, MetadataOutcome>> {
     let session = crate::storage::session_at(record.generation.get(), record.attempts - 1);
     assert_eq!(
         session.get(),
         successor,
         "the probe loads under the successor's session"
     );
-    world.probe_warm((record, layout, session), |_| ())
+    let keys: Vec<u8> = world
+        .history
+        .warm
+        .as_ref()
+        .expect("the warm-load state")
+        .published
+        .iter()
+        .map(|p| p.0)
+        .collect();
+    world.probe_warm((record, layout, session), coverage, |storage| {
+        let held = |&&n: &&u8| resident_unit(storage, n).is_some();
+        keys.iter().filter(held).copied().collect()
+    })
 }
 
 /// On relaunch, `PAGES_FENCED` identifies `Warm::records` as the store of
@@ -834,8 +849,25 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
         fenced => fenced.flatten(),
     };
     let coverage = fencing.as_ref().and_then(Fencing::coverage);
-    match probed_open(world, (&record, layout), session.get()) {
-        Some(Ok(())) => {}
+    let open = relaunched_covered(world, now, (&record, layout, session), coverage);
+    let Some(fencing) = fencing.filter(|_| open != 0) else {
+        return open;
+    };
+    let installed = world.scene.owner.install_coverage(fencing).is_ok();
+    premised(world, installed, SUCCESSOR_FENCED)
+}
+
+/// If the successor's probe opens the earlier tenure's checkpoint under
+/// `coverage`, `relaunched_covered` relaunches the owner warm under the
+/// same coverage.
+fn relaunched_covered(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (record, layout, session): Named<'_>,
+    coverage: Option<&Coverage>,
+) -> u64 {
+    match probed_open(world, (record, layout), session.get(), coverage) {
+        Some(Ok(resident)) => warm_state(world).probe_kept = Some(resident),
         Some(Err(MetadataOutcome::Unloadable(_))) => {
             warm_state(world).probed = Some(Vec::new());
             return match restored_judged(world, None) {
@@ -846,17 +878,12 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
         None | Some(Err(_)) => return premised(world, false, LOADED_OPEN),
     }
     let media = world.scene.control.shared_media();
-    let loaded = world.relaunch_warm(now, (&record, layout, session), coverage);
+    let loaded = world.relaunch_warm(now, (record, layout, session), coverage);
     let shared = Rc::ptr_eq(&media, &world.scene.control.shared_media());
     if premised(world, shared, RELAUNCHED) == 0 {
         return 0;
     }
-    let open = premised(world, loaded == MetadataOutcome::Open, LOADED_OPEN);
-    let Some(fencing) = fencing.filter(|_| open != 0) else {
-        return open;
-    };
-    let installed = world.scene.owner.install_coverage(fencing).is_ok();
-    premised(world, installed, SUCCESSOR_FENCED)
+    premised(world, loaded == MetadataOutcome::Open, LOADED_OPEN)
 }
 
 /// Loads the successor under `CAPPED`. A tenure that refused the fill past
@@ -878,7 +905,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         let held = |&&n: &&u8| resident_unit(storage, n).is_some();
         keys.iter().filter(held).copied().collect::<Vec<_>>()
     };
-    let probed = world.probe_warm((&record, CAPPED, session), resident);
+    let probed = world.probe_warm((&record, CAPPED, session), None, resident);
     mark(world, PROBED);
     let (resident, witness) = match probed {
         Some(Ok(resident)) => (resident, LOADED_OPEN),
@@ -966,7 +993,7 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
         let before = media.borrow().clone();
         let named = (&tenure.0, layout, tenure.1);
         let payload = (unit as u64 - layout.units, 1);
-        let ran = loaded_over(media, named, Some(first), |storage, device| {
+        let ran = loaded_over(media, named, (Some(first), None), |storage, device| {
             let (volume, control) = (&mut device.volume, &device.control);
             let held = !units_free(storage, payload);
             let tenure = fill_beside(storage, volume, control, &key(2), (&key(3), &UNRECORDED));

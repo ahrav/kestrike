@@ -741,3 +741,92 @@ fn a_refused_open_of_an_earlier_tenures_checkpoint_fails_the_loss_rule_before_th
         assert!(!OWNER_STARTED.with(Cell::get), "refused-open at {root}");
     }
 }
+
+thread_local! {
+    static COVERED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
+}
+
+fn relaunch_covering_key_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let layout = warm_state(world).layout;
+    let coverage = crate::storage::volume_fixture::fenced(&[key(1)]);
+    let open = relaunched_covered(world, now, (&record, layout, session), Some(&coverage));
+    let started = world.history.marks.contains(&LOADED_OPEN);
+    let storage = world.storage();
+    let warm = world.history.warm.as_ref().expect("the warm-load state");
+    let published = warm.published.iter().map(|p| p.0);
+    let kept: Vec<u8> = published
+        .filter(|&n| resident_unit(storage, n).is_some())
+        .collect();
+    let agreed = warm.probe_kept.as_ref() == Some(&kept);
+    COVERED.with(|covered| covered.set(Some((started, agreed, kept.contains(&1)))));
+    open
+}
+
+static COVERING: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step("relaunch-covering", relaunchable, relaunch_covering_key_1),
+);
+
+#[test]
+fn a_probe_under_the_successors_coverage_keeps_the_keys_the_successor_keeps() {
+    for root in ROOTS {
+        COVERED.with(|covered| covered.set(None));
+        let expect = Expect::Violation(Obligation::Restart, LOST);
+        let first = run("covering", &COVERING, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "covering at {root}");
+        assert_eq!(
+            COVERED.with(Cell::get),
+            Some((true, true, false)),
+            "covering at {root}"
+        );
+        assert_eq!(first, Ok(expect.failure()), "covering at {root}");
+    }
+}
+
+fn relaunch_over_a_cleared_record(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let warm = warm_state(world);
+        let Some(read) = warm.read.take() else {
+            return false;
+        };
+        let later = (warm.host.bump(&read).ok()).map(|bumped| bumped.committed().clone());
+        let cleared = later.as_ref().and_then(|later| {
+            let record = later.value();
+            let named = record.checkpoint?;
+            (warm.host.drop_checkpoint(later, Own::of(record), named)).ok()
+        });
+        let planted = cleared.is_some();
+        warm.read = cleared.or(later).or(Some(read));
+        planted
+    });
+    let ran = relaunch_warm(world, now);
+    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    ran
+}
+
+static UNNAMED: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step(
+        "relaunch-unnamed",
+        relaunchable,
+        relaunch_over_a_cleared_record,
+    ),
+);
+
+#[test]
+fn a_bumped_record_that_names_no_checkpoint_ends_unsuccessful_with_no_relaunch() {
+    let expect = Expect::Unsuccessful(LOADED_OPEN);
+    for root in ROOTS {
+        OWNER_STARTED.with(|started| started.set(true));
+        let first = run("unnamed", &UNNAMED, expect, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "unnamed at {root}");
+        assert_eq!(first, Ok(expect.failure()), "unnamed at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "unnamed at {root}");
+    }
+}
