@@ -484,7 +484,8 @@ impl Walk<'_> {
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns a
 /// fault when `target` is outside the root, when the walk is deeper than [`DEPTH`] modules, when
 /// `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a NUL byte in
-/// the path, when the lister faults, and when the walk's thread fails to start.
+/// the path, when the lister or the runner of Git's listing faults, and when the walk's thread
+/// fails to start.
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     on_stack(WALK_STACK + STACK, "the walk's thread", || {
         walked(sources, target)

@@ -1457,8 +1457,11 @@ fn an_unreadable_assignment_leaves_the_stored_copy_in_force() {
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
     case.damage_assignment();
     let starts = case.events("sweep", "start").len();
+    // The runner spawns a sweep before it writes that stint's health record,
+    // so the sweep's `start` line can precede the record that names the error.
     case.wait_for("a stint from the copy", |case| {
         case.events("sweep", "start").len() > starts + 1
+            && case.health_now()["assignment_error"].is_string()
     });
     let health = case.health();
     stop(runner);

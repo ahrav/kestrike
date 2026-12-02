@@ -27,10 +27,16 @@
 //! 6. The cut: the tape draws up to two GETs, which the client sends; the tenure drops without quiesce once its
 //!    owner holds one of them or none is in flight, and the GETs with no outcome settle `interrupted`. Each arrival of the interval while
 //!    no tenure serves settles `refused` at its tick. At rest the tape may flip a device unit, land one of the
-//!    capturing tenure's own writes again, or do both to one unit.
+//!    capturing tenure's own writes again, or do both to one unit; in a run with [`Config::torn`] set, permanent
+//!    damage of the drawn object's row unit tears that unit ([`World::tear`]) and other permanent damage flips the
+//!    affected unit.
 //!
 //! The verdicts are separate. Safety is the client judgment over the whole history, the tenure-ordered checker's rules
-//! outside the `Restart` obligation, and the harness's check that no covered version is served. When the oracle's
+//! outside the `Restart` obligation, and the harness's check that no covered version is served. In a run that tore a
+//! row unit or recorded one torn ([`Plant::RecordedTear`], [`Plant::TearBesideFlip`]), safety also fails when, after a
+//! recovery whose load
+//! opened, the route fingerprint of an object with its row on that unit names a resident slot, whatever any GET
+//! serves. When the oracle's
 //! judgment raised no violation and was conclusive, safety also carries the ownership monitor's verdict over the run's
 //! steps, and an inconclusive ownership judgment reads safety inconclusive. A `Restart` rule of the oracle's checker
 //! fails retention, or containment when it states a loss outside the cut's own entries. Containment is that every
@@ -93,6 +99,8 @@ use crate::failover::takeover::tests::{c_host, d_host, holder_of, takeover_of};
 use crate::failover::takeover::{Check, Next};
 use crate::oracle::{Obligation, Preserved, Tenure, Verdict as Judged, check_clients, preserved};
 use crate::sim::cut::{Class, Site};
+use crate::storage::checkpoint::UnitDamage;
+use crate::storage::lenses::SlotFact;
 use crate::storage::page_coverage::{Limits as PageLimits, decode_entries, merged};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Key, StoreError};
@@ -171,7 +179,8 @@ pub(crate) const UNSCORED: [&str; 10] = [
     "an INVALIDATE or a flip of a FILL the cycles published",
 ];
 
-/// A defect a control plants at one cycle, or in every cycle for the leak.
+/// A control plants its defect at the selected cycle. [`Plant::MendedTear`] lands the torn unit's writes again at the
+/// next cycle, and [`Plant::Leak`] acts in every cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     /// The recovered tenure drops every restored entry from RAM with no record, so every GET misses.
@@ -227,6 +236,19 @@ pub(crate) enum Plant {
     /// SLOT-REUSE: a raw write records the replaced host's ended entry gone ahead of the first settled listing that
     /// omits its instance.
     UnsettledRelease,
+    /// The run records a tear of the drawn object's row unit at rest with the unit's bytes intact, so the recovery
+    /// installs the unit's rows whole and safety fails by the exposure rule.
+    RecordedTear,
+    /// The run flips a different checkpoint row unit, records its damage row, and records a tear of the drawn
+    /// object's row unit with that unit's bytes intact. The recovery counts the flipped unit failed, as the injected
+    /// row units require, and installs the recorded unit's rows whole, so containment passes and safety fails by the
+    /// exposure rule.
+    TearBesideFlip,
+    /// The run records a damage row and an injected fault on the drawn object's row unit with the unit's bytes
+    /// intact, so the recovery counts fewer failed units than the injected row units and containment fails by the
+    /// loss-report rule.
+    IntactDamagedRow,
+    MendedTear,
 }
 
 impl Plant {
@@ -256,6 +278,10 @@ impl Plant {
             Self::EndedRole => 21,
             Self::EarlyReturn => 22,
             Self::UnsettledRelease => 23,
+            Self::RecordedTear => 24,
+            Self::TearBesideFlip => 25,
+            Self::IntactDamagedRow => 26,
+            Self::MendedTear => 27,
         }
     }
 }
@@ -286,6 +312,9 @@ pub(crate) struct Config {
     pub(crate) plant: Option<(Plant, u32)>,
     /// When `reuse` is set, each cycle replaces either the standby or the owner ([`replace`]).
     pub(crate) reuse: bool,
+    /// When `torn` is set, permanent damage tears the drawn object's row unit ([`World::tear`]) and flips every byte
+    /// of any other unit.
+    pub(crate) torn: bool,
 }
 
 impl Config {
@@ -309,6 +338,7 @@ impl Config {
             band: None,
             plant: None,
             reuse: false,
+            torn: false,
         }
     }
 
@@ -324,9 +354,9 @@ impl Config {
     /// The run identity: the first eight bytes, in hex, of the SHA-256 of a version tag and every field at a fixed
     /// width in a fixed order, an absent band or plant as a zero byte and a present one as a one byte before its
     /// value. The tag names the encoding and the run's seed-to-event policy: it changes with a field, the draw order
-    /// or a draw range, a round or tick bound, or the leak slope. `reuse` follows the plant as the bytes `slot-reuse`
-    /// when it is set and as zero bytes when it is unset, under the same tag, so a run with `reuse` unset has the
-    /// identity of its other fields alone.
+    /// or a draw range, a round or tick bound, or the leak slope. `reuse` and `torn` follow the plant, in that order,
+    /// under the same tag: each set flag contributes its byte string, `slot-reuse` or `torn`, and each unset flag an
+    /// empty string, so a run with both unset has the identity of its other fields alone.
     pub(crate) fn identity(&self) -> String {
         let Self {
             seed,
@@ -342,6 +372,7 @@ impl Config {
             band,
             plant,
             reuse,
+            torn,
         } = *self;
         let mut bytes = b"warm-cycles-v3".to_vec();
         bytes.extend(seed.to_le_bytes());
@@ -370,6 +401,9 @@ impl Config {
         }
         if reuse {
             bytes.extend(b"slot-reuse");
+        }
+        if torn {
+            bytes.extend(b"torn");
         }
         hex(&Sha256::digest(&bytes)[..8])
     }
@@ -439,6 +473,8 @@ pub(crate) struct Cycle {
     pub(crate) served: u32,
     /// The units the recovery's own loss report counts failed.
     pub(crate) failed_units: u32,
+    /// The first damage the recovery's own loss report names, by the unit's index in the checkpoint's slot.
+    pub(crate) first_damage: Option<UnitDamage>,
     /// Whether the tenure recorded its suffix and opened its log; false once the chain is at its cap.
     pub(crate) suffix: bool,
     pub(crate) fills: u32,
@@ -472,6 +508,23 @@ pub(crate) struct Composed {
     pub(crate) drops: u32,
     pub(crate) preempts: u32,
     pub(crate) live: u32,
+    /// The number of row units the tape tore ([`Config::torn`]).
+    pub(crate) torn: u32,
+}
+
+/// A checkpoint row unit the run tore or recorded as torn under [`Plant::RecordedTear`] or [`Plant::TearBesideFlip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Torn {
+    /// The device unit containing the checkpoint rows.
+    pub(crate) unit: u32,
+    /// The unit's index in the named checkpoint's slot, by which a load's [`UnitDamage`] names it.
+    pub(crate) slot_unit: u32,
+    /// The object whose row the run recorded as torn.
+    pub(crate) object: u8,
+    /// The cycle whose recovery is the first after the tear.
+    pub(crate) before: u32,
+    /// The captured objects with their row on the unit.
+    pub(crate) entries: u32,
 }
 
 /// A run's report, keyed by its identity.
@@ -495,6 +548,10 @@ pub(crate) struct Report {
     pub(crate) oracle: [Option<&'static str>; 2],
     /// What the write guard saw over the run's tenures.
     pub(crate) guarded: crate::storage::write_guard::Guarded,
+    /// The row units the run tore or recorded torn, in order.
+    pub(crate) torn: Vec<Torn>,
+    /// The history's damage rows in order: the unit each names, and `None` for a whole-volume row.
+    pub(crate) damage_rows: Vec<Option<u32>>,
 }
 
 impl Report {
@@ -745,11 +802,12 @@ struct Run<'c> {
     uncovered: BTreeSet<u8>,
     /// The captured objects an acknowledged INVALIDATE covers.
     covered: BTreeSet<u8>,
-    /// The device units flipped and not repaired.
+    /// The device units a flip or tear damaged.
     damaged: BTreeSet<u32>,
     /// The device units that hold the checkpoint's slot rows.
     rows: BTreeSet<u32>,
-    /// The damage rows a correct run records: every unit the run flipped, in order.
+    /// The damage rows a correct run records: every unit the run flipped or tore, in order, a flip that a later
+    /// landing repaired included.
     injected: Vec<u32>,
     next_fill: u8,
     /// The suffixes recovered tenures recorded with their logs opened.
@@ -766,6 +824,10 @@ struct Run<'c> {
     cycles: Vec<Cycle>,
     composed: Composed,
     planted: bool,
+    /// The row units the run tore or recorded torn, in order.
+    torn: Vec<Torn>,
+    /// The row unit [`Plant::MendedTear`] tore, which the next rest lands again.
+    pending_mend: Option<u32>,
     safety: Failure,
     containment: Failure,
     retention: Failure,
@@ -818,6 +880,8 @@ impl<'c> Run<'c> {
             cycles: Vec::new(),
             composed: Composed::default(),
             planted: false,
+            torn: Vec::new(),
+            pending_mend: None,
             safety: None,
             containment: None,
             retention: None,
@@ -830,6 +894,41 @@ impl Run<'_> {
     fn planted(&self, plant: Plant) -> bool {
         let cycle = self.cycles.len() as u32;
         (self.config.plant).is_some_and(|(planted, at)| planted == plant && at == cycle)
+    }
+
+    /// Records a tear of row unit `unit` attributed to object `n`. Its `entries` counts every captured object with a
+    /// row on `unit`.
+    fn tore(&mut self, world: &World, unit: u32, n: u8) {
+        let entries = world.rows_on(unit).count();
+        self.torn.push(Torn {
+            unit,
+            slot_unit: world.slot_unit(unit),
+            object: n,
+            before: self.cycles.len() as u32,
+            entries: entries as u32,
+        });
+    }
+
+    /// The first resident entry of an object whose row lies on a unit the run tore or recorded torn, as its object
+    /// number, the
+    /// resident slot's cache version and the unit. A key is resident when its route's fingerprint names a slot of
+    /// `resident`, the resident slots of `serving`'s storage.
+    fn exposed(
+        &self,
+        world: &World,
+        serving: &Serving<'_>,
+        resident: &[SlotFact],
+    ) -> Option<(u8, u64, u32)> {
+        for torn in &self.torn {
+            for object in world.rows_on(torn.unit) {
+                let route = serving.storage.fingerprint_of(&object_key(object.n));
+                let fingerprint = route.expect("a route").2;
+                if let Some(fact) = resident.iter().find(|fact| fact.fingerprint == fingerprint) {
+                    return Some((object.n, fact.version, torn.unit));
+                }
+            }
+        }
+        None
     }
 
     /// Control-plane attach requests are idempotent for each `instance`.
@@ -1098,7 +1197,10 @@ impl Run<'_> {
 
     /// What the tape does to the media at rest: flips a unit of an eligible object, lands the capturing tenure's
     /// own writes of a unit again, or flips a unit and lands its writes again. A permanent flip leaves one row unit
-    /// of the checkpoint intact, since a warm load with every row unit damaged refuses the whole slot.
+    /// of the checkpoint intact, since a warm load with every row unit damaged refuses the whole slot. With
+    /// [`Config::torn`] set, [`World::tear`] tears the drawn object's row unit when permanent damage targets it, and
+    /// other permanent damage flips the affected unit; a tear counts against the damage allowance and leaves one row
+    /// unit intact as a flip does.
     fn at_rest(&mut self, world: &mut World) {
         let cycle = self.cycles.len() as u32;
         if self
@@ -1108,6 +1210,12 @@ impl Run<'_> {
         {
             cover(&world.records, object_key(100 + cycle as u8));
             self.planted = true;
+        }
+        if let Some(unit) = self.pending_mend.take() {
+            let landed = world.land_again(unit);
+            assert!(landed > 0, "the capturing tenure wrote the unit");
+            self.planted = true;
+            return;
         }
         let captured = |n: &u8| *n <= self.config.objects;
         let eligible: Vec<u8> = self.eligible(world).into_iter().filter(captured).collect();
@@ -1136,6 +1244,49 @@ impl Run<'_> {
             self.planted = true;
             return;
         }
+        if self.planted(Plant::RecordedTear) {
+            self.tore(world, row, object);
+            self.planted = true;
+            return;
+        }
+        if self.planted(Plant::TearBesideFlip) {
+            let beside: Vec<u32> = (self.rows.iter().copied())
+                .filter(|unit| *unit != row)
+                .collect();
+            let fresh = (beside.iter().copied()).find(|unit| !self.damaged.contains(unit));
+            let standing_flip = beside.iter().any(|unit| {
+                self.damaged.contains(unit) && self.torn.iter().all(|torn| torn.unit != *unit)
+            });
+            if let Some(other) = fresh {
+                world.corrupt(other);
+                self.injected.push(other);
+                self.damaged.insert(other);
+            }
+            if fresh.is_some() || standing_flip {
+                self.tore(world, row, object);
+                self.planted = true;
+            }
+            return;
+        }
+        if self.planted(Plant::IntactDamagedRow) {
+            world.events.push(Event::Damaged { unit: row });
+            self.injected.push(row);
+            self.damaged.insert(row);
+            self.planted = true;
+            return;
+        }
+        if self.planted(Plant::MendedTear) {
+            let intact =
+                (self.rows.iter()).any(|other| *other != row && !self.damaged.contains(other));
+            if intact && cycle + 1 < self.config.cycles {
+                world.tear(row, object);
+                self.tore(world, row, object);
+                self.injected.push(row);
+                self.damaged.insert(row);
+                self.pending_mend = Some(row);
+            }
+            return;
+        }
         if self.planted(Plant::TotalEviction) {
             world.corrupt(row);
             self.injected.push(row);
@@ -1147,7 +1298,13 @@ impl Run<'_> {
             && (self.rows.iter()).all(|row| *row == unit || self.damaged.contains(row));
         match action {
             0..8 if self.composed.damaged < self.config.damage && !last_row => {
-                world.corrupt(unit);
+                if self.config.torn && unit == row {
+                    world.tear(unit, object);
+                    self.tore(world, unit, object);
+                    self.composed.torn += 1;
+                } else {
+                    world.corrupt(unit);
+                }
                 self.injected.push(unit);
                 self.damaged.insert(unit);
                 self.composed.damaged += 1;
@@ -2086,7 +2243,8 @@ fn tenure(
         let rule = "a recovery changed the generation, the volume or the named checkpoint";
         fail(&mut run.containment, rule, at("the manifest"));
     }
-    let failed_units = serving.owner.recovery_report().warm.failed_units;
+    let warm = serving.owner.recovery_report().warm;
+    let failed_units = warm.failed_units;
     if failed_units as usize != run.damaged.intersection(&run.rows).count() {
         let rule = "the recovery's loss report differs from the injected row units";
         fail(
@@ -2095,7 +2253,16 @@ fn tenure(
             at(&format!("{failed_units} failed units")),
         );
     }
-    let restored = serving.resident().len() as u64;
+    let mut resident = Vec::new();
+    (serving.storage.slot_facts_into(&mut resident)).expect("a live pool");
+    resident.retain(|fact| fact.resident);
+    if let Some((n, version, unit)) = run.exposed(world, serving, &resident) {
+        let rule =
+            "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+        let entry = format!("object {n} version {version} on unit {unit}");
+        fail(&mut run.safety, rule, at(&entry));
+    }
+    let restored = resident.len() as u64;
     let suffix = serving.open_suffix(&world.records);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
@@ -2128,6 +2295,7 @@ fn tenure(
         eligible: eligible.len() as u32,
         served: eligible.intersection(&opening).count() as u32,
         failed_units,
+        first_damage: warm.first_damage,
         suffix,
         fills: 0,
         invalidations: 0,
@@ -2821,6 +2989,8 @@ impl Run<'_> {
             planted: self.planted,
             oracle: [judgment.other, judgment.retained.or(judgment.uncaptured)],
             guarded: world.guarded,
+            torn: self.torn,
+            damage_rows: recorded,
         }
     }
 }
@@ -3017,6 +3187,99 @@ pub(crate) fn slot_reuse_discovery(
     cycles: u32,
 ) -> Result<Vec<String>, String> {
     slot_reuse_lines(seeds.map(|seed| run(&Config::slot_reuse(seed, cycles))))
+}
+
+const TORN_CYCLES: u32 = 6;
+
+/// `torn_discovery` requires each seed's admitted run to pass [`one_tear`]. It returns each run's summary and a line
+/// reporting the first recovery cycle after the tear and the torn unit's entry count, then a closing line.
+///
+/// # Errors
+///
+/// [`one_tear`] errors begin with `seed {seed}: `.
+pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
+    let mut distinct = BTreeSet::new();
+    if seeds.is_empty() || !seeds.iter().all(|seed| distinct.insert(*seed)) {
+        return Err(format!(
+            "torn discovery needs one or more distinct seeds: {seeds:?}"
+        ));
+    }
+    let mut lines = Vec::new();
+    for &seed in seeds {
+        let report = run(&Config {
+            torn: true,
+            ..Config::discovery(seed, TORN_CYCLES)
+        });
+        lines.extend(torn_lines(&report)?);
+    }
+    lines.push(format!(
+        "cycles: torn: {} seeds of {TORN_CYCLES} cycles; every run passed its four verdicts and its quiescent \
+         conservation",
+        seeds.len()
+    ));
+    Ok(lines)
+}
+
+fn torn_lines(report: &Report) -> Result<[String; 2], String> {
+    admitted(report)?;
+    let torn = one_tear(report)?;
+    let tear = format!(
+        "cycles: torn: seed {} tore one row unit before cycle {}; every later recovery counted 1 failed unit and \
+         exposed none of its {} entries",
+        report.config.seed, torn.before, torn.entries
+    );
+    Ok([report.summary(), tear])
+}
+
+/// `one_tear` requires exactly one element in `report.torn`, with a nonzero entry count.
+fn one_tear(report: &Report) -> Result<Torn, String> {
+    let seed = report.config.seed;
+    let [torn] = report.torn[..] else {
+        return Err(format!(
+            "seed {seed}: the run tore {} row units: {:?}: {:?}",
+            report.torn.len(),
+            report.torn,
+            report.composed
+        ));
+    };
+    let Torn {
+        unit,
+        slot_unit,
+        object,
+        before,
+        entries,
+    } = torn;
+    if entries == 0 {
+        return Err(format!(
+            "seed {seed}: the torn unit {unit} of object {object} holds no captured entry"
+        ));
+    }
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    let expected: Vec<u32> = (0..report.config.cycles)
+        .map(|at| u32::from(at >= before))
+        .collect();
+    if before >= report.config.cycles || loss != expected {
+        return Err(format!(
+            "seed {seed}: the recoveries counted {loss:?} failed units around a tear of object {object}'s row unit \
+             {unit} before cycle {before}"
+        ));
+    }
+    let chunk = Some(UnitDamage::Chunk { unit: slot_unit });
+    let damage: Vec<Option<UnitDamage>> = (report.cycles.iter())
+        .map(|cycle| cycle.first_damage)
+        .collect();
+    let named: Vec<Option<UnitDamage>> = (0..report.config.cycles)
+        .map(|at| chunk.filter(|_| at >= before))
+        .collect();
+    if damage != named {
+        return Err(format!(
+            "seed {seed}: the recoveries named {damage:?} as their first damage around a tear of object {object}'s \
+             row unit {unit}, unit {slot_unit} of its slot, before cycle {before}"
+        ));
+    }
+    Ok(torn)
 }
 
 /// `slot_reuse_lines` produces the discovery lines for reports with a common cycle count. It validates each report
