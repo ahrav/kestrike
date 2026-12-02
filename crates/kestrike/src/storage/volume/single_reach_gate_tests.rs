@@ -171,6 +171,13 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
             (Some(10), Some(10 + WINDOW), None),
             "a naming read opens the window at its sent_at"
         );
+        store.schedule(Arm::Unavailable);
+        assert_eq!(renewal.read(&mut volume, 0), Err(StoreError::Unavailable));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(10), Some(10 + WINDOW), None),
+            "a failed read sent at the window's start changes nothing"
+        );
         now.set(30);
         store.schedule(Arm::Unavailable);
         assert_eq!(renewal.read(&mut volume, 0), Err(StoreError::Unavailable));
@@ -181,12 +188,25 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
         );
         assert_eq!(volume.withhold().failed_at(), Some(30));
         assert_eq!(volume.authority_state(), state, "the state stays");
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(10), Some(30), Some(30)),
+            "a naming read sent at the reading of the close renews nothing"
+        );
         now.set(50);
         assert_eq!(renewal.read(&mut volume, 0), Ok(()));
         assert_eq!(
             volume.serving_window(),
             (Some(50), Some(50 + WINDOW), Some(30)),
             "a naming read sent after the close reopens the window"
+        );
+        let kept = crate::storage::store_tests::client(&store).read_sent::<ShardRecord>(key, 40);
+        volume.authority_renewal(kept.unwrap().naming(volume.tenure()).expect("a naming"));
+        assert_eq!(
+            volume.serving_window(),
+            (Some(50), Some(50 + WINDOW), Some(30)),
+            "a naming read kept from an earlier reading moves neither bound back"
         );
         replace(ShardRecord {
             attempts: naming.attempts + 1,
