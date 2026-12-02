@@ -226,7 +226,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
     let rows = documents_support::rows(&VALUES);
-    assert_eq!(rows.len(), 285);
+    assert_eq!(rows.len(), 287);
     for row in &rows {
         assert_eq!(
             &evaluated(row.used, row.input, &mut sources),
@@ -237,7 +237,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
             row.input
         );
     }
-    assert_eq!(documents_support::pairs_hold(&rows), 95);
+    assert_eq!(documents_support::pairs_hold(&rows), 96);
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
@@ -912,13 +912,13 @@ fn tails_keep_over_each_recorded_text_what_a_fresh_search_keeps() {
         texts.extend(rows.iter().map(|row| format!("{lead}{}", carried(row).0)));
     }
     texts.extend(documents_support::documents().map(|(_, document)| document.to_owned()));
-    assert_eq!(texts.len(), 285 + 337 + 5 + 29);
+    assert_eq!(texts.len(), 287 + 337 + 5 + 29);
     let mut marked = 0;
     for content in &texts {
         agrees(content, &resumes(content));
         marked += usize::from(left(content).is_ok_and(|lines| !lines.is_empty()));
     }
-    assert_eq!(marked, 35);
+    assert_eq!(marked, 36);
 }
 
 /// The counts of [`counted`]: the readings tried at a `<`, the searches with a pattern that holds the
@@ -1156,7 +1156,10 @@ fn an_anchored_file_counts_as_production_without_the_module_tree() {
 /// A decimal reference of 4,300 digits decodes and one of 4,301 faults: on a plain line, across a tag
 /// over a line end where only the joined text holds the long reference, and on a line that `hidden`
 /// already holds unread. A lister row of two fields is a fault, and a root Git cannot list is a
-/// refusal; both reach the caller.
+/// refusal; both reach the caller. `store/dynamo.rs` names two files, and both are anchored, so
+/// `source_citations` asks the lister about them only in its filter over several files. With the
+/// working lister, `source_citations` resolves the citation; with the faulting lister, it returns
+/// the filter's fault.
 #[test]
 fn each_fault_and_refusal_reaches_the_caller() {
     let scratch = Scratch::new("citations-faults");
@@ -1192,6 +1195,19 @@ fn each_fault_and_refusal_reaches_the_caller() {
             cited_sources(&text, &[], FOLDER, &mut sources).expect_err("4,301 digits fault");
         assert_eq!(fault.kind(), Kind::Fault);
     }
+    let shared = "See `store/dynamo.rs`.\n";
+    let both = [
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
+        Text::from("crates/kestrike/tests/storage/store/dynamo.rs"),
+    ];
+    let listing = source_files(&mut sources).expect("the tree lists");
+    assert_eq!(named_sources("store/dynamo.rs", &listing), both);
+    let read = source_citations(shared, &both, FOLDER, &mut sources)
+        .expect("the working lister places the file");
+    assert_eq!(
+        read.found.get("store/dynamo.rs").map(|(path, _)| path),
+        Some(&both[0])
+    );
     let lister = scratch.0.join("lister");
     let logged = tools.log.to_str().expect("a scratch path is UTF-8");
     script(
@@ -1206,10 +1222,9 @@ fn each_fault_and_refusal_reaches_the_caller() {
     assert_eq!(fault.kind(), Kind::Fault, "{fault:?}");
     let placed = Text::from("crates/kestrike/src/storage/store/dynamo.rs");
     let direct = production(&placed, &mut built(&root, &tools)).expect_err("two fields fault");
-    let shared = "See `store/dynamo.rs`.\n";
     for fault in [
-        source_citations(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
-        cited_sources(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
+        source_citations(shared, &both, FOLDER, &mut built(&root, &tools)).map(|_| ()),
+        cited_sources(shared, &both, FOLDER, &mut built(&root, &tools)).map(|_| ()),
     ] {
         let fault = fault.expect_err("two fields fault");
         assert_eq!(
@@ -1223,6 +1238,39 @@ fn each_fault_and_refusal_reaches_the_caller() {
     let refusal = cited_sources("x", &[], FOLDER, &mut refusing).expect_err("no listing");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
+}
+
+/// Each row of the member `tails` holds a name, the listed paths, a citation and the files it names.
+/// Among the rows, two listed paths equal two tails of one citation, a listed path ends a citation
+/// inside a component, a listed directory is named `...`, and a tail is as long as the longest
+/// listed path or one byte longer.
+#[test]
+fn each_recorded_tail_names_the_recorded_files() {
+    let Value::Array(rows) = member("tails") else {
+        panic!("the tails are an array");
+    };
+    assert_eq!(rows.len(), 24);
+    for row in rows {
+        let Value::Array(parts) = row else {
+            panic!("a row of tails is an array, not {row:?}");
+        };
+        let [name, listed, cite, expected] = &parts[..] else {
+            panic!("a row of tails holds a name, a listing, a citation and a list");
+        };
+        let mut listing: BTreeMap<Text, Vec<Text>> = BTreeMap::new();
+        for path in strings(listed) {
+            let file = path
+                .to_str()
+                .and_then(|path| path.rsplit('/').next())
+                .expect("a recorded path is UTF-8");
+            listing.entry(Text::from(file)).or_default().push(path);
+        }
+        for paths in listing.values_mut() {
+            paths.sort();
+        }
+        let cite = text_of(Some(cite)).expect("a citation is a text");
+        assert_eq!(&texts(&named_sources(cite, &listing)), expected, "{name:?}");
+    }
 }
 
 /// The surrogate that stands for the byte 0xff is one character that `...` matches, and a line feed is
