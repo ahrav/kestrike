@@ -1346,11 +1346,12 @@ fn negative_control_a_restart_attach_that_takes_no_record_reach_reaches_the_devi
     let (run, _, _) = remapped_restart(false);
     assert_eq!(
         run,
-        Err(crate::failover::single_reach::SingleReachCheck::Attach(
-            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding)
+        Err(crate::failover::single_reach::SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
         )),
-        "the refusal comes before the device lock"
+        "premise: the plain attach ends at the device lock the test holds"
     );
+    panic!("the refusal comes before the device lock: {run:?}");
 }
 
 #[test]
@@ -1473,6 +1474,8 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     assert_eq!(crate::failover::fresh::tests::shard_now(&store).attempts, 1);
     finish(disk, registration);
 }
+
+type FieldChange = (&'static str, fn(&mut crate::bind::NvmeBinding));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rewrite {
@@ -1860,7 +1863,7 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
         "premise: under the mapped entry the attach reaches the device lock the test holds"
     );
-    let rows: [(&str, fn(&mut crate::bind::NvmeBinding)); 8] = [
+    let rows: [FieldChange; 8] = [
         ("bdf", |entry| entry.bdf = "0000:5e:12.4".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
@@ -1945,7 +1948,7 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         binding,
         "an unchanged admitted entry of attached reach under a record of instance reach"
     );
-    let rows: [(&str, fn(&mut crate::bind::NvmeBinding)); 7] = [
+    let rows: [FieldChange; 7] = [
         ("bdf", |entry| entry.bdf = "0000:5e:12.6".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),

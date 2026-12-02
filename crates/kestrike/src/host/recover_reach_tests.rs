@@ -1366,10 +1366,6 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
     }
 }
 
-fn reach_of_entry(entry: &crate::bind::NvmeBinding) -> crate::failover::records::Reach {
-    crate::storage::device::reach_of(entry.kind, entry.pci)
-}
-
 fn widened(source: &str) -> Vec<String> {
     let mut found = Vec::new();
     let field = source
