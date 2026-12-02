@@ -946,7 +946,7 @@ pub(crate) fn warm_device<'s, 'a>(
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
 /// restores the flag's prior value when `body` returns or unwinds.
-fn inline<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {

@@ -18,8 +18,13 @@ use crate::storage::store_tests::{
 
 /// A store holding the shard record at generation `generation` with `E = attempts`.
 fn store_at(generation: u64, attempts: u32) -> Shared {
+    store_on(shard(), generation, attempts)
+}
+
+fn store_on(shard: crate::net::ownership::Shard, generation: u64, attempts: u32) -> Shared {
     let store = Shared::new();
     let record = ShardRecord {
+        shard,
         generation: ShardGeneration::new(generation).unwrap(),
         attempts,
         ..crate::storage::store_tests::record()
@@ -38,15 +43,9 @@ pub(crate) fn session_on(
     generation: u64,
     attempts: u32,
 ) -> Session {
-    let store = Shared::new();
-    let record = ShardRecord {
-        shard,
-        generation: ShardGeneration::new(generation).unwrap(),
-        attempts,
-        ..crate::storage::store_tests::record()
-    };
+    let store = store_on(shard, generation, attempts);
     let mut client = client(&store);
-    let read = client.create_shard(record).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
     Session::activate(client.bump(&read).unwrap()).unwrap()
 }
 

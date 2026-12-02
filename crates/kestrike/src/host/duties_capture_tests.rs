@@ -2812,51 +2812,57 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
         let (mut opens, mut origin, mut stopped) = (Vec::new(), Origin::Confirm, false);
         let (mut timed_out, mut held, mut retry_from) = (false, false, None);
         let ended = Cell::new(false);
-        let inline = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
-        let (served, _) = stage.serve_until(
-            |_, turn, stop| {
-                if ended.get() || turn > 10_000 {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |owner, now| {
-                let before = (duties.open, duties.writing);
-                let due = (before == (Open::Confirming, true) || before == (Open::Opening, false))
-                    && opens.len() == 2
-                    && !held;
-                let exit = if due {
-                    held = true;
-                    let turn = storage.with_suffix(|_| duties.turn(owner, now));
-                    turn.expect("the capture mutex")
-                } else {
-                    duties.turn(owner, now)
-                };
-                let after = (duties.open, duties.writing);
-                if after == (Open::Opening, true) && before != after {
-                    opens.push((origin, now));
-                }
-                match after {
-                    (Open::Confirming, _) => origin = Origin::Confirm,
-                    (Open::Opened, _) => origin = Origin::Publish,
-                    (Open::Opening, false) if before == (Open::Opening, true) => {
-                        origin = Origin::Retry;
-                        if opens.len() == 3 {
-                            retry_from = Some(now);
-                        }
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, turn, stop| {
+                    if ended.get() || turn > 10_000 {
+                        stop.store(true, Ordering::Release);
                     }
-                    _ => {}
-                }
-                let capture = duties.capture.as_ref().unwrap();
-                if matches!(capture.pass, Pass::Publishing { .. }) && !timed_out {
-                    timed_out = true;
-                    armed.set(true);
-                }
-                stopped |= duties.open == Open::Stopped;
-                ended.set(stopped || (opens.len() == 4 && log_open(storage)));
-                exit
-            },
-        );
-        crate::storage::INLINE_RECOVERY.with(|cell| cell.set(inline));
+                },
+                |owner, now| {
+                    let before = (duties.open, duties.writing);
+                    let due = (before == (Open::Confirming, true)
+                        || before == (Open::Opening, false))
+                        && opens.len() == 2
+                        && !held;
+                    let exit = if due {
+                        held = true;
+                        let turn = storage.with_suffix(|_| duties.turn(owner, now));
+                        turn.expect("the capture mutex")
+                    } else {
+                        duties.turn(owner, now)
+                    };
+                    let after = (duties.open, duties.writing);
+                    if after == (Open::Opening, true) && before != after {
+                        opens.push((origin, now));
+                    }
+                    match after {
+                        (Open::Confirming, _) => origin = Origin::Confirm,
+                        (Open::Opened, _) => origin = Origin::Publish,
+                        (Open::Opening, false) if before == (Open::Opening, true) => {
+                            origin = Origin::Retry;
+                            if opens.len() == 3 {
+                                assert_eq!(
+                                    duties.open_at,
+                                    now.saturating_add(VIEW_US),
+                                    "{opens:?}"
+                                );
+                                retry_from = Some(now);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let capture = duties.capture.as_ref().unwrap();
+                    if matches!(capture.pass, Pass::Publishing { .. }) && !timed_out {
+                        timed_out = true;
+                        armed.set(true);
+                    }
+                    stopped |= duties.open == Open::Stopped;
+                    ended.set(stopped || (opens.len() == 4 && log_open(storage)));
+                    exit
+                },
+            )
+        });
         assert_eq!(served.exit, Exit::Stopped);
         assert!(!stopped, "no open is refused: {opens:?}");
         let encoded_on = duties.capture.as_ref().unwrap().encoded_on.clone();

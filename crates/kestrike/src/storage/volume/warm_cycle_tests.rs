@@ -40,7 +40,7 @@ use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
-use super::super::super::recovery::session_at;
+use super::super::super::recovery::{Session, session_at};
 use super::super::super::store_tests::record;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
@@ -830,14 +830,28 @@ impl<'a> Rig<'a> for Simulated<'a> {
 /// record on the medium between the tenures when it names one. Tenure one serves under session `(3, 2)`, tenure
 /// two under `(3, 3)`.
 fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Captured, Retained) {
+    cycle_under(
+        (session_at(3, 2), session_at(3, 3)),
+        fault,
+        treatment,
+        damage,
+    )
+}
+
+fn cycle_under(
+    (first, second): (Session, Session),
+    fault: Fault,
+    treatment: Treatment,
+    damage: Option<Damage>,
+) -> (Captured, Retained) {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, fault);
     rig.damage = damage;
-    let captured = before(&mut rig, ServingAuthority::fixture_under(session_at(3, 2)));
+    let captured = before(&mut rig, ServingAuthority::fixture_under(first));
     assert_eq!(Captured::parse(&captured.line()), Some(captured));
     let retained = after(
         &mut rig,
-        ServingAuthority::fixture_under(session_at(3, 3)),
+        ServingAuthority::fixture_under(second),
         captured,
         treatment,
     );
@@ -928,18 +942,10 @@ fn a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited() 
 fn the_cycle_under_a_shard_other_than_the_fixture_shard_keeps_the_retained_set() {
     use super::super::super::recovery::session_on;
     let soak = crate::net::ownership::Shard::new(1).unwrap();
-    let arena = arena_on(TestPlatform::heap(4096));
-    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
-    let captured = before(
-        &mut rig,
-        ServingAuthority::fixture_under(session_on(soak, 3, 2)),
-    );
-    let retained = after(
-        &mut rig,
-        ServingAuthority::fixture_under(session_on(soak, 3, 3)),
-        captured,
-        Treatment::Warm,
-    );
+    let sessions = (session_on(soak, 3, 2), session_on(soak, 3, 3));
+    let (captured, retained) = super::sim_tests::inline(|| {
+        cycle_under(sessions, Fault::ControllerReset, Treatment::Warm, None)
+    });
     assert_retained(&captured, &retained);
 }
 
