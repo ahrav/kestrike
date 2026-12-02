@@ -1,20 +1,19 @@
 use super::flip::{FlipRefusal, superseded};
-use super::loss::tests::single_reach::lost_alone;
+use super::loss::tests::single_reach::{committed, lost_alone, single};
 use super::loss::tests::{Plant, with_plant};
 use super::loss::{Evidence, single_reach};
 use super::reconcile::{ReconcileError, Reconciler, Successor, Supersession};
 use super::records::{
-    Ancestry, Execution, Label, LabelState, NamedCheckpoint, Reach, ShardRecord, Suffix,
-    TenureBinding, VolumeId,
+    Ancestry, Execution, NamedCheckpoint, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
 };
 use super::retire::Target;
 use super::zone_loop::evidence::InstanceState;
 use crate::failover::attachments::InstanceId;
 use crate::net::ownership::ShardGeneration;
+use crate::storage::MetadataOutcome;
 use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Refusal, StoreError};
 use crate::storage::store_tests::{client, record, shard, stored};
-use crate::storage::{FormatId, MetadataOutcome};
 
 fn binding(execution: &[u8; 8]) -> TenureBinding {
     TenureBinding {
@@ -23,15 +22,8 @@ fn binding(execution: &[u8; 8]) -> TenureBinding {
     }
 }
 
-fn committed() -> Label {
-    Label {
-        state: LabelState::Committed,
-        id: FormatId([0x5a; 16]),
-    }
-}
-
 fn populated(reach: Reach) -> ShardRecord {
-    let base = record();
+    let base = single(reach);
     let named = NamedCheckpoint {
         slot: 1,
         session: (base.generation.get() << 32) | 2,
@@ -39,10 +31,6 @@ fn populated(reach: Reach) -> ShardRecord {
         units: 4,
     };
     ShardRecord {
-        reach,
-        spare: None,
-        standby: None,
-        attempts: 2,
         checkpoint: Some(named),
         cut: 9,
         ancestry: Ancestry::new(&[Suffix {
@@ -52,8 +40,6 @@ fn populated(reach: Reach) -> ShardRecord {
             end: 12,
         }])
         .unwrap(),
-        label: Some(committed()),
-        binding: Some(binding(b"incarn-7")),
         ..base
     }
 }
@@ -739,6 +725,11 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write() 
     assert_eq!(commits(&store), before);
     assert_eq!(stored(&store).1, read, "the shard record stays at g");
     assert!(!volume_held(&store, next.volume));
+    assert_eq!(
+        store.0.borrow().requests(&Key::Volume(read.active)),
+        0,
+        "the step sends no request on the superseded volume's record"
+    );
     for refused in [short, early] {
         assert_eq!(
             reconciler(&store).supersede(shard(), ended(b"incarn-9"), refused),

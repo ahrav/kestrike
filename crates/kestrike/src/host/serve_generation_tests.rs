@@ -11,10 +11,11 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{Reconciler, Successor, Supersession};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
+use crate::failover::restart::tests::shard_now;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
-use crate::host::recover::{Recovery, Role, survey};
+use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
 use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
@@ -100,10 +101,6 @@ fn successor(held: &ShardRecord) -> Successor {
         layout: attached.layout,
         era: attached.events[0].era,
     }
-}
-
-fn shard_now(store: &Shared) -> ShardRecord {
-    crate::failover::restart::tests::shard_now(store)
 }
 
 fn commits(store: &Shared) -> usize {
@@ -258,13 +255,7 @@ fn successor_tenure<'a>(
         arena,
         (&successor_inputs(), |_| local.clone()),
     );
-    match recovery {
-        Recovery::Tenure(tenure) => (*tenure, control),
-        Recovery::Ended(ended) => {
-            panic!("the successor ended {:?} {:?}", ended.exit, ended.refusal)
-        }
-        Recovery::Waits => panic!("the successor waits"),
-    }
+    (tenure(recovery), control)
 }
 
 fn fill_refused(
