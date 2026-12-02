@@ -2594,12 +2594,57 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         },
     );
     let label = Labeled::Committed(own);
-    let nominal = vec![(0, 4096), (4096, 4096)];
+    let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
     assert_eq!(
         labeled_attach(&store, label, (named, layout), None),
-        (MetadataOutcome::Open, nominal)
+        (MetadataOutcome::Open, blocks(8))
     );
     let clean = store.borrow().clone();
+    assert_eq!(
+        labeled_attach(&store, label, (named, layout), Some(12_288)).0,
+        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        "a failed read of another position beside a matching root is no pass"
+    );
+    for (at, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
+        use super::super::super::device::DeviceStatus;
+        use super::super::super::device::sim::Fault;
+        let ended = relaunched_under(
+            sourced(),
+            (&store, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                let mut faulted = false;
+                for _ in 0..64 {
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    if let Some(&(token, _)) = submitted(control, Operation::Read)
+                        .iter()
+                        .find(|(_, start)| *start == at)
+                    {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                        break;
+                    }
+                    control.tick(1);
+                }
+                assert!(faulted, "the nominal read at byte {at} was faulted");
+                load(volume, control);
+                assert!(
+                    prefix_reads(control).is_empty(),
+                    "no read past the root area"
+                );
+                assert_eq!(resident(storage), 0, "nothing restored");
+                assert_eq!(writes(control), 0, "no write");
+                volume.metadata_outcome()
+            },
+        );
+        assert_eq!(
+            ended,
+            MetadataOutcome::SlotUnreadable { slot },
+            "an unread nominal slot beside a matching root leaves the other positions unverified"
+        );
+    }
+    assert!(*store.borrow() == clean, "the medium is unchanged");
     let zeroed = |bytes: &mut Vec<u8>| bytes[..root_area() as usize].fill(0);
     let damaged = |bytes: &mut Vec<u8>| {
         bytes[8] ^= 0x01;
@@ -2619,8 +2664,16 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         rooted(bytes, super::super::super::recovery::FormatId([0x5a; 16]));
     };
     let own_elsewhere = |bytes: &mut Vec<u8>| rooted(bytes, own);
+    let beside = |bytes: &mut Vec<u8>, format| {
+        use super::super::super::volume_fixture::root_of_unit;
+        let root = root_of_unit(16_384, format, 3, Slot::B);
+        bytes[16_384..32_768].copy_from_slice(&root);
+    };
+    let mixed = |bytes: &mut Vec<u8>| {
+        beside(bytes, super::super::super::recovery::FormatId([0x5a; 16]));
+    };
+    let own_beside = |bytes: &mut Vec<u8>| beside(bytes, own);
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
-    let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
     for (case, plant, ended, reads) in [
         (
             "blank",
@@ -2639,6 +2692,18 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             &own_elsewhere,
             MetadataOutcome::FormatMismatch,
             blocks(4),
+        ),
+        (
+            "a matching root beside another enrollment's root at another position",
+            &mixed,
+            MetadataOutcome::OtherDevice,
+            blocks(8),
+        ),
+        (
+            "a matching root beside the label's own root at another position",
+            &own_beside,
+            MetadataOutcome::FormatMismatch,
+            blocks(8),
         ),
         (
             "damaged version",

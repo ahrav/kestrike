@@ -805,6 +805,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.metadata.format = [&a, &probed]
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
+                    if labeled && !sealed {
+                        let unread = [(Slot::A, &a), (Slot::B, &probed)]
+                            .into_iter()
+                            .find_map(|(slot, probed)| probed.is_none().then_some(slot));
+                        if let Some(slot) = unread {
+                            return self.end(MetadataOutcome::SlotUnreadable { slot });
+                        }
+                        return self.scan((a, probed), Slot::B.block(), None);
+                    }
                     self.metadata.phase = Phase::Rooted;
                 }
             }
@@ -820,7 +829,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.decided(&a, &probed);
     }
 
-    /// Stages the read of the scan's next slot B candidate above area block `after`. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A. Once each candidate was read, the bootstrap ends the saved `warm` outcome if present and otherwise decides `pair`.
+    /// Stages the read of the scan's next slot B candidate above area block `after`. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A. Once each candidate was read, the bootstrap ends the saved `warm` outcome if present, enters `Phase::Rooted` on a warm bootstrap without one, and otherwise decides `pair`.
     fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
         if self.metadata.area.block_write() == BlockWrite::Atomic
             && let Some(outcome) = self.elsewhere(&pair, after)
@@ -837,6 +846,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.metadata.phase = Phase::Scan { pair, block, warm };
             }
             (None, Some(outcome)) => self.end(outcome),
+            (None, None) if self.warm_rooting() => self.metadata.phase = Phase::Rooted,
             (None, None) => self.decided(&pair.0, &pair.1),
         }
     }
