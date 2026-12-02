@@ -374,6 +374,7 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
         (Hdd, (0x1d0f, 0xcd01), Some(true), false),
     ];
     for (kind, pci, deletion, admitted) in rows {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let mut setup = Setup::new();
         let mut written = mappings_tests::sample(None);
         let nvme = written.nvme.as_mut().unwrap();
