@@ -1497,11 +1497,10 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
 #[test]
 fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
     use super::super::volume_fixture::Device;
-    use super::suffix_rewrite_tests::LIMITS;
-    use super::warm::sim_tests::layout;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
     let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
-    let own = (shard(), session().get());
+    let own = (shard(), predecessor_session().get());
     let later = (shard(), session_at(3, 4).get());
     let generation = (shard(), session_at(2, 3).get());
     assert_eq!(
@@ -1514,7 +1513,7 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
             let store = media(MEDIA);
-            let authority = ServingAuthority::fixture_under(session());
+            let authority = ServingAuthority::fixture_under(predecessor_session());
             let (mut volume, control) =
                 attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
             bootstrap(&mut volume, &control);
@@ -1525,8 +1524,8 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                 end: 16,
             };
             let identity = (Crc32c::detect(), log_shard);
-            let opened =
-                storage.with_suffix(|log| log.open(identity, (LIMITS, &layout()), suffix, 0));
+            let opened = storage
+                .with_suffix(|log| log.open(identity, (SUFFIX_LIMITS, &layout()), suffix, 0));
             assert_eq!(opened, Ok(true), "premise: the log opens");
             let mut dev = Device { volume, control };
             drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
