@@ -8,8 +8,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, FLOORS_HELP, HELP, REPORT_HELP, Reporter, Standard, TICKET_HELP, checkout_sources,
-    command, lane, refused, unresolved, usage,
+    CHECK_HELP, FLOORS_HELP, HELP, REPORT_HELP, Reporter, TICKET_HELP, Unbuffered,
+    checkout_sources, command, lane, refused, run, unresolved, usage,
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
@@ -961,32 +961,79 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
         .open("/dev/null")
         .expect("the null device opens for writing");
     let mut err = Vec::new();
-    let mut out = Standard(read_only.as_fd());
+    let mut out = Unbuffered(read_only.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 120);
     assert_eq!(
         String::from_utf8(err).expect("the error stream is UTF-8"),
         "measurement-frame: standard output: Bad file descriptor (os error 9)\n"
     );
     let mut err = Vec::new();
-    let mut out = Standard(writable.as_fd());
+    let mut out = Unbuffered(writable.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
     assert!(err.is_empty());
     let mut out = Vec::new();
-    let mut err = Standard(read_only.as_fd());
+    let mut err = Unbuffered(read_only.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
     assert!(!out.is_empty());
     for name in ["no command", "a negative count"] {
         let mut out = Vec::new();
-        let mut err = Standard(read_only.as_fd());
+        let mut err = Unbuffered(read_only.as_fd());
         assert_eq!(
             through(name, &mut sources, &mut out, &mut err),
             120,
             "{name}"
         );
-        let mut err = Standard(writable.as_fd());
+        let mut err = Unbuffered(writable.as_fd());
         assert_eq!(through(name, &mut sources, &mut out, &mut err), 2, "{name}");
         assert!(out.is_empty(), "{name}");
     }
+}
+
+const ROLE: &str = "KESTRIKE_FRAME_COMMAND_ROLE";
+const ROLE_FILTER: &str = "measurement_frame::command::tests::role_of_the_closed_streams";
+
+#[test]
+fn closed_standard_streams_take_every_byte() {
+    let scratch = Scratch::new("command-closed");
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &scratch.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "closed 0 2 2"
+    );
+}
+
+#[test]
+fn role_of_the_closed_streams() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(scratch) = std::env::var_os(ROLE) else {
+        return;
+    };
+    // SAFETY: `close` takes no pointer, and this process runs this case alone on one test thread, so
+    // no other thread writes to descriptors 1 and 2 while `run` does.
+    let closed = unsafe { (libc::close(1), libc::close(2)) };
+    let state = if closed == (0, 0) { "closed" } else { "open" };
+    let help = run(&top(), &[OsString::from("--help")]);
+    let usage = run(&top(), &[OsString::from("frob")]);
+    let refusal = run(&top(), &["check", "--base", ""].map(OsString::from));
+    File::create_new(Path::new(&scratch).join("result"))
+        .and_then(|mut result| write!(result, "{state} {help} {usage} {refusal}"))
+        .expect("the result is written");
 }
 
 #[test]
