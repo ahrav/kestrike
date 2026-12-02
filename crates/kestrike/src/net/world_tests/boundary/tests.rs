@@ -246,12 +246,12 @@ fn collision_run(root: u64, plan: Option<super::super::Plan>, label: &str) -> Re
 ///
 /// # Errors
 ///
-/// Each error begins with `root {root}: `.
-fn witnessed(ran: &Ran, root: u64) -> Result<(), String> {
+/// Each error begins with `{label}: `.
+fn witnessed(ran: &Ran, label: &str) -> Result<(), String> {
     let counts = false_positives(ran);
     let Some(counted) = collision_turn(&counts) else {
         return Err(format!(
-            "root {root}: no collision formed: false positives {:?} to {:?}, at most {:?}",
+            "{label}: no collision formed: false positives {:?} to {:?}, at most {:?}",
             counts.first(),
             counts.last(),
             counts.iter().max()
@@ -262,20 +262,21 @@ fn witnessed(ran: &Ran, root: u64) -> Result<(), String> {
     let issued = ran.first(ActionKind::Get, |outcome| outcome > 0);
     if !matches!((collected, issued), (Some(collected), Some(issued)) if collected < issued) {
         return Err(format!(
-            "root {root}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
+            "{label}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
         ));
     }
     if !matches!(issued, Some(issued) if issued <= counted) {
         return Err(format!(
-            "root {root}: the false positive was counted at turn {counted}, the read issued at turn {issued:?}"
+            "{label}: the false positive was counted at turn {counted}, the read issued at turn {issued:?}"
         ));
     }
     Ok(())
 }
 
 fn root_line(root: u64, plan: Option<super::super::Plan>) -> Result<String, String> {
-    let ran = collision_run(root, plan, &format!("root {root}"))?;
-    witnessed(&ran, root)?;
+    let label = format!("root {root}");
+    let ran = collision_run(root, plan, &label)?;
+    witnessed(&ran, &label)?;
     Ok(format!(
         "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
     ))
@@ -322,13 +323,14 @@ pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
 fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
     let label = format!("root {ROOT}");
     let ran = collision_run(ROOT, None, &label).unwrap();
-    assert_eq!(witnessed(&ran, ROOT), Ok(()));
+    assert_eq!(witnessed(&ran, &label), Ok(()));
     assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
+    let label = format!("root {ROOT} with the keys apart");
     let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
     assert!(uncounted(&apart), "{:?}", false_positives(&apart));
-    let refused = witnessed(&apart, ROOT).unwrap_err();
+    let refused = witnessed(&apart, &label).unwrap_err();
     assert!(
-        refused.starts_with(&format!("root {ROOT}: no collision formed")),
+        refused.starts_with(&format!("{label}: no collision formed")),
         "{refused}"
     );
 }
@@ -344,6 +346,7 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
         &[0, 2, 0, 1],
         &[0, 1, 2, 1],
         &[0, 1, 2],
+        &[0, 2],
         &[1, 1],
         &[0, 0],
         &[],
@@ -472,7 +475,7 @@ fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
     let judged = |edit: &dyn Fn(&mut Ran)| {
         let mut ran = collision_run(ROOT, None, &label).unwrap();
         edit(&mut ran);
-        witnessed(&ran, ROOT)
+        witnessed(&ran, &label)
     };
     assert_eq!(judged(&|_| ()), Ok(()));
     let order = |collected: Option<usize>, issued: Option<usize>| {
