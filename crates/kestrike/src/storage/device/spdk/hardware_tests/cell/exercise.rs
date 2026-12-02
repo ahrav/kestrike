@@ -398,6 +398,10 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 /// the end record of the latest earlier start whose open was not refused. A start with neither an open record nor a
 /// tenure record lets the search continue; a start with a tenure record and no open record ends the search with
 /// `false`.
+///
+/// # Errors
+///
+/// `clean` returns an error if a visited open or tenure record lacks a start record for the same ordinal.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -412,11 +416,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
     for before in before {
+        started(dir, before, base)?;
         match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => {}
             Some(_) => return Ok(end_status(dir, before, base)? == Some(0)),
             None => {
-                started(dir, before, base)?;
                 if entered(dir, before, base)? {
                     return Ok(false);
                 }

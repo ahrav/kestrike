@@ -1254,6 +1254,8 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         cut: None,
     };
     let noted = |ordinal: u64, open, owner_file| {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
         cycle.publish(
             "open",
             ordinal,
@@ -1308,6 +1310,16 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         Ok(true),
         "a refused start is no tenure"
     );
+    let start = dir.join(record_name("start", 1));
+    let held = std::fs::read(&start).unwrap();
+    std::fs::remove_file(&start).unwrap();
+    assert_eq!(
+        clean(dir, 3, &third, base),
+        Err("no start record stands".to_owned()),
+        "an open record and a clean end record with no start record"
+    );
+    std::fs::write(&start, held).unwrap();
+    assert_eq!(clean(dir, 3, &third, base), Ok(true));
     let path = dir.join(record_name("end", 1));
     let repeated = clean_line.replace("\"status\":0", "\"status\":0,\"status\":1");
     std::fs::write(&path, repeated).unwrap();
@@ -1348,7 +1360,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     std::fs::write(dir.join("cell-open"), "").unwrap();
     assert_eq!(
         last_start(dir).unwrap(),
-        0,
+        3,
         "a staged name and another name"
     );
     cycle.publish(
@@ -1374,7 +1386,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "a malformed open name"
     );
     std::fs::remove_file(dir.join("cell-open.01")).unwrap();
-    assert_eq!(last_start(dir).unwrap(), 1);
+    assert_eq!(last_start(dir).unwrap(), 3);
 }
 
 #[test]
@@ -1857,6 +1869,10 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
         stop: None,
         cut: None,
     };
+    for ordinal in [2, 5] {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
+    }
     cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
     cycle.publish("end", 2, &end_record(base, 2, Ended::Clean));
     cycle.publish("open", 5, &open_record(base, 5, &record(Opened::Refused)));
