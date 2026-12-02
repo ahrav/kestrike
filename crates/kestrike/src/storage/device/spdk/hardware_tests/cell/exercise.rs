@@ -51,9 +51,9 @@ a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
-reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
-IOMMU, stop exits 1 while a custody mark of this boot stands, which the owner writes ahead of its attach
-and a proven stop removes. stop exits 1 otherwise.
+reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
+while a custody mark of this boot stands: the owner writes it ahead of its attach on a host with no IOMMU and
+behind an unproven driver stop on every host, and a proven stop removes it. stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
 RESULT's first_hit_ms and refill_s are null where check runs under another boot than the start or outside the
 host's time namespace.";

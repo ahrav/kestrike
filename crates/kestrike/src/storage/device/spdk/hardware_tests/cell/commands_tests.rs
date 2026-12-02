@@ -11,11 +11,13 @@ use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
-    custody_held, entered, filled, lifecycle, mark_cleared, patterned, peer, prelaunch,
-    prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of, settle_step,
-    settled_by, stated, stop_run, stopped, taken, unit_env, within_state,
+    custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by, patterned,
+    peer, prelaunch, prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of,
+    settle_step, settled_by, stated, stop_run, stopped, taken, unit_env, within_state, yielded,
 };
-use super::exercise::{Exercise, end_record, open_record, record_name, start_record};
+use super::exercise::{
+    Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
+};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
@@ -287,7 +289,7 @@ fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
         "no start left an open record and stop ended no unit"
     );
     assert_eq!(custody_exit(exit, dir, Some(BOOT), true), 0);
-    super::measure::custody_begun(dir, BOOT, true).unwrap();
+    taken(dir, 1, BOOT, true).unwrap();
     for (run, no_iommu) in [(0, true), (1, true), (2, false)] {
         assert_eq!(
             custody_exit(exit, dir, Some(BOOT), no_iommu),
@@ -703,6 +705,81 @@ fn an_owner_run_by_hand_behind_a_start_that_never_launched_keeps_the_mark() {
     let scratch = marked_by_start(false);
     assert!(!refused_cleared(scratch.path(), 1, Some(BOOT.to_owned())));
     assert!(custody_held(scratch.path(), BOOT));
+}
+
+/// After an unproven driver stop, `yielded` establishes or preserves the boot's custody mark, retains the owner lock
+/// and calls no release; `custody_exit` then returns 1.
+#[test]
+fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() {
+    let _quiet = Quiet::enter();
+    for early in [false, true] {
+        let scratch = match early {
+            true => marked_by_start(true),
+            false => Scratch::new(),
+        };
+        let dir = scratch.path();
+        assert_eq!(custody_held(dir, BOOT), early);
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let mut released = false;
+        let release = || {
+            released = true;
+            Ok(())
+        };
+        let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
+        let custody = (Some(BOOT.to_owned()), early);
+        assert!(!yielded(dir, custody, unproven, lock, release));
+        assert!(custody_held(dir, BOOT), "early {early}");
+        assert_eq!(custody_exit(0, dir, Some(BOOT), early), 1);
+        assert!(!released, "early {early}");
+        let second = OwnerLock::acquire(dir).map(drop);
+        let second = second.map_err(|error| error.kind());
+        assert_eq!(second, Err(std::io::ErrorKind::WouldBlock));
+    }
+}
+
+/// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls
+/// `release`. It returns true only when the teardown finished, the mark is cleared and `release` succeeded.
+#[test]
+fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_each_step() {
+    let _quiet = Quiet::enter();
+    use super::measure::Stopped::{Clean, Unfinished};
+    let unfinished = || Unfinished("the arena stayed held".to_owned());
+    let boot = || Some(BOOT.to_owned());
+    let cases = [
+        (unfinished(), boot(), true, false),
+        (Clean, boot(), true, true),
+        (Clean, boot(), false, false),
+    ];
+    for (stopped, boot, frees, clean) in cases {
+        let scratch = marked_by_start(true);
+        let dir = scratch.path();
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let mut released = false;
+        let release = || {
+            released = true;
+            frees.then_some(()).ok_or("release: refused".to_owned())
+        };
+        assert_eq!(yielded(dir, (boot, true), stopped, lock, release), clean);
+        assert!(released);
+        assert!(!custody_held(dir, BOOT));
+        assert!(!dir.join(record_name("took", 1)).exists());
+        assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
+    }
+    let scratch = marked_by_start(true);
+    let dir = scratch.path();
+    let mut released = false;
+    let release = || {
+        released = true;
+        Ok(())
+    };
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(!yielded(dir, (None, true), Clean, lock, release));
+    assert!(released && custody_held(dir, BOOT), "an unknown boot id");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(yielded(dir, (boot(), false), Clean, lock, || Ok(())));
+    assert!(!custody_held(dir, BOOT), "no mark is written");
 }
 
 #[test]
@@ -1172,5 +1249,56 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
     assert_eq!(
         peer(&cell.exercise).map(drop),
         Err("KESTRIKE_CELL_PEER_OPEN is unreadable".to_owned())
+    );
+}
+
+#[test]
+fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let cold = OpenRecord {
+        open: Opened::Cold,
+        owner_file: false,
+        ..opened(Opened::Warm)
+    };
+    let stands = |record: &OpenRecord| {
+        let line = open_record(&base, 1, record);
+        Ok(Some((Opening::parse(&line).unwrap(), line)))
+    };
+    for (record, accepted) in [
+        (opened(Opened::Warm), true),
+        (cold, true),
+        (opened(Opened::Refused), false),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(opened_by(stands(&record), &mut out), accepted);
+        let line = open_record(&base, 1, &record);
+        assert_eq!(String::from_utf8(out).unwrap(), format!("\nOPEN {line}"));
+        let mut full: &mut [u8] = &mut [];
+        assert!(!opened_by(stands(&record), &mut full), "an unwritten line");
+    }
+    let mut out = Vec::new();
+    assert!(
+        !opened_by(Ok(None), &mut out),
+        "a unit ended with no record"
+    );
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    assert!(!opened_by(late, &mut out));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(end_published(dir, 1, Ended::Clean), 0);
+    assert_eq!(end_status(dir, 1), Ok(Some(0)));
+    assert_eq!(end_published(dir, 2, Ended::Failed), 1);
+    assert_eq!(end_status(dir, 2), Ok(Some(1)));
+    std::fs::create_dir(dir.join(record_name("end", 3))).unwrap();
+    assert_eq!(
+        end_published(dir, 3, Ended::Clean),
+        1,
+        "an unpublished record"
     );
 }

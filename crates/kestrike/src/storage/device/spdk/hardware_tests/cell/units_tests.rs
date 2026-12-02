@@ -301,6 +301,7 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
     assert_eq!(end_record(1, Ended::Failed), end);
     for (kind, line) in [("start", start), ("open", open), ("end", end)] {
+        assert_eq!(record_name(kind, 1), format!("cell-{kind}.1"));
         std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
     }
     assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);

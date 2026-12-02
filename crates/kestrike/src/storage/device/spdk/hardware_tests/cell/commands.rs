@@ -333,12 +333,40 @@ pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: 
     if held { 1 } else { exit }
 }
 
-/// When `no_iommu_allowed()` returns true, `custody_cleared` attempts to clear the current boot's custody mark and reports failure on stderr. Otherwise, it returns true.
-fn custody_cleared(_lock: &OwnerLock, dir: &Path) -> bool {
-    if !no_iommu_allowed() {
-        return true;
+/// For `Stopped::Unproven(_)`, `yielded` retains `lock` until process exit because the driver may still reach the device.
+pub(crate) fn yielded(
+    dir: &Path,
+    (boot, early): (Option<String>, bool),
+    stopped: Stopped,
+    lock: OwnerLock,
+    release: impl FnOnce() -> Result<(), String>,
+) -> bool {
+    if matches!(stopped, Stopped::Unproven(_)) {
+        let kept = match boot {
+            Some(boot) => custody_ended(dir, &boot, early, Ok(((), stopped))),
+            None => {
+                Err("a driver's stop is unproven and the host's boot id is unreadable".to_owned())
+            }
+        };
+        match kept {
+            Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) | Err(why) => {
+                eprintln!("cell: {why}");
+            }
+            Ok((_, Stopped::Clean)) => {}
+        }
+        std::mem::forget(lock);
+        return false;
     }
-    mark_cleared(dir, boot_id())
+    let cleared = !early || mark_cleared(dir, boot);
+    drop(lock);
+    let freed = release().map_err(|error| eprintln!("cell: {error}"));
+    match stopped {
+        Stopped::Clean => cleared && freed.is_ok(),
+        Stopped::Unfinished(why) | Stopped::Unproven(why) => {
+            eprintln!("cell: {why}");
+            false
+        }
+    }
 }
 
 pub(crate) fn took_record(ordinal: u64, boot: &str) -> String {
@@ -531,21 +559,22 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
-    if !idle {
-        std::mem::forget((env, arena, lock));
-        return false;
-    }
-    if let Err(error) = finish(env, arena) {
-        eprintln!("cell: {error}");
-        std::mem::forget(lock);
-        return false;
-    }
-    let cleared = custody_cleared(&lock, dir);
-    drop(lock);
-    let freed = binder(base)
-        .release(serial, None)
-        .map_err(|error| eprintln!("cell: release: {error}"));
-    served && freed.is_ok() && cleared
+    let stopped = match idle {
+        false => {
+            std::mem::forget((env, arena));
+            Stopped::Unproven("a driver's stop is unproven".to_owned())
+        }
+        true => match finish(env, arena) {
+            Ok(()) => Stopped::Clean,
+            Err(unfinished) => Stopped::Unfinished(unfinished),
+        },
+    };
+    let freed = || {
+        let freed = binder(base).release(serial, None);
+        freed.map(drop).map_err(|error| format!("release: {error}"))
+    };
+    let custody = (Some(boot), no_iommu_allowed());
+    yielded(dir, custody, stopped, lock, freed) && served
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -569,14 +598,20 @@ fn owner_command(var: Var<'_>) -> i32 {
         true => Ended::Clean,
         false => Ended::Failed,
     };
-    let status = i32::from(ended == Ended::Failed);
-    let line = end_record(ordinal, ended);
-    let dir = &exercise.base.state;
-    let published = state::publish(dir, &record_name("end", ordinal), line.as_bytes());
+    let exit = end_published(&exercise.base.state, ordinal, ended);
     drop(serving);
-    match published {
-        Ok(()) => status,
-        Err(_) => 1,
+    exit
+}
+
+/// `end_published` returns exit status 1 if publication fails or `ended` equals `Ended::Failed`; otherwise it returns 0.
+pub(crate) fn end_published(dir: &Path, ordinal: u64, ended: Ended) -> i32 {
+    let line = end_record(ordinal, ended);
+    match state::publish(dir, &record_name("end", ordinal), line.as_bytes()) {
+        Ok(()) => i32::from(ended == Ended::Failed),
+        Err(error) => {
+            eprintln!("cell: the end record: {:?}", error.kind());
+            1
+        }
     }
 }
 
@@ -632,6 +667,23 @@ pub(crate) fn prelaunch<T>(
     eprintln!("cell: {why}");
     release();
     Some(1)
+}
+
+/// `opened_by` returns `true` exactly when `tagged` writes and flushes the `OPEN` line to `out` successfully and
+/// `opening.open != Opened::Refused`.
+pub(crate) fn opened_by(
+    opened: Result<Option<(Opening, String)>, String>,
+    out: &mut impl Write,
+) -> bool {
+    match opened {
+        Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
+            Ok(()) => return opening.open != Opened::Refused,
+            Err(error) => eprintln!("cell: standard output: {:?}", error.kind()),
+        },
+        Ok(None) => eprintln!("cell: the unit ended with no open record"),
+        Err(error) => eprintln!("cell: {error}"),
+    }
+    false
 }
 
 fn start_command(var: Var<'_>) -> i32 {
@@ -722,16 +774,8 @@ fn start_command(var: Var<'_>) -> i32 {
         .map_err(|unlaunched| unlaunched.to_string())
         .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
-    match opened {
-        Ok(Some((opening, line))) => {
-            match tagged(&mut std::io::stdout().lock(), "OPEN", line.trim_end()) {
-                Ok(()) if opening.open != Opened::Refused => return 0,
-                Ok(()) => {}
-                Err(error) => eprintln!("cell: standard output: {:?}", error.kind()),
-            }
-        }
-        Ok(None) => eprintln!("cell: the unit ended with no open record"),
-        Err(error) => eprintln!("cell: {error}"),
+    if opened_by(opened, &mut std::io::stdout().lock()) {
+        return 0;
     }
     let ceased = ceased(&mut units, base, ordinal, &mut clock_us);
     if let Err(error) = ceased {
