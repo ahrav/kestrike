@@ -1,13 +1,15 @@
 use std::ffi::OsString;
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, FLOORS_HELP, FLOORS_USAGE, HELP, USAGE, checkout_sources, command,
+    CHECK_HELP, CHECK_USAGE, FLOORS_HELP, FLOORS_USAGE, HELP, Standard, USAGE, checkout_sources,
+    command, refused, unresolved,
 };
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, READ_LIMIT, read_document};
@@ -20,6 +22,7 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load};
 use crate::paths::tests::Scratch;
+use crate::sizing_worksheet::evaluate_support::self_test_text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("command_recorded.json"))
@@ -79,18 +82,6 @@ fn tree(files: &[(&str, &[u8])]) -> Tree {
     Tree::new(&frame, &[], files)
 }
 
-/// `indented_by_one` writes `value` as Python's `json.dumps(value, indent=1)` with a line feed: members
-/// in document order, one space for each level.
-fn indented_by_one(value: &Value) -> String {
-    let mut text = String::new();
-    for line in json::indented_in_order(value).split('\n') {
-        let depth = line.len() - line.trim_start_matches(' ').len();
-        text.push_str(&line[depth / 2..]);
-        text.push('\n');
-    }
-    text
-}
-
 fn directory(path: &Path) {
     DirBuilder::new()
         .recursive(true)
@@ -122,7 +113,7 @@ impl Inputs {
                     if name == "log" {
                         json::line(&document)
                     } else {
-                        indented_by_one(&document)
+                        self_test_text(&document)
                     }
                 }
                 None => input(name),
@@ -159,8 +150,13 @@ fn ran(args: &[String], sources: &mut Sources) -> Ran {
     }
 }
 
+/// `placed` puts `inputs` at each `{inputs}` and `base` at each `{base}` of `text`, reading the
+/// placeholders of `text` alone, so a placed value stays as it is.
 fn placed(text: &str, inputs: &str, base: &str) -> String {
-    text.replace("{inputs}", inputs).replace("{base}", base)
+    text.split("{inputs}")
+        .map(|part| part.replace("{base}", base))
+        .collect::<Vec<_>>()
+        .join(inputs)
 }
 
 fn recorded_args(row: &Object, inputs: &str, base: &str) -> Vec<String> {
@@ -170,12 +166,12 @@ fn recorded_args(row: &Object, inputs: &str, base: &str) -> Vec<String> {
         .collect()
 }
 
-/// `expected` is the row's exit and streams, both streams with `{inputs}` and `{base}` placed and the
-/// document's `edits` applied.
+/// `expected` is the row's exit and streams, both streams with the document's `edits` applied and
+/// then `{inputs}` and `{base}` placed.
 fn expected(row: &Object, inputs: &str, base: &str) -> Ran {
     let stream = |name: &str| {
         let text = string(row.get(name).expect("a row holds both streams")).to_string();
-        edited_text(&placed(&text, inputs, base))
+        placed(&edited_text(&text), inputs, base)
     };
     let exit = match row.get("exit") {
         Some(Value::Integer(exit)) => exit.to_string().parse().expect("an exit fits a byte"),
@@ -233,7 +229,7 @@ fn the_usage_and_help_texts_are_the_recorded_ones_under_the_two_edits() {
 
 #[test]
 fn help_at_both_levels_prints_the_recorded_text_and_starts_nothing() {
-    idle(&["help", "check help"], "check");
+    idle(&["help", "long top help", "check help"], "check");
     idle(&["floors help"], "floors 4000");
 }
 
@@ -286,6 +282,7 @@ fn a_count_is_read_as_python_3_9_reads_an_integer_text() {
         let found = replayed(name, &mut sources, "");
         assert_eq!(found, replayed(plain, &mut sources, ""), "{name}");
     }
+    idle(&["a count of 4301 digits"], "a count of 4300 digits");
     let minus = row("a negative count of an Arabic-Indic digit");
     let script = expected(minus, "", "");
     assert_eq!(
@@ -314,6 +311,15 @@ fn the_command_refusals_and_the_count_read_stand_behind_the_four_reads() {
             "a negative count over a refused manifest",
             "a count above the largest over a refused manifest",
             "an empty base over a refused manifest",
+        ],
+        "check",
+    );
+    idle(
+        &[
+            "a negative count over a refused record",
+            "a count above the largest over a refused record",
+            "an empty base over a refused record",
+            "a ceiling past R6 over a refused catalog",
         ],
         "check",
     );
@@ -356,10 +362,6 @@ fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_a
     assert_eq!(tree.unread(), Vec::<String>::new());
 }
 
-fn owned(args: &[&str]) -> Vec<String> {
-    args.iter().map(|arg| (*arg).to_owned()).collect()
-}
-
 fn printed(found: &Ran) -> Object {
     match json::parse_unique(&found.out).expect("the line is JSON") {
         Value::Object(printed) => printed,
@@ -371,7 +373,10 @@ fn printed(found: &Ran) -> Object {
 fn the_floors_command_prints_the_4000_request_example() {
     let tree = Tree::committed(&[], &[]);
     let mut sources = tree.sources();
-    let found = ran(&owned(&["floors", "--requests", "4000"]), &mut sources);
+    let found = ran(
+        &["floors", "--requests", "4000"].map(String::from),
+        &mut sources,
+    );
     assert_eq!((found.exit, found.err.as_str()), (0, ""));
     let printed = printed(&found);
     let kinds: Vec<(String, String)> = members(printed.get("kinds").expect("the kinds"))
@@ -459,6 +464,39 @@ fn the_committed_records_check_and_a_report_writes_no_pass() {
     assert_eq!(tree.unread(), replies);
     replayed("a base with the log", &mut sources, &base);
     assert_eq!(tree.unread(), Vec::<String>::new());
+    let live = std::fs::read_to_string(top().join(LOG)).expect("the committed log reads");
+    let mut rewritten = json::parse_unique(&live).expect("the committed log is JSON");
+    let steps = json::parse_unique(&format!(
+        r#"[["set", ["statistics"], [{{"version": 1, "sha256": "{}"}}]]]"#,
+        "0".repeat(64)
+    ))
+    .expect("the edit is JSON");
+    edited(&mut rewritten, &steps);
+    let rewritten = self_test_text(&rewritten);
+    let refusal = "measurement-frame: refused: malformed measurement records: the statistics \
+                   revisions rewrite or drop an entry the earlier log holds\n";
+    for (at_base, at_head, err) in [
+        (Some(&live), &rewritten, ""),
+        (Some(&rewritten), &live, refusal),
+        (None, &rewritten, ""),
+    ] {
+        let files: Vec<(&str, &[u8])> = at_base.iter().map(|log| (LOG, log.as_bytes())).collect();
+        let tree = Tree::committed(&[], &files);
+        let base = commit(tree.root(), "base");
+        let head = tree.root().join(LOG);
+        if at_base.is_some() {
+            std::fs::remove_file(&head).expect("the committed log is removed");
+        }
+        written(&head, at_head.as_bytes());
+        assert_ne!(commit(tree.root(), "head"), base);
+        let mut sources = tree.sources();
+        let found = ran(&["check", "--base", &base].map(String::from), &mut sources);
+        assert_eq!(
+            (found.exit, found.err.as_str()),
+            (u8::from(!err.is_empty()) * 2, err)
+        );
+        assert_eq!(found.out.is_empty(), !err.is_empty());
+    }
 }
 
 #[test]
@@ -474,6 +512,52 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
         &["floors over a large-object ceiling past R6"],
         "floors 4000",
     );
+    idle(
+        &["floors 10 over a large-object ceiling past R6"],
+        "floors 10",
+    );
+    let steps = row("check over a large-object ceiling past R6")
+        .get("edits")
+        .map(members)
+        .and_then(|edits| edits.get("manifest"))
+        .expect("the row edits the manifest");
+    let (mut manifest, _) =
+        read_document(&top().join("scripts/hardware-profiles.json"), Form::Text)
+            .expect("the committed manifest reads");
+    edited(&mut manifest, steps);
+    let scratch = Scratch::new("command-ceiling");
+    let path = scratch.0.join("manifest.json");
+    written(&path, self_test_text(&manifest).as_bytes());
+    let path = path.to_str().expect("a scratch path is UTF-8");
+    let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
+    let replies = tree.unread();
+    assert!(!replies.is_empty());
+    for args in [&["check"][..], &["floors", "--requests", "10"]] {
+        let mut edited_args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        edited_args.extend(["--manifest".to_owned(), path.to_owned()]);
+        let found = ran(&edited_args, &mut sources);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: "measurement-frame: refused: malformed qualification: workload \
+                      large-object p99_ms over 5.0\n"
+                    .to_owned(),
+            },
+            "{args:?}"
+        );
+        assert_eq!(tree.unread(), replies, "{args:?}");
+    }
+    for args in [&["check"][..], &["floors", "--requests", "10"]] {
+        let found = ran(
+            &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+            &mut sources,
+        );
+        assert_eq!((found.exit, found.err.as_str()), (0, ""), "{args:?}");
+    }
+    assert_eq!(tree.unread(), Vec::<String>::new());
 }
 
 #[test]
@@ -602,5 +686,224 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
             "symlink loop from {}",
             scratch.0.join("loop").display()
         ))
+    );
+}
+
+#[test]
+fn a_top_that_does_not_resolve_is_refused_on_one_line() {
+    let scratch = Scratch::new("command-line");
+    let looped = scratch.0.join("a\nloop");
+    std::os::unix::fs::symlink("a\nloop", &looped).expect("the loop is made");
+    let error = checkout_sources(&looped, Vec::new())
+        .map(drop)
+        .expect_err("a loop does not resolve");
+    assert!(error.to_string().contains('\n'));
+    let mut err = Vec::new();
+    assert_eq!(refused(&mut err, &unresolved(&looped, &error)), 2);
+    let line = String::from_utf8(err).expect("the error stream is UTF-8");
+    assert!(
+        line.starts_with("measurement-frame: refused: the checkout "),
+        "{line}"
+    );
+    assert_eq!(line.matches('\n').count(), 1, "{line}");
+    assert!(line.ends_with("loop\n"), "{line}");
+}
+
+#[test]
+fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let read_only = File::open("/dev/null").expect("the null device opens for reading");
+    let writable = OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens for writing");
+    let mut err = Vec::new();
+    let mut out = Standard(read_only.as_fd());
+    assert_eq!(through("help", &mut sources, &mut out, &mut err), 120);
+    assert_eq!(
+        String::from_utf8(err).expect("the error stream is UTF-8"),
+        "measurement-frame: standard output: Bad file descriptor (os error 9)\n"
+    );
+    let mut err = Vec::new();
+    let mut out = Standard(writable.as_fd());
+    assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
+    assert!(err.is_empty());
+    let mut out = Vec::new();
+    let mut err = Standard(read_only.as_fd());
+    assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
+    assert!(!out.is_empty());
+    for name in ["no command", "a negative count"] {
+        let mut out = Vec::new();
+        let mut err = Standard(read_only.as_fd());
+        assert_eq!(
+            through(name, &mut sources, &mut out, &mut err),
+            120,
+            "{name}"
+        );
+        let mut err = Standard(writable.as_fd());
+        assert_eq!(through(name, &mut sources, &mut out, &mut err), 2, "{name}");
+        assert!(out.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn an_expected_stream_keeps_a_placed_path_as_it_is() {
+    let row = row("a ceiling past R6 over a refused catalog");
+    let inputs = "/scratch/measurement-frame.py/{base}";
+    let found = expected(row, inputs, "0123");
+    assert!(
+        found
+            .err
+            .contains("'/scratch/measurement-frame.py/{base}/obligations.json'"),
+        "{}",
+        found.err
+    );
+    assert!(recorded_args(row, inputs, "0123").contains(&format!("{inputs}/obligations.json")));
+}
+
+#[test]
+fn a_refusal_of_the_floors_check_or_of_prior_log_comes_through_as_itself() {
+    let listed = tree(&[]);
+    let mut sources = listed.sources();
+    replayed(
+        "floors over a log whose last statistics digest is wrong",
+        &mut sources,
+        "",
+    );
+    replayed("floors 4000", &mut sources, "");
+    let committed_tree = tree(&[]);
+    let base = commit(committed_tree.root(), "base");
+    let mut sources = committed_tree.sources();
+    replayed("a base that names no commit", &mut sources, "");
+    replayed("a base without a log", &mut sources, &base);
+}
+
+#[test]
+fn a_fault_of_a_read_comes_through_the_refusal_line_with_the_entry_s_own_sentence() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let replies = tree.unread();
+    let fault = row("a catalog whose records member is a number");
+    let prefix = "measurement-frame: refused: ";
+    let script = expected(fault, "", "");
+    assert_eq!((script.exit, script.out.as_str()), (2, ""));
+    assert!(script.err.starts_with(prefix), "{}", script.err);
+    let inputs = Inputs::of(fault);
+    let found = ran(&recorded_args(fault, &inputs.path(), ""), &mut sources);
+    let own = format!(
+        "{prefix}catalog {}/obligations.json holds records of type int, which holds no items\n",
+        inputs.path()
+    );
+    assert_ne!(own, script.err);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: own,
+        }
+    );
+    assert_eq!(tree.unread(), replies);
+    replayed("check", &mut sources, "");
+    assert_eq!(tree.unread(), Vec::<String>::new());
+}
+
+#[test]
+fn a_unique_prefix_selects_its_option_and_each_command_takes_its_own_options() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let prefixed = replayed("floors by unique prefixes", &mut sources, "");
+    assert_eq!(prefixed, replayed("floors 4000", &mut sources, ""));
+    for name in [
+        "an ambiguous prefix",
+        "an empty base by a prefix",
+        "check with the count of floors",
+        "floors with the base of check",
+    ] {
+        replayed(name, &mut sources, "");
+    }
+}
+
+#[test]
+fn an_attached_value_of_two_dashes_is_the_value_itself() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let usage = format!(
+        "{FLOORS_USAGE}\nmeasurement-frame floors: error: argument --requests: invalid int value: '--'\n"
+    );
+    for (name, script_exit, err) in [
+        (
+            "a base of two dashes attached",
+            2,
+            "measurement-frame: refused: revision '--' names no commit of this repository\n"
+                .to_owned(),
+        ),
+        ("a count of two dashes attached", 2, usage.clone()),
+        ("a count of two dashes attached and a later count", 0, usage),
+    ] {
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let script = expected(row, &inputs.path(), "");
+        assert_eq!(script.exit, script_exit, "{name}");
+        let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+        assert_ne!(found, script, "{name}");
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err,
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_attachment_to_the_short_help_is_the_usage_fault_of_the_long_help() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let replies = tree.unread();
+    for name in [
+        "an empty attachment to the long help",
+        "an empty attachment to the long help of check",
+        "an empty attachment to the long help of floors",
+    ] {
+        let long = replayed(name, &mut sources, "");
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let short: Vec<String> = recorded_args(row, &inputs.path(), "")
+            .into_iter()
+            .map(|arg| {
+                if arg == "--help=" {
+                    "-h=".to_owned()
+                } else {
+                    arg
+                }
+            })
+            .collect();
+        assert!(short.iter().any(|arg| arg == "-h="), "{name}");
+        assert_eq!(ran(&short, &mut sources), long, "{name}");
+    }
+    assert_eq!(tree.unread(), replies);
+}
+
+#[test]
+fn a_usage_fault_writes_a_code_point_unicode_13_leaves_unassigned_as_itself() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let row = row("a count of an unassigned character");
+    let inputs = Inputs::of(row);
+    let script = expected(row, &inputs.path(), "");
+    let own = script.err.replace("'\\u0378'", "'\u{378}'");
+    assert_ne!(own, script.err);
+    assert_eq!(
+        ran(&recorded_args(row, &inputs.path(), ""), &mut sources),
+        Ran {
+            exit: script.exit,
+            out: script.out,
+            err: own,
+        }
     );
 }

@@ -1,5 +1,11 @@
+//! One library entry serves the measurement frame's commands `check` and `floors`. [`command`] parses
+//! its arguments before any read, reads the manifest, the catalog and the records in that order, and
+//! writes each command's text once, behind every read and check; it returns 0, 2 or 120.
+
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
 use super::check::check;
@@ -14,7 +20,7 @@ use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, QUANTILES, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{self, Text, text};
 
 const TOOL: &str = "measurement-frame";
 const STREAM_FAILED: u8 = 120;
@@ -95,23 +101,49 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
 /// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with the
 /// process's standard output and standard error. Where `top` does not resolve, `run` writes the refusal
-/// line to standard error and returns 2, or 120 where that write fails.
+/// line to standard error and returns 2, or 120 where that write fails. `run` returns 120 for a write
+/// that returns an error. A write past the soft file size limit returns `EFBIG` where the process
+/// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's
+/// default action that write ends the process.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
     match checkout_sources(top, std::env::vars_os().collect()) {
         Ok(mut sources) => {
             let root = sources.root().to_path_buf();
             command(&root, args, &mut sources, &mut out, &mut err)
         }
-        Err(error) => refused(
-            &mut err,
-            &Refusal::fault(text!(
-                "the checkout ",
-                Text::from_os(top.as_os_str()).repr(),
-                " does not resolve: ",
-                error.to_string()
-            )),
-        ),
+        Err(error) => refused(&mut err, &unresolved(top, &error)),
+    }
+}
+
+/// `unresolved` is the refusal of a `top` that does not resolve. It escapes each unprintable character
+/// of `error`'s text, so the refusal is one line.
+fn unresolved(top: &Path, error: &io::Error) -> Refusal {
+    Refusal::fault(text!(
+        "the checkout ",
+        Text::from_os(top.as_os_str()).repr(),
+        " does not resolve: ",
+        text::escaped(&error.to_string())
+    ))
+}
+
+/// `Standard` writes each slice to a fresh duplicate of a standard stream's descriptor, so a write to
+/// a descriptor opened for reading returns `EBADF`. Where the descriptor is closed, `Standard` takes
+/// every byte.
+struct Standard<'fd>(BorrowedFd<'fd>);
+
+impl Write for Standard<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.try_clone_to_owned() {
+            Ok(owned) => File::from(owned).write(bytes),
+            Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -208,7 +240,8 @@ fn commanded(
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
     match word {
         "check" => checked(values, sources, &records, &log, qualification),
-        _ => floors(values, sources, &records, &log, qualification),
+        "floors" => floors(values, sources, &records, &log, qualification),
+        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
 }
 
@@ -279,8 +312,8 @@ fn floors(
     Ok(format!("{}\n", json::line(&Value::Object(printed))))
 }
 
-/// `count` reads `text` as Python 3.9's `int` reads a text, each non-ASCII decimal digit as its ASCII
-/// digit.
+/// `count` reads `text` as Python 3.9's `int` reads a text under its default limit of 4,300 digits,
+/// leading zeros counted, each non-ASCII decimal digit as its ASCII digit.
 fn count(text: &Text) -> Result<Integer, String> {
     let digits = text.to_str().map_or_else(
         || text.clone(),

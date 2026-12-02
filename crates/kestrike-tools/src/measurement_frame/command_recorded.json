@@ -2,11 +2,14 @@
  "recorded": {
   "commit": "7b107b8e62e136b3884bc63047f8d813bfbad416",
   "python": "3.9.25",
-  "command": "import contextlib, hashlib, importlib.util, io, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom unittest import mock\n\nSOURCE = sys.argv[1]\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv = [\"scripts/measurement-frame.py\"]\n\n\ndef module(name, path):\n    spec = importlib.util.spec_from_file_location(name, path)\n    loaded = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(loaded)\n    return loaded\n\n\nmf = module(\"measurement_frame\", \"scripts/measurement-frame.py\")\nselftest = module(\"test_measurement_frame\", \"scripts/test-measurement-frame.py\")\nFILES = {\"manifest\": \"manifest.json\", \"obligations\": \"obligations.json\", \"frame\": \"records/frame.json\",\n         \"statistics\": \"records/statistics.json\", \"policy\": \"records/policy.json\", \"log\": \"records/revisions.json\"}\ncatalog = json.loads(Path(\"verification/obligations.json\").read_bytes())\ninputs = {\"manifest\": Path(\"scripts/hardware-profiles.json\").read_bytes().decode(),\n          \"obligations\": json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in catalog[\"records\"]]}) + \"\\n\"}\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    inputs[kind] = Path(f\"verification/measurement/{kind}.json\").read_bytes().decode()\ninputs[\"log\"] = Path(\"verification/measurement/revisions.json\").read_bytes().decode()\n\n\ndef encode(document):\n    return json.dumps(document, indent=1) + \"\\n\"\n\n\ndef written(name, document):\n    return json.dumps(document) if name == \"log\" else encode(document)\n\n\ndef apply(document, steps):\n    for operation, path, value in steps:\n        assert operation == \"set\"\n        parent = document\n        for key in path[:-1]:\n            parent = parent[key]\n        parent[path[-1]] = value\n    return document\n\n\nstatistics = apply(json.loads(inputs[\"statistics\"]), [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16],\n                                                      [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]])\nheld_statistics = hashlib.sha256(encode(statistics).encode()).hexdigest()\npolicy = apply(json.loads(inputs[\"policy\"]), [[\"set\", [\"statistics\", \"sha256\"], held_statistics]])\nheld_policy = hashlib.sha256(encode(policy).encode()).hexdigest()\nSMALL = {\"statistics\": [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16], [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]],\n         \"policy\": [[\"set\", [\"statistics\", \"sha256\"], held_statistics]],\n         \"log\": [[\"set\", [\"statistics\", -1, \"sha256\"], held_statistics], [\"set\", [\"policy\", -1, \"sha256\"], held_policy]]}\nbuilt, built_log = selftest.build(statistics=lambda s: s[\"familywise_alpha\"].update(value=1e-16, status=\"accepted\"))\nheld = selftest.held(built)\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    edited = apply(json.loads(inputs[kind]), SMALL.get(kind, []))\n    data = inputs[kind].encode() if kind not in SMALL else written(kind, edited).encode()\n    assert held[f\"verification/measurement/{kind}.json\"] == data, kind\nassert json.dumps(built_log) == written(\"log\", apply(json.loads(inputs[\"log\"]), SMALL[\"log\"]))\nCEILING = {\"manifest\": [[\"set\", [\"qualification\", \"workloads\", \"large-object\", \"p99_ms\"], 8.0]]}\nREWRITTEN = encode({**json.loads(inputs[\"log\"]), \"statistics\": [{\"version\": 1, \"sha256\": \"0\" * 64}]})\nB = [\"--records\", \"{inputs}/records\", \"--manifest\", \"{inputs}/manifest.json\", \"--obligations\", \"{inputs}/obligations.json\"]\nrows = [\n    {\"name\": \"help\", \"args\": [\"-h\", \"check\", *B]},\n    {\"name\": \"check help\", \"args\": [\"check\", \"-h\", *B]},\n    {\"name\": \"floors help\", \"args\": [\"floors\", \"--help\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"no command\", \"args\": []},\n    {\"name\": \"another word\", \"args\": [\"frob\"]},\n    {\"name\": \"no count\", \"args\": [\"floors\", *B]},\n    {\"name\": \"no integer\", \"args\": [\"floors\", \"--requests\", \"x\", *B]},\n    {\"name\": \"a usage fault over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"x\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count with a sign, spaces, a separator and Arabic-Indic digits\",\n     \"args\": [\"floors\", \"--requests\", \" +\\u0664_000 \", *B]},\n    {\"name\": \"a count of minus zero\", \"args\": [\"floors\", \"--requests\", \"-0\", *B]},\n    {\"name\": \"a count with two separators in a row\", \"args\": [\"floors\", \"--requests\", \"1__0\", *B]},\n    {\"name\": \"a negative count of an Arabic-Indic digit\", \"args\": [\"floors\", \"--requests\", \"-\\u0665\", *B],\n     \"differs\": \"f\"},\n    {\"name\": \"check\", \"args\": [\"check\", *B]},\n    {\"name\": \"floors 4000\", \"args\": [\"floors\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"floors 0\", \"args\": [\"floors\", \"--requests\", \"0\", *B]},\n    {\"name\": \"floors at the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551615\", *B]},\n    {\"name\": \"floors above the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B],\n     \"differs\": \"c\"},\n    {\"name\": \"a negative count\", \"args\": [\"floors\", \"--requests\", \"-1\", *B]},\n    {\"name\": \"a negative count over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"-1\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count above the largest over a refused manifest\",\n     \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B], \"directories\": [\"manifest\"]},\n    {\"name\": \"a small accepted alpha\", \"args\": [\"floors\", \"--requests\", \"10\", *B], \"edits\": SMALL},\n    {\"name\": \"check over a large-object ceiling past R6\", \"args\": [\"check\", *B], \"edits\": CEILING},\n    {\"name\": \"floors over a large-object ceiling past R6\", \"args\": [\"floors\", \"--requests\", \"4000\", *B],\n     \"edits\": CEILING},\n    {\"name\": \"a ceiling past R6 over a refused record\", \"args\": [\"check\", *B], \"edits\": CEILING,\n     \"directories\": [\"frame\"]},\n    {\"name\": \"a refused manifest, catalog and record\", \"args\": [\"check\", *B],\n     \"directories\": [\"manifest\", \"obligations\", \"frame\"]},\n    {\"name\": \"a refused catalog and record\", \"args\": [\"check\", *B], \"directories\": [\"obligations\", \"frame\"]},\n    {\"name\": \"a refused record\", \"args\": [\"check\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"an empty base\", \"args\": [\"check\", \"--base\", \"\", *B]},\n    {\"name\": \"an empty base over a refused manifest\", \"args\": [\"check\", \"--base\", \"\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a base with the log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": inputs[\"log\"]},\n    {\"name\": \"a base with a rewritten log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": REWRITTEN},\n    {\"name\": \"a base without a log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": None},\n]\n\n\ndef run(row):\n    with tempfile.TemporaryDirectory() as scratch:\n        (Path(scratch) / \"records\").mkdir()\n        for name, text in inputs.items():\n            path = Path(scratch) / FILES[name]\n            if name in row.get(\"directories\", ()):\n                path.mkdir()\n            elif name in row.get(\"edits\", {}):\n                path.write_text(written(name, apply(json.loads(text), row[\"edits\"][name])))\n            else:\n                path.write_bytes(text.encode())\n        args = [arg.replace(\"{inputs}\", scratch) for arg in row[\"args\"]]\n        out, err = io.StringIO(), io.StringIO()\n        with contextlib.ExitStack() as stack:\n            if \"committed\" in row:\n                committed = row[\"committed\"]\n                prior = stack.enter_context(mock.patch.object(\n                    mf, \"prior_log\", return_value=None if committed is None else json.loads(committed)))\n            stack.enter_context(contextlib.redirect_stdout(out))\n            stack.enter_context(contextlib.redirect_stderr(err))\n            try:\n                code = mf.main(args)\n            except SystemExit as stop:\n                code = stop.code\n        if \"committed\" in row:\n            prior.assert_called_once_with(\"{base}\")\n        return {**row, \"exit\": code, \"stdout\": out.getvalue().replace(scratch, \"{inputs}\"),\n                \"stderr\": err.getvalue().replace(scratch, \"{inputs}\")}\n\n\nrecorded = [run(row) for row in rows]\nby_name = {row[\"name\"]: row for row in recorded}\ntexts = {}\nfor level, name in ((\"\", \"help\"), (\"check \", \"check help\"), (\"floors \", \"floors help\")):\n    texts[f\"{level}usage\"] = by_name[name][\"stdout\"].split(\"\\n\", 1)[0]\n    texts[f\"{level}help\"] = by_name[name][\"stdout\"]\nEDITS = [[\"measurement-frame.py\", \"measurement-frame\"], [\"{check,floors,report,ticket}\", \"{check,floors}\"],\n         [\"'check', 'floors', 'report', 'ticket'\", \"'check', 'floors'\"]]\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, check=True, text=True).stdout.strip()\ndocument = {\"recorded\": {\"commit\": commit, \"python\": sys.version.split()[0], \"command\": SOURCE,\n                         \"run\": 'python3 -I -B -c \"$RECORDER\" \"$RECORDER\"',\n                         \"differs\": {\"c\": \"the row floors above the largest holds the script's output, beside which \"\n                                          \"the entry refuses the count with its own sentence\",\n                                     \"f\": \"the row a negative count of an Arabic-Indic digit holds the script's \"\n                                          \"output, beside which the entry gives the usage fault of a value the \"\n                                          \"option lacks, a defect of the shared reader\"}},\n            \"edits\": EDITS, \"texts\": texts, \"inputs\": inputs, \"rows\": recorded}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
+  "command": "import contextlib, hashlib, importlib.util, io, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom unittest import mock\n\nSOURCE = sys.argv[1]\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv = [\"scripts/measurement-frame.py\"]\n\n\ndef module(name, path):\n    spec = importlib.util.spec_from_file_location(name, path)\n    loaded = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(loaded)\n    return loaded\n\n\nmf = module(\"measurement_frame\", \"scripts/measurement-frame.py\")\nselftest = module(\"test_measurement_frame\", \"scripts/test-measurement-frame.py\")\nFILES = {\"manifest\": \"manifest.json\", \"obligations\": \"obligations.json\", \"frame\": \"records/frame.json\",\n         \"statistics\": \"records/statistics.json\", \"policy\": \"records/policy.json\", \"log\": \"records/revisions.json\"}\ncatalog = json.loads(Path(\"verification/obligations.json\").read_bytes())\ninputs = {\"manifest\": Path(\"scripts/hardware-profiles.json\").read_bytes().decode(),\n          \"obligations\": json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in catalog[\"records\"]]}) + \"\\n\"}\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    inputs[kind] = Path(f\"verification/measurement/{kind}.json\").read_bytes().decode()\ninputs[\"log\"] = Path(\"verification/measurement/revisions.json\").read_bytes().decode()\n\n\ndef encode(document):\n    return json.dumps(document, indent=1) + \"\\n\"\n\n\ndef written(name, document):\n    return json.dumps(document) if name == \"log\" else encode(document)\n\n\ndef apply(document, steps):\n    for operation, path, value in steps:\n        assert operation == \"set\"\n        parent = document\n        for key in path[:-1]:\n            parent = parent[key]\n        parent[path[-1]] = value\n    return document\n\n\nstatistics = apply(json.loads(inputs[\"statistics\"]), [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16],\n                                                      [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]])\nheld_statistics = hashlib.sha256(encode(statistics).encode()).hexdigest()\npolicy = apply(json.loads(inputs[\"policy\"]), [[\"set\", [\"statistics\", \"sha256\"], held_statistics]])\nheld_policy = hashlib.sha256(encode(policy).encode()).hexdigest()\nSMALL = {\"statistics\": [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16], [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]],\n         \"policy\": [[\"set\", [\"statistics\", \"sha256\"], held_statistics]],\n         \"log\": [[\"set\", [\"statistics\", -1, \"sha256\"], held_statistics], [\"set\", [\"policy\", -1, \"sha256\"], held_policy]]}\nbuilt, built_log = selftest.build(statistics=lambda s: s[\"familywise_alpha\"].update(value=1e-16, status=\"accepted\"))\nheld = selftest.held(built)\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    edited = apply(json.loads(inputs[kind]), SMALL.get(kind, []))\n    data = inputs[kind].encode() if kind not in SMALL else written(kind, edited).encode()\n    assert held[f\"verification/measurement/{kind}.json\"] == data, kind\nassert json.dumps(built_log) == written(\"log\", apply(json.loads(inputs[\"log\"]), SMALL[\"log\"]))\nCEILING = {\"manifest\": [[\"set\", [\"qualification\", \"workloads\", \"large-object\", \"p99_ms\"], 8.0]]}\nREWRITTEN = encode({**json.loads(inputs[\"log\"]), \"statistics\": [{\"version\": 1, \"sha256\": \"0\" * 64}]})\nB = [\"--records\", \"{inputs}/records\", \"--manifest\", \"{inputs}/manifest.json\", \"--obligations\", \"{inputs}/obligations.json\"]\nrows = [\n    {\"name\": \"help\", \"args\": [\"-h\", \"check\", *B]},\n    {\"name\": \"check help\", \"args\": [\"check\", \"-h\", *B]},\n    {\"name\": \"floors help\", \"args\": [\"floors\", \"--help\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"no command\", \"args\": []},\n    {\"name\": \"another word\", \"args\": [\"frob\"]},\n    {\"name\": \"no count\", \"args\": [\"floors\", *B]},\n    {\"name\": \"no integer\", \"args\": [\"floors\", \"--requests\", \"x\", *B]},\n    {\"name\": \"a usage fault over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"x\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count with a sign, spaces, a separator and Arabic-Indic digits\",\n     \"args\": [\"floors\", \"--requests\", \" +\\u0664_000 \", *B]},\n    {\"name\": \"a count of minus zero\", \"args\": [\"floors\", \"--requests\", \"-0\", *B]},\n    {\"name\": \"a count with two separators in a row\", \"args\": [\"floors\", \"--requests\", \"1__0\", *B]},\n    {\"name\": \"a negative count of an Arabic-Indic digit\", \"args\": [\"floors\", \"--requests\", \"-\\u0665\", *B],\n     \"differs\": \"f\"},\n    {\"name\": \"check\", \"args\": [\"check\", *B]},\n    {\"name\": \"floors 4000\", \"args\": [\"floors\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"floors 0\", \"args\": [\"floors\", \"--requests\", \"0\", *B]},\n    {\"name\": \"floors at the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551615\", *B]},\n    {\"name\": \"floors above the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B],\n     \"differs\": \"c\"},\n    {\"name\": \"a negative count\", \"args\": [\"floors\", \"--requests\", \"-1\", *B]},\n    {\"name\": \"a negative count over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"-1\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count above the largest over a refused manifest\",\n     \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B], \"directories\": [\"manifest\"]},\n    {\"name\": \"a small accepted alpha\", \"args\": [\"floors\", \"--requests\", \"10\", *B], \"edits\": SMALL},\n    {\"name\": \"check over a large-object ceiling past R6\", \"args\": [\"check\", *B], \"edits\": CEILING},\n    {\"name\": \"floors over a large-object ceiling past R6\", \"args\": [\"floors\", \"--requests\", \"4000\", *B],\n     \"edits\": CEILING},\n    {\"name\": \"a ceiling past R6 over a refused record\", \"args\": [\"check\", *B], \"edits\": CEILING,\n     \"directories\": [\"frame\"]},\n    {\"name\": \"a refused manifest, catalog and record\", \"args\": [\"check\", *B],\n     \"directories\": [\"manifest\", \"obligations\", \"frame\"]},\n    {\"name\": \"a refused catalog and record\", \"args\": [\"check\", *B], \"directories\": [\"obligations\", \"frame\"]},\n    {\"name\": \"a refused record\", \"args\": [\"check\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"an empty base\", \"args\": [\"check\", \"--base\", \"\", *B]},\n    {\"name\": \"an empty base over a refused manifest\", \"args\": [\"check\", \"--base\", \"\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a base with the log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": inputs[\"log\"]},\n    {\"name\": \"a base with a rewritten log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": REWRITTEN},\n    {\"name\": \"a base without a log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": None},\n    {\"name\": \"long top help\", \"args\": [\"--help\", \"check\", *B]},\n    {\"name\": \"an empty attachment to the long help\", \"args\": [\"--help=\"]},\n    {\"name\": \"an empty attachment to the long help of check\", \"args\": [\"check\", \"--help=\", *B]},\n    {\"name\": \"an empty attachment to the long help of floors\", \"args\": [\"floors\", \"--help=\", \"--requests\", \"4\", *B]},\n    {\"name\": \"floors 10\", \"args\": [\"floors\", \"--requests\", \"10\", *B]},\n    {\"name\": \"floors 10 over a large-object ceiling past R6\", \"args\": [\"floors\", \"--requests\", \"10\", *B],\n     \"edits\": CEILING},\n    {\"name\": \"a ceiling past R6 over a refused catalog\", \"args\": [\"check\", *B], \"edits\": CEILING,\n     \"directories\": [\"obligations\"]},\n    {\"name\": \"an empty base over a refused record\", \"args\": [\"check\", \"--base\", \"\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"a negative count over a refused record\", \"args\": [\"floors\", \"--requests\", \"-1\", *B],\n     \"directories\": [\"frame\"]},\n    {\"name\": \"a count above the largest over a refused record\",\n     \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"floors over a log whose last statistics digest is wrong\", \"args\": [\"floors\", \"--requests\", \"4000\", *B],\n     \"edits\": {\"log\": [[\"set\", [\"statistics\", -1, \"sha256\"], \"0\" * 64]]}},\n    {\"name\": \"a base that names no commit\", \"args\": [\"check\", \"--base\", \"no-such-revision\", *B]},\n    {\"name\": \"a catalog whose records member is a number\", \"args\": [\"check\", *B],\n     \"edits\": {\"obligations\": [[\"set\", [\"records\"], 5]]}, \"differs\": \"b\"},\n    {\"name\": \"floors by unique prefixes\", \"args\": [\"floors\", \"--req\", \"4000\", \"--rec\", \"{inputs}/records\", \"--man\",\n                                               \"{inputs}/manifest.json\", \"--obl\", \"{inputs}/obligations.json\"]},\n    {\"name\": \"an ambiguous prefix\", \"args\": [\"floors\", \"--re\", \"4000\", *B]},\n    {\"name\": \"an empty base by a prefix\", \"args\": [\"check\", \"--b\", \"\", *B]},\n    {\"name\": \"check with the count of floors\", \"args\": [\"check\", \"--requests\", \"4\", *B]},\n    {\"name\": \"floors with the base of check\", \"args\": [\"floors\", \"--requests\", \"4\", \"--base\", \"x\", *B]},\n    {\"name\": \"a base of two dashes attached\", \"args\": [\"check\", \"--base=--\", *B], \"differs\": \"h\"},\n    {\"name\": \"a count of two dashes attached\", \"args\": [\"floors\", \"--requests=--\", *B], \"differs\": \"h\"},\n    {\"name\": \"a count of two dashes attached and a later count\",\n     \"args\": [\"floors\", \"--requests=--\", \"--requests\", \"0\", *B], \"differs\": \"h\"},\n    {\"name\": \"a count of an unassigned character\", \"args\": [\"floors\", \"--requests\", \"\\u0378\", *B], \"differs\": \"j\"},\n    {\"name\": \"a count of 4300 digits\", \"args\": [\"floors\", \"--requests\", \"0\" * 4299 + \"1\", *B]},\n    {\"name\": \"a count of 4301 digits\", \"args\": [\"floors\", \"--requests\", \"0\" * 4300 + \"1\", *B]},\n]\n\n\ndef run(row):\n    with tempfile.TemporaryDirectory() as scratch:\n        (Path(scratch) / \"records\").mkdir()\n        for name, text in inputs.items():\n            path = Path(scratch) / FILES[name]\n            if name in row.get(\"directories\", ()):\n                path.mkdir()\n            elif name in row.get(\"edits\", {}):\n                path.write_text(written(name, apply(json.loads(text), row[\"edits\"][name])))\n            else:\n                path.write_bytes(text.encode())\n        args = [arg.replace(\"{inputs}\", scratch) for arg in row[\"args\"]]\n        out, err = io.StringIO(), io.StringIO()\n        with contextlib.ExitStack() as stack:\n            if \"committed\" in row:\n                committed = row[\"committed\"]\n                prior = stack.enter_context(mock.patch.object(\n                    mf, \"prior_log\", return_value=None if committed is None else json.loads(committed)))\n            stack.enter_context(contextlib.redirect_stdout(out))\n            stack.enter_context(contextlib.redirect_stderr(err))\n            try:\n                code = mf.main(args)\n            except SystemExit as stop:\n                code = stop.code\n        if \"committed\" in row:\n            prior.assert_called_once_with(\"{base}\")\n        return {**row, \"exit\": code, \"stdout\": out.getvalue().replace(scratch, \"{inputs}\"),\n                \"stderr\": err.getvalue().replace(scratch, \"{inputs}\")}\n\n\nrecorded = [run(row) for row in rows]\nby_name = {row[\"name\"]: row for row in recorded}\ntexts = {}\nfor level, name in ((\"\", \"help\"), (\"check \", \"check help\"), (\"floors \", \"floors help\")):\n    texts[f\"{level}usage\"] = by_name[name][\"stdout\"].split(\"\\n\", 1)[0]\n    texts[f\"{level}help\"] = by_name[name][\"stdout\"]\nEDITS = [[\"measurement-frame.py\", \"measurement-frame\"], [\"{check,floors,report,ticket}\", \"{check,floors}\"],\n         [\"'check', 'floors', 'report', 'ticket'\", \"'check', 'floors'\"]]\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, check=True, text=True).stdout.strip()\ndocument = {\"recorded\": {\"commit\": commit, \"python\": sys.version.split()[0], \"command\": SOURCE,\n                         \"run\": 'python3 -I -B -c \"$RECORDER\" \"$RECORDER\"',\n                         \"differs\": {\"b\": \"the row a catalog whose records member is a number holds the script's \"\n                                          \"output, whose sentence behind the refusal line is the interpreter's, beside \"\n                                          \"which the entry writes its own sentence\",\n                                     \"c\": \"the row floors above the largest holds the script's output, beside which \"\n                                          \"the entry refuses the count with its own sentence\",\n                                     \"f\": \"the row a negative count of an Arabic-Indic digit holds the script's \"\n                                          \"output, beside which the entry gives the usage fault of a value the \"\n                                          \"option lacks, a defect of the shared reader\",\n                                     \"h\": \"the rows of two dashes attached hold the script's output, where the \"\n                                          \"parser of Python 3.9 takes an attached -- as no value; beside them the \"\n                                          \"entry reads -- as the value, as Python 3.13 does\",\n                                     \"j\": \"the row a count of an unassigned character holds the script's output, \"\n                                          \"which escapes a code point Unicode 13.0 leaves unassigned; beside it the \"\n                                          \"entry writes the code point as itself\"}},\n            \"edits\": EDITS, \"texts\": texts, \"inputs\": inputs, \"rows\": recorded}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
   "run": "python3 -I -B -c \"$RECORDER\" \"$RECORDER\"",
   "differs": {
+   "b": "the row a catalog whose records member is a number holds the script's output, whose sentence behind the refusal line is the interpreter's, beside which the entry writes its own sentence",
    "c": "the row floors above the largest holds the script's output, beside which the entry refuses the count with its own sentence",
-   "f": "the row a negative count of an Arabic-Indic digit holds the script's output, beside which the entry gives the usage fault of a value the option lacks, a defect of the shared reader"
+   "f": "the row a negative count of an Arabic-Indic digit holds the script's output, beside which the entry gives the usage fault of a value the option lacks, a defect of the shared reader",
+   "h": "the rows of two dashes attached hold the script's output, where the parser of Python 3.9 takes an attached -- as no value; beside them the entry reads -- as the value, as Python 3.13 does",
+   "j": "the row a count of an unassigned character holds the script's output, which escapes a code point Unicode 13.0 leaves unassigned; beside it the entry writes the code point as itself"
   }
  },
  "edits": [
@@ -674,6 +677,471 @@
    "exit": 0,
    "stdout": "{\n \"open\": [\n  \"the envelope declares no n_max\",\n  \"the envelope declares no volume_size_bytes\",\n  \"the envelope declares no iops\",\n  \"the envelope declares no host_sharing\",\n  \"the envelope declares no platform_row\",\n  \"the envelope declares no cpu_family\",\n  \"the envelope declares no workload_sha256\",\n  \"the frame names no frozen population manifest\",\n  \"familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation\",\n  \"power 0.9 is provisional, so every result is discovery, not powered confirmation\",\n  \"the statistics version declares no horizon block count\",\n  \"the statistics version declares no sample size from the power target\",\n  \"the statistics version declares no plateau bands\",\n  \"the statistics version declares no calibration drift band\",\n  \"the statistics version declares no comparison strata\",\n  \"the statistics version declares no budget bound\",\n  \"F declares no accepted percentile\",\n  \"F declares no accepted budget_ms\",\n  \"the policy declares no fill_band\",\n  \"the policy declares no fill_window_s\",\n  \"the policy declares no full_load_window_s\",\n  \"the policy declares no request_deadline_ms\",\n  \"H declares no edge threshold for p50\",\n  \"the request tail declares no edge threshold for p50\",\n  \"the request tail declares no edge threshold for p90\",\n  \"the request tail declares no edge threshold for p99\",\n  \"the request tail declares no edge threshold for p999\",\n  \"the policy names no readiness-review class list\",\n  \"the policy declares no foreground reservation for the calibration's worker slots\",\n  \"the policy names no campaign authority, budget or host-hour limit\",\n  \"first_safe_hit declares no normalization\",\n  \"first_safe_hit declares no boundary\",\n  \"first_safe_hit declares no smallest_effect\",\n  \"retained_hit_recovery declares no normalization\",\n  \"retained_hit_recovery declares no boundary\",\n  \"retained_hit_recovery declares no smallest_effect\",\n  \"sustained_fill_readiness declares no normalization\",\n  \"sustained_fill_readiness declares no boundary\",\n  \"sustained_fill_readiness declares no smallest_effect\",\n  \"rto declares no normalization\",\n  \"rto declares no boundary\",\n  \"rto declares no smallest_effect\",\n  \"request_tail declares no normalization\",\n  \"request_tail declares no boundary\",\n  \"request_tail declares no smallest_effect\",\n  \"origin_demand declares no normalization\",\n  \"origin_demand declares no boundary\",\n  \"origin_demand declares no smallest_effect\",\n  \"goodput declares no normalization\",\n  \"goodput declares no boundary\",\n  \"goodput declares no smallest_effect\",\n  \"held_capacity declares no normalization\",\n  \"held_capacity declares no boundary\",\n  \"held_capacity declares no smallest_effect\",\n  \"peak_ram declares no normalization\",\n  \"peak_ram declares no boundary\",\n  \"peak_ram declares no smallest_effect\",\n  \"fill_latency declares no normalization\",\n  \"fill_latency declares no smallest_effect\",\n  \"25 budget rows hold no accepted budget and read unscored\"\n ]\n}\n",
    "stderr": ""
+  },
+  {
+   "name": "long top help",
+   "args": [
+    "--help",
+    "check",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "usage: measurement-frame.py [-h] {check,floors,report,ticket} ...\n\nCheck the measurement frame and report a campaign against it.\n\npositional arguments:\n  {check,floors,report,ticket}\n\noptional arguments:\n  -h, --help            show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "name": "an empty attachment to the long help",
+   "args": [
+    "--help="
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py [-h] {check,floors,report,ticket} ...\nmeasurement-frame.py: error: argument -h/--help: ignored explicit argument ''\n"
+  },
+  {
+   "name": "an empty attachment to the long help of check",
+   "args": [
+    "check",
+    "--help=",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py check [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] [--base BASE]\nmeasurement-frame.py check: error: argument -h/--help: ignored explicit argument ''\n"
+  },
+  {
+   "name": "an empty attachment to the long help of floors",
+   "args": [
+    "floors",
+    "--help=",
+    "--requests",
+    "4",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument -h/--help: ignored explicit argument ''\n"
+  },
+  {
+   "name": "floors 10",
+   "args": [
+    "floors",
+    "--requests",
+    "10",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "{\"requests\": 10, \"kinds\": {\"p50\": \"edge\", \"p90\": \"edge\", \"p99\": \"beyond the sample\", \"p999\": \"beyond the sample\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "floors 10 over a large-object ceiling past R6",
+   "args": [
+    "floors",
+    "--requests",
+    "10",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "edits": {
+    "manifest": [
+     [
+      "set",
+      [
+       "qualification",
+       "workloads",
+       "large-object",
+       "p99_ms"
+      ],
+      8.0
+     ]
+    ]
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: malformed qualification: workload large-object p99_ms over 5.0\n"
+  },
+  {
+   "name": "a ceiling past R6 over a refused catalog",
+   "args": [
+    "check",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "edits": {
+    "manifest": [
+     [
+      "set",
+      [
+       "qualification",
+       "workloads",
+       "large-object",
+       "p99_ms"
+      ],
+      8.0
+     ]
+    ]
+   },
+   "directories": [
+    "obligations"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: catalog '{inputs}/obligations.json' is not a regular file\n"
+  },
+  {
+   "name": "an empty base over a refused record",
+   "args": [
+    "check",
+    "--base",
+    "",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "frame"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: frame PosixPath('{inputs}/records/frame.json') is not a regular file\n"
+  },
+  {
+   "name": "a negative count over a refused record",
+   "args": [
+    "floors",
+    "--requests",
+    "-1",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "frame"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: frame PosixPath('{inputs}/records/frame.json') is not a regular file\n"
+  },
+  {
+   "name": "a count above the largest over a refused record",
+   "args": [
+    "floors",
+    "--requests",
+    "18446744073709551616",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "frame"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: frame PosixPath('{inputs}/records/frame.json') is not a regular file\n"
+  },
+  {
+   "name": "floors over a log whose last statistics digest is wrong",
+   "args": [
+    "floors",
+    "--requests",
+    "4000",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "edits": {
+    "log": [
+     [
+      "set",
+      [
+       "statistics",
+       -1,
+       "sha256"
+      ],
+      "0000000000000000000000000000000000000000000000000000000000000000"
+     ]
+    ]
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: malformed measurement records: statistics version 2 with SHA-256 f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64 is not its last logged revision\n"
+  },
+  {
+   "name": "a base that names no commit",
+   "args": [
+    "check",
+    "--base",
+    "no-such-revision",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: revision 'no-such-revision' names no commit of this repository\n"
+  },
+  {
+   "name": "a catalog whose records member is a number",
+   "args": [
+    "check",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "edits": {
+    "obligations": [
+     [
+      "set",
+      [
+       "records"
+      ],
+      5
+     ]
+    ]
+   },
+   "differs": "b",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: 'int' object is not iterable\n"
+  },
+  {
+   "name": "floors by unique prefixes",
+   "args": [
+    "floors",
+    "--req",
+    "4000",
+    "--rec",
+    "{inputs}/records",
+    "--man",
+    "{inputs}/manifest.json",
+    "--obl",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "{\"requests\": 4000, \"kinds\": {\"p50\": \"quantile\", \"p90\": \"quantile\", \"p99\": \"quantile\", \"p999\": \"edge\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "an ambiguous prefix",
+   "args": [
+    "floors",
+    "--re",
+    "4000",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: ambiguous option: --re could match --records, --requests\n"
+  },
+  {
+   "name": "an empty base by a prefix",
+   "args": [
+    "check",
+    "--b",
+    "",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: --base names no revision\n"
+  },
+  {
+   "name": "check with the count of floors",
+   "args": [
+    "check",
+    "--requests",
+    "4",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py [-h] {check,floors,report,ticket} ...\nmeasurement-frame.py: error: unrecognized arguments: --requests 4\n"
+  },
+  {
+   "name": "floors with the base of check",
+   "args": [
+    "floors",
+    "--requests",
+    "4",
+    "--base",
+    "x",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py [-h] {check,floors,report,ticket} ...\nmeasurement-frame.py: error: unrecognized arguments: --base x\n"
+  },
+  {
+   "name": "a base of two dashes attached",
+   "args": [
+    "check",
+    "--base=--",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "differs": "h",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: --base names no revision\n"
+  },
+  {
+   "name": "a count of two dashes attached",
+   "args": [
+    "floors",
+    "--requests=--",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "differs": "h",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: '<' not supported between instances of 'list' and 'int'\n"
+  },
+  {
+   "name": "a count of two dashes attached and a later count",
+   "args": [
+    "floors",
+    "--requests=--",
+    "--requests",
+    "0",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "differs": "h",
+   "exit": 0,
+   "stdout": "{\"requests\": 0, \"kinds\": {\"p50\": \"beyond the sample\", \"p90\": \"beyond the sample\", \"p99\": \"beyond the sample\", \"p999\": \"beyond the sample\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "a count of an unassigned character",
+   "args": [
+    "floors",
+    "--requests",
+    "\u0378",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "differs": "j",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument --requests: invalid int value: '\\u0378'\n"
+  },
+  {
+   "name": "a count of 4300 digits",
+   "args": [
+    "floors",
+    "--requests",
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "{\"requests\": 1, \"kinds\": {\"p50\": \"beyond the sample\", \"p90\": \"beyond the sample\", \"p99\": \"beyond the sample\", \"p999\": \"beyond the sample\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "a count of 4301 digits",
+   "args": [
+    "floors",
+    "--requests",
+    "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument --requests: invalid int value: '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001'\n"
   }
  ]
 }
