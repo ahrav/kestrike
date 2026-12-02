@@ -807,6 +807,25 @@ fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
     Some((record, session))
 }
 
+/// A `Some(Err(_))` probe result makes `relaunched_under` skip `relaunch_warm` and call
+/// `restored_judged(world, None)`.
+fn open_refused(
+    world: &Mixed<'_, '_, '_>,
+    (record, layout): (&ShardRecord, Layout),
+    successor: u64,
+) -> bool {
+    let session = crate::storage::session_at(record.generation.get(), record.attempts - 1);
+    assert_eq!(
+        session.get(),
+        successor,
+        "the probe loads under the successor's session"
+    );
+    matches!(
+        world.probe_warm((record, layout, session), |_| ()),
+        Some(Err(_))
+    )
+}
+
 /// On relaunch, `PAGES_FENCED` identifies `Warm::records` as the store of
 /// the successor's fenced pages.
 fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> u64 {
@@ -820,6 +839,13 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
         fenced => fenced.flatten(),
     };
     let coverage = fencing.as_ref().and_then(Fencing::coverage);
+    if open_refused(world, (&record, layout), session.get()) {
+        warm_state(world).probed = Some(Vec::new());
+        return match restored_judged(world, None) {
+            0 => 0,
+            _ => premised(world, false, LOADED_OPEN),
+        };
+    }
     let media = world.scene.control.shared_media();
     let loaded = world.relaunch_warm(now, (&record, layout, session), coverage);
     let shared = Rc::ptr_eq(&media, &world.scene.control.shared_media());

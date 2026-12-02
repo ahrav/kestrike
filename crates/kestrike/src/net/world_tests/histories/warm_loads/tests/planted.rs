@@ -713,3 +713,31 @@ fn a_covered_warm_successor_holds_a_fresh_invalidate() {
         assert!(passed, "holds at {root}: {terminal:?}");
     }
 }
+
+thread_local! {
+    static OWNER_STARTED: Cell<bool> = const { Cell::new(true) };
+}
+
+fn relaunch_wide_under_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let ran = relaunched_under(world, now, CAPPED);
+    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    ran
+}
+
+static REFUSED_OPEN: [Step; 16] = replaced(
+    WL3_WIDE,
+    "relaunch-capped",
+    step("relaunch-capped", relaunchable, relaunch_wide_under_capped),
+);
+
+#[test]
+fn a_refused_open_of_an_earlier_tenures_checkpoint_fails_the_loss_rule_before_the_owner_starts() {
+    let lost = Expect::Violation(Obligation::Restart, LOST);
+    for root in ROOTS {
+        let first = run("refused-open", &REFUSED_OPEN, lost, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "refused-open at {root}");
+        assert_eq!(first, Ok(lost.failure()), "refused-open at {root}");
+        assert!(!OWNER_STARTED.with(Cell::get), "refused-open at {root}");
+    }
+}

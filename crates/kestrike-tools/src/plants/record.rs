@@ -387,3 +387,42 @@ pub(super) fn load_plant(
     }
     Ok(Plant { record, patch })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{FIELDS, field, keys, rules};
+    use crate::json::{self, Value};
+    use crate::text::Text;
+
+    const ID: &str = "i6-later-tenure-epoch";
+
+    fn miss_cause(document: &str) -> Value {
+        let Ok(Value::Object(record)) = json::parse_unique(document) else {
+            panic!("a plant record is one JSON object with no repeated member");
+        };
+        assert!(
+            keys(&record, &FIELDS),
+            "the record holds exactly its fields"
+        );
+        for (holds, rule) in rules(&Text::from(ID), &record) {
+            assert!(holds, "{rule}");
+        }
+        field(&record, "miss_cause").clone()
+    }
+
+    #[test]
+    fn the_stored_record_of_the_later_tenure_plant_holds_a_null_miss_cause() {
+        let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants");
+        let stored = fs::read_to_string(store.join(ID).join("plant.json"));
+        let stored = stored.expect("the stored record reads");
+        assert_eq!(miss_cause(&stored), Value::Null);
+        let member = r#""miss_cause": null"#;
+        assert_eq!(stored.matches(member).count(), 1);
+        let property = r#""miss_cause": {"cause": "property", "evidence": "a sentence"}"#;
+        let changed = miss_cause(&stored.replace(member, property));
+        assert!(matches!(changed, Value::Object(_)), "{changed:?}");
+    }
+}
