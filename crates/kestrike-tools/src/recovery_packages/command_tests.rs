@@ -668,6 +668,53 @@ fn the_stated_differences_give_the_entrys_own_outcome() {
     );
 }
 
+/// The recorded manifest is nested `json::MAX_DEPTH` deep. The entry reads it and its manifest check
+/// refuses the document, where the script refuses the text as no JSON. One level deeper, the entry's
+/// reader refuses the text.
+#[test]
+fn a_manifest_nested_to_the_readers_bound_is_read_and_checked() {
+    let name = "check_nested_manifest";
+    let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+    assert_eq!(
+        string(field(members(field(row(name), "files")), "manifest.json")),
+        nested(json::MAX_DEPTH)
+    );
+    let (_, script) = own(
+        name,
+        2,
+        "",
+        &refused("malformed hardware manifest: top-level keys"),
+    );
+    assert_eq!((script.exit, script.out.as_str()), (2, ""));
+    let no_json = "recovery-packages: refused: manifest {dir}/manifest.json is not JSON: ";
+    assert!(
+        script.err.starts_with(no_json) && script.err.contains("recursion"),
+        "{script:?}"
+    );
+    let scratch = Scratch::new("recovery-command");
+    let manifest = scratch.0.join("manifest.json");
+    create(&manifest, nested(json::MAX_DEPTH + 1).as_bytes());
+    let args = [
+        OsString::from("check"),
+        OsString::from("--manifest"),
+        manifest.clone().into_os_string(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&top(), &args, &mut out, &mut err);
+    let path = manifest.to_str().expect("a scratch path is UTF-8");
+    assert_eq!(
+        (exit, out.is_empty(), String::from_utf8(err).expect("UTF-8")),
+        (
+            2,
+            true,
+            refused(&format!(
+                "manifest {path} is not JSON: nesting deeper than the reader takes at byte {}",
+                json::MAX_DEPTH
+            ))
+        )
+    );
+}
+
 #[test]
 fn an_output_of_two_dashes_prints_the_receipt_and_writes_no_file() {
     let found = held("output_dashes");
