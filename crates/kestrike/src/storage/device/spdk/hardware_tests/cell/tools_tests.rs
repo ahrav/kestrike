@@ -123,6 +123,7 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         Ok(Output::Quiet),
         Ok(Output::Staged),
         Ok(Output::Over),
+        Ok(Output::Ended),
         Err(fault()),
     ] {
         for timely in [true, false] {
@@ -142,20 +143,27 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         assert_eq!(turn(named, Ok(Output::Over), waited, false), over);
     }
     assert_eq!(
-        turn(named, Ok(Output::Quiet), ended(3 << 8), true),
+        turn(named, Ok(Output::Ended), ended(3 << 8), true),
         Ok(Some(3))
     );
     assert_eq!(
-        turn(named, Ok(Output::Quiet), ended(libc::SIGKILL), true),
+        turn(named, Ok(Output::Ended), ended(libc::SIGKILL), true),
         refused("ended by a signal")
     );
     assert_eq!(turn(named, Ok(Output::Staged), ended(0), true), Ok(None));
     assert_eq!(turn(named, Ok(Output::Quiet), running(), true), Ok(None));
-    for output in [Output::Quiet, Output::Staged] {
-        assert_eq!(
-            turn(named, Ok(output), ended(0), false),
-            refused("ended at or past the limit")
-        );
+    for (output, late) in [
+        (Output::Ended, "ended at or past the limit"),
+        (
+            Output::Quiet,
+            "exited with its output open at or past the limit",
+        ),
+        (
+            Output::Staged,
+            "exited with its output open at or past the limit",
+        ),
+    ] {
+        assert_eq!(turn(named, Ok(output), ended(0), false), refused(late));
         assert_eq!(
             turn(named, Ok(output), running(), false),
             refused("unfinished at the limit")
@@ -200,11 +208,12 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
     let named = ("cell-out", 9);
     let unwaited = Err(format!("cell-out: its wait: {:?}", lost().kind()));
-    let outputs: [fn() -> io::Result<Output>; 4] = [
+    let outputs: [fn() -> io::Result<Output>; 5] = [
         || Ok(Output::Quiet),
         || Ok(Output::Staged),
         || Ok(Output::Over),
         || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        || Ok(Output::Ended),
     ];
     for output in outputs {
         for timely in [true, false] {
@@ -231,9 +240,63 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
         assert_eq!(child.calls, ["try_wait", "kill", "wait"], "{text}");
     }
     let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
-    let ended = watched(named, &mut child, || Ok(Output::Quiet), || true);
+    let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
     assert_eq!(ended, Ok(3));
     assert_eq!(child.calls, ["try_wait"; 2]);
+}
+
+/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a pipe that such a process holds open to the limit is named and yields no output.
+#[test]
+fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends_it() {
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let named = ("cell-out", 9);
+    assert_eq!(turn(named, Ok(Output::Quiet), exited(), true), Ok(None));
+    assert_eq!(turn(named, Ok(Output::Ended), Ok(None), true), Ok(None));
+
+    let scripted = |outputs: &[Output]| {
+        let mut outputs = outputs.to_vec().into_iter();
+        move || Ok(outputs.next().expect("an output for each turn"))
+    };
+    let mut child = Scripted::new([Ok(None), exited(), exited(), exited(), exited()]);
+    let turns = [
+        Output::Quiet,
+        Output::Quiet,
+        Output::Staged,
+        Output::Quiet,
+        Output::Ended,
+    ];
+    let ended = watched(named, &mut child, scripted(&turns), || true);
+    assert_eq!(ended, Ok(3));
+    assert_eq!(child.calls, ["try_wait"; 5]);
+    let mut child = Scripted::new([exited(), exited(), exited()]);
+    let mut readings = 0;
+    let timely = || {
+        readings += 1;
+        readings < 3
+    };
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
+    let open = "cell-out: exited with its output open at or past the limit".to_owned();
+    assert_eq!(ended, Err(open.clone()));
+    assert_eq!(
+        child.calls,
+        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
+    );
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let run = |body: &str, limit: u64| {
+        stand_in(&inputs, body);
+        tool(
+            (&inputs, &sh()),
+            &words,
+            ("cell-out", 4096),
+            (&mut clock(), limit),
+        )
+    };
+    let whole = Ok((0, "early\nlate\n".to_owned()));
+    assert_eq!(run("(sleep 0.3; echo late) & echo early", u64::MAX), whole);
+    assert_eq!(run("sleep 2 & echo early", 40), Err(open));
 }
 
 #[test]

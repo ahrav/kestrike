@@ -183,12 +183,13 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// `Staged` means the stage received the entire block. `Over` means the block exceeded the remaining byte budget.
+/// `Quiet` means the pipe held no byte within one `POLL` and stays open. `Staged` means the stage received the entire block. `Over` means the block exceeded the remaining byte budget. `Ended` means every writer has closed the pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Output {
     Quiet,
     Staged,
     Over,
+    Ended,
 }
 
 /// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout. It calls an interrupted `poll` again.
@@ -209,7 +210,7 @@ fn readable(pipe: &PipeReader) -> io::Result<bool> {
     }
 }
 
-/// `drained` moves one block of the child's output from `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. At the pipe's end, it sleeps for `POLL` and returns `Quiet`.
+/// `drained` moves one block of the child's output from `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. A poll with nothing ready returns `Quiet`. At the pipe's end, it sleeps for `POLL` and returns `Ended`.
 fn drained(pipe: &mut PipeReader, stage: &mut File, left: &mut u64) -> io::Result<Output> {
     if !readable(pipe)? {
         return Ok(Output::Quiet);
@@ -224,7 +225,7 @@ fn drained(pipe: &mut PipeReader, stage: &mut File, left: &mut u64) -> io::Resul
     match read {
         0 => {
             std::thread::sleep(POLL);
-            Ok(Output::Quiet)
+            Ok(Output::Ended)
         }
         read if read as u64 > *left => Ok(Output::Over),
         read => {
@@ -239,7 +240,7 @@ fn over(name: &str, budget: u64) -> String {
     format!("{name}: printed more than {budget} bytes")
 }
 
-/// `turn` gives a wait error precedence over an output error, and both take precedence over `timely`. While `timely` holds, `Staged` requests another turn even after the child exits. A `Quiet` turn returns the child's exit code, reports signal termination, or requests another turn if the child is still running.
+/// `turn` gives a wait error precedence over an output error, and both take precedence over `timely`. The capture ends at the pipe's end: while `timely` holds, an `Ended` turn returns the exit code of a child that has exited or reports its signal termination, and every other turn requests another one, a `Quiet` turn behind the child's exit included, since a process that inherited the pipe may still write. A turn that is not `timely` names what stood unfinished: the child, or the output of a child that has exited.
 pub(crate) fn turn(
     (name, budget): (&str, u64),
     output: io::Result<Output>,
@@ -250,11 +251,14 @@ pub(crate) fn turn(
         (_, Err(error)) => Err(format!("{name}: its wait: {:?}", error.kind())),
         (Ok(Output::Over), _) => Err(over(name, budget)),
         (Err(error), _) => Err(format!("{name}: its output: {:?}", error.kind())),
-        (Ok(Output::Staged), Ok(_)) | (Ok(Output::Quiet), Ok(None)) if timely => Ok(None),
-        (Ok(Output::Quiet), Ok(Some(status))) if timely => {
+        (Ok(Output::Ended), Ok(Some(status))) if timely => {
             (status.code().map(Some)).ok_or_else(|| format!("{name}: ended by a signal"))
         }
-        (Ok(_), Ok(Some(_))) => Err(format!("{name}: ended at or past the limit")),
+        (Ok(_), Ok(_)) if timely => Ok(None),
+        (Ok(Output::Ended), Ok(Some(_))) => Err(format!("{name}: ended at or past the limit")),
+        (Ok(_), Ok(Some(_))) => Err(format!(
+            "{name}: exited with its output open at or past the limit"
+        )),
         (Ok(_), Ok(None)) => Err(format!("{name}: unfinished at the limit")),
     }
 }
