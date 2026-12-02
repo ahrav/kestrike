@@ -207,6 +207,15 @@ pub(super) fn configure_binding<'l>(
     config: SpdkConfig,
     limits: crate::storage::ReservationLimits,
 ) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    configure_limited(binding, registration, config, Some(limits))
+}
+
+fn configure_limited<'l>(
+    binding: &NvmeBinding,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    limits: Option<crate::storage::ReservationLimits>,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
     let expected = recorded_identity(binding).unwrap();
     // SAFETY: `Scripted` must treat the dangling handle as opaque and run callbacks on the calling thread; the
     // caller must mark `binding.bdf` attached before calling `configure_binding`.
@@ -216,10 +225,43 @@ pub(super) fn configure_binding<'l>(
             binding.kind,
             &expected,
             config,
-            Some(limits),
+            limits,
             Some(own()),
             registration,
         )
+    }
+}
+
+#[test]
+fn an_attach_with_no_reservation_limits_refuses_ebs_and_attaches_single_reach_with_none() {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    for (index, recorded) in RECORDED.iter().enumerate() {
+        let bdf = format!("scripted:no-limits-{index}");
+        SCRIPT.take();
+        script_recorded(&bdf, recorded, 1 << 21);
+        let mut registration = registration_tests::ready(&env, &arena);
+        let configured = configure_limited(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            None,
+        );
+        let at = format!("{} on {:04x?}", recorded.kind, recorded.pci);
+        match configured {
+            Err(SpdkAttachError::ReservationLimits) if recorded.kind == DeviceKind::Ebs => {
+                assert!(!attached().contains(&bdf), "{at}: the refusal detached");
+            }
+            Err(SpdkAttachError::Unsupplied(_)) if unsupplied_row(recorded) => {}
+            Ok(disk) if recorded.kind != DeviceKind::Ebs && !unsupplied_row(recorded) => {
+                assert_eq!(disk.reservation_limits(), None, "{at}");
+                assert!(
+                    calls().contains(&Call::AllocQpair),
+                    "{at}: the driver attached"
+                );
+                stop(disk, registration);
+            }
+            other => panic!("{at}: {:?}", other.err()),
+        }
     }
 }
 
