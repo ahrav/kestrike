@@ -22,13 +22,13 @@
 use std::collections::BTreeSet;
 
 use super::device::sim::Event;
-use super::device::{CommandToken, Operation};
+use super::device::{CommandToken, Operation, slot_of};
 use super::evict_tests::drain;
 use super::oracle_custody_tests::{
     META, Watch, allocation, buffer, command, generated, held, identity, in_use, lengths,
 };
 use super::owner_fixture::{
-    CHUNK_LEN, QuiesceMode, SimControl, arena, invalidate, last_read, publish, storage,
+    BODY_CAP, CHUNK_LEN, QuiesceMode, SimControl, arena, invalidate, last_read, publish, storage,
 };
 use super::publish_tests::{TRIES, budget, key};
 use super::test_platform::TestPlatform;
@@ -227,14 +227,38 @@ fn attributed(obligation: Obligation) {
 }
 
 /// What one read did: its ending, its verified header, its handed-off
-/// bytes in event order, every response buffer it held at a tick, and the
-/// ticks it took.
+/// bytes in event order, every response buffer it held at a tick, in the
+/// order the ticks first saw them and flagged as [`first_seen`] flags
+/// them, and the ticks it took.
 struct Read {
     status: ReadStatus,
     info: Option<VerifiedReadInfo>,
     bytes: Vec<u8>,
-    buffers: BTreeSet<(u32, u64)>,
+    buffers: Vec<((u32, u64), bool)>,
     ticks: u32,
+}
+
+/// Folds one tick's `sample` of the buffers in use into `seen`, which keeps
+/// the order in which the samples first showed each index and incarnation.
+/// The flag beside a buffer says whether a sample showed its index out of
+/// use before a sample first showed the index's next incarnation, or at
+/// all when no later incarnation of the index was seen. The fold first
+/// flags the newest buffer of each index `sample` lacks, then adds, in
+/// `sample`'s order and unflagged, each buffer `seen` lacks.
+fn first_seen(seen: &mut Vec<((u32, u64), bool)>, sample: impl IntoIterator<Item = (u32, u64)>) {
+    let sample: Vec<_> = sample.into_iter().collect();
+    for at in 0..seen.len() {
+        let index = seen[at].0.0;
+        let newest = seen[at + 1..].iter().all(|(later, _)| later.0 != index);
+        if newest && sample.iter().all(|in_use| in_use.0 != index) {
+            seen[at].1 = true;
+        }
+    }
+    for buffer in sample {
+        if seen.iter().all(|&(known, _)| known != buffer) {
+            seen.push((buffer, false));
+        }
+    }
 }
 
 /// Ticks `op` to its `Done`, granting its next command after each chunk,
@@ -248,7 +272,7 @@ fn collected(
     mut beside: Option<&mut Device<'_, '_>>,
 ) -> Option<Read> {
     let (mut out, mut bytes, mut seen) = (Vec::with_capacity(8), Vec::new(), None);
-    let mut buffers = BTreeSet::new();
+    let mut buffers = Vec::with_capacity(4);
     for ticks in 1..=TICKS as u32 {
         let mut acts = Vec::with_capacity(4);
         let (mut beside_tick, mut beside_poll);
@@ -263,7 +287,7 @@ fn collected(
             acts.push(Act::new(Actor::Volume(1), &mut beside_poll));
         }
         let mut tick = || {
-            buffers.extend(in_use(arena).difference(before).copied());
+            first_seen(&mut buffers, in_use(arena).difference(before).copied());
             device.control.tick(64);
         };
         let mut poll = || {
@@ -333,15 +357,79 @@ pub(super) fn device_result(status: ReadStatus) -> Outcome {
     }
 }
 
-/// The read commands the device accepted since event `mark`.
-fn reads_since(control: &SimControl, mark: usize) -> Vec<CommandToken> {
-    control.events()[mark..]
+/// The read commands `events` accepted, in order. The flag beside a command
+/// says whether the device delivered its completion before it accepted the
+/// next read command of the same table slot, or at all when no later read
+/// command took the slot.
+fn accepted_reads(events: &[Event]) -> Vec<(CommandToken, bool)> {
+    events
         .iter()
-        .filter_map(|event| match event {
-            Event::Submitted(token, Operation::Read) => Some(*token),
-            _ => None,
+        .enumerate()
+        .filter_map(|(at, event)| {
+            let Event::Submitted(token, Operation::Read) = *event else {
+                return None;
+            };
+            let later = &events[at + 1..];
+            let reuse = later.iter().position(|next| {
+                matches!(*next, Event::Submitted(next, Operation::Read) if slot_of(next) == slot_of(token))
+            });
+            let own = &later[..reuse.unwrap_or(later.len())];
+            Some((token, own.contains(&Event::Delivered(token))))
         })
         .collect()
+}
+
+/// The read commands the device accepted since event `mark`, flagged as
+/// [`accepted_reads`] flags them.
+fn reads_since(control: &SimControl, mark: usize) -> Vec<(CommandToken, bool)> {
+    accepted_reads(&control.events()[mark..])
+}
+
+/// Records one read's commands and response buffers taken, the commands in
+/// the order the device accepted them and the buffers in the order given,
+/// and returns the commands and the buffers the record leaves held.
+///
+/// A command whose table slot a later command of the read took is recorded
+/// at its terminal ahead of the later take only when its flag says the
+/// device delivered it first. An undelivered one stays held, so the later
+/// take stands in the record over a held earlier incarnation of the slot.
+/// A buffer whose index a later pair names is recorded returned ahead of
+/// the later take only when its flag says a sample showed the index out of
+/// use first. A second incarnation of the index is no such evidence: one
+/// never seen out of use stays held, so the later take stands in the record
+/// over a held earlier incarnation of the index. The pairs are recorded in
+/// the order given, so an index the ticks saw under a later incarnation
+/// first is recorded under the earlier one after it.
+fn taken(
+    rec: &mut Recorder,
+    reads: &[(CommandToken, bool)],
+    buffers: &[((u32, u64), bool)],
+) -> (Vec<CommandToken>, Vec<(u32, u64)>) {
+    let mut held_commands = Vec::with_capacity(reads.len());
+    for (nth, &(token, delivered)) in reads.iter().enumerate() {
+        rec.take(command(token), Custodian::Storage, None);
+        let reused = reads[nth + 1..]
+            .iter()
+            .any(|&(later, _)| slot_of(later) == slot_of(token));
+        if reused && delivered {
+            rec.terminal(command(token), Outcome::Complete);
+        } else {
+            held_commands.push(token);
+        }
+    }
+    let mut held_buffers = Vec::with_capacity(buffers.len());
+    for (nth, &(taken, returned)) in buffers.iter().enumerate() {
+        rec.take(buffer(taken), Custodian::Storage, None);
+        let reused = buffers[nth + 1..]
+            .iter()
+            .any(|(later, _)| later.0 == taken.0);
+        if reused && returned {
+            rec.release(buffer(taken), Custodian::Storage);
+        } else {
+            held_buffers.push(taken);
+        }
+    }
+    (held_commands, held_buffers)
 }
 
 /// How a read that reached its `Done` ended.
@@ -359,13 +447,18 @@ pub(super) struct Ended {
 /// allocation the verified header carried, the publication's when no
 /// header verified. Every read command and response buffer the read held
 /// is recorded taken. A read of several commands reuses a command slot and
-/// a response buffer under a later incarnation; production ended the
-/// earlier incarnation before it took the later one, so the earlier one is
-/// recorded ended before the later one's take. Once the read ended, each
-/// other command no longer pending in production's table is recorded at
-/// its terminal and each other buffer production freed is recorded
-/// returned. When the volume refuses the read nothing is recorded; when no
-/// `Done` arrives within [`TICKS`], only the duplicate's take is.
+/// a response buffer under a later incarnation. The earlier command is
+/// recorded ended before the later one's take only when the device's events
+/// show its completion delivered first. The buffers are recorded in the
+/// order the ticks saw them, the earlier one ended before the later one's
+/// take only when a tick saw its index out of use between them, as
+/// [`taken`] states. So a slot accepted again over an undelivered command,
+/// a buffer index in use again with no return seen and a buffer retaken
+/// under an earlier incarnation reach the oracle as they happened. Once the
+/// read ended, each other command no longer pending in production's table
+/// is recorded at its terminal and each other buffer production freed is
+/// recorded returned. When the volume refuses the read nothing is recorded;
+/// when no `Done` arrives within [`TICKS`], only the duplicate's take is.
 pub(super) fn delivered<'s>(
     w: &mut Watch,
     (device, arena): (&mut Device<'s, '_>, &BufferArena<TestPlatform>),
@@ -381,29 +474,8 @@ pub(super) fn delivered<'s>(
     };
     w.duplicate_taken(at);
     let done = collected((device, arena), read, &before, beside)?;
-    let commands: Vec<_> = reads_since(&device.control, mark)
-        .into_iter()
-        .map(command)
-        .collect();
-    let mut held_commands = Vec::with_capacity(commands.len());
-    for (nth, &token) in commands.iter().enumerate() {
-        w.rec.take(token, Custodian::Storage, None);
-        if commands[nth + 1..].iter().any(|later| later.1 == token.1) {
-            w.rec.terminal(token, Outcome::Complete);
-        } else {
-            held_commands.push(token);
-        }
-    }
-    let buffers: Vec<_> = done.buffers.iter().copied().collect();
-    let mut held_buffers = Vec::with_capacity(buffers.len());
-    for (nth, &taken) in buffers.iter().enumerate() {
-        w.rec.take(buffer(taken), Custodian::Storage, None);
-        if buffers[nth + 1..].iter().any(|later| later.0 == taken.0) {
-            w.rec.release(buffer(taken), Custodian::Storage);
-        } else {
-            held_buffers.push(taken);
-        }
-    }
+    let reads = reads_since(&device.control, mark);
+    let (held_commands, held_buffers) = taken(&mut w.rec, &reads, &done.buffers);
     let (lengths, identity) = done.info.map_or(
         ((metadata, body), (device.volume.session(), allocation(at))),
         |info| {
@@ -430,9 +502,9 @@ pub(super) fn delivered<'s>(
         .volume
         .table_tokens()
         .into_iter()
-        .filter_map(|(token, pending)| pending.then_some(command(token)))
+        .filter_map(|(token, pending)| pending.then_some(token))
         .collect();
-    let last = commands.last().copied();
+    let last = reads.last().map(|&(token, _)| token);
     for &token in held_commands
         .iter()
         .filter(|token| !pending.contains(token))
@@ -442,7 +514,7 @@ pub(super) fn delivered<'s>(
         } else {
             Outcome::Complete
         };
-        w.rec.terminal(token, result);
+        w.rec.terminal(command(token), result);
     }
     let still_held = in_use(arena);
     for &taken in held_buffers.iter().filter(|b| !still_held.contains(b)) {
@@ -1142,10 +1214,179 @@ fn a_funded_interval_without_a_reclaim_lacks_the_progress_premise() {
     assert!(!(s.premise)(&unreclaimed));
 }
 
+/// The oracle's verdict on [`taken`]'s record of one read's commands and
+/// buffers, with the operation of the record's last take.
+fn judged_taken(reads: &[(CommandToken, bool)], buffers: &[((u32, u64), bool)]) -> (Verdict, OpId) {
+    let mut rec = Recorder::new(1);
+    taken(&mut rec, reads, buffers);
+    let last = rec
+        .rows()
+        .iter()
+        .rev()
+        .find(|row| row.kind == ActionKind::Take)
+        .expect("premise: the record holds a take")
+        .op;
+    (judged(rec.rows()), last)
+}
+
+/// Two read commands of one table slot. Delivered before the device
+/// accepts the second, the first is recorded ended and the record passes.
+/// Accepted again while the first is undelivered, the slot is recorded
+/// taken over a held earlier incarnation, and the oracle blames the second
+/// take, also when the first command's delivery follows it.
+#[test]
+fn a_slot_accepted_again_over_an_undelivered_command_is_recorded_reused_while_held() {
+    let [first, second] = [1u64, 2].map(|generation| CommandToken::from_raw(generation << 32 | 3));
+    assert_eq!(
+        slot_of(first),
+        slot_of(second),
+        "premise: the two commands name one table slot"
+    );
+    let read = |token| Event::Submitted(token, Operation::Read);
+    let in_turn = [
+        read(first),
+        Event::Delivered(first),
+        read(second),
+        Event::Delivered(second),
+    ];
+    let overtaken = [
+        read(first),
+        read(second),
+        Event::Delivered(first),
+        Event::Delivered(second),
+    ];
+    assert_eq!(
+        accepted_reads(&in_turn),
+        [(first, true), (second, true)],
+        "premise: each command was delivered before the slot's next"
+    );
+    let (verdict, _) = judged_taken(&accepted_reads(&in_turn), &[]);
+    assert!(
+        matches!(verdict, Verdict::Pass(_)),
+        "a slot reused after its command's delivery passes, got {verdict:?}"
+    );
+    let (verdict, reusing) = judged_taken(&accepted_reads(&overtaken), &[]);
+    assert_eq!(
+        verdict,
+        Verdict::Violation(Violation {
+            obligation: Obligation::Custody,
+            op: reusing,
+            rule: "a resource was reused while a custodian held an earlier incarnation",
+        })
+    );
+}
+
+/// What [`first_seen`] keeps of `samples`, one sample a tick, in order.
+fn sampled(samples: &[&[(u32, u64)]]) -> Vec<((u32, u64), bool)> {
+    let mut seen = Vec::with_capacity(samples.len());
+    for sample in samples {
+        first_seen(&mut seen, sample.iter().copied());
+    }
+    seen
+}
+
+/// One buffer index sampled under two incarnations, with a sample between
+/// them that shows the index out of use. Seen in rising order, the record
+/// passes. Seen under the later incarnation first, the index is recorded
+/// retaken under the earlier one, and the oracle blames that take.
+#[test]
+fn a_buffer_seen_under_an_earlier_incarnation_is_recorded_retaken() {
+    let (verdict, _) = judged_taken(&[], &sampled(&[&[(0, 3)], &[], &[(0, 5)]]));
+    assert!(
+        matches!(verdict, Verdict::Pass(_)),
+        "a buffer retaken under a later incarnation passes, got {verdict:?}"
+    );
+    let (verdict, retaking) = judged_taken(&[], &sampled(&[&[(0, 5)], &[], &[(0, 3)]]));
+    assert_eq!(
+        verdict,
+        Verdict::Violation(Violation {
+            obligation: Obligation::Custody,
+            op: retaking,
+            rule: "a resource was retaken under an earlier incarnation",
+        })
+    );
+}
+
+/// One buffer index sampled under two rising incarnations. With a sample
+/// between them that shows the index out of use, the earlier buffer is
+/// recorded returned and the record passes. With no such sample the record
+/// holds no return, so the index is recorded taken over a held earlier
+/// incarnation, and the oracle blames that take.
+#[test]
+fn a_buffer_index_seen_again_with_no_sample_out_of_use_is_recorded_reused_while_held() {
+    let (verdict, _) = judged_taken(&[], &sampled(&[&[(0, 3)], &[], &[(0, 5)]]));
+    assert!(
+        matches!(verdict, Verdict::Pass(_)),
+        "a buffer seen out of use before its index's next incarnation passes, got {verdict:?}"
+    );
+    let (verdict, reusing) = judged_taken(&[], &sampled(&[&[(0, 3)], &[(0, 5)]]));
+    assert_eq!(
+        verdict,
+        Verdict::Violation(Violation {
+            obligation: Obligation::Custody,
+            op: reusing,
+            rule: "a resource was reused while a custodian held an earlier incarnation",
+        })
+    );
+}
+
+/// One object at the fixture's body cap, published and read back once. The
+/// read takes more commands than the arena lends it response buffers at a
+/// time, so it takes a buffer index again under a later incarnation.
+fn body_cap_read(id: u16) -> Vec<Row> {
+    let (storage, arena) = (storage(8), arena(4));
+    let mut device = Device::new(&storage, &arena);
+    let mut w = Watch::in_episode(&storage, id);
+    let len = META + BODY_CAP as usize;
+    let (object, payload) = (key(1), generated(K, A, len));
+    published(&mut w, &storage, &mut device, &object, (K, A), &payload);
+    read_back(
+        &mut w,
+        (&storage, &mut device, &arena),
+        &object,
+        (K, A),
+        len,
+    );
+    w.rec.rows().to_vec()
+}
+
+/// A healthy read that takes a buffer index again. Production returned
+/// each earlier buffer before the read took its index again, and a tick
+/// saw the index out of use between the two, so the record holds the
+/// return ahead of the later take and passes.
+#[test]
+fn a_read_at_the_body_cap_takes_a_buffer_index_again_and_its_record_passes() {
+    let rows = body_cap_read(108);
+    assert!(complete_read(&rows), "premise: the read completes");
+    let buffers: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind == ActionKind::Take)
+        .filter_map(|row| {
+            let resource = row.resource()?;
+            (resource.kind == ResourceKind::Buffer).then_some((resource.index, row.incarnation))
+        })
+        .collect();
+    let again = buffers.iter().enumerate().any(|(nth, later)| {
+        buffers[..nth]
+            .iter()
+            .any(|earlier| earlier.0 == later.0 && earlier.1 != later.1)
+    });
+    assert!(
+        again,
+        "premise: the read takes a buffer index under two incarnations: {buffers:?}"
+    );
+    let verdict = judged(&rows);
+    assert!(
+        matches!(verdict, Verdict::Pass(_)),
+        "a read whose buffers were each seen out of use before their index's next incarnation passes, got {verdict:?}"
+    );
+}
+
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_damaged_later_chunk_passes_and_its_failed_bytes_fail_o_contain,
     a_failed_owner_beside_a_healthy_one_passes_and_a_blocked_peer_fails_o_isolation,
     a_funded_reclaim_passes_and_an_over_budget_interval_fails_o_progress,
+    a_read_at_the_body_cap_takes_a_buffer_index_again_and_its_record_passes,
     a_reclaimed_extent_reuse_passes_and_an_overlapping_extent_fails_o_custody,
     a_released_read_passes_and_a_lost_credit_fails_o_resources,
     an_acknowledged_invalidation_passes_and_a_stale_hit_fails_o_history,
