@@ -156,7 +156,18 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     });
     let sector = resealed(flipped(&sealed_root(OTHER, Slot::B), 512), |_| {});
     let sealed = sealed_root(OTHER, Slot::B);
+    let unit = |block: &mut [u8]| block[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    let foreign_wide = resealed(foreign.clone(), unit);
+    let role_wide = resealed(role.clone(), unit);
     let invalid = [
+        (
+            "another version and another recorded unit, the root's role",
+            verified(crc, &foreign_wide, false, 1),
+        ),
+        (
+            "another version and another recorded unit, another role",
+            verified(crc, &role_wide, false, 1),
+        ),
         ("a failed crc", verified(crc, &torn, false, 1)),
         ("no magic", verified(crc, &flipped(&root, 0), false, 1)),
         (

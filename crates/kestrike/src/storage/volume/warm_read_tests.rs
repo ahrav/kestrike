@@ -2597,7 +2597,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
     let nominal = vec![(0, 4096), (4096, 4096)];
     assert_eq!(
         labeled_attach(&store, label, (named, layout), None),
-        (MetadataOutcome::Open, nominal.clone())
+        (MetadataOutcome::Open, nominal)
     );
     let clean = store.borrow().clone();
     let zeroed = |bytes: &mut Vec<u8>| bytes[..root_area() as usize].fill(0);

@@ -251,22 +251,25 @@ pub(crate) fn verified(
         return Err(Undecodable::Invalid);
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
-    let whole = checks(crc, block);
+    let recorded = u32::from_le_bytes(field(block, UNIT_AT));
+    if !usize::try_from(recorded).is_ok_and(|unit| unit == block.len()) {
+        return Err(Undecodable::Invalid);
+    }
     if version != VERSION && version != SECTORED {
-        return Err(match (whole, block[ROLE_AT] == Role::Root as u8) {
-            (false, _) => Undecodable::Invalid,
-            (true, true) => Undecodable::Foreign { version },
-            (true, false) => Undecodable::Unsupported { version },
-        });
+        return Err(
+            match (checks(crc, block), block[ROLE_AT] == Role::Root as u8) {
+                (false, _) => Undecodable::Invalid,
+                (true, true) => Undecodable::Foreign { version },
+                (true, false) => Undecodable::Unsupported { version },
+            },
+        );
     }
     let own = match sealed {
         true => SECTORED,
         false => VERSION,
     };
-    let recorded = u32::from_le_bytes(field(block, UNIT_AT));
     let framed = version == own
-        && usize::try_from(recorded).is_ok_and(|unit| unit == block.len())
-        && whole
+        && checks(crc, block)
         && (!sealed
             || (block.len() == super::checkpoint::UNIT_LEN && stamped(block, identity(block))));
     if !framed {

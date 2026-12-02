@@ -176,6 +176,9 @@ fn a_root_of_a_shorter_or_a_longer_unit_ends_other_device_at_each_unit_the_disk_
         (4096, 16_384, every_block(4096)),
         (8192, 16_384, every_block(8192)),
         (4096, 8192, [0, 4096, 8192, 12_288].to_vec()),
+        (4096, 12_288, every_block(4096)[..6].to_vec()),
+        (8192, 12_288, [0, 8192, 16_384].to_vec()),
+        (16_384, 12_288, [0, 16_384].to_vec()),
     ];
     for (unit, old, reads) in cases {
         for (format, ended) in [
@@ -314,7 +317,11 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
     torn[300] ^= 1;
     let mut unmagic = atomic_root(4096, OTHER, Slot::B);
     unmagic[0] ^= 1;
-    for block in [torn, unmagic] {
+    let mut misframed = atomic_root(4096, OTHER, Slot::B);
+    another_version(&mut misframed);
+    misframed[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    super::super::super::recovery::sealed_tests::reseal(&mut misframed);
+    for block in [torn, unmagic, misframed] {
         for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
             let store = planted(4096, &block);
             assert_eq!(
@@ -432,5 +439,26 @@ fn the_own_roots_beside_another_position_s_root_are_refused_ahead_of_their_reset
                 "{label:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_whole_root_of_another_version_beside_the_own_valid_roots_ends_unsupported_ahead_of_their_reset()
+ {
+    let mut block = atomic_root(16_384, OTHER, Slot::B);
+    another_version(&mut block);
+    super::super::super::recovery::sealed_tests::reseal(&mut block);
+    for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+        let store = own_roots(4096);
+        store.borrow_mut()[16_384..32_768].copy_from_slice(&block);
+        let ended = MetadataOutcome::Unsupported {
+            slot: Slot::B,
+            version: 0x8003,
+        };
+        assert_eq!(
+            unchanged(&store, || open(&store, 4096, label, None)),
+            refused(ended, &every_block(4096)),
+            "{label:?}"
+        );
     }
 }
