@@ -342,7 +342,7 @@ impl<'a> Walk<'a> {
             if self.bracket(index) == Some(Bracket::Brace)
                 && !opens(
                     &[
-                        "else", "=", "=>", "in", ".", "?", "as", "+", "/", "%", "^", ">",
+                        "else", "=", "=>", "in", ".", "?", "as", "+", "/", "%", "^", ">", ",",
                     ],
                     place + 1,
                 )
@@ -1852,6 +1852,37 @@ const ROWS: &[Row] = &[
             ("a_recorded.json", b""),
         ],
         outcome: Ok(&["mod.rs", "a_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a braced const argument behind a spaced angle bracket of a test-only function",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn f() -> Pair <{1}, u8> { include_str!(\"t.json\"); loop {} }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("a braced const argument of a test-only function"),
+    },
+    Row {
+        name: "a braced const argument of a test-only function",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn f() -> Pair<{1}, u8> { include_str!(\"t.json\"); loop {} }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a doc comment ahead of cfg(test) behind an item",
+        files: &[
+            ("mod.rs", b"mod b;\n/// t\n#[cfg(test)]\nfn t() { include_str!(\"t.json\"); }\nmod a;\n"),
+            ("a.rs", b""),
+            ("b.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs", "b.rs"]),
         control: None,
     },
     Row {
