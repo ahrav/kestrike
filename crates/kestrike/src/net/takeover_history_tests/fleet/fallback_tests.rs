@@ -238,3 +238,32 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     assert_eq!(hosts::expected(&violated), reopened);
     assert_eq!(violated.credit().rule(), Some(lost));
 }
+
+#[test]
+fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_shards_row() {
+    let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    assert_eq!(hosts::expected(&legal), Verdict::Pass);
+    let other = (FAULTED + 1) % legal.shards.len();
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let mut swapped = legal.clone();
+    swapped.evidence.retention[FAULTED].judged = Judged::Violated(lost);
+    swapped.evidence.retention.swap(FAULTED, other);
+    assert_eq!(swapped.evidence.retention[FAULTED].judged, Judged::Passed);
+    assert_eq!(
+        hosts::expected(&swapped),
+        Verdict::Unrun(hosts::COLD_REOPENED)
+    );
+    let mut reordered = legal.clone();
+    reordered.evidence.retention.swap(FAULTED, other);
+    reordered.evidence.histories.swap(FAULTED, other);
+    assert_eq!(hosts::situations(&reordered), hosts::situations(&legal));
+    let mut unlisted = legal.clone();
+    unlisted.evidence.retention.remove(FAULTED);
+    assert_eq!(
+        hosts::situations(&unlisted),
+        [
+            (false, hosts::CHECKPOINT_DROPPED),
+            (false, hosts::COLD_REOPENED)
+        ]
+    );
+}

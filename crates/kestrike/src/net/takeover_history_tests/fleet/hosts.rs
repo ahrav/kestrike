@@ -2967,7 +2967,24 @@ pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
 /// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
 /// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
 fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'static str)> {
-    let (_, versions) = &report.evidence.histories[FAULTED];
+    let unreached = match damaged {
+        true => vec![(false, CHECKPOINT_DROPPED), (false, COLD_REOPENED)],
+        false => vec![(false, SUFFIX_RESTORED)],
+    };
+    let Some(id) = (report.shards.get(FAULTED)).map(|shard| shard.placement.shard) else {
+        return unreached;
+    };
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
+    let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
+        return unreached;
+    };
+    if versions.iter().any(|record| record.shard != id) {
+        return unreached;
+    }
+    let mut rows = (report.evidence.retention.iter()).filter(|row| row.shard == id);
+    let (Some(retention), None) = (rows.next(), rows.next()) else {
+        return unreached;
+    };
     let tenure = |record: &ShardRecord| (record.generation.get(), u64::from(record.attempts) * 2);
     let certified = |record: &ShardRecord| {
         let suffixes = record.ancestry.as_slice().iter();
@@ -2982,7 +2999,7 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         .last()
         .filter(|last| last.host == shard.owner);
     if damaged {
-        let judged = report.evidence.retention[FAULTED].judged;
+        let judged = retention.judged;
         let reopened = drop.zip(last).is_some_and(|(pair, last)| {
             let (g, a) = tenure(&pair[1]);
             (last.tenure.g, last.tenure.a) == (g, a + 2)
