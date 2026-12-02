@@ -8,7 +8,8 @@
 //! until the rename, an absent destination stays absent and an existing file keeps its contents. On a
 //! failure after creating the sibling, `write_receipt` attempts to remove it and reports a failed
 //! removal. The sync covers the sibling alone: after a host crash the path can hold its earlier state,
-//! and the sibling can remain beside it.
+//! and the sibling can remain beside it. The parent check, the entry check and the rename each resolve
+//! the path by name, so each refusal describes the path when its check runs.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -44,10 +45,13 @@ type Failed = (&'static str, io::Error);
 /// path with a `..` component; `--output <path> lies in <parent>, a symbolic link` for a parent that is
 /// a symbolic link, a dangling one included; and `--output <path> names an existing entry that is not a
 /// regular file` for an entry at the path that is no regular file. The second check passes an absent
-/// parent, a parent below a file, a loop and a path that holds a NUL byte.
+/// parent, a parent below a file, a parent whose lookup meets a link loop, and a parent that holds a
+/// NUL byte.
 ///
 /// `write_receipt` returns [`Refusal::fault`] for any other failure, with `--output <path> is not
-/// written: <step>: <error>`. `<error>` is the system message, and `<step>` names the failed operation:
+/// written: <step>: <error>`. `<error>` is the system's text of the failed call, or the library's
+/// own words where no system call failed: a NUL byte in the path, or no free sibling name. `<step>`
+/// names the failed operation:
 /// `the directory's status`, `the entry's status`, `the sibling's create`, `the mask's read`, `the
 /// mode`, `the write`, `the sync`, `the close` or `the rename`. A text longer than the soft file size
 /// limit fails `the write` with `EFBIG` before `write_receipt` writes any bytes. On a failure after
@@ -56,6 +60,8 @@ type Failed = (&'static str, io::Error);
 pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
     let given = Text::from_os(path.as_os_str()).repr();
     let bytes = path.as_os_str().as_bytes();
+    // Where `..` directly precedes the last component, `..` is the parent's last component and
+    // `is_link` reads it as no link, so the `..` refusal runs ahead of the link check.
     if parts_os(bytes).1.contains(&&b".."[..]) {
         return Err(Refusal::refused(text!(
             "--output ",
@@ -128,9 +134,8 @@ fn staged(
     let target_bytes = target.as_os_str().as_bytes();
     let parent_bytes = parent_os(target_bytes);
     let parent = Path::new(OsStr::from_bytes(&parent_bytes));
-    let names = parts_os(target_bytes).1;
     let mut prefix = b".".to_vec();
-    prefix.extend_from_slice(names.last().copied().unwrap_or_default());
+    prefix.extend_from_slice(target.file_name().map_or(&[][..], OsStrExt::as_bytes));
     prefix.push(b'.');
     let create = |sibling: &Path| {
         OpenOptions::new()
@@ -164,7 +169,7 @@ fn staged(
 
 /// `filled` sets `file`'s mode to 0666 less the calling thread's umask, writes `text` once `fits`
 /// accepts its byte length, then calls `sync` on `file`. `filled` closes `file` before returning, even
-/// on error.
+/// on error, and a failed close takes precedence over a failed write or sync.
 fn filled(
     mut file: File,
     text: &str,
@@ -174,11 +179,13 @@ fn filled(
     let mask = umask().map_err(|error| ("the mask's read", error))?;
     file.set_permissions(Permissions::from_mode(0o666 & !mask))
         .map_err(|error| ("the mode", error))?;
-    fits(text.len())
+    let written = fits(text.len())
         .and_then(|()| file.write_all(text.as_bytes()))
-        .map_err(|error| ("the write", error))?;
-    sync(&file).map_err(|error| ("the sync", error))?;
-    close(file).map_err(|error| ("the close", error))
+        .map_err(|error| ("the write", error))
+        .and_then(|()| sync(&file).map_err(|error| ("the sync", error)));
+    close(file)
+        .map_err(|error| ("the close", error))
+        .and(written)
 }
 
 #[cfg(test)]

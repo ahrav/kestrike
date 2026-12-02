@@ -7,18 +7,18 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{staged, write_receipt};
 use crate::fixtures::fits;
+use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
-use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::{Scratch, names_in};
-use crate::plants::files::strerror;
+use crate::plants::umask;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -64,16 +64,10 @@ fn number(value: &Value) -> Option<u32> {
 
 /// `placed` replaces each `{dir}` in `recorded`'s bytes with `top`'s path bytes.
 fn placed(recorded: &Text, top: &Path) -> OsString {
-    let bytes = recorded.to_os().expect("the text encodes").into_vec();
-    let mut out = Vec::new();
-    let mut rest = &bytes[..];
-    while let Some(at) = rest.windows(5).position(|window| window == b"{dir}") {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(top.as_os_str().as_bytes());
-        rest = &rest[at + 5..];
-    }
-    out.extend_from_slice(rest);
-    OsString::from_vec(out)
+    recorded
+        .replace(&Text::from("{dir}"), &Text::from_os(top.as_os_str()))
+        .to_os()
+        .expect("the text encodes")
 }
 
 fn directory(path: &Path) {
@@ -104,19 +98,21 @@ fn fifo(path: &Path) {
 }
 
 /// `build` processes `steps` in array order. Each step creates, below `top`, a directory, a file with
-/// its text and mode, a symbolic link with its target, or a FIFO.
+/// its text and mode, a symbolic link with its target, or a FIFO. Only a link's target has `{dir}`
+/// replaced, as in the recorder.
 fn build(top: &Path, steps: &Value) {
     for step in array(steps) {
         let step = array(step);
-        let at = |index: usize| placed(text(&step[index]).expect("a text"), top);
-        let path = top.join(at(1));
-        match text(&step[0]).expect("a kind").to_string().as_str() {
+        let field = |index: usize| text(&step[index]).expect("a text");
+        let path = top.join(field(1).to_os().expect("the name encodes"));
+        match field(0).to_string().as_str() {
             "dir" => directory(&path),
             "file" => {
                 let mode = step.get(3).and_then(number).unwrap_or(0o600);
-                file(&path, at(2).as_bytes(), mode);
+                let written = field(2).to_str().expect("the text is UTF-8");
+                file(&path, written.as_bytes(), mode);
             }
-            "link" => symlink(at(2), &path).expect("the link is made"),
+            "link" => symlink(placed(field(2), top), &path).expect("the link is made"),
             "fifo" => fifo(&path),
             other => panic!("a step of kind {other}"),
         }
@@ -197,12 +193,13 @@ fn alone(mask: u32, cwd: Option<&Path>) {
     }
 }
 
-/// `Called::before` records the scratch tree before `write_receipt`. On success, `Called::mode` holds
-/// the receipt's mode masked with `0o7777`.
+/// `Called::before` and `Called::after` record the scratch tree before `write_receipt` and after its
+/// thread ends. On success, `Called::mode` holds the receipt's mode masked with `0o7777`.
 struct Called {
     scratch: Scratch,
     argument: OsString,
     before: Vec<Entry>,
+    after: Vec<Entry>,
     outcome: Result<(), Refusal>,
     mode: Option<u32>,
 }
@@ -215,7 +212,7 @@ fn call(name: &str) -> Called {
         top.as_os_str()
             .as_bytes()
             .iter()
-            .all(|byte| byte.is_ascii() && !b"'\"\\".contains(byte)),
+            .all(|byte| (b' '..=b'~').contains(byte) && !b"'\"\\".contains(byte)),
         "the scratch root {} writes as itself between quotes",
         top.display()
     );
@@ -224,8 +221,11 @@ fn call(name: &str) -> Called {
     let argument = placed(text(member(row, "argument")).expect("an argument"), &top);
     let written = text(member(row, "text")).expect("a text").to_string();
     let mask = number(member(row, "mask")).expect("a mask");
-    let cwd = text(member(row, "cwd")).map(|cwd| top.join(placed(cwd, &top)));
+    let cwd =
+        text(member(row, "cwd")).map(|cwd| top.join(cwd.to_os().expect("the directory encodes")));
     let given = argument.clone();
+    let mask_before = umask().expect("the caller's mask reads");
+    let cwd_before = std::env::current_dir().expect("the caller's directory reads");
     let (outcome, mode) = std::thread::spawn(move || {
         alone(mask, cwd.as_deref());
         let outcome = write_receipt(Path::new(&given), &written);
@@ -238,10 +238,17 @@ fn call(name: &str) -> Called {
     })
     .join()
     .expect("the thread ends");
+    assert_eq!(umask().expect("the caller's mask reads"), mask_before);
+    assert_eq!(
+        std::env::current_dir().expect("the caller's directory reads"),
+        cwd_before
+    );
+    let after = tree(&top);
     Called {
         scratch,
         argument,
         before,
+        after,
         outcome,
         mode,
     }
@@ -250,6 +257,10 @@ fn call(name: &str) -> Called {
 fn faulted(argument: &OsStr, step: &str, error: &str) -> String {
     let given = Text::from_os(argument).repr();
     format!("--output {given} is not written: {step}: {error}")
+}
+
+fn fault(sentence: String) -> Refusal {
+    Refusal::fault(Text::from(sentence))
 }
 
 /// `agrees` calls the row `name` and asserts the row's outcome: the refusal's whole sentence with the
@@ -265,23 +276,18 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
     match (sentence, raised, number(member(row, "mode"))) {
         (Some(sentence), Value::Null, None) => {
             assert_eq!(step, None, "{name}: a refusal names no step");
-            let refusal = called.outcome.as_ref().expect_err(name);
-            assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-            let expected = sentence.to_string().replace("{dir}", dir);
-            assert_eq!(refusal.sentence().to_string(), expected, "{name}");
+            let expected = sentence.replace(&Text::from("{dir}"), &Text::from(dir));
+            assert_eq!(called.outcome, Err(Refusal::refused(expected)), "{name}");
             assert_eq!(
-                tree(top),
-                called.before,
+                called.after, called.before,
                 "{name}: the refusal leaves the tree"
             );
         }
         (None, Value::Array(raised), None) => {
-            let refusal = called.outcome.as_ref().expect_err(name);
-            assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
             let error = text(&raised[2]).expect("the system's text").to_string();
             let step = step.expect("a fault's step");
             let expected = faulted(&called.argument, step, &error);
-            assert_eq!(refusal.sentence().to_string(), expected, "{name}");
+            assert_eq!(called.outcome, Err(fault(expected)), "{name}");
         }
         (None, Value::Null, Some(mode)) => {
             assert_eq!(step, None, "{name}: a write names no step");
@@ -290,7 +296,11 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
         }
         other => panic!("the row {name} records one outcome, not {other:?}"),
     }
-    assert_eq!(tree(top), recorded_tree(row, top), "{name}: the tree after");
+    assert_eq!(
+        called.after,
+        recorded_tree(row, top),
+        "{name}: the tree after"
+    );
     called
 }
 
@@ -299,8 +309,7 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
 fn creates(name: &str) {
     let called = agrees(name, None);
     assert_ne!(
-        tree(&called.scratch.0),
-        called.before,
+        called.after, called.before,
         "{name}: the call writes a file"
     );
 }
@@ -348,15 +357,18 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
         fits,
         |_: &File| {
             at_sync = names_in(&scratch.0);
+            let sibling = scratch.0.join(at_sync.first().expect("the sibling stands"));
+            let bytes = fs::read(&sibling).expect("the sibling reads");
+            assert_eq!(bytes, b"second\n", "the text is written ahead of the sync");
+            let found = fs::symlink_metadata(&sibling).expect("the sibling stats");
+            let mask = umask().expect("the mask reads");
+            assert_eq!(found.permissions().mode() & 0o7777, 0o666 & !mask);
             Err(failed("sync"))
         },
         rename,
     );
     let expected = faulted(path.as_os_str(), "the sync", "the sync failed");
-    assert_eq!(
-        sync.map_err(|refusal| refusal.sentence().to_string()),
-        Err(expected)
-    );
+    assert_eq!(sync, Err(fault(expected)));
     beside(&at_sync);
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read_to_string(&path).expect("reads"), "first\n");
@@ -372,10 +384,7 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
     };
     let renamed = staged(&given, &path, "second\n", fits, File::sync_all, refuse);
     let expected = faulted(path.as_os_str(), "the rename", "the rename failed");
-    assert_eq!(
-        renamed.map_err(|refusal| refusal.sentence().to_string()),
-        Err(expected)
-    );
+    assert_eq!(renamed, Err(fault(expected)));
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read_to_string(&path).expect("reads"), "first\n");
     let [(staged_names, source)] = &seen[..] else {
@@ -455,8 +464,29 @@ fn a_receipt_takes_0666_less_the_threads_mask_whatever_it_replaces() {
 
 #[test]
 fn an_absent_directory_is_a_fault_of_the_siblings_create() {
-    let called = agrees("parent_absent", Some("the sibling's create"));
-    assert_eq!(called.before, Vec::new());
+    agrees("parent_absent", Some("the sibling's create"));
+}
+
+/// The row's parent ends in a 256-byte component, so its status read fails with `ENAMETOOLONG`.
+#[test]
+fn a_parent_name_over_the_limit_is_a_fault_of_the_directorys_status() {
+    agrees("parent_name_too_long", Some("the directory's status"));
+}
+
+#[test]
+fn a_nul_byte_in_the_parent_is_a_fault_of_the_entrys_status() {
+    let scratch = Scratch::new("write");
+    directory(&scratch.0.join("ab"));
+    let before = tree(&scratch.0);
+    let mut bytes = scratch.0.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"/a\0b/r");
+    let path = PathBuf::from(OsStr::from_bytes(&bytes));
+    let error = "file name contained an unexpected NUL byte";
+    let expected = faulted(path.as_os_str(), "the entry's status", error);
+    assert_eq!(write_receipt(&path, "text\n"), Err(fault(expected)));
+    assert_eq!(tree(&scratch.0), before);
+    write_receipt(&scratch.0.join("ab/r"), "text\n").expect("the receipt is written");
+    assert_ne!(tree(&scratch.0), before);
 }
 
 /// A file in the directory's place passes the link check and fails the entry's status.
@@ -533,12 +563,8 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
         Err(io::Error::from_raw_os_error(libc::EFBIG))
     };
     let refused = staged(&given, &path, "large\n", large, File::sync_all, rename);
-    let error = io::Error::from_raw_os_error(libc::EFBIG);
-    let expected = faulted(path.as_os_str(), "the write", &strerror(&error));
-    assert_eq!(
-        refused.map_err(|refusal| refusal.sentence().to_string()),
-        Err(expected)
-    );
+    let expected = faulted(path.as_os_str(), "the write", "File too large");
+    assert_eq!(refused, Err(fault(expected)));
     assert_eq!(at_check.len(), 1, "{at_check:?}");
     assert!(at_check[0].starts_with(".report.json."), "{at_check:?}");
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
@@ -561,16 +587,11 @@ fn a_failed_removal_joins_the_sentence() {
         Err(io::Error::other("the rename failed"))
     };
     let refused = staged(&given, &path, "text\n", fits, File::sync_all, removing);
-    let absent = io::Error::from_raw_os_error(libc::ENOENT);
     let expected = format!(
-        "{}; the sibling {} is not removed: {}",
+        "{}; the sibling {} is not removed: No such file or directory",
         faulted(path.as_os_str(), "the rename", "the rename failed"),
         Text::from_os(sibling.as_os_str()).repr(),
-        strerror(&absent)
     );
-    assert_eq!(
-        refused.map_err(|refusal| refusal.sentence().to_string()),
-        Err(expected)
-    );
+    assert_eq!(refused, Err(fault(expected)));
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
 }
