@@ -162,7 +162,13 @@ when the step's test selection or the nightly pin changes.
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. No time of a single harness inside those runs is
+  with the build cached. With the tenure-writer proof of `failover::flip_kani`
+  also at weight 14, the profile holds 45 harnesses in five batches of 14, 4,
+  2, 15 and 10. Under the runner's limits, on a 32-vCPU Graviton4 share that
+  other builds used at the same time, three runs peaked at 10.22, 8.06 and
+  8.49 GiB in 1,105, 934 and 866 seconds with no memory-high event; the first
+  built the crate inside its memory scope and the other two ran with the
+  build cached. No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
