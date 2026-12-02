@@ -85,7 +85,9 @@ The fio output is the file that fio writes under --output in
   fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' './JOBFILE'
 where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the path of the file that
 holds the fio-job text. That path stands with ./ ahead of it, or as an absolute path without the
-./, so that fio reads no option and no standard input in it. The quotes
+./, so that fio reads no option and no standard input in it. FILE stands with ./ ahead of it, or
+as an absolute path, as JOBFILE does: measure-judge fio refuses a value of its own --output that
+begins with two dashes. The quotes
 are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each quoted
 word byte for byte, a backslash of DEVICE included. In such a shell a single quote inside a word is
 written as '\\'' (the quote closed, an escaped quote, the quote opened again). JSON from

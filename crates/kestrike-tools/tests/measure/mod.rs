@@ -804,7 +804,9 @@ fn a_usage_fault_exits_2_with_no_output() {
          2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
          the path of the file that holds the fio-job text. That path stands with ./ ahead of \
          it, or as an absolute path without the ./, so that fio reads no option and no standard \
-         input in it. The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), \
+         input in it. OUTPUT stands with ./ ahead of it, or as an absolute path, as JOBFILE does: \
+         measure-judge fio refuses a value of its own --output that begins with two dashes. \
+         The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), \
          in which fio receives each quoted word byte for byte, a backslash of DEVICE included. \
          In such a shell a single quote inside a word is written as '\\'' (the quote closed, \
          an escaped quote, the quote opened again). DEVICE is the word fio takes as its file name, \

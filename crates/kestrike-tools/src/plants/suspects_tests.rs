@@ -293,15 +293,26 @@ impl<'a> Source<'a> {
     /// `words` emits each group's opening bracket, contents, and closing bracket in order, with each
     /// bracket as a separate word.
     fn words(&self, entries: &[usize]) -> Vec<&'a str> {
+        let table = self.tokens.entries();
         let mut words = Vec::new();
-        for &at in entries {
-            match self.tokens.entries()[at].kind() {
-                Kind::Group { open, close, .. } => {
-                    words.push(&self.text[*open..*open + 1]);
-                    words.extend(self.words(&self.inside(Some(at))));
-                    words.push(&self.text[*close..*close + 1]);
+        let mut closing = Vec::new();
+        for &top in entries {
+            let end = table[top].range().end;
+            for at in (top..table.len()).take_while(|&at| table[at].range().start < end) {
+                let start = table[at].range().start;
+                while let Some(close) = closing.pop_if(|close| *close < start) {
+                    words.push(&self.text[close..close + 1]);
                 }
-                _ => words.push(self.word(at)),
+                match table[at].kind() {
+                    Kind::Group { open, close, .. } => {
+                        words.push(&self.text[*open..*open + 1]);
+                        closing.push(*close);
+                    }
+                    _ => words.push(self.word(at)),
+                }
+            }
+            while let Some(close) = closing.pop() {
+                words.push(&self.text[close..close + 1]);
             }
         }
         words
@@ -652,6 +663,11 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     let held = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
     let lookalike = format!("\n{ELSEWHERE}\nfn compared(");
     let lookalike = ("\nfn compared(", lookalike.as_str());
+    let deep = format!(
+        "Some(replayed) => Some((\"replay differs\", Some({}replayed{}))),",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
     let passing: [&[(&str, &str)]; 7] = [
         &[(
             PANICKED,
@@ -690,7 +706,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 29] = [
+    let refused: [(&[(&str, &str)], &str); 31] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -876,6 +892,17 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[("\"malformed summary\"", "\"pan\\x69c\"")],
             "a string literal of fn ending holds an escape other than",
+        ),
+        (
+            &[(
+                "(\"left a process\", None)",
+                "(\"left a \\x70rocess\", None)",
+            )],
+            "a string literal of fn compared holds an escape other than",
+        ),
+        (
+            &[(SOME_ARM, deep.as_str())],
+            "the arm Some(replayed) of fn compared returns another form",
         ),
     ];
     for (plants, reason) in refused {

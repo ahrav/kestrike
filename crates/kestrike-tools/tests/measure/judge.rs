@@ -464,7 +464,7 @@ fn a_refused_input_exits_1_with_no_line() {
 #[test]
 fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     let (workload, file) = (path("workload.json"), path("samples.jsonl"));
-    let cases: [&[&str]; 9] = [
+    let cases: [&[&str]; 10] = [
         &[],
         &["judge", "--workload", &workload],
         &["samples", "--workload", &workload],
@@ -481,6 +481,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         &["samples", "--workload", &workload, "--output", &file],
         &["fio", "--workload", &workload, "--samples", &file],
         &["fio", "--workload", &workload, "--output"],
+        &["fio", "--workload", &workload, "--output", "--fio.json"],
         &["samples", "--workload", &workload, "--samples"],
     ];
     for args in cases {
@@ -522,7 +523,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              --output-format=json --output='FILE' './JOBFILE' where BYTES is sizes.volume_gib * \
              2^30 in decimal digits and JOBFILE is the path of the file that holds the fio-job \
              text. That path stands with ./ ahead of it, or as an absolute path without the ./, \
-             so that fio reads no option and no standard input in it.",
+             so that fio reads no option and no standard input in it. FILE stands with ./ ahead \
+             of it, or as an absolute path, as JOBFILE does: measure-judge fio refuses a value of \
+             its own --output that begins with two dashes.",
             "DEVICE is the word fio takes as its file name, and it names one path: each colon \
              of the path takes one added backslash right before it, also where the path already \
              holds a backslash there, and fio takes out the added one alone. The word \
