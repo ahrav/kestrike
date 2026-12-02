@@ -9,11 +9,14 @@ use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::edits_support::string as text_of;
-use crate::measurement_frame::measure_support::{noise, scored};
+use crate::measurement_frame::measure_support::noise;
 use crate::measurement_frame::records_support::object;
-use crate::measurement_frame::report::comparison_support::{Comparison, IDLE, WARM, run_report};
+use crate::measurement_frame::report::comparison_support::{
+    IDLE, WARM, entry, run_report, scored_campaign,
+};
 use crate::measurement_frame::report_support::{at, at_mut, word};
 use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::vocabulary::NO_PATCH;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -85,7 +88,7 @@ fn each_recorded_receipt_and_head_gives_the_scripts_block_or_sentence() {
             other => panic!("{case} records a block or a refusal, not {other:?}"),
         }
     }
-    assert_eq!(counts, (13, 46));
+    assert_eq!(counts, (20, 64));
 }
 
 #[test]
@@ -104,6 +107,7 @@ fn the_merge_line_reads_the_verdict_and_not_the_merges_member() {
 
 #[test]
 fn bound_text_writes_the_recorded_text_of_each_double_and_of_none() {
+    assert_eq!(rows("bound_text").len(), 12);
     for row in rows("bound_text") {
         let value = match at(row, "value") {
             Value::Null => None,
@@ -185,6 +189,21 @@ fn a_head_other_than_the_unpatched_candidate_is_refused() {
     }
 }
 
+#[test]
+fn a_patched_baseline_renders_its_patch_beside_the_unpatched_candidate() {
+    let lines = renders("a patched baseline").splitlines();
+    let patch = "a".repeat(64);
+    for line in [
+        format!("Candidate: {COMMIT} patch {NO_PATCH}"),
+        format!("Baseline: {} patch {patch}", "b".repeat(40)),
+    ] {
+        assert!(
+            lines.contains(&Text::from(line.as_str())),
+            "{line} in {lines:?}"
+        );
+    }
+}
+
 /// Line feeds delimit the block's lines, so a line feed, a carriage return or a line or
 /// paragraph separator in a value would end its line; a space in the same place renders.
 #[test]
@@ -195,6 +214,11 @@ fn an_unprintable_character_in_a_reason_a_requalification_item_or_the_cell_is_re
         "the cell",
         "the frozen item",
         "the member key",
+        "the bounded member key",
+        "the bounded member verdict",
+        "the unbounded member verdict",
+        "the campaign digest",
+        "the target receipt digest",
     ] {
         for kind in ["a line feed", "a carriage return", "U+2028"] {
             refuses(
@@ -220,6 +244,11 @@ fn an_unprintable_character_in_a_reason_a_requalification_item_or_the_cell_is_re
         );
     }
     refuses("an unprintable receipt digest", CONTROL, UNPRINTABLE);
+    refuses(
+        "a line feed in the receipt digest",
+        "a space in the receipt digest",
+        UNPRINTABLE,
+    );
 }
 
 #[test]
@@ -237,6 +266,14 @@ fn the_refusals_are_tried_in_the_scripts_order() {
         ),
         (
             "a bad revision refused ahead of another candidate",
+            "the receipt's comparison names no measured candidate and baseline revision",
+        ),
+        (
+            "a head refused ahead of a baseline with a third key",
+            "gate head 'HEAD' is no 40-hex commit",
+        ),
+        (
+            "a baseline with a third key refused ahead of another head",
             "the receipt's comparison names no measured candidate and baseline revision",
         ),
         (
@@ -264,6 +301,26 @@ fn a_code_point_unassigned_in_unicode_13_is_rendered() {
     let expected = assigned.replace(&Text::from("x\u{377}y"), &Text::from("x\u{378}y"));
     assert_ne!(&expected, assigned);
     assert_eq!(block, expected);
+}
+
+/// `Text::repr` writes a code point that Unicode 13.0 leaves unassigned as it is, where the
+/// script writes its escape.
+#[test]
+fn a_head_with_a_code_point_unassigned_in_unicode_13_is_refused_with_it_unescaped() {
+    let row = at(&RECORDED, "unassigned_head");
+    let digits = &COMMIT[..39];
+    assert_eq!(
+        text_of(at(row, "script_refusal")),
+        &format!("gate head '{digits}\\u0378' is no 40-hex commit").as_str()
+    );
+    let refusal = run(row).expect_err("a head with U+0378 is refused");
+    assert_eq!(
+        (refusal.kind(), refusal.sentence()),
+        (
+            Kind::Refused,
+            &Text::from(format!("gate head '{digits}\u{378}' is no 40-hex commit").as_str())
+        )
+    );
 }
 
 /// A receipt the report writes holds a list of texts for each list the block prints, a text for
@@ -354,6 +411,54 @@ fn a_receipt_outside_the_shape_the_report_writes_is_a_fault() {
             "a requalification and frozen rules that are null",
             "the requalification None is no list".to_owned(),
         ),
+        (
+            "a requalification that is a text",
+            "the requalification 'ab' is no list".to_owned(),
+        ),
+        (
+            "frozen rules that are an object",
+            "the frozen rules {'k': 1} is no list".to_owned(),
+        ),
+        (
+            "a bound side that is a boolean",
+            format!("the bound value True of {rto} is no double"),
+        ),
+        (
+            "a tolerance that is a boolean",
+            format!("the bound value False of {rto} is no double"),
+        ),
+        (
+            "a ticket without reasons",
+            "the ticket holds no reasons".to_owned(),
+        ),
+        (
+            "a ticket without requalification",
+            "the ticket holds no requalification".to_owned(),
+        ),
+        (
+            "a ticket without frozen rules",
+            "the ticket holds no frozen".to_owned(),
+        ),
+        (
+            "a bound entry without its bound",
+            "the bound entry holds no bound".to_owned(),
+        ),
+        (
+            "a bound entry without its tolerance",
+            "the bound entry holds no tolerance".to_owned(),
+        ),
+        (
+            "a target without its cell",
+            "the target holds no cell".to_owned(),
+        ),
+        (
+            "a target without its campaign digest",
+            "the target holds no campaign_sha256".to_owned(),
+        ),
+        (
+            "a target without its receipt digest",
+            "the target holds no receipt_sha256".to_owned(),
+        ),
     ];
     let shapes = rows("shapes");
     assert_eq!(shapes.len(), expected.len());
@@ -374,13 +479,8 @@ fn a_receipt_outside_the_shape_the_report_writes_is_a_fault() {
 }
 
 fn reported() -> Value {
-    let (records, log) = scored(None, &[&format!("{WARM}/{IDLE}")]);
-    let mut campaign = Comparison::new(&records);
-    campaign.full(
-        &|set, arm, i, slot| Value::Float(noise(set, arm, i, slot)),
-        WARM,
-    );
-    campaign.cite(None);
+    let value = |set: &str, arm, i, slot| Value::Float(noise(set, arm, i, slot));
+    let (mut campaign, records, log) = scored_campaign(&value, None, &[&format!("{WARM}/{IDLE}")]);
     let receipt = run_report(&mut campaign, &records, &log, None);
     json::parse(&render(&receipt)).expect("the rendered receipt is JSON")
 }
@@ -398,12 +498,16 @@ fn ticket_mut(receipt: &mut Value) -> &mut Object {
     object(at_mut(at_mut(receipt, "comparison"), "ticket"))
 }
 
-fn rto_line(lines: &[String]) -> &String {
+fn rto_tolerance(lines: &[String]) -> &str {
     let start = format!("| {WARM}/{IDLE}/rto | ");
-    lines
+    let line = lines
         .iter()
         .find(|line| line.starts_with(&start))
-        .unwrap_or_else(|| panic!("a row of rto stands in {lines:?}"))
+        .unwrap_or_else(|| panic!("a row of rto stands in {lines:?}"));
+    line.split('|')
+        .nth(4)
+        .unwrap_or_else(|| panic!("{line} holds a tolerance column"))
+        .trim()
 }
 
 #[test]
@@ -417,24 +521,16 @@ fn a_reported_receipt_renders_merges_as_no_under_a_true_merges_and_each_toleranc
         "{lines:?}"
     );
     let lines = block(&receipt);
-    let rto = rto_line(&lines);
-    assert!(!rto.contains(" | unscored | "), "{rto}");
     let tolerance = match at(
-        at(
-            at(at(at(at(&receipt, "comparison"), "bounds"), WARM), IDLE),
-            "rto",
-        ),
+        entry(at(&receipt, "comparison"), "rto", WARM, IDLE),
         "tolerance",
     ) {
         Value::Float(tolerance) => *tolerance,
         other => panic!("rto's tolerance is a double, not {other:?}"),
     };
-    assert!(
-        rto.contains(&format!(
-            " | {} | ",
-            bound_text(Some(tolerance), "unscored")
-        )),
-        "{rto}"
+    assert_eq!(
+        rto_tolerance(&lines),
+        bound_text(Some(tolerance), "unscored")
     );
     let mut unscored = receipt.clone();
     let rto_entry = at_mut(
@@ -446,7 +542,7 @@ fn a_reported_receipt_renders_merges_as_no_under_a_true_merges_and_each_toleranc
     );
     object(rto_entry).insert("tolerance", Value::Null);
     let lines = block(&unscored);
-    assert!(rto_line(&lines).contains(" | unscored | "), "{lines:?}");
+    assert_eq!(rto_tolerance(&lines), "unscored");
 }
 
 #[test]

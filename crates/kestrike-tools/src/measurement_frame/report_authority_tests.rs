@@ -2,19 +2,21 @@
 //! support's [`Comparison`] and [`run_report`] and check what reaches the receipt's ticket section,
 //! its columns, its sizing and a retained receipt's keys.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
-use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
 use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::frame_support::{next_version, refused};
 use crate::measurement_frame::measure_support::{noise, regressing, scored};
 use crate::measurement_frame::records::{RecordKind, Records};
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, TARGET, WARM,
-    assert_withheld, cited_receipt, entry, passing_gate, run_report, scored_campaign,
+    assert_withheld, cited_receipt, entry, parsed as literal, passing_gate, run_report,
+    scored_campaign,
 };
 use crate::measurement_frame::report_support::{
     Seams, at, at_mut, held, manifest, supported, word,
@@ -28,7 +30,7 @@ use crate::measurement_frame::vocabulary::{
 use crate::measurement_frame::{
     DECLARED, RESERVATION, aa_control, hardware_gaps, identity_values, improvement,
 };
-use crate::python::{hexdigest, repr};
+use crate::python::hexdigest;
 use crate::text::Text;
 
 /// The stack of the thread that reports a cited cell whose key nests 100,000 lists.
@@ -69,10 +71,6 @@ fn list_mut(value: &mut Value) -> &mut Vec<Value> {
         Value::Array(items) => items,
         other => panic!("a list, not {other:?}"),
     }
-}
-
-fn listed(names: &[&str]) -> String {
-    repr(&Value::Array(names.iter().map(|name| word(name)).collect()))
 }
 
 fn warm_idle() -> String {
@@ -117,10 +115,6 @@ fn safety(campaign: &mut Comparison) -> &mut Object {
     object(at_mut(&mut campaign.value, "safety"))
 }
 
-fn literal(text: &str) -> Value {
-    json::parse(text).unwrap_or_else(|error| panic!("{text} is JSON: {error:?}"))
-}
-
 fn report(campaign: &mut Comparison, records: &Records, log: &Value) -> Value {
     run_report(campaign, records, log, None)
 }
@@ -147,28 +141,27 @@ fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons(
     let frame = committed().0.get(RecordKind::Frame).document();
     let levels = items(at(at(at(frame, "fields"), RETAINED), "levels"));
     assert!(!levels.contains(&literal("75")), "{levels:?}");
-    let retained_75 = format!("{RETAINED}/75");
     let cases: [(&str, &str, &str, ObjectEdit, &str); 3] = [
         (
             "an undeclared level",
             WARM,
             "revision",
             undeclared_level,
-            &retained_75,
+            "['retained_hit_recovery/75']",
         ),
         (
             "a warm-only member on the cold class",
             COLD,
             "revision",
             held_capacity,
-            "held_capacity",
+            "['held_capacity']",
         ),
         (
             "a warm-only member in a class contrast",
             WARM,
             "class",
             held_capacity,
-            "held_capacity",
+            "['held_capacity']",
         ),
     ];
     for (name, cls, contrast, edit, extra) in cases {
@@ -186,10 +179,7 @@ fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons(
         let edited = report(&mut campaign, &records, &log);
         holds(
             &reasons_of(section(&edited)),
-            &format!(
-                "block positions name {}, which no block contrast reads",
-                listed(&[extra])
-            ),
+            &format!("block positions name {extra}, which no block contrast reads"),
         );
         if contrast == "revision" {
             assert_eq!(
@@ -237,33 +227,41 @@ fn the_aws_safety_manifest_and_the_campaign_authority_bound_the_campaign() {
         ["the campaign touched preexisting resources ['vol-h1']"]
     );
     safety(&mut campaign).insert("preexisting", literal("[]"));
-    for (hours, expected) in [
-        ("10", Vec::new()),
-        (
-            "11",
-            vec!["the safety manifest's host_hours 11 is not within the campaign authority's 10"],
-        ),
-    ] {
+    let over = "the safety manifest's host_hours 11 is not within the campaign authority's 10";
+    for (hours, expected) in [("10", Vec::new()), ("11", vec![over])] {
         safety(&mut campaign).insert("host_hours", literal(hours));
-        assert_eq!(
-            reasons_of(section(&report(&mut campaign, &records, &log))),
-            expected
-        );
+        let receipt = report(&mut campaign, &records, &log);
+        assert_eq!(reasons_of(section(&receipt)), expected);
+        if expected.is_empty() {
+            assert_eq!(at(ticket_of(&receipt), "verdict"), &word(REGRESSION));
+        } else {
+            assert_withheld(&receipt, over);
+        }
     }
+    safety(&mut campaign).insert("host_hours", literal("10"));
+    safety(&mut campaign).insert("budget_usd", literal("500"));
+    let budget = "the safety manifest's budget_usd 500 is not within the campaign authority's 100";
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(reasons_of(section(&receipt)), [budget]);
+    assert_withheld(&receipt, budget);
+    safety(&mut campaign).insert("budget_usd", literal("50"));
     safety(&mut campaign)
         .remove("host_hours")
         .expect("the manifest names its host hours");
-    assert_eq!(
-        reasons_of(section(&report(&mut campaign, &records, &log))),
-        ["the safety manifest's host_hours None is not within the campaign authority's 10"]
-    );
+    let receipt = report(&mut campaign, &records, &log);
+    let unstated =
+        "the safety manifest's host_hours None is not within the campaign authority's 10";
+    assert_eq!(reasons_of(section(&receipt)), [unstated]);
+    assert_withheld(&receipt, unstated);
     object(&mut campaign.value)
         .remove("safety")
         .expect("the campaign holds a safety manifest");
+    let receipt = report(&mut campaign, &records, &log);
     holds(
-        &reasons_of(section(&report(&mut campaign, &records, &log))),
+        &reasons_of(section(&receipt)),
         "the campaign records no safety manifest",
     );
+    assert_withheld(&receipt, "the campaign records no safety manifest");
 }
 
 fn target_mut(campaign: &mut Comparison) -> &mut Object {
@@ -334,8 +332,7 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
         holds(&reasons_of(ticket_of(&receipt)), reason);
         assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)), "{name}");
     }
-    campaign.cite(Some(&Value::Object(base.clone())));
-    let mut held = base.clone();
+    let mut held = base;
     held.insert("cells", literal(r#"{"row": {}}"#));
     campaign.cite(Some(&Value::Object(held)));
     target_mut(&mut campaign).insert("cell", word("row"));
@@ -413,34 +410,49 @@ fn the_baseline_takes_its_place_in_the_campaign_id() {
             .any(|reason| reason.starts_with("the campaign id is not measure-")),
         "{reasons:?}"
     );
+    let (mut campaign, records, log) = scored_default(&number(noise));
+    let mismatch = "the campaign id is not ";
+    let clean = reasons_of(&report(&mut campaign, &records, &log));
+    assert!(
+        !clean.iter().any(|reason| reason.starts_with(mismatch)),
+        "{clean:?}"
+    );
+    object(at_mut(&mut campaign.value, "baseline")).insert("patch_sha256", word(&other));
+    let pins = RecordKind::ALL.map(|kind| records.get(kind).sha256().to_string());
+    let joined = [
+        pins.join("/"),
+        COMMIT.to_owned(),
+        PATCH.to_owned(),
+        BASE.to_owned(),
+        other,
+    ]
+    .join("/");
+    let expected = format!("measure-{}", &hexdigest(joined.as_bytes())[..16]);
+    holds(
+        &reasons_of(&report(&mut campaign, &records, &log)),
+        &format!("{mismatch}{expected}, the one its records and revision derive"),
+    );
 }
 
-/// `refusal_of` reports `value` under `records`, `log` and the committed manifest with the held
-/// read of `records` and a binding that panics, and panics where the report returns a receipt.
-fn refusal_of(campaign: &mut Comparison, records: &Records, log: &Value, value: &Value) -> Refusal {
-    campaign
-        .report_value(records, log, value, manifest(), uncalled(records))
-        .expect_err("the report refuses the campaign")
-}
-
-fn uncalled(records: &Records) -> Seams<'static> {
-    Seams::default()
-        .holding(records)
-        .binding(|_, _, _| panic!("the report refuses the campaign ahead of the hit gate"))
-}
-
+/// `refused_with` reports `value` under `records`, `log` and the committed manifest with the held
+/// read of `records` and a binding that panics, and asserts a refusal whose sentence holds
+/// `message`.
 fn refused_with(
     campaign: &mut Comparison,
     (records, log): (&Records, &Value),
     value: &Value,
     message: &str,
 ) {
-    let refusal = refusal_of(campaign, records, log, value);
-    assert_eq!(refusal.kind(), Kind::Refused, "{message}");
+    let seams = Seams::default()
+        .holding(records)
+        .binding(|_, _, _| panic!("the report refuses the campaign ahead of the hit gate"));
+    let sentence = refused(
+        campaign.report_value(records, log, value, manifest(), seams),
+        message,
+    );
     assert!(
-        refusal.sentence().contains(&Text::from(message)),
-        "{message:?} stands in {:?}",
-        refusal.sentence()
+        sentence.contains(message),
+        "{message:?} stands in {sentence:?}"
     );
 }
 
@@ -904,7 +916,17 @@ fn a_class_contrast_bounds_no_warm_only_member_against_the_cold_arm() {
     let mut revision = Comparison::new(&records);
     revision.full(&number(regressing), WARM);
     let receipt = report(&mut revision, &records, &log);
-    assert!(!warm_only_keys(section(&receipt)).is_empty());
+    let mut found = warm_only_keys(section(&receipt));
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "held_capacity",
+            "retained_hit_recovery/50",
+            "retained_hit_recovery/90",
+            "retained_hit_recovery/99"
+        ]
+    );
 }
 
 fn first_of(campaign: &mut Comparison, set: &str) -> usize {
@@ -933,10 +955,7 @@ fn a_null_or_pilot_block_missing_a_member_value_keeps_the_bound_from_deciding() 
     let receipt = report(&mut campaign, &records, &log);
     holds(
         &reasons_of(ticket_of(&receipt)),
-        &format!(
-            "control aa is unreached: the A/A bounds on {} are unbounded",
-            listed(&[&key("rto")])
-        ),
+        &format!("control aa is unreached: the A/A bounds on ['{WARM}/{IDLE}/rto'] are unbounded"),
     );
     assert_eq!(
         at(at(ticket_of(&receipt), "members"), &key("rto")),
@@ -1128,10 +1147,31 @@ fn improved(bounds: &Value, target: &Value) -> Vec<String> {
         .collect()
 }
 
+fn improving(set: &str, arm: char, i: usize, slot: usize) -> f64 {
+    let value = noise(set, arm, i, slot);
+    if set == "held-out" && arm == 'B' {
+        value * 0.5
+    } else {
+        value
+    }
+}
+
 #[test]
 fn the_target_improvement_reads_its_own_class_field_and_posture() {
+    let unimproved = format!(
+        "the target's rto on {WARM} holds no upper bound below zero, so the candidate shows no \
+         measured improvement"
+    );
+    let (mut faster, records, log) = scored_default(&number(improving));
+    let receipt = report(&mut faster, &records, &log);
+    assert!(
+        matches!(at(ticket_of(&receipt), "target"), Value::Object(_)),
+        "{receipt:?}"
+    );
+    lacks(&reasons_of(ticket_of(&receipt)), &unimproved);
     let (mut campaign, records, log) = scored_default(&number(noise));
     let receipt = report(&mut campaign, &records, &log);
+    holds(&reasons_of(ticket_of(&receipt)), &unimproved);
     let mut bounds = at(section(&receipt), "bounds").clone();
     *high_mut(&mut bounds, "rto") = Value::Float(-0.01);
     let target = || cited_target(WARM, "rto", "recovery");
@@ -1294,14 +1334,6 @@ fn one_pilot_block_and_an_oversized_block_are_named() {
     );
 }
 
-fn next_version(record: &mut Value) {
-    let Some(Value::Integer(version)) = members(record).get("version") else {
-        panic!("the record holds a whole version, not {record:?}");
-    };
-    let next = json::Integer::sum([version, &json::Integer::from(1_u64)]).expect("digits");
-    object(record).insert("version", Value::Integer(next));
-}
-
 const RETAINED_ABSENT: [&str; 8] = [
     "hosts",
     "hit_gate",
@@ -1319,10 +1351,18 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let (relogged, relog) = build(None, None, Some(&next_version), true);
     let mut campaign = Comparison::new(records);
     let value = campaign.value.clone();
-    let seams = || Seams::default().holding(records).pair(passing_gate());
+    let calls = Cell::new(0_u32);
+    let gate = passing_gate();
+    let seams = || {
+        Seams::default().holding(records).binding(|_, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(gate.clone())
+        })
+    };
     let receipt = campaign
         .report_value(&relogged, &relog, &value, manifest(), seams())
         .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(calls.get(), 0, "the retained campaign reaches no hit gate");
     assert_eq!(at(&receipt, "verdict"), &word("retained"));
     for key in RETAINED_ABSENT {
         assert!(
@@ -1334,6 +1374,7 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
         .report_value(records, log, &value, manifest(), seams())
         .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
     assert_ne!(at(&judged, "verdict"), &word("retained"));
+    assert!(calls.get() > 0, "the judged campaign reaches the hit gate");
     for key in RETAINED_ABSENT {
         assert!(
             members(&judged).get(key).is_some(),
