@@ -1,14 +1,15 @@
-//! [`drained`] reads both output streams of each `git` child of [`modified_files`] until the child
+//! `git::drained` reads both output streams of each `git` child of [`modified_files`] until the child
 //! exits.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::fmt::Write;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
 use crate::git::{command, drained};
 use crate::hardware_host::{RevisionError, git_revision};
 use crate::hit_gate::Refusal;
@@ -52,18 +53,21 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// # Errors
 ///
 /// The refusal starts with `the checkout's state cannot be read: `, followed by the system error
-/// where a child fails to start or [`drained`] fails, `the exit status of git <command> was lost`
-/// where `drained` returns no status, and `git <command> exited <code>: ` with the child's standard
-/// error, stripped, where the code differs from 0. The code of a signal is its number negated, and
-/// `modified_files` decodes standard error as UTF-8 and renders each invalid byte as `\x` and two
-/// lowercase hexadecimal digits. If `drained` fails, `modified_files` kills and reaps the child before
-/// returning the refusal.
+/// where a child fails to start or `git::drained` fails, `the exit status of git <command> was lost`
+/// where `git::drained` returns no status, and `git <command> exited <code>: ` with the child's
+/// standard error, stripped, where the code differs from 0. The code of a signal is its number
+/// negated, and `modified_files` decodes standard error as UTF-8 and renders each invalid byte as `\x`
+/// and two lowercase hexadecimal digits. If `git::drained` fails before any status is lost,
+/// `modified_files` kills and reaps the child, and a failed kill or wait replaces the read's error in
+/// the refusal. A name of `environ` that holds `=` after its first byte is a fault, and no `git`
+/// starts.
 pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
 
 /// `listed` is [`modified_files`] with `look` as the look [`drained`] calls for each child.
 fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
+    environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
     let changed = printed(
         root,
         environ,
@@ -91,19 +95,14 @@ fn named(bytes: &[u8]) -> Text {
 /// line feed behind it. A break at the end of `bytes` ends the last line and opens no further one.
 fn lines(bytes: &[u8]) -> Vec<&[u8]> {
     let mut lines = Vec::new();
-    let (mut start, mut at) = (0, 0);
-    while at < bytes.len() {
-        if matches!(bytes[at], b'\n' | b'\r') {
-            lines.push(&bytes[start..at]);
-            if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
-                at += 1;
-            }
-            start = at + 1;
-        }
-        at += 1;
+    let mut rest = bytes;
+    while let Some(at) = rest.iter().position(|&byte| matches!(byte, b'\n' | b'\r')) {
+        lines.push(&rest[..at]);
+        let pair = rest[at] == b'\r' && rest.get(at + 1) == Some(&b'\n');
+        rest = &rest[at + 1 + usize::from(pair)..];
     }
-    if start < bytes.len() {
-        lines.push(&bytes[start..]);
+    if !rest.is_empty() {
+        lines.push(rest);
     }
     lines
 }
@@ -129,8 +128,17 @@ fn printed(
     let mut child = git
         .spawn()
         .map_err(|error| unreadable(text!(error.to_string())))?;
-    let (status, printed, said) = match drained(&mut child, look) {
+    let mut lost = false;
+    let mut looked = |child: &mut Child| {
+        let found = look(child);
+        lost |= found
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(libc::ECHILD));
+        found
+    };
+    let (status, printed, said) = match drained(&mut child, &mut looked) {
         Ok(read) => read,
+        Err(error) if lost => return Err(unreadable(text!(error.to_string()))),
         Err(error) => {
             let error = ended(&mut child).err().unwrap_or(error);
             return Err(unreadable(text!(error.to_string())));
@@ -179,7 +187,7 @@ fn escaped(bytes: &[u8]) -> String {
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
         for byte in chunk.invalid() {
-            text.push_str(&format!("\\x{byte:02x}"));
+            let _ = write!(text, "\\x{byte:02x}");
         }
     }
     text

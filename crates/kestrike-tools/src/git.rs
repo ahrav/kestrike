@@ -386,46 +386,55 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 ///
 /// # Errors
 ///
-/// `child` holds no pipe for one of its two outputs, or `look`, the wait, `fcntl`, `poll` or a read
-/// fails otherwise. Behind an error the child can still run, and the caller ends and reaps it.
+/// If either output pipe is missing, `drained` returns `InvalidInput` and leaves `child.stdout` and
+/// `child.stderr` unchanged. `drained` propagates other errors from `look`, the wait, `fcntl`,
+/// `poll`, or a read. On error, the caller terminates and reaps a child that still runs.
 pub(crate) fn drained(
     child: &mut Child,
     look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
 ) -> io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+    if child.stdout.is_none() || child.stderr.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the child's standard output and standard error are not both piped",
         ));
-    };
+    }
     let mut pipes = [
-        Some(File::from(OwnedFd::from(stdout))),
-        Some(File::from(OwnedFd::from(stderr))),
+        child
+            .stdout
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+        child
+            .stderr
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
     ];
     for pipe in pipes.iter().flatten() {
         nonblocking(pipe.as_fd())?;
     }
     let mut held = [Vec::new(), Vec::new()];
-    let mut status = None;
-    let mut lost = false;
+    let mut settled = None;
     let mut chunk = vec![0; 1 << 16];
     while pipes.iter().any(Option::is_some) {
-        if status.is_none() && !lost {
+        if settled.is_none() {
             match look(child) {
-                Ok(found) => status = found,
-                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => lost = true,
+                Ok(None) => {}
+                Ok(Some(status)) => settled = Some(Some(status)),
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => settled = Some(None),
                 Err(error) => return Err(error),
             }
         }
-        let settled = status.is_some() || lost;
         let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
             fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             events: libc::POLLIN,
             revents: 0,
         });
-        let found = polled(&mut fds, if settled { 0 } else { 50 })?;
+        let found = polled(&mut fds, if settled.is_some() { 0 } else { 50 })?;
         for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
-            let Some(file) = pipe.as_mut().filter(|_| fd.revents != 0) else {
+            if fd.revents == 0 {
+                continue;
+            }
+            let Some(file) = pipe.as_mut() else {
                 continue;
             };
             let count = loop {
@@ -440,17 +449,18 @@ pub(crate) fn drained(
                 bytes.extend_from_slice(&chunk[..count]);
             }
         }
-        if found == 0 && settled {
+        if found == 0 && settled.is_some() {
             break;
         }
     }
-    if status.is_none() && !lost {
-        match child.wait() {
-            Ok(waited) => status = Some(waited),
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
+    let status = match settled {
+        Some(status) => status,
+        None => match child.wait() {
+            Ok(waited) => Some(waited),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => None,
             Err(error) => return Err(error),
-        }
-    }
+        },
+    };
     let [stdout, stderr] = held;
     Ok((status, stdout, stderr))
 }

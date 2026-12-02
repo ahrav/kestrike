@@ -168,6 +168,12 @@ fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
         commit(&flagged.0, "the edit made under the flag");
         assert_eq!(read(&flagged.0), texts(&[]), "{flag}");
     }
+    let absent = clean.0.join("absent");
+    let sentence = holds("an absent root", read(&absent));
+    assert!(
+        sentence.contains(&absent.display().to_string()),
+        "{sentence}"
+    );
 }
 
 /// The absent-root refusal includes the root path; the startup refusal includes the OS error.
@@ -209,8 +215,20 @@ fn the_environment_s_git_dir_selects_the_checkout_read() {
         "GIT_WORK_TREE",
         edited.0.clone().into_os_string(),
     );
-    assert_eq!(modified_files(&clean.0, &named), texts(&["tracked.txt"]));
+    assert_eq!(
+        holds(
+            "a GIT_DIR and a GIT_WORK_TREE of the environment",
+            modified_files(&clean.0, &named)
+        ),
+        ""
+    );
     assert_eq!(read(&clean.0), texts(&[]));
+    let mut equals = environ();
+    equals.push((OsString::from("GIT=DIR"), OsString::from("x")));
+    assert_eq!(
+        refused(modified_files(&clean.0, &equals)),
+        (Kind::Fault, "illegal environment variable name".to_owned())
+    );
 }
 
 fn running(child: &Child) -> bool {

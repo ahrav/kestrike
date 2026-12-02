@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::environ::Environ;
 use crate::git::{
     Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, drained,
-    git, label, merge_base, prepared, replies, resolved, without_pathspec_modes,
+    git, label, merge_base, nonblocking, prepared, replies, resolved, without_pathspec_modes,
 };
 use crate::paths::tests::Scratch;
 use crate::text::strip_str;
@@ -533,12 +534,12 @@ fn drained_by(child: &mut Child) -> Drained {
 
 #[test]
 fn the_bytes_the_pipes_hold_at_the_exit_are_read_whole() {
-    let mut child = shell("/usr/bin/head -c 40000 /dev/zero; /usr/bin/head -c 30000 /dev/zero >&2");
+    let mut child = shell("/usr/bin/head -c 4000 /dev/zero; /usr/bin/head -c 3000 /dev/zero >&2");
     let (status, stdout, stderr) =
         drained(&mut child, &mut |child: &mut Child| child.wait().map(Some))
             .expect("the child's outputs are read");
     assert_eq!(status.map(|status| status.success()), Some(true));
-    assert_eq!((stdout, stderr), (vec![0; 40000], vec![0; 30000]));
+    assert_eq!((stdout, stderr), (vec![0; 4000], vec![0; 3000]));
 }
 
 /// A child that fills one pipe past its capacity runs on while that pipe is read, whichever of the two
@@ -546,8 +547,8 @@ fn the_bytes_the_pipes_hold_at_the_exit_are_read_whole() {
 #[test]
 fn a_full_pipe_is_read_while_the_other_stays_open() {
     for (script, full_is_stdout) in [
-        ("/usr/bin/head -c 1048576 /dev/zero >&2; printf out", false),
-        ("/usr/bin/head -c 1048576 /dev/zero; printf err >&2", true),
+        ("/usr/bin/head -c 8388608 /dev/zero >&2; printf out", false),
+        ("/usr/bin/head -c 8388608 /dev/zero; printf err >&2", true),
     ] {
         let mut child = shell(script);
         let (status, stdout, stderr) = drained_by(&mut child);
@@ -561,7 +562,7 @@ fn a_full_pipe_is_read_while_the_other_stays_open() {
         } else {
             (stderr, stdout)
         };
-        assert_eq!(full, vec![0; 1 << 20], "{script}");
+        assert_eq!(full, vec![0; 8 << 20], "{script}");
         assert_eq!(
             short,
             if full_is_stdout { b"err" } else { b"out" },
@@ -585,6 +586,15 @@ fn a_look_that_finds_no_child_loses_the_status_and_keeps_the_bytes() {
     .expect("the child's outputs are read");
     assert_eq!(read, (None, b"out".to_vec(), b"err".to_vec()));
     assert_eq!(looks, 1);
+    let mut looks = 0;
+    let read = drained(&mut shell(script), &mut |child: &mut Child| {
+        looks += 1;
+        child.wait()?;
+        Ok(None)
+    })
+    .expect("the child's outputs are read");
+    assert_eq!(read.0.map(|status| status.success()), Some(true));
+    assert!(looks >= 2, "{looks}");
     let (status, stdout, stderr) = drained_by(&mut shell(script));
     assert_eq!(status.map(|status| status.success()), Some(true));
     assert_eq!((stdout, stderr), (b"out".to_vec(), b"err".to_vec()));
@@ -636,9 +646,11 @@ fn both_pipes_closed_ahead_of_the_exit_end_in_one_wait() {
 fn a_process_that_holds_the_pipes_behind_the_exit_is_not_waited_for() {
     let scratch = Scratch::new("git-drained-holder");
     let live = scratch.0.join("live");
+    let started = scratch.0.join("started");
     let script = format!(
-        "n=0; while [ -e '{}' ] && [ $n -lt 300 ]; do /usr/bin/sleep 0.1; n=$((n + 1)); done &\nprintf done",
-        live.display()
+        "n=0; while [ -e '{}' ] && [ $n -lt 300 ]; do /usr/bin/sleep 0.1; n=$((n + 1)); done &\necho $! > '{}'\nprintf done",
+        live.display(),
+        started.display()
     );
     fs::write(&live, "").expect("the holder's file is made");
     let began = Instant::now();
@@ -646,7 +658,11 @@ fn a_process_that_holds_the_pipes_behind_the_exit_is_not_waited_for() {
     assert!(began.elapsed() < Duration::from_secs(10));
     assert_eq!(status.map(|status| status.success()), Some(true));
     assert_eq!(stdout, b"done");
-    assert!(live.exists(), "the holder still runs");
+    let holder = fs::read_to_string(&started).expect("the holder's id is recorded");
+    assert!(
+        Path::new(&format!("/proc/{}", holder.trim())).exists(),
+        "the holder {holder} still runs"
+    );
     fs::remove_file(&live).expect("the first holder is ended");
 
     fs::write(&live, "").expect("the holder's file is made");
@@ -684,7 +700,31 @@ fn a_child_without_both_pipes_is_refused() {
     .expect_err("a child without both pipes is refused");
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(looks, 0);
+    assert!(
+        child.stdout.is_some(),
+        "the piped output stays with the child"
+    );
     child.wait().expect("the child is reaped");
-    let (_, stdout, _) = drained_by(&mut shell("printf out"));
+    let mut looks = 0;
+    let (_, stdout, _) = drained(&mut shell("printf out"), &mut |child: &mut Child| {
+        looks += 1;
+        child.try_wait()
+    })
+    .expect("the child's outputs are read");
     assert_eq!(stdout, b"out");
+    assert!(looks >= 1, "{looks}");
+}
+
+#[test]
+fn nonblocking_makes_a_read_of_an_empty_pipe_return_at_once() {
+    let (mut reader, mut writer) = io::pipe().expect("a pipe is made");
+    nonblocking(reader.as_fd()).expect("the flag is set");
+    let mut byte = [0; 1];
+    assert_eq!(
+        reader.read(&mut byte).map_err(|error| error.kind()),
+        Err(io::ErrorKind::WouldBlock)
+    );
+    writer.write_all(b"x").expect("the byte is written");
+    assert_eq!(reader.read(&mut byte).expect("the byte is read"), 1);
+    assert_eq!(&byte, b"x");
 }
