@@ -765,7 +765,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     let inputs = inputs(scratch.path());
     let words: [&OsStr; 1] = ["word".as_ref()];
     let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
-    let exit = scratch.path().join("exit");
+    let (exit, holder) = (scratch.path().join("exit"), scratch.path().join("holder"));
     let reaped = || {
         let pid = std::fs::read_to_string(&own).unwrap_or_default();
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
@@ -776,7 +776,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
         stat.ok().and_then(state) == Some(true)
     };
     let run = |tail: &str, released: u32, (late, limit): (u64, u64)| {
-        for left in [&own, &go, &exit] {
+        for left in [&own, &go, &exit, &holder] {
             let _ = std::fs::remove_file(left);
         }
         let until = |file: &std::path::Path| {
@@ -784,8 +784,9 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
         };
         let (held, last) = (until(&go), until(&exit));
         let body = format!(
-            "echo $$ > {}; ({held}{tail}) & echo early; {last}",
-            own.display()
+            "echo $$ > {}; ({held}{tail}) & echo $! > {}; echo early; {last}",
+            own.display(),
+            holder.display()
         );
         stand_in(&inputs, &body);
         let mut readings = 0;
@@ -812,6 +813,17 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
             (&mut clock, limit),
         );
         std::fs::write(&go, "").unwrap();
+        let held = std::fs::read_to_string(&holder).unwrap();
+        let held = format!("/proc/{}", held.trim());
+        let mut waits = 0;
+        while std::path::Path::new(&held).exists() {
+            assert!(
+                waits < 12_000,
+                "the subshell that held the pipe did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            waits += 1;
+        }
         ended
     };
     let whole = Ok((0, "early\nlate\n".to_owned()));
