@@ -846,3 +846,135 @@ fn an_integer_is_read_as_python_3_9_reads_a_text_and_refused_with_the_texts_repr
         Err("invalid int value: '1\\udcff'".to_owned())
     );
 }
+
+const POSITIONAL: Opt = Opt {
+    names: &["runbook"],
+    kind: Kind::Positional,
+};
+
+const INPUTS: Opt = Opt {
+    names: &["--inputs"],
+    kind: Kind::Value {
+        required: true,
+        check: any,
+    },
+};
+
+fn positional(table: &[Opt], args: &[&str]) -> Parsed {
+    let reader = Reader::new(
+        "tool",
+        "usage: tool [options]",
+        "help\n",
+        Prefixes::Select,
+        table,
+    );
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    reader.parse(&args)
+}
+
+fn taken(parsed: &Parsed, name: &str) -> Option<OsString> {
+    match parsed {
+        Parsed::Run(values) => values.get(name).map(OsStr::to_os_string),
+        _ => None,
+    }
+}
+
+/// Python 3.9's `argparse` with `-h` and the positional `runbook` supplies each row's value or the
+/// text behind `error: `; the usage line is this reader's own.
+#[test]
+fn a_positional_row_takes_the_value_argparse_gives_it() {
+    let table = [HELP, POSITIONAL];
+    for (args, value) in [
+        (&["--", "a"][..], "a"),
+        (&["--", "-x"], "-x"),
+        (&["-1"], "-1"),
+        (&["-"], "-"),
+        (&["a", "--"], "a"),
+        (&["--", "--"], "--"),
+    ] {
+        let parsed = positional(&table, args);
+        assert_eq!(
+            taken(&parsed, "runbook"),
+            Some(OsString::from(value)),
+            "{args:?}"
+        );
+    }
+    for (args, message) in [
+        (&[][..], "the following arguments are required: runbook"),
+        (&["--"], "the following arguments are required: runbook"),
+        (&["-x"], "the following arguments are required: runbook"),
+        (&["a", "b"], "unrecognized arguments: b"),
+        (&["a", "b", "--"], "unrecognized arguments: b --"),
+        (&["a", "--", "b"], "unrecognized arguments: b"),
+        (&["-x", "a"], "unrecognized arguments: -x"),
+        (&["--x", "--", "a"], "unrecognized arguments: --x"),
+    ] {
+        assert_eq!(positional(&table, args), refused(message), "{args:?}");
+    }
+    for args in [["-h", "a"], ["a", "-h"]] {
+        assert_eq!(positional(&table, &args), Parsed::Help("help\n".to_owned()));
+    }
+}
+
+#[test]
+fn a_table_of_options_alone_refuses_the_value_and_its_double_dash() {
+    assert_eq!(
+        positional(&[HELP], &["a", "--"]),
+        refused("unrecognized arguments: a --")
+    );
+    assert_eq!(
+        taken(&positional(&[HELP, POSITIONAL], &["a", "--"]), "runbook"),
+        Some(OsString::from("a"))
+    );
+}
+
+/// Python 3.9's `argparse` names the empty required rows in the order the parser added them, a
+/// positional by its name.
+#[test]
+fn a_missing_positional_joins_the_missing_options_at_its_place_in_the_table() {
+    let first = [HELP, POSITIONAL, INPUTS];
+    let last = [HELP, INPUTS, POSITIONAL];
+    let missing = |names: &str| refused(&format!("the following arguments are required: {names}"));
+    assert_eq!(positional(&first, &[]), missing("runbook, --inputs"));
+    assert_eq!(positional(&last, &[]), missing("--inputs, runbook"));
+    assert_eq!(positional(&first, &["a"]), missing("--inputs"));
+    assert_eq!(positional(&last, &["--inputs", "i"]), missing("runbook"));
+    for (table, args) in [
+        (&first[..], &["--inputs", "i", "--", "a"][..]),
+        (&last[..], &["a", "--inputs", "i"]),
+    ] {
+        let parsed = positional(table, args);
+        assert_eq!(
+            taken(&parsed, "runbook"),
+            Some(OsString::from("a")),
+            "{args:?}"
+        );
+        assert_eq!(
+            taken(&parsed, "--inputs"),
+            Some(OsString::from("i")),
+            "{args:?}"
+        );
+    }
+}
+
+/// A hyphen ahead of a decimal digit outside ASCII reads as an unknown option and leaves the
+/// positional row empty; Python 3.9's `argparse` takes `-\u{661}` as the positional's value.
+#[test]
+fn a_hyphen_ahead_of_a_non_ascii_digit_leaves_the_positional_empty() {
+    assert_eq!(
+        positional(&[HELP, POSITIONAL], &["-\u{661}"]),
+        refused("the following arguments are required: runbook")
+    );
+}
+
+#[test]
+#[should_panic(expected = "opens with no dash")]
+fn a_positional_name_that_opens_with_a_dash_is_refused() {
+    table(&[
+        HELP,
+        Opt {
+            names: &["-runbook"],
+            kind: Kind::Positional,
+        },
+    ]);
+}

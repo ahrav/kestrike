@@ -38,7 +38,8 @@ pub(crate) fn integer_check(text: &Text) -> Result<(), String> {
 }
 
 /// One row of an option table: the names that select it, long names of the form `--name` and, on the help
-/// row alone, `-h`, and what it takes. [`Values::get`] looks a row up by any of its names.
+/// row alone, `-h`, or the one name of a [`Kind::Positional`] row, and what it takes. [`Values::get`]
+/// looks a row up by any of its names.
 #[derive(Clone, Copy, Debug)]
 pub struct Opt {
     pub names: &'static [&'static str],
@@ -73,6 +74,11 @@ pub enum Kind {
         required: bool,
         check: Check,
     },
+    /// A required argument that the command line gives by its position. Its row lists one name, which
+    /// opens with a byte other than a dash and which [`Values::get`] looks the value up by. The row
+    /// takes the first leftover argument that reads as a value, and one `--` directly before or behind
+    /// that argument leaves the leftovers.
+    Positional,
 }
 
 impl Opt {
@@ -86,7 +92,8 @@ pub struct Values(Vec<(&'static [&'static str], Vec<OsString>)>);
 
 impl Values {
     /// Returns the value the command line gave for the row that lists `name`, `None` when the command
-    /// line left the option out; any of a row's names selects it. A required option's value is `Some`.
+    /// line left the option out; any of a row's names selects it. A required option's value and a
+    /// [`Kind::Positional`] row's value are `Some`.
     /// It is the last entry of [`Values::all`]: the last value for a [`Kind::Repeated`] or [`Kind::Many`]
     /// row, whose every value `all` returns, and the empty value for a [`Kind::Flag`] row that appeared,
     /// whose presence [`Values::flag`] tells.
@@ -199,8 +206,9 @@ impl<'t> Reader<'t> {
     ///
     /// `new` panics on any violation of these requirements: each row lists at least one name; each option
     /// name starts with `-`, spans at least two bytes, differs from `--`, and occurs exactly once in the
-    /// table; the table holds exactly one `Kind::Help` row; `-h`, permitted on the help row alone, is the
-    /// only short name.
+    /// table; a `Kind::Positional` row lists one name, which is not empty, opens with no dash and occurs
+    /// once in the table; the table holds exactly one `Kind::Help` row; `-h`, permitted on the help row
+    /// alone, is the only short name.
     pub fn new(
         tool: &'t str,
         usage: &'t str,
@@ -216,9 +224,21 @@ impl<'t> Reader<'t> {
             options.iter().all(|option| !option.names.is_empty()),
             "each option has a name"
         );
+        for option in options {
+            if let Kind::Positional = option.kind {
+                let [name] = option.names else {
+                    panic!("a positional row lists one name");
+                };
+                assert!(
+                    !name.is_empty() && !name.starts_with('-'),
+                    "the positional name {name:?} opens with no dash"
+                );
+            }
+        }
         for (at, name) in names.iter().enumerate() {
             assert!(
-                name.starts_with('-') && name.len() >= 2 && *name != "--",
+                is_positional(options, name)
+                    || (name.starts_with('-') && name.len() >= 2 && *name != "--"),
                 "the option name {name} starts with a dash and differs from --"
             );
             assert!(
@@ -233,7 +253,7 @@ impl<'t> Reader<'t> {
         assert!(helps.len() == 1, "the table holds one help row");
         for option in options {
             for name in option.names {
-                let short = !name.starts_with("--");
+                let short = !name.starts_with("--") && !matches!(option.kind, Kind::Positional);
                 assert!(
                     !short || (*name == "-h" && matches!(option.kind, Kind::Help)),
                     "the help row holds the one short name, -h; {name} breaks it"
@@ -277,16 +297,19 @@ impl<'t> Reader<'t> {
     }
 
     /// `parse_known` reads `args` as [`Reader::parse`] does and returns the leftover arguments, in
-    /// command-line order, beside the values in place of refusing them.
+    /// command-line order, beside the values. Each `Kind::Positional` row, in the table's order, takes
+    /// the first leftover that reads as a value, and the `--` that ends the options leaves the leftovers
+    /// where it stands directly before or behind that value; an empty positional row joins the refusal
+    /// of the required options at its place in the table.
     pub fn parse_known(&self, args: &[OsString]) -> Parsed<(Values, Vec<OsString>)> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let mut kinds = Vec::with_capacity(args.len());
-        let mut ended = false;
-        for arg in &args {
-            kinds.push(if ended {
+        let mut ended = None;
+        for (at, arg) in args.iter().enumerate() {
+            kinds.push(if ended.is_some() {
                 Arg::Value
             } else if *arg == b"--" {
-                ended = true;
+                ended = Some(at);
                 Arg::Unknown
             } else {
                 match self.classify(arg) {
@@ -300,7 +323,7 @@ impl<'t> Reader<'t> {
         let mut at = 0;
         while at < args.len() {
             let Arg::Option(found) = kinds[at] else {
-                extras.push(args[at]);
+                extras.push(at);
                 at += 1;
                 continue;
             };
@@ -359,6 +382,7 @@ impl<'t> Reader<'t> {
                     continue;
                 }
                 Kind::Value { check, .. } | Kind::Repeated { check } => check,
+                Kind::Positional => unreachable!("a positional row selects by no option name"),
             };
             let value = match (found.explicit, kinds.get(at + 1)) {
                 (Some(explicit), _) => explicit,
@@ -382,6 +406,25 @@ impl<'t> Reader<'t> {
             }
             kept.push(value.to_owned());
         }
+        for (row, option) in self.options.iter().enumerate() {
+            if !matches!(option.kind, Kind::Positional) {
+                continue;
+            }
+            let Some(place) = extras
+                .iter()
+                .position(|&at| matches!(kinds[at], Arg::Value))
+            else {
+                continue;
+            };
+            let taken = extras.remove(place);
+            values[row].push(OsStr::from_bytes(args[taken]).to_owned());
+            if let Some(beside) = extras
+                .iter()
+                .position(|&at| Some(at) == ended && (at + 1 == taken || taken + 1 == at))
+            {
+                extras.remove(beside);
+            }
+        }
         let missing: Vec<String> = self
             .options
             .iter()
@@ -389,7 +432,9 @@ impl<'t> Reader<'t> {
             .filter(|(option, value)| {
                 matches!(
                     option.kind,
-                    Kind::Value { required: true, .. } | Kind::Many { required: true, .. }
+                    Kind::Value { required: true, .. }
+                        | Kind::Many { required: true, .. }
+                        | Kind::Positional
                 ) && value.is_empty()
             })
             .map(|(option, _)| option.name())
@@ -403,7 +448,7 @@ impl<'t> Reader<'t> {
         let names = self.options.iter().map(|option| option.names);
         let extras = extras
             .iter()
-            .map(|arg| OsStr::from_bytes(arg).to_owned())
+            .map(|&at| OsStr::from_bytes(args[at]).to_owned())
             .collect();
         Parsed::Run((Values(names.zip(values).collect()), extras))
     }
@@ -412,6 +457,7 @@ impl<'t> Reader<'t> {
         self.options
             .iter()
             .enumerate()
+            .filter(|(_, row)| !matches!(row.kind, Kind::Positional))
             .flat_map(|(option, row)| row.names.iter().map(move |name| (option, name.as_bytes())))
     }
 
@@ -605,6 +651,12 @@ impl<'a> Commands<'a> {
             Parsed::Refused { code, text } => Parsed::Refused { code, text },
         }
     }
+}
+
+fn is_positional(options: &[Opt], name: &str) -> bool {
+    options
+        .iter()
+        .any(|option| matches!(option.kind, Kind::Positional) && option.names == [name])
 }
 
 /// `ignored` returns the part of the text attached to the help name `string` that `parse` refuses, `None`
