@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use super::{check, judge, parse};
@@ -95,15 +95,19 @@ struct Standard<'fd>(BorrowedFd<'fd>);
 
 impl Write for Standard<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match self.0.try_clone_to_owned() {
-            Ok(owned) => File::from(owned).write(bytes),
-            Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
-            Err(error) => Err(error),
-        }
+        duplicated(self.0.try_clone_to_owned(), bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+fn duplicated(duplicate: io::Result<OwnedFd>, bytes: &[u8]) -> io::Result<usize> {
+    match duplicate {
+        Ok(owned) => File::from(owned).write(bytes),
+        Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
+        Err(error) => Err(error),
     }
 }
 

@@ -14,7 +14,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, Standard, USAGE, command, exit, lane,
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, Standard, USAGE, command, duplicated,
+    exit, lane,
 };
 use crate::hit_gate::READ_LIMIT;
 use crate::hit_gate::run_support::as_object as members;
@@ -870,6 +871,29 @@ fn a_stream_opened_for_reading_exits_120() {
             .expect("reads")
             .starts_with(USAGE)
     );
+}
+
+#[test]
+fn a_closed_stream_takes_every_byte() {
+    let closed = Err(io::Error::from_raw_os_error(libc::EBADF));
+    assert_eq!(
+        duplicated(closed, b"text").expect("a closed stream takes the bytes"),
+        4
+    );
+    let failed = duplicated(Err(io::Error::from_raw_os_error(libc::EMFILE)), b"text");
+    assert_eq!(
+        failed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE))
+    );
+    let scratch = Scratch::new("recovery-command");
+    let path = scratch.0.join("out");
+    let file = opened(&path, true);
+    let duplicate = file.as_fd().try_clone_to_owned();
+    assert_eq!(
+        duplicated(duplicate, b"text").expect("the file takes the bytes"),
+        4
+    );
+    assert_eq!(fs::read(&path).expect("reads"), b"text");
 }
 
 #[test]
