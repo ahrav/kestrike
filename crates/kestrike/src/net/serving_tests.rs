@@ -27,6 +27,7 @@ const MASKED: &str = "net::serving_tests::a_guard_opens_an_inherited_sigterm_blo
 const OPEN: &str =
     "net::serving_tests::a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end";
 const PENDING: &str = "net::serving_tests::a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return";
+const UNBLOCK_REFUSED: &str = "net::serving_tests::a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_releases_sigterm";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -615,5 +616,88 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
         drop(guard);
         assert!(thread_blocks(libc::SIGTERM));
         assert_eq!(sigterm_action(), inherited);
+    });
+}
+
+/// Puts the calling thread under a seccomp filter that fails each `rt_sigprocmask` whose `how`
+/// is `SIG_UNBLOCK` with `EPERM` and allows every other system call.
+fn unblock_refused() {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let equal = |k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    };
+    // `seccomp_data` holds the system call's number at offset 0 and the low word of its first
+    // argument at offset 16 on little-endian x86-64 and aarch64.
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        equal(libc::SYS_rt_sigprocmask as u32, 0, 3),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 16),
+        equal(libc::SIG_UNBLOCK as u32, 0, 1),
+        statement(
+            libc::BPF_RET,
+            libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA),
+        ),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel copies the filter
+    // `program` points at during the call.
+    let (unprivileged, installed) = unsafe {
+        (
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const program,
+            ),
+        )
+    };
+    assert!(
+        unprivileged == 0 && installed == 0,
+        "premise: this thread installs a seccomp filter"
+    );
+}
+
+#[test]
+fn a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_releases_sigterm() {
+    crate::exact_child::run(UNBLOCK_REFUSED, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+        let before = thread_mask();
+        unblock_refused();
+        for install in ["first", "second"] {
+            let refused = Serving::try_installed().map(drop);
+            assert_eq!(
+                refused.map_err(|error| (error.raw_os_error(), error.to_string())),
+                Err((
+                    Some(libc::EPERM),
+                    std::io::Error::from_raw_os_error(libc::EPERM).to_string()
+                )),
+                "the {install} install returns the refused unblock's error number"
+            );
+            assert_eq!(
+                sigterm_action(),
+                inherited,
+                "the {install} install's rollback restored the inherited action"
+            );
+            assert_eq!(
+                thread_mask(),
+                before,
+                "the {install} install left the thread's mask as it was"
+            );
+        }
     });
 }
