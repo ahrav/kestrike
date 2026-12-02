@@ -1,3 +1,7 @@
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+
 use kestrike_tools::json::Value;
 
 use super::support::{ALL, MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
@@ -661,21 +665,19 @@ fn a_model_behind_a_looping_link_is_outside_the_tree() {
 }
 
 /// `check` compares each resolved path with the root as spelled. Under the tree's root spelled with
-/// two leading slashes or with a `..` part, every model and every anchor is outside the tree. The
-/// same tree passes under its resolved root.
+/// two leading slashes or with a `..` part, every model and every anchor is outside the tree. Three
+/// leading slashes compare as one, and the tree passes under that root as under its resolved root.
 #[test]
 fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside() {
-    for spelling in ["//", "..", ""] {
+    for spelling in ["//", "..", "///"] {
         let mut tree = Tree::new("root-spelling");
         let resolved = tree.root.clone();
-        tree.root = match spelling {
-            "//" => {
-                let mut spelled = std::ffi::OsString::from("/");
-                spelled.push(&resolved);
-                spelled.into()
-            }
-            ".." => resolved.join("../root"),
-            _ => resolved.clone(),
+        tree.root = if spelling == ".." {
+            resolved.join("../root")
+        } else {
+            let mut spelled = std::ffi::OsString::from(&spelling[1..]);
+            spelled.push(&resolved);
+            spelled.into()
         };
         assert_eq!(
             std::fs::canonicalize(&tree.root).expect("the spelled root resolves"),
@@ -692,13 +694,106 @@ fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside
             anchor("CBegin"),
             anchor("CAbandon"),
         ];
-        let expected: Vec<&str> = if spelling.is_empty() {
+        let expected: Vec<&str> = if spelling == "///" {
             tree.models("runner", &ALL);
             Vec::new()
         } else {
             outside.iter().map(String::as_str).collect()
         };
         assert_eq!(tree.check(), lines(&expected), "{spelling}");
+        tree.asked();
+    }
+    super::support::passing_control("root-spelling-control");
+}
+
+/// The link's target names a missing directory and then `..`, so the cited name opens no file. Its
+/// resolved path names `tla/Real.tla`, where `check` reads the model.
+#[test]
+fn a_model_link_through_a_missing_name_is_read_at_its_resolved_path() {
+    let mut tree = Tree::new("model-missing");
+    std::fs::rename(tree.path(MODEL), tree.path("tla/Real.tla")).expect("the model moves");
+    std::os::unix::fs::symlink("missing/../Real.tla", tree.path(MODEL)).expect("the link is made");
+    let by_name = std::fs::read(tree.path(MODEL)).expect_err("the cited name opens no file");
+    assert_eq!(by_name.kind(), std::io::ErrorKind::NotFound);
+    tree.models("runner", &ALL);
+    assert_eq!(tree.check(), lines(&[]));
+    tree.asked();
+}
+
+fn made_below(at: &OwnedFd, name: &str) -> OwnedFd {
+    let name = CString::new(name).expect("a name holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives both calls, and `at` is open.
+    let opened = unsafe {
+        assert_eq!(libc::mkdirat(at.as_raw_fd(), name.as_ptr(), 0o700), 0);
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        libc::openat(at.as_raw_fd(), name.as_ptr(), flags)
+    };
+    assert!(opened >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `opened` is a descriptor that `openat` just returned and that nothing else owns.
+    unsafe { OwnedFd::from_raw_fd(opened) }
+}
+
+fn linked_below(at: &OwnedFd, name: &str, target: &[u8]) {
+    let name = CString::new(name).expect("a name holds no NUL");
+    let target = CString::new(target).expect("a target holds no NUL");
+    // SAFETY: both are NUL-terminated paths that outlive the call, and `at` is open.
+    let made = unsafe { libc::symlinkat(target.as_ptr(), at.as_raw_fd(), name.as_ptr()) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
+const NEXTLESS: &str = "---- MODULE Lifecycle ----\nInit == TRUE\n====\n";
+
+/// The enrolled model links through six hops, each four directories down `tla/deep`, to `esc`, a
+/// link out of the tree, and back up to a model that defines no `Next`. Under directory names of
+/// 200 bytes `esc` stands past the system's limit on a path's length, so the walk keeps it as
+/// written and the `..` parts cancel it: the resolved path stands in the tree, names no file, and
+/// the read ends the check there. Under names of three bytes the walk follows `esc`, and the model
+/// is outside the tree. In both arms the cited name opens the model outside the tree.
+#[test]
+fn a_model_link_through_a_link_too_deep_to_inspect_is_read_at_its_resolved_path() {
+    for width in [200, 3] {
+        let mut tree = Tree::new("model-deep");
+        std::fs::rename(tree.path(MODEL), tree.path("tla/Real.tla")).expect("the model moves");
+        let outside = tree.scratch.0.join("outside");
+        let mut away = outside.clone();
+        away.extend((0..25).map(|level| format!("o{level}")));
+        std::fs::create_dir_all(&away).expect("the outside directories are made");
+        std::fs::write(outside.join("Real.tla"), NEXTLESS).expect("the outside model is written");
+        let name = "d".repeat(width);
+        let tla = OwnedFd::from(std::fs::File::open(tree.path("tla")).expect("tla opens"));
+        let mut levels = vec![made_below(&tla, "deep")];
+        for _ in 0..24 {
+            let below = made_below(levels.last().expect("a level"), &name);
+            levels.push(below);
+        }
+        linked_below(&levels[24], "esc", away.as_os_str().as_bytes());
+        let four = [name.as_str(); 4].join("/");
+        let up = "../".repeat(25);
+        linked_below(
+            &levels[20],
+            "hop5",
+            format!("{four}/esc/{up}Real.tla").as_bytes(),
+        );
+        for hop in (1..5).rev() {
+            let target = format!("{four}/hop{}", hop + 1);
+            linked_below(&levels[4 * hop], &format!("hop{hop}"), target.as_bytes());
+        }
+        linked_below(&tla, "hop", format!("deep/{four}/hop1").as_bytes());
+        linked_below(&tla, "Lifecycle.tla", b"hop");
+        let by_name = std::fs::read_to_string(tree.path(MODEL)).expect("the cited name opens");
+        assert_eq!(
+            by_name, NEXTLESS,
+            "{width}: the cited name leads out of the tree"
+        );
+        let expected = if width == 200 {
+            ended(&format!(
+                "{MODEL} cannot be read: No such file or directory (os error 2)"
+            ))
+        } else {
+            tree.models("runner", &ALL[1..]);
+            lines(&[&format!("{MODEL}{OUTSIDE}")])
+        };
+        assert_eq!(tree.check(), expected, "{width}");
         tree.asked();
     }
 }

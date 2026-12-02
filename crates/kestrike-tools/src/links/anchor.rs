@@ -10,19 +10,20 @@
 //!
 //! The module trusts the tree it is given: a party that can write the tree while the check runs can
 //! change what the check reads. A cited Rust file passes the regular-file test here by its resolved
-//! name, and the child opens that name again in its own process. Every other cited file is pinned:
-//! the module opens the resolved name once with `O_PATH`, tests that descriptor for a regular file,
-//! and opens the file for the read through the descriptor's entry under `/proc/self/fd`, so the bytes
-//! it reads are the tested file's, whatever takes the name behind the pin. That read needs `/proc`
-//! mounted; without it the check ends at the first cited text file.
+//! name, and the child opens that name again in its own process. For every other cited file the
+//! module opens the resolved name with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, retries after
+//! `LEASE_PAUSE` on `EWOULDBLOCK` while the name identifies a regular file, tests the opened file
+//! for a regular file and reads through that descriptor, so the bytes it reads are the tested
+//! file's, whatever takes the name behind the open. Ahead of that open, a writer of the tree can
+//! still replace a directory above the name.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::check::{Asker, End, raised, typed};
 use super::registry::decoded;
@@ -81,8 +82,9 @@ pub(super) fn anchor(
         let points = judged(asker, across, label, cited, &resolved)?;
         (&points.code[..], &points.masked[..])
     } else {
-        read = match opened(&resolved) {
+        read = match opened(&resolved, &mut || asker.stopped(), || {}) {
             Opened::NoFile => return no_file(),
+            Opened::Stopped => return Err(End::Stopped),
             Opened::Failed(reason) => {
                 return Err(End::Line(text!(
                     label,
@@ -179,8 +181,8 @@ pub(super) fn spelled(path: &Text) -> bool {
 /// resolved path where its components stand under `root` with the same root spelling. A NUL, a
 /// surrogate that no file name encodes and a resolve that fails give `None`. So does a walk that
 /// stops at a symlink cycle: the walk leaves the remaining components as written, and a remaining
-/// symlink can lead outside `root`. For each component of a returned path, the walk verified that
-/// the component was not a symlink.
+/// symlink can lead outside `root`. The walk follows every symlink that `lstat` reports and keeps
+/// a component whose `lstat` fails as written.
 pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
     let joined = root.join(file);
@@ -250,49 +252,64 @@ fn unjudged(label: &Text, cited: &Text, half: Half, failed: Failed) -> Text {
 pub(super) enum Opened {
     NoFile,
     Failed(String),
+    Stopped,
     Text(String),
 }
 
-/// `opened` reads the file that `resolved` names when [`pinned`] opens it, even where `resolved`
-/// names another file afterwards.
-pub(super) fn opened(resolved: &Path) -> Opened {
-    match pinned(resolved) {
-        Ok(pin) => read_through(&pin),
-        Err(refused) => refused,
-    }
-}
+/// How long [`opened`] pauses before it opens a leased file again.
+const LEASE_PAUSE: Duration = Duration::from_millis(10);
 
-/// `pinned` opens `resolved` with `O_PATH` and returns the descriptor where it holds a regular file.
-/// `O_PATH` obtains a descriptor even while a FIFO awaits a peer or another process holds a write
-/// lease. A name that cannot be opened is [`Opened::Failed`] where its status by name shows a
-/// regular file, and [`Opened::NoFile`] otherwise.
-pub(super) fn pinned(resolved: &Path) -> Result<File, Opened> {
-    let open = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(resolved);
-    let pin = match open {
-        Ok(pin) => pin,
-        Err(error) if resolved.is_file() => return Err(Opened::Failed(error.to_string())),
-        Err(_) => return Err(Opened::NoFile),
+/// `opened` reads the text of the regular file that `resolved` names.
+///
+/// `opened` opens the name for reading with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`, so the open
+/// returns at once for a FIFO and fails at a link, and it tests the opened file: any entry other
+/// than a regular file is [`Opened::NoFile`]. It then runs `behind_the_test`, for which the check
+/// passes an empty step, and reads through the same descriptor, so the bytes are the tested file's
+/// even where the name now names another.
+///
+/// While another process holds a write lease on the file, the open fails with `EWOULDBLOCK` and
+/// begins the lease break. If `resolved` still names a regular file, `opened` calls `stop` and
+/// returns [`Opened::Stopped`] when `stop` returns `true`. Otherwise, `opened` waits
+/// [`LEASE_PAUSE`] and retries the open. A retry can open a replacement file while the original
+/// lease remains in force. The lease stops blocking opens of the original file when the holder
+/// gives the lease up or the kernel removes it at the system's lease-break time.
+///
+/// A failed open is [`Opened::NoFile`] where the name is missing, stands below a file, is a link
+/// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
+/// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
+/// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
+/// descriptor, a failed read and a failed decode are [`Opened::Failed`].
+pub(super) fn opened(
+    resolved: &Path,
+    stop: &mut dyn FnMut() -> bool,
+    behind_the_test: impl FnOnce(),
+) -> Opened {
+    let regular_by_name =
+        || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
+    let mut file = loop {
+        let open = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(resolved);
+        match open {
+            Ok(file) => break file,
+            Err(error) => match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG) => {
+                    return Opened::NoFile;
+                }
+                _ if !regular_by_name() => return Opened::NoFile,
+                Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
+                Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
+                _ => return Opened::Failed(error.to_string()),
+            },
+        }
     };
-    match pin.metadata() {
-        Ok(status) if status.is_file() => Ok(pin),
-        Ok(_) => Err(Opened::NoFile),
-        Err(error) => Err(Opened::Failed(error.to_string())),
-    }
-}
-
-/// `read_through` opens the regular file that `pin` holds for reading, by the descriptor's entry
-/// under `/proc/self/fd`, reads it whole and decodes the bytes with the registry's decoder. The
-/// entry names the file the descriptor holds, so the read is of that file even where its name now
-/// names another. The open waits while another process holds a write lease on the file and returns
-/// once the lease breaks.
-pub(super) fn read_through(pin: &File) -> Opened {
-    let mut file = match File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())) {
-        Ok(file) => file,
+    match file.metadata() {
+        Ok(status) if status.is_file() => {}
+        Ok(_) => return Opened::NoFile,
         Err(error) => return Opened::Failed(error.to_string()),
-    };
+    }
+    behind_the_test();
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
         return Opened::Failed(error.to_string());

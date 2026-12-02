@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::anchor::{Across, anchor, resolved_under};
 use super::next;
@@ -15,7 +15,8 @@ pub enum Outcome {
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
-    /// `stop` returned `true` before the start or before a request to the child.
+    /// `stop` returned `true` before the start, before a request to the child, or while a cited
+    /// file was under a write lease.
     Stopped,
 }
 
@@ -30,6 +31,10 @@ pub(super) struct Asker<'a> {
 }
 
 impl Asker<'_> {
+    /// `stopped` polls `stop` once during a write-lease wait.
+    pub(super) fn stopped(&mut self) -> bool {
+        (self.stop)()
+    }
     pub(super) fn ask<T>(
         &mut self,
         call: impl FnOnce(&mut Links) -> Result<T, Failure>,
@@ -60,12 +65,14 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
     )
 }
 
-/// `root` is absolute, spelled with one leading slash and no `..` part, with every link resolved.
-/// `check` compares paths against `root` as given. If `root` violates these requirements, `check`
-/// classifies every model and anchor as outside the tree.
+/// `root` is absolute with every link resolved, holds no `..` part, and starts with one slash or
+/// with three or more, which compare as one. `check` compares paths against `root` as given. If
+/// `root` violates these requirements, `check` classifies every model and anchor as outside the
+/// tree.
 ///
 /// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
-/// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
+/// at a symlink cycle, and it reads each model and each cited file at the path that resolution
+/// returned. A row's anchor passes when its tree-relative path is in normal form and
 /// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
 /// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
 /// counts a match when its span contains a non-whitespace character in the judge's masked text.
@@ -112,7 +119,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, file)) = inside(root, path) else {
+        let Some((name, resolved)) = inside(root, path) else {
             refusals.push(text!(
                 path,
                 ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
@@ -120,7 +127,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
-        let read = registry::utf8(&root.join(&file));
+        let read = registry::utf8(&resolved);
         let model_text = match read {
             Ok(read) => Text::from(read),
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
@@ -230,13 +237,13 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     Ok(refusals)
 }
 
-fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
+/// `inside` returns the model's file name and the resolved path used to read the model.
+fn inside(root: &Path, path: &Text) -> Option<(Text, PathBuf)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    resolved_under(root, path)?;
-    Some((name, path.to_os()?))
+    Some((name, resolved_under(root, path)?))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

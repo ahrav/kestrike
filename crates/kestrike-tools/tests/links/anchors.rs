@@ -31,8 +31,8 @@ fn anchor_of(path: &str, quote: &str, digest: Option<&str>) -> Value {
     Value::Object(anchor)
 }
 
-fn anchors(row: &mut Value) -> &mut Vec<Value> {
-    match object(row).get_mut("anchors") {
+fn anchors(row: &mut Object) -> &mut Vec<Value> {
+    match row.get_mut("anchors") {
         Some(Value::Array(anchors)) => anchors,
         _ => panic!("the row holds anchors"),
     }
@@ -41,7 +41,7 @@ fn anchors(row: &mut Value) -> &mut Vec<Value> {
 fn append(tree: &Tree, name: &str, anchor: Value) -> String {
     let mut number = 0;
     tree.change_row(name, |rows, at| {
-        let anchors = anchors(&mut rows[at]);
+        let anchors = anchors(object(&mut rows[at]));
         anchors.push(anchor);
         number = anchors.len() - 1;
     });
@@ -171,7 +171,7 @@ fn rust_handling_follows_the_cited_path() {
 
 fn first_path(tree: &Tree, path: &str) {
     tree.change_row("CAbandon", |rows, at| {
-        object(&mut anchors(&mut rows[at])[0]).insert("path", string(path));
+        object(&mut anchors(object(&mut rows[at]))[0]).insert("path", string(path));
     });
 }
 
@@ -573,7 +573,7 @@ fn a_cited_file_that_is_no_utf8_ends_the_check_at_its_read() {
     tree.asked();
 }
 
-/// The FIFO under the text name has no writer, and the check returns before the deadline.
+/// The check rejects each FIFO while its write end remains closed.
 #[test]
 fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
     for path in ["docs", "docs/dir.rs", "docs/pipe.rs", "docs/pipe.txt"] {
@@ -591,10 +591,10 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
         let at = add_anchor(&tree, path, "one", None);
         tree.models("runner", &ALL);
         let refusal = format!("{at}: {path} is no file of the tree");
-        let (outcome, released) = within(&tree.path("docs/pipe.txt"), || tree.check());
+        let (outcome, released) = within(&tree.path(path), || tree.check());
         assert!(
             !released,
-            "{path}: the check returns within {DEADLINE:?} with no writer on the FIFO"
+            "{path}: the check returns with no writer opened on the FIFO, which {DEADLINE:?} allow"
         );
         assert_eq!(outcome, lines(&[&refusal]), "{path}");
         tree.asked();
@@ -732,20 +732,26 @@ fn a_mask_longer_than_the_code_closes_the_span_past_the_end_of_the_code() {
     holds(&tree, &[]);
 }
 
+/// `cite` appends to the row `CAbandon` an anchor on the path `pieces[0]`, the code point `code`,
+/// `pieces[1]`, and returns the no-file refusal of that anchor.
+fn cite(tree: &Tree, pieces: &[&str], code: u32, quote: &str) -> Text {
+    let path = super::support::text(pieces, code);
+    let mut anchor = Object::new();
+    anchor.insert("path", Value::String(path.clone()));
+    anchor.insert("quote", string(quote));
+    let at = append(tree, "CAbandon", Value::Object(anchor));
+    let label = Text::from(format!("{at}: ").as_str());
+    Text::join("", [&label, &path, &Text::from(" is no file of the tree")])
+}
+
 #[test]
 fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
     let mut tree = Tree::new("high");
     fs::create_dir(tree.path("crates")).expect("the crates directory is made");
     let lossy = std::ffi::OsStr::from_bytes(b"crates/\xed\xa0\x80.rs");
     fs::write(tree.root.join(lossy), "one\n").expect("the file of three bytes is written");
-    let path = super::support::text(&["crates/", ".rs"], 0xd800);
-    let mut anchor = Object::new();
-    anchor.insert("path", Value::String(path.clone()));
-    anchor.insert("quote", string("one"));
-    let at = append(&tree, "CAbandon", Value::Object(anchor));
+    let refusal = cite(&tree, &["crates/", ".rs"], 0xd800, "one");
     tree.models("runner", &ALL);
-    let label = Text::from(format!("{at}: ").as_str());
-    let refusal = Text::join("", [&label, &path, &Text::from(" is no file of the tree")]);
     assert_eq!(tree.check(), Outcome::Refused(vec![refusal]));
     tree.asked();
 }
@@ -881,16 +887,14 @@ fn an_ending_anchor_drops_the_refusals_before_it_and_asks_nothing_behind_it() {
     }
 }
 
-/// `copied` returns a `Tree` containing invalid UTF-8 in `docs/bad.txt` and a Rust source file at
-/// `crates/planted/unasked.rs`. `copied` applies `change` to a copy of the `CBegin` row and appends
-/// the copy to the registry. A check that reads an anchor on `docs/bad.txt` ends there, and one that
-/// reads an anchor on the Rust file issues a request outside the expected log.
+/// `copied` returns a `Tree` containing the Rust source file `docs/pipe.rs` and invalid UTF-8 in
+/// `docs/bad.txt`. `copied` applies `change` to a copy of the `CBegin` row and appends the copy to
+/// the registry. A check that reads an anchor on the Rust file issues a request outside the
+/// expected log, and one that reads an anchor on `docs/bad.txt` ends there.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
     let mut tree = Tree::new(label);
+    fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
     fs::write(tree.path("docs/bad.txt"), b"\xff").expect("the file is written");
-    fs::create_dir_all(tree.path("crates/planted")).expect("the directory is made");
-    fs::write(tree.path("crates/planted/unasked.rs"), "fn unasked() {}\n")
-        .expect("the file is written");
     tree.change_row("CBegin", |rows, at| {
         let mut row = rows[at].clone();
         change(object(&mut row));
@@ -902,24 +906,20 @@ fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
 
 fn unread() -> Value {
     Value::Array(vec![
+        anchor_of("docs/pipe.rs", "one", None),
         anchor_of("docs/bad.txt", "one", None),
-        anchor_of("crates/planted/unasked.rs", "fn unasked(", None),
     ])
 }
 
 fn absent(row: &mut Object) {
-    match row.get_mut("anchors") {
-        Some(Value::Array(anchors)) => {
-            anchors.push(anchor_of("docs/anchors.txt", "absent site", None));
-        }
-        _ => panic!("the row holds anchors"),
-    }
+    anchors(row).push(anchor_of("docs/anchors.txt", "absent site", None));
 }
 
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one
 /// name each take their row rule's line and the line of their absent quote. A row of a kind the
 /// model does not enroll and a row for an unenrolled model take their one line, and their anchors
-/// stay unread; in the control the same anchors on a row of an unknown name end the check.
+/// stay unread; in the control the same anchors on a row of an unknown name ask the judge for the
+/// Rust file and end the check at the text file.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
     let mut tree = Tree::new("row-rules");
@@ -984,18 +984,24 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         &tree,
         &["tla/NotEnrolled.tla action CBegin: the row's model is not enrolled"],
     );
-    let control = copied("row-read", |row| {
+    let mut control = copied("row-read", |row| {
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
+    control.file("file-pipe");
     assert_eq!(
         control.check(),
         ended(&format!(
-            "{MODEL} action Bogus anchor 0: docs/bad.txt cannot be read: invalid utf-8 sequence of \
+            "{MODEL} action Bogus anchor 1: docs/bad.txt cannot be read: invalid utf-8 sequence of \
              1 bytes from index 0"
         ))
     );
     control.asked();
+    assert_eq!(
+        control.requests().len(),
+        10,
+        "the control asks for the Rust file"
+    );
 }
 
 #[test]
@@ -1043,7 +1049,9 @@ fn a_bracket_and_an_arrow_inside_literals_ahead_of_the_first_brace_read_in_the_m
 }
 
 /// The quotes hold a `]`, a `{` and a `}` inside literals. The mask blanks each of them, so each
-/// quote's delimiters balance in the mask and the check digests the corresponding item.
+/// quote's brackets and braces balance in the mask. The last quote leaves the parameter list open;
+/// the check still digests the full item. The last quote ends between the two brace literals, so
+/// its braces balance in the mask alone.
 #[test]
 fn a_digested_quote_that_holds_a_bracket_or_a_brace_inside_a_literal_balances_in_the_mask() {
     let bracket = "fba888b3b3402ef78db986d0893f0eaa381db8dc1847c75323ef44f3a47036a8";
@@ -1063,6 +1071,7 @@ fn a_digested_quote_that_holds_a_bracket_or_a_brace_inside_a_literal_balances_in
         "fn p(a: [u8; \"{\".len()], b: [u8; '}' as usize])",
         Some(brace),
     );
+    add_anchor(&tree, PLANTED, "fn p(a: [u8; \"{\".len()]", Some(brace));
     holds(&tree, &[]);
 }
 
@@ -1081,23 +1090,14 @@ fn a_brace_of_a_const_generic_argument_ahead_of_the_body_closes_the_span() {
 /// that name.
 #[test]
 fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
-    let cite = |tree: &Tree, pieces: &[&str], quote: &str| {
-        let path = super::support::text(pieces, 0xdcff);
-        let mut anchor = Object::new();
-        anchor.insert("path", Value::String(path.clone()));
-        anchor.insert("quote", string(quote));
-        (append(tree, "CAbandon", Value::Object(anchor)), path)
-    };
     for stands in [true, false] {
         let mut tree = Tree::new("bytes-text");
         if stands {
             let name = std::ffi::OsStr::from_bytes(b"docs/\xff.txt");
             fs::write(tree.root.join(name), "one\n").expect("the file is written");
         }
-        let (at, path) = cite(&tree, &["docs/", ".txt"], "one");
+        let refusal = cite(&tree, &["docs/", ".txt"], 0xdcff, "one");
         tree.models("runner", &ALL);
-        let label = Text::from(format!("{at}: ").as_str());
-        let refusal = Text::join("", [&label, &path, &Text::from(" is no file of the tree")]);
         let refusals = if stands { Vec::new() } else { vec![refusal] };
         assert_eq!(tree.check(), Outcome::Refused(refusals), "{stands}");
         tree.asked();
@@ -1105,7 +1105,7 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     let mut tree = Tree::new("bytes-rust");
     tree.models("runner", &ALL);
     tree.file("file-bytes-name");
-    cite(&tree, &["crates/planted/", ".rs"], "fn bytes(");
+    cite(&tree, &["crates/planted/", ".rs"], 0xdcff, "fn bytes(");
     holds(&tree, &[]);
     assert_eq!(tree.requests().len(), 10);
 }
@@ -1140,13 +1140,15 @@ fn a_quote_that_starts_with_white_space_keeps_one_space_in_the_digest() {
 /// `docs/loop` links to itself, so path resolution stops at `docs/loop`. A cited link whose
 /// target passes through `docs/loop` is no file of the tree, whether the rest of the target names a
 /// link out of the tree, a file of the tree, or that file by its absolute path. A link that names
-/// `docs/in.txt` directly passes. The check refuses a direct citation of `docs/out.txt`.
+/// `docs/in.txt` directly passes. The check refuses a direct citation of `docs/out.txt`. Under the
+/// name `docs/via.rs`, the check rejects the link through `docs/loop` before contacting the judge.
 #[test]
 fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
     let rows = [
         ("loop/../out.txt", "docs/via.txt", false),
         ("loop/../out.txt", "docs/out.txt", false),
         ("loop/../in.txt", "docs/via.txt", false),
+        ("loop/../in.txt", "docs/via.rs", false),
         ("loop//", "docs/via.txt", false),
         ("in.txt", "docs/via.txt", true),
         ("", "docs/via.txt", true),
@@ -1163,7 +1165,9 @@ fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
         if via.is_empty() || via.ends_with('/') {
             target.push(tree.path("docs/in.txt"));
         }
-        symlink(target, tree.path("docs/via.txt")).expect("the link is made");
+        for link in ["docs/via.txt", "docs/via.rs"] {
+            symlink(&target, tree.path(link)).expect("the link is made");
+        }
         let at = add_anchor(&tree, cited, "outside site", None);
         tree.models("runner", &ALL);
         let refusal = format!("{at}: {cited} is no file of the tree");

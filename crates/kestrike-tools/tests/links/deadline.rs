@@ -1,7 +1,7 @@
 //! The watchdog releases a FIFO reader blocked waiting for a writer.
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
@@ -10,23 +10,34 @@ use std::time::Duration;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 /// `within` runs `subject` and returns its result with `false`. While `subject` still runs past
-/// [`DEADLINE`], `within` opens `fifo` for writing every ten milliseconds without waiting. That open
-/// succeeds once a reader waits in its open of `fifo`; the reader's open then returns, and `within`
-/// returns `true` beside the result.
-pub(crate) fn within<T>(fifo: &Path, subject: impl FnOnce() -> T) -> (T, bool) {
+/// [`DEADLINE`], `within` checks every ten milliseconds whether `watched` names a FIFO and, if it
+/// does, opens it for writing without waiting. That open succeeds once a reader has the FIFO open
+/// or waits in its open of it; a waiting reader's open then returns, and `within` returns `true`
+/// beside the result. A `true` reports the writer that `within` opened on a FIFO; a `false` sets no
+/// bound on how long `subject` ran.
+pub(crate) fn within<T>(watched: &Path, subject: impl FnOnce() -> T) -> (T, bool) {
     let (done, running) = channel::<()>();
     std::thread::scope(|scope| {
         let watch = scope.spawn(move || {
             let mut pause = DEADLINE;
             while running.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+                pause = Duration::from_millis(10);
+                let named = std::fs::symlink_metadata(watched);
+                if !named.is_ok_and(|status| status.file_type().is_fifo()) {
+                    continue;
+                }
                 let writer = OpenOptions::new()
                     .write(true)
                     .custom_flags(libc::O_NONBLOCK)
-                    .open(fifo);
-                if writer.is_ok() {
+                    .open(watched);
+                let fifo = |writer: std::fs::File| {
+                    writer
+                        .metadata()
+                        .is_ok_and(|status| status.file_type().is_fifo())
+                };
+                if writer.is_ok_and(fifo) {
                     return true;
                 }
-                pause = Duration::from_millis(10);
             }
             false
         });

@@ -20,6 +20,7 @@ use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, 
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::Lease;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
 
@@ -1327,12 +1328,12 @@ fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
     }
 }
 
-/// `path.is_file()` succeeds before the writerless FIFO takes the name. The open pins the FIFO,
-/// finds no regular file and returns before the deadline. In the control, `opened` returns the
-/// original file's text.
+/// `path.is_file()` succeeds before the writerless FIFO takes the name. The open returns for the
+/// FIFO, the test of the opened file finds no regular file, and `opened` returns before the
+/// deadline. In the control, `opened` returns the original file's text.
 #[test]
 fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
-    use super::anchor::{Opened, opened};
+    use super::anchor::Opened;
     use crate::red_green::evidence::tests::mkfifo;
     for swapped in [true, false] {
         let (scratch, path) = cited_text("links-swap");
@@ -1342,11 +1343,10 @@ fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
         if swapped {
             fs::rename(&fifo, &path).expect("the FIFO takes the name");
         }
-        let waited_on = if swapped { &path } else { &fifo };
-        let (read, released) = deadline::within(waited_on, || opened(&path));
+        let (read, released) = deadline::within(&path, || text_of(&path));
         assert!(
             !released,
-            "{swapped}: the open returns within {:?} with no writer on the FIFO",
+            "{swapped}: the open returns with no writer opened on the FIFO, which {:?} allow",
             deadline::DEADLINE
         );
         let expected = if swapped {
@@ -1358,27 +1358,30 @@ fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
     }
 }
 
-/// After `pinned` returns, a writerless FIFO or a second regular file takes the cited name.
-/// `read_through` returns the original text. A fresh `opened` call returns `Opened::NoFile` for the
-/// FIFO or `Opened::Text` containing the replacement file's text.
+fn text_of(path: &std::path::Path) -> super::anchor::Opened {
+    super::anchor::opened(path, &mut || false, || {})
+}
+
+/// Between the test of the opened file and its read, a writerless FIFO or a second regular file
+/// takes the cited name. That call of `opened` returns the original text. A fresh `opened` call
+/// returns `Opened::NoFile` for the FIFO or `Opened::Text` containing the replacement file's text.
 #[test]
-fn the_read_through_a_pin_is_of_the_pinned_file_whatever_takes_its_name() {
-    use super::anchor::{Opened, opened, pinned, read_through};
+fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
+    use super::anchor::{Opened, opened};
     use crate::red_green::evidence::tests::mkfifo;
     for taken_by_fifo in [true, false] {
         let (scratch, path) = cited_text("links-pin");
-        let pin = pinned(&path).expect("the regular file is pinned");
         let other = scratch.0.join("other");
         if taken_by_fifo {
             mkfifo(&other);
         } else {
             fs::write(&other, "two\n").expect("the second file is written");
         }
-        fs::rename(&other, &path).expect("the other entry takes the name");
-        let (read, released) = deadline::within(&path, || read_through(&pin));
+        let swap = || fs::rename(&other, &path).expect("the other entry takes the name");
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, swap));
         assert!(!released, "{taken_by_fifo}: the read opens no FIFO");
         assert_eq!(read, Opened::Text("one\n".to_owned()), "{taken_by_fifo}");
-        let (anew, released) = deadline::within(&path, || opened(&path));
+        let (anew, released) = deadline::within(&path, || text_of(&path));
         assert!(!released, "{taken_by_fifo}: the new open waits on no FIFO");
         let named = if taken_by_fifo {
             Opened::NoFile
@@ -1389,20 +1392,88 @@ fn the_read_through_a_pin_is_of_the_pinned_file_whatever_takes_its_name() {
     }
 }
 
-/// A descriptor of this process holds a write lease on the cited file. The open for the read
-/// begins the lease break and waits, and it returns the file's text once the holder gives the lease
-/// up.
+/// Reading each target directly confirms that the symlink accounts for `Opened::NoFile`.
+#[test]
+fn a_link_at_the_name_of_a_text_file_is_no_file() {
+    use super::anchor::Opened;
+    let (scratch, target) = cited_text("links-final-link");
+    let (away, outside) = cited_text("links-final-link-outside");
+    for (name, to) in [("beside.txt", &target), ("away.txt", &outside)] {
+        let link = scratch.0.join(name);
+        std::os::unix::fs::symlink(to, &link).expect("the link is made");
+        assert!(link.is_file(), "{name}: the link names a regular file");
+        assert_eq!(text_of(&link), Opened::NoFile, "{name}");
+        assert_eq!(text_of(to), Opened::Text("one\n".to_owned()), "{name}");
+    }
+    drop(away);
+}
+
+fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
+    let (scratch, path) = cited_text(label);
+    let Some(lease) = Lease::take(&path) else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return None;
+    };
+    Some((scratch, path, lease))
+}
+
+/// A descriptor of this process holds a write lease on the cited file. The first open begins the
+/// lease break and fails with `EWOULDBLOCK`; `opened` asks the probe, retries and returns the file's
+/// text once the holder gives the lease up.
 #[test]
 fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
     use super::anchor::{Opened, opened};
-    let (_scratch, path) = cited_text("links-lease");
-    let Some(lease) = crate::red_green::evidence::tests::Lease::take(&path) else {
-        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+    let Some((_scratch, path, lease)) = leased("links-lease") else {
         return;
     };
-    let read = opened(&path);
-    assert!(lease.broken(), "the open for the read breaks the lease");
+    let mut asked = 0_usize;
+    let mut probe = || {
+        asked += 1;
+        false
+    };
+    let read = opened(&path, &mut probe, || {});
+    assert!(lease.broken(), "the open breaks the lease");
     assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert!(asked > 0, "the probe is asked while the lease is held");
+}
+
+#[test]
+fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
+    use super::anchor::{Opened, opened};
+    let Some((_scratch, path, lease)) = leased("links-lease-stop") else {
+        return;
+    };
+    let read = opened(&path, &mut || true, || {});
+    assert!(lease.broken(), "the open breaks the lease");
+    assert_eq!(read, Opened::Stopped);
+}
+
+/// A writerless FIFO takes the name at the probe's first call, while the lease is held. The next
+/// open returns for the FIFO, and `opened` returns `Opened::NoFile` before the deadline.
+#[test]
+fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
+    use super::anchor::{Opened, opened};
+    let Some((scratch, path, lease)) = leased("links-lease-fifo") else {
+        return;
+    };
+    let fifo = scratch.0.join("fifo");
+    crate::red_green::evidence::tests::mkfifo(&fifo);
+    let mut taken = false;
+    let mut probe = || {
+        if !taken {
+            fs::rename(&fifo, &path).expect("the FIFO takes the name");
+            taken = true;
+        }
+        false
+    };
+    let (read, released) = deadline::within(&path, || opened(&path, &mut probe, || {}));
+    assert!(
+        !released,
+        "the open of the FIFO returns with no writer opened"
+    );
+    assert_eq!(read, Opened::NoFile);
+    assert!(lease.broken(), "the first open breaks the lease");
+    assert!(taken, "the probe is asked while the lease is held");
 }
 
 /// The judge of the cases under the host's interpreter: its first statement marks its start beside its
