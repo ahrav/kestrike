@@ -5040,9 +5040,17 @@ impl<'c> Fleet<'c> {
         let settled = self.settle_drop(&attempt);
         if let Fallback::Dropped(read) = &fallback {
             let committed = (self.drops.last()).map(|drop| (drop.shard, drop.version));
+            let cleared = self.cells[at]
+                .history(&self.store)
+                .get(attempt.base)
+                .copied();
             assert_eq!(
-                (settled, committed),
-                (Some(true), Some((named.shard, read.version().get()))),
+                (settled, committed, cleared.as_ref()),
+                (
+                    Some(true),
+                    Some((named.shard, read.version().get())),
+                    Some(read.value())
+                ),
                 "a drop the store answered left its version"
             );
         }

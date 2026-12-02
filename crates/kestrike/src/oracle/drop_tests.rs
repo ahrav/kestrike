@@ -420,6 +420,17 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
         &cold(S3),
     ]);
     assert_eq!(o3_at(&again), 6);
+    let renamed = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&renamed), 6);
 }
 
 #[test]

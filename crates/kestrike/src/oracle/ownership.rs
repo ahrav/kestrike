@@ -223,7 +223,7 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                     floor: None,
                     withdrawn: None,
                 });
-                if durable.is_some() {
+                if durable.is_some_and(|cut| !retired.contains(&cut)) {
                     kept = None;
                 }
             }
