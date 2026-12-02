@@ -10,6 +10,7 @@ pub(crate) mod documents_support;
 mod effect;
 mod gamedays;
 mod items;
+mod judges;
 mod marks;
 mod reads;
 mod record;
@@ -36,6 +37,7 @@ pub use effect::{
 };
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use items::{check_item, check_items, check_launch, item_source};
+pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
