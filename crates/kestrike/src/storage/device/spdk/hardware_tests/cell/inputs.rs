@@ -75,9 +75,16 @@ or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
-Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
-the device's size, the identity record) leaves that directory, created where absent; a refusal of the device,
-of its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
+Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
+place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
+KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
+sync is refused, the levels made ahead of it stay. A refusal behind the creation (the directory's rule, the
+owner lock, the device, the device's size, the identity record) leaves that directory; a refusal of the device,
+of its size or of the identity record leaves its bind.lock too.
+A command killed between its release's restore and the removal of its mappings record leaves a record of this
+boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
+(`<name> is a live node beside the bound volume`), until the cell's pass that empties the state directory, or
+a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;

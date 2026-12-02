@@ -78,9 +78,9 @@ pub(crate) fn unmarked<E>(
     read: impl FnOnce(&Path, &str) -> Result<(), String>,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> Result<(OwnerLock, E), Untenured> {
-    let refused = |refused: Refused| Untenured::Refused(refused.code);
+    let refused = |refused: Refused| Untenured::refused(refused.code);
     let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
-    read(state, boot).map_err(Untenured::Marked)?;
+    read(state, boot).map_err(Untenured::marked)?;
     let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
