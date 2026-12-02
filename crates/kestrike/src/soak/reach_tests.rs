@@ -861,6 +861,15 @@ fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() 
     })
     .unwrap();
     assert_eq!(run.failure, None, "{run:?}");
+    let counts = ["paused_turns", "closed_reads", "closures"].map(|field| {
+        let at = run.line.find(&format!("\"{field}\": ")).expect(field) + field.len() + 4;
+        let digits = run.line[at..].split(|c: char| !c.is_ascii_digit()).next();
+        digits
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .expect(field)
+    });
+    assert!(counts[0] >= 50, "the fifty paused turns: {counts:?}");
+    assert_eq!(counts[1..], [1, 1], "one closed read, one closure");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
     drop(lock);
     remove(&state);

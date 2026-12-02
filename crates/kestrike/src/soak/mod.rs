@@ -444,6 +444,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closed_reads: u32,
     closed_store: Option<crate::failover::report::StoreClass>,
     closures: u64,
+    paused_turns: u64,
+    closed_total: u64,
     was_paused: bool,
     #[cfg(test)]
     clock: Option<u64>,
@@ -517,6 +519,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             closed_reads: 0,
             closed_store: None,
             closures: 0,
+            paused_turns: 0,
+            closed_total: 0,
             was_paused: false,
             #[cfg(test)]
             clock: None,
@@ -629,6 +633,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         let outcome = if self.paused() {
+            self.paused_turns += 1;
             self.pause();
             Ok(())
         } else {
@@ -1063,6 +1068,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             Ok(open::Step::Closed { store }) => {
                 self.closed_reads = self.closed_reads.saturating_add(1);
+                self.closed_total = self.closed_total.saturating_add(1);
                 self.closed_store = store;
                 let ended = self.closed_reads >= CLOSED_READS;
                 if ended {
@@ -1329,8 +1335,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
         let clock = self.volume.report().clock;
+        let record = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => format!(
+                ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
+                self.paused_turns, self.closed_total, self.closures
+            ),
+            _ => String::new(),
+        };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
