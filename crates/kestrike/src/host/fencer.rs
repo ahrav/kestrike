@@ -710,8 +710,6 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
         self.connect()
     }
 
-    /// In `Mode::SingleReach`, `Statement::SingleReach` moves a `Connected` fencer to `Stated`, and any other
-    /// statement returns a `Stated` fencer to `Connected`, where `mint` returns `None`.
     fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
         let stated = match &self.state {
             State::Connected { disk, pair } | State::Stated { disk, pair } => {
@@ -719,8 +717,8 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
             }
             _ => return Err(Failed(None)),
         };
-        let admitted =
-            stated.0 == Statement::SingleReach && matches!(self.mode, Mode::SingleReach { .. });
+        let admitted = stated.0 == Statement::SingleReach
+            && matches!(self.mode, Mode::SingleReach { reach } if stated.1 == Some(reach));
         self.state = match std::mem::replace(&mut self.state, State::Unconnected(None)) {
             State::Connected { disk, pair } if admitted => State::Stated { disk, pair },
             State::Stated { disk, pair } if !admitted => State::Connected { disk, pair },

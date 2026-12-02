@@ -964,6 +964,59 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
 }
 
 #[test]
+fn a_fencer_readied_over_a_statement_of_another_reach_mints_nothing_for_a_later_statement_of_its_own()
+ {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device, Statement};
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let (disk, control) = disk_over(&device, Some(Reach::Attached), own);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let mut fencer = single_fencer(
+        &gate,
+        &mapped(DeviceKind::Nvme),
+        (
+            super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
+            admitted(),
+        ),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    Device::start(&mut fencer, Reach::Instance).unwrap();
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::SingleReach, Some(Reach::Attached))),
+        "the ready wait returns the reach the driver states"
+    );
+    control.state_single_reach(own, Reach::Instance);
+    let session = crate::storage::session_at(3, 1);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "the ready wait observed another reach than the fencer's mapping, so the fencer is not stated"
+    );
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::SingleReach, Some(Reach::Instance)))
+    );
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_some(),
+        "a ready wait that observes the mapping's reach states the fencer"
+    );
+    control.state_single_reach(own, Reach::Attached);
+    assert_eq!(
+        Device::ready(&mut fencer, own),
+        Ok((Statement::SingleReach, Some(Reach::Attached)))
+    );
+    control.state_single_reach(own, Reach::Instance);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
+        "a later ready wait over another reach returns the fencer to its connected state"
+    );
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
 fn a_single_reach_fencer_refuses_a_start_for_another_reach_than_its_mapping_before_its_connect() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::{Device, Start};
