@@ -22,7 +22,8 @@ start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prin
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
-the ledger and reads those keys again, so a later check reads the ledger an earlier one extended.
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
+whose session is below the ledger's last row's gets no refill, and check judges the ledger as read.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -57,9 +58,9 @@ and a proven stop removes. stop exits 1 otherwise.
 check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
 last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
 or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
-reaches the limit; the owner answers another run or cycle, acknowledges a read or answers a refill with
-anything but an acknowledgment; the ledger's lines are not the pattern's; a ledger append fails; or standard
-output refuses RESULT or CLOCK.
+reaches the limit; the owner answers another run or cycle, answers an accepted open under another session than
+its open record's, acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's
+lines are not the pattern's; a ledger append fails; or standard output refuses RESULT or CLOCK.
 A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
 records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
 reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
@@ -579,6 +580,11 @@ fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
     }
 }
 
+/// Ledger rows record sessions in nondecreasing order.
+fn rises(tail: Option<u64>, session: u64) -> bool {
+    tail.is_none_or(|tail| session >= tail)
+}
+
 pub(crate) fn check(
     scene: &Scene<'_>,
     (mut ledger, book): (Ledger, &mut Book),
@@ -641,8 +647,10 @@ pub(crate) fn check(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
+        let tail = |ledger: &Ledger| ledger.lines.last().map(|line| line.session);
+        let refills = admitted && (open.session).is_some_and(|own| rises(tail(&ledger), own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
+            .filter(|&key| refills && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         let unrefilled = ledger.lines.len();
@@ -655,6 +663,9 @@ pub(crate) fn check(
                 ));
             }
             pinned(open.session, &reply)?;
+            if !rises(tail(&ledger), reply.session) {
+                return Err("the refill's session is below the ledger's last row's".to_owned());
+            }
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }

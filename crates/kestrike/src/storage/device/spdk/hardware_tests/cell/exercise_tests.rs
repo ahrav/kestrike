@@ -1116,6 +1116,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
+        "An owner whose session is below the ledger's last row's gets no refill, and check judges the ledger as read",
+        "answers an accepted open under another session than its open record's",
         "boot than check's or outside the host's time namespace, or where a reading carries no such statement",
         "A span is printed where check and each reading it subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
@@ -2587,6 +2589,32 @@ fn a_reply_under_another_session_than_the_open_record_s_ends_check_and_fill_ahea
         "{filled:?}"
     );
     assert!(cycle.ledger().0.lines.is_empty());
+}
+
+#[test]
+fn a_replacement_at_a_lower_generation_gets_no_refill_and_reads_check_4() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+    let replaced = self::arena();
+    let mut replacement = self::rig(&replaced);
+    let lower = first.generation.unwrap() - 1;
+    (replacement.generation, replacement.serial) = (lower, "vol0replaced".to_owned());
+    let refills = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&refills);
+    let (cold, result) = cycle.checked(&mut replacement, Event::Replace, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, _: &mut Reply| {
+                seen.set(seen.get() + u32::from(request.op == Op::Fill));
+            },
+        })
+    });
+    assert_eq!((cold.open, cold.generation), (Opened::Cold, Some(lower)));
+    assert_eq!(verdict(&result), (false, "check:4".to_owned()));
+    assert_eq!(refills.get(), 0);
+    assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
 }
 
 #[test]
