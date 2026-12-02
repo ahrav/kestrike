@@ -149,12 +149,12 @@ const OVERFLOW_LIMIT: u64 = 16;
 /// The kernel keeps at most 340 ranges for one namespace.
 const MAP_LINES: usize = 340;
 
-/// `admit` reads the base commit from the argument behind this option.
-const BASE_OPTION: &str = "--base";
-
 /// The kernel writes each line of [`MAP`] as 33 bytes: three numbers of ten columns, two spaces and a
 /// line feed.
 const MAP_LIMIT: u64 = 340 * 33;
+
+/// `admit` reads the base commit from the argument behind this option.
+const BASE_OPTION: &str = "--base";
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
@@ -335,10 +335,13 @@ fn checks_in(
         cancel::check().map_err(Ended::Cancelled)?;
         let row = check.row();
         let argv = row.argv;
-        let based = base.filter(|_| *check == Check::Admit);
+        let based: Vec<OsString> = match base {
+            Some(base) if *check == Check::Admit => vec![BASE_OPTION.into(), argument(base)],
+            _ => Vec::new(),
+        };
         let mut command = argv.join(" ");
-        if let Some(base) = based {
-            command = format!("{command} {BASE_OPTION} {base}");
+        for word in &based {
+            command = format!("{command} {}", word.to_string_lossy());
         }
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
@@ -360,11 +363,11 @@ fn checks_in(
         if row.image {
             started.arg(tree);
         }
-        started.args(args);
-        if let Some(base) = based {
-            started.arg(BASE_OPTION).arg(argument(base));
-        }
-        started.current_dir(tree).process_group(0);
+        started
+            .args(args)
+            .args(&based)
+            .current_dir(tree)
+            .process_group(0);
         let unit = if row.tools_target {
             unit.as_deref_mut()
         } else {

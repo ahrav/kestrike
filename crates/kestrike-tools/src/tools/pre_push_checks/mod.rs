@@ -28,7 +28,8 @@
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
 //! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. 120 is a
+//! command exits nonzero reads as an absent file, a `git merge-base` of `origin/main` and a tip that exits 1
+//! with no output names no base, and a removal that Git refuses is a warning. 120 is a
 //! failed write to standard error; 101 a panic in the scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard

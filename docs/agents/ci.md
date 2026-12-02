@@ -2560,11 +2560,16 @@ history with the tip. In a clone without the hook, after a change to an
 `python3 scripts/verify-receipts.py admit --base origin/main` yourself.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
-scan of `scan-weakened-tests` over BASE..TIP inside the tool, with the push's
+scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
+comparison base (the remote commit where this clone holds it, else the tip's
+merge base with `origin/main`, so FROM and the admission's BASE can name two
+commits), with the push's
 environment and the tool's standard error as its report stream, and prints
-`pre-push: TIP: tool.sh scan-weakened-tests --base BASE` before it. Every
+`pre-push: TIP: tool.sh scan-weakened-tests --base FROM` before it, each id
+cut to 12 characters. Every
 nonzero scan exit is a failed check, named
-`scripts/tool.sh scan-weakened-tests --base BASE --head TIP`, and the
+`scripts/tool.sh scan-weakened-tests --base FROM --head TIP` with both ids in
+full, and the
 worktree checks still run after it. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
 at a tip that holds the registry or the tool's root
@@ -2607,7 +2612,9 @@ cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
-whose Git command exits nonzero reads as an absent file, and a removal that
+whose Git command exits nonzero reads as an absent file, a `git merge-base`
+of `origin/main` and a tip that exits 1 with no output names no base, and a
+removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
 
