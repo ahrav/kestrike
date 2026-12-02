@@ -208,7 +208,7 @@ fn tenure_over<'a>(
     for page in 0..record.pages.get() {
         assert_eq!(fencing.fence(&mut client, page), Ok(Progress::Done));
     }
-    control.state_single_reach(own);
+    control.state_single_reach(own, crate::failover::records::Reach::Instance);
     let bounds = Bounds::new(8, 1, DELTA, DEADLINE, PERIOD, 0).expect("bounds");
     let serving = OwnerClock {
         strategy: Strategy::Honest {

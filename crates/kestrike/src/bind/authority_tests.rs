@@ -336,6 +336,17 @@ fn fresh_records_persist_refuses_each_mismatch_before_writing() {
     }
 }
 
+pub(crate) fn marker_files(setup: &Setup) -> usize {
+    fs::read_dir(&setup.state)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy()
+                .starts_with(super::authority::REFUSAL_PREFIX)
+        })
+        .count()
+}
+
 /// `OwnerLock` derives admission reach from the device kind and PCI identity in the locked mappings file. An instance
 /// storage row passes the deletion check for `None` and `Some(true)`. Attached and shared rows, including crossed
 /// instance storage pairs, require `delete_on_termination == Some(false)`. For `None` or `Some(true)`,
@@ -510,6 +521,7 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
 fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut found, mut taken) = (Vec::new(), Vec::new());
+    let (mut admissions, mut named) = (Vec::new(), Vec::new());
     let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir).unwrap() {
@@ -557,13 +569,38 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
                     found.push((file.clone(), pattern));
                 }
             }
-            for by_value in [":AttachAuthority,", ":AttachAuthority)"] {
+            for by_value in [
+                ":AttachAuthority,",
+                ":AttachAuthority)",
+                ":(AttachAuthority,",
+            ] {
                 for (at, _) in flat.match_indices(by_value) {
                     let before = &flat[..at];
-                    let function = before.rfind("fn").map_or("", |start| &before[start + 2..]);
-                    let function = function.split(['(', '<']).next().unwrap();
-                    taken.push((file.clone(), function.to_owned()));
+                    let holder = ["fn", "struct"]
+                        .into_iter()
+                        .filter_map(|keyword| Some((before.rfind(keyword)?, keyword.len())))
+                        .max()
+                        .map_or("", |(start, length)| &before[start + length..]);
+                    let holder = holder.split(['(', '<', '{']).next().unwrap();
+                    taken.push((file.clone(), holder.to_owned()));
                 }
+            }
+            for pattern in [
+                "structFreshAdmission{",
+                "implFreshAdmission{",
+                "FreshAdmission{authority,config}",
+                "Result<FreshAdmission,SpdkAttachError>",
+                "admitted:FreshAdmission,",
+                "Option<FreshAdmission>",
+                "Admission(FreshAdmission)",
+                "{ConnectError,FreshAdmission,SingleConnected}",
+            ] {
+                for _ in flat.matches(pattern) {
+                    admissions.push((file.clone(), pattern));
+                }
+            }
+            for _ in flat.matches("FreshAdmission") {
+                named.push(file.clone());
             }
         }
     }
@@ -586,13 +623,59 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     );
     taken.sort();
     let driver = "storage/device/spdk/disk.rs".to_owned();
+    let connect = "storage/device/spdk/connect.rs".to_owned();
     assert_eq!(
         taken,
         [
+            (connect.clone(), "FreshAdmission".to_owned()),
+            (connect, "of".to_owned()),
+            (driver.clone(), "attach_single_fresh".to_owned()),
             (driver.clone(), "connect_admitted".to_owned()),
             (driver, "set_authority".to_owned())
         ],
-        "the functions outside tests that take an authority by value"
+        "the functions and the struct outside tests that take an authority by value"
+    );
+    admissions.sort();
+    let fencer = "host/fencer.rs";
+    let spdk = "storage/device/spdk/connect.rs";
+    let holders = [
+        (fencer, "Admission(FreshAdmission)"),
+        (fencer, "Option<FreshAdmission>"),
+        (fencer, "Result<FreshAdmission,SpdkAttachError>"),
+        (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
+        (spdk, "admitted:FreshAdmission,"),
+        (spdk, "implFreshAdmission{"),
+        (spdk, "structFreshAdmission{"),
+    ];
+    let holders: Vec<(String, &str)> = holders
+        .iter()
+        .map(|(file, pattern)| (file.to_string(), *pattern))
+        .collect();
+    assert_eq!(
+        admissions, holders,
+        "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
+         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+    );
+    named.sort();
+    let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
+    assert_eq!(
+        named, files,
+        "every place that names the fresh admission is one of the holders"
+    );
+    let connect = fs::read_to_string(root.join(spdk)).unwrap();
+    assert!(
+        connect.contains(
+            "pub struct FreshAdmission {\n    authority: crate::bind::AttachAuthority,\n    config: SpdkConfig,\n}"
+        ),
+        "the admission's fields are private to the connect module"
+    );
+    assert!(
+        connect.contains("pub struct Compared(());")
+            && connect.contains("    #[cfg(test)]\n    pub(crate) fn assumed() -> Self {"),
+        "the single-reach connect's witness is built in the connect module, and by tests"
     );
     let authority = fs::read_to_string(root.join("bind/authority.rs")).unwrap();
     assert!(

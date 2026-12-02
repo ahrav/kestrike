@@ -77,7 +77,7 @@
 //!   in-flight unit from the later starts of the tick; a counted start past them leaves all three to the later
 //!   starts. A tick that counts `n` such starts, finds `e` entries above the cap and plans `r` releases withholds the
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
-//!   that `Zone::releasing` identifies for release. [`Census::releases`] matches a parsed entry for `record.shard` when
+//!   that `Zone::releasing` identifies for release. `Census::releases` matches a parsed entry for `record.shard` when
 //!   `record.standby` is `None`, `entry.target` differs from `Target::of(record)`, and the entry's host is the
 //!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume.
 //!   Each withheld shard keeps its state, takes `Blocker::CensusFull`, and
@@ -104,6 +104,10 @@
 //!   accepts X alone; otherwise the shard carries the blocker `choose` returns, and an entry of X with no live attach
 //!   holds no in-flight unit. `Zone::crowded` frees a full volume's reclaimable attach for X only when `choose`
 //!   accepts X with a new attach on the freed volume. Once X is failed, the plan selects S alone for the entry.
+//!   A named standby that holds a live attach of the active volume and does not read `Lost` is the one host the
+//!   plan reserves behind every entry whose host is the owner or has failed, at any target of the entry and whether
+//!   or not its pair is enrolled, as it is with no entry (`Zone::incumbent`): while it reads unknown or in conflict
+//!   `Zone::enroll` stops at `LossUnconfirmed` and the entry stays as the census holds it (UNKNOWN-BLOCKS).
 //!   S stays named, with its takeover authority, until X's designation wins the shard record's exact-version write.
 //!   When `Zone::protected` returns true for a displaced shard, its exposure clock stays closed and the start order
 //!   counts it among its owner's shards with a live named standby.
@@ -412,7 +416,10 @@ fn reclaimable(record: &ShardRecord, host: Host) -> bool {
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
 /// Its takeover refuses `Local::Unenrolled` before the CAS, so [`need_of`] and `Zone::protected` read such a standby
-/// as lost, whether or not the census entry names it, until its pair enrolls.
+/// as lost, whether or not the census entry names it, until its pair enrolls. `Zone::incumbent` reads the host's
+/// verdict instead: with no census entry, or behind one whose host is the owner or has failed, such a standby is the
+/// one host the shard's start may reserve while it reads live, and the start reserves no host while it reads unknown
+/// or in conflict (UNKNOWN-BLOCKS).
 fn unfinished(records: &ShardRecords, host: Host) -> bool {
     let (record, active) = (&records.record, &records.active);
     record.standby == Some(host)
@@ -987,20 +994,22 @@ impl<'a> Zone<'a> {
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
-    /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`; a failed entry host yields
-    /// its entry to the named standby alone. With no entry, a named standby that holds a live attach and does not
-    /// read lost is the incumbent `Population::admit` judges, as when its pair is not enrolled.
+    /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`. Behind such an entry, at any
+    /// target, and with no entry, the incumbent is a named standby that holds a live attach of the active volume and
+    /// does not read lost, whether or not its pair is enrolled: a failed entry host yields its entry to that standby
+    /// alone, and with no entry, or an entry of the owner, that standby is the incumbent `Population::admit` judges.
+    /// While that standby reads unknown or in conflict `Zone::enroll` stops the shard at `LossUnconfirmed`, also
+    /// behind a failed entry host, where `Population::admit` judges the entry host alone and its loss opens the slot
+    /// to every candidate.
     fn incumbent(&self, records: &ShardRecords, ends: &[Host]) -> Option<Host> {
         let record = &records.record;
         let volume = &records.active;
         let slot = self.census.slot(record.shard);
         let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
-        let named = (record.standby).filter(|&standby| {
-            slot.is_none() && volume.live(standby).is_some() && !self.lost(standby)
-        });
+        let named = (record.standby)
+            .filter(|&standby| volume.live(standby).is_some() && !self.lost(standby));
         (slot.map(|slot| slot.host))
             .filter(|&host| host != record.owner && !failed(host))
-            .or_else(|| self.displaced(records).and(record.standby))
             .or(named)
     }
 
