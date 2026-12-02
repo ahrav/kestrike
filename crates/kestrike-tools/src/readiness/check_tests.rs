@@ -928,19 +928,21 @@ fn a_pinned_file_held_twice_is_a_fault_beside_one_held_once() {
 }
 
 /// A check whose `Sources` stands over another scratch root than its context's is a fault naming
-/// both roots, ahead of any read; the same row with one root gives the recorded report.
+/// both roots, and starts no stand-in for an index entry that anchors an action; the same row over
+/// one root starts the Python stand-in and gives the recorded report.
 #[test]
 fn a_check_over_two_roots_is_a_fault() {
     let rows = rows();
+    let runbook_rows = runbooks::rows();
+    let arrangement = "the_index_is_judged_from_the_bytes_its_pin_covers 1";
+    let name = format!("{arrangement}: the whole check");
     let row = rows
         .iter()
-        .find(|row| row.name == "the base record")
-        .expect("the base row");
+        .find(|row| row.name == name)
+        .expect("the anchored row");
     let (one, other) = (planted(), planted());
-    holds(
-        row,
-        &whole(row, &one.root, &mut built(&one.root, &one.tools)),
-    );
+    laid(&one, named(&runbook_rows, arrangement));
+    laid(&other, named(&runbook_rows, arrangement));
     let (record, ctx) = world(row, &one.root);
     let mut sources = built(&other.root, &other.tools);
     let refusal =
@@ -956,6 +958,12 @@ fn a_check_over_two_roots_is_a_fault() {
         )
     );
     assert_eq!(starts(&other.tools.log), Vec::<String>::new());
+    assert_eq!(starts(&one.tools.log), Vec::<String>::new());
+    holds(
+        row,
+        &whole(row, &one.root, &mut built(&one.root, &one.tools)),
+    );
+    assert!(starts(&one.tools.log).iter().any(|start| start == "python"));
 }
 
 #[test]

@@ -669,8 +669,9 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
 ///
 /// `check` propagates each check's refusals and faults. A missing `parent` in
 /// `ctx.context.acceptance`, a missing `digest` in that parent, or a missing `contract` when the
-/// digests are equal, is a fault. Where `sources.root()` and `ctx.context.root` are other paths,
-/// `check` returns a fault naming both paths before any check reads through either root. Through
+/// digests are equal, is a fault. The caller builds `sources` and `ctx.context` over one absolute,
+/// resolved checkout path. If `sources.root()` and `ctx.context.root` differ, `check` returns a
+/// fault naming both paths before any check reads through either root. Through
 /// [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python command.
 ///
 /// `deferred` pairs a gate id with the reason its lift stays deferred, and `owners` pairs a package
