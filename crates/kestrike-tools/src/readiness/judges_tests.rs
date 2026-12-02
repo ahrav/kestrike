@@ -216,6 +216,18 @@ fn make(at: &Path, kind: &str, data: &Value) {
         "dir" => folder(at),
         "link" => symlink(plain(data), at)
             .unwrap_or_else(|error| panic!("{} is linked: {error}", at.display())),
+        "sparse" => {
+            let Value::Integer(size) = data else {
+                panic!("a sparse file's size is an integer, not {data:?}");
+            };
+            let size: u64 = size
+                .to_string()
+                .parse()
+                .expect("a sparse file's size is a u64");
+            File::create_new(at)
+                .and_then(|file| file.set_len(size))
+                .unwrap_or_else(|error| panic!("{} is sized: {error}", at.display()));
+        }
         "absent" => {}
         other => panic!("an entry of kind {other}"),
     }
@@ -484,7 +496,8 @@ const TWICE: &str = "a_tree_named_twice_is_recorded_once";
 const OUTPUT: &str = "an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused";
 const COMMITTED: &str =
     "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused";
-const CASES: [&str; 9] = [
+const SPELLED: &str = "an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence";
+const CASES: [&str; 10] = [
     RUN_RECORD_CASE,
     TYPED,
     REHEARSAL,
@@ -494,6 +507,7 @@ const CASES: [&str; 9] = [
     TWICE,
     OUTPUT,
     COMMITTED,
+    SPELLED,
 ];
 
 #[test]
@@ -961,4 +975,65 @@ fn each_refusal_fires_alone_beside_its_control() {
         }
     }
     scene_of("the guard's refusals", |row| outputs.contains(name_of(row)));
+}
+
+/// `guard_output` compares resolved paths by their bytes: an output spelled with the decoded form of
+/// the escaped bytes of a file read or a tree recorded is evidence, where the recorded rows hold the
+/// script's refusal of an existing entry and its admission of an absent path in the tree.
+#[test]
+fn an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence() {
+    for row in of_case(SPELLED) {
+        let bench = Bench::new();
+        let root = &bench.root.0;
+        let file = string(field(row, "file"));
+        let name = file.to_os().expect("a placed file's name is bytes");
+        make(
+            &root.join(&name),
+            plain(field(row, "kind")),
+            field(row, "data"),
+        );
+        let path = text!(Text::from_os(root.as_os_str()), "/", file);
+        let mut adapters = bench.adapters();
+        let found = outcome(call(&mut adapters, plain(field(row, "call")), &path));
+        holds(row, &found, root);
+        let seen = Value::Object(adapters.seen().clone());
+        assert_eq!(
+            seen,
+            moved(field(row, "seen"), root),
+            "{}: seen",
+            name_of(row)
+        );
+        let recorded: Vec<OsString> = items(&moved(field(row, "opened"), root))
+            .iter()
+            .chain(items(&moved(field(row, "trees"), root)))
+            .map(|path| string(path).to_os().expect("a recorded path is bytes"))
+            .collect();
+        let held: Vec<OsString> = adapters
+            .opened()
+            .iter()
+            .chain(adapters.trees())
+            .map(|path| path.clone().into_os_string())
+            .collect();
+        assert_eq!(held, recorded, "{}: the same bytes", name_of(row));
+        let mut differs = 0;
+        for guard in items(field(row, "guards")) {
+            let guard = items(guard);
+            let output = text!(Text::from_os(root.as_os_str()), "/", string(&guard[0]));
+            let found = outcome(guard_output(&output, &adapters, &[]).map(|()| Value::Null));
+            let script = moved(&guard[1], root);
+            if output.ends_with(&Text::from("receipt.json")) {
+                assert_eq!(found, script, "{}: an unrelated output", name_of(row));
+                continue;
+            }
+            let evidence = text!("--output ", output.repr(), " names evidence this run read");
+            assert_eq!(found, object([("refusal", Value::String(evidence))]));
+            differs += usize::from(script != found);
+        }
+        assert_eq!(
+            differs,
+            1,
+            "{}: one spelling the script reads as text",
+            name_of(row)
+        );
+    }
 }

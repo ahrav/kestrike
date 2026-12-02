@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{Committed, PINS, dated, rerun};
@@ -70,8 +71,10 @@ pub trait Judges {
     fn seen(&self) -> &Object;
 }
 
-/// `seen` holds what the current call read; `opened` and `trees` grow over the whole run, and
-/// `trees` grows through [`Adapters::tree`] alone.
+/// `Adapters` holds the `hit_gate`, `rehearsal`, `gameday` and `rerun` calls of [`Judges`] with
+/// `seen` and `forget`. `seen` holds the reads since construction or the last `forget`, so a caller
+/// that wants one call's reads calls `forget` ahead of that call; `opened` and `trees` grow over the
+/// whole run, and `trees` grows through [`Adapters::tree`] alone.
 pub struct Adapters<'a> {
     ctx: &'a Committed,
     lane: &'a Lane<'a>,
@@ -88,7 +91,7 @@ pub struct Adapters<'a> {
 impl<'a> Adapters<'a> {
     /// `new` holds `lane` as the hardware lane's judgment the hit gate takes, `owning` as the owning
     /// judges' digests by name, `hit_gate` as the hit gate judge's name in `owning`, and `command`,
-    /// `target` and `environ` as what [`rerun`] takes.
+    /// `target` and `environ` as what [`rerun`](fn@rerun) takes.
     pub fn new(
         ctx: &'a Committed,
         lane: &'a Lane<'a>,
@@ -112,8 +115,9 @@ impl<'a> Adapters<'a> {
         }
     }
 
-    /// `seen` maps each path the current call read, as its caller wrote it, to the SHA-256 of its
-    /// bytes, in the order read.
+    /// `seen` maps each path read since construction or the last `forget`, as its caller wrote it,
+    /// to the SHA-256 of its bytes, in the order read. A refused call leaves the digests of the
+    /// reads it made ahead of its refusal.
     pub fn seen(&self) -> &Object {
         &self.seen
     }
@@ -290,12 +294,12 @@ impl<'a> Adapters<'a> {
     }
 
     /// When `evidence` is `Some`, `rerun` records the directory with [`Adapters::tree`]. In either
-    /// case it returns [`rerun`] of `evidence` under the context's parsed game-day catalog, null where
+    /// case it returns [`rerun`](fn@rerun) of `evidence` under the context's parsed game-day catalog, null where
     /// its file is absent, and the context's parsed fault-injection profiles file whole.
     ///
     /// # Errors
     ///
-    /// `rerun` passes on the refusals of [`resolved`] and [`rerun`].
+    /// `rerun` passes on the refusals of [`resolved`] and [`rerun`](fn@rerun).
     pub fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal> {
         if let Some(evidence) = evidence {
             self.tree(evidence)?;
@@ -325,36 +329,57 @@ fn pair(name: &str, value: Value, identity: Object) -> Value {
 /// # Errors
 ///
 /// `resolved` refuses with `<what> <repr> does not resolve: <reason>`, where `<repr>` is
-/// [`Text::repr`] of `path`. The first component of `path` that holds a NUL or a surrogate
-/// `path.to_os()` gives no bytes for decides the reason: `the path holds a surrogate that names no
-/// file` where that component holds such a surrogate and `embedded null byte` otherwise. If the
-/// path ahead of that component fails to resolve, the surrogate reason applies where `path` holds
-/// such a surrogate and the NUL reason otherwise. A path with neither gets the text of the error
-/// [`paths::resolve`] returns.
+/// [`Text::repr`] of `path`. It finds the first component that holds a NUL or a surrogate
+/// `path.to_os()` gives no bytes for and checks the prefix ahead of it with `paths::walks_whole`.
+/// If the prefix walk is whole, that component gives `the path holds a surrogate that names no
+/// file` where it holds such a surrogate and `embedded null byte` otherwise. If the prefix walk
+/// stops at a link loop, `resolved` appends the remaining components to the walked prefix and
+/// normalizes the combined path lexically: a surviving component with such a surrogate gives the
+/// surrogate reason, else one with a NUL the NUL reason. With neither, `resolved` returns the
+/// normalized path unless its lookup reports a loop, which it refuses with
+/// `symlink loop from <path>`. For a path with neither kind of component, `resolved` returns the
+/// path from [`paths::resolve`] on success and uses its error text as `<reason>` on failure.
 pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
-    resolving(path, what).map(|(_, resolved)| resolved)
-}
-
-fn resolving(path: &Text, what: &str) -> Result<(OsString, PathBuf), Refusal> {
     let refused = |reason: &str| {
         Refusal::refused(text!(what, " ", path.repr(), " does not resolve: ", reason))
     };
-    if let Some(reason) = unresolvable(path) {
-        return Err(refused(reason));
+    let failed = |error: std::io::Error| refused(&error.to_string());
+    let codes: Vec<u32> = path.code_points().collect();
+    let Some((start, end)) = first_unwalkable(&codes) else {
+        let name = path.to_os().ok_or_else(|| refused(UNENCODED))?;
+        return paths::resolve(Path::new(&name)).map_err(failed);
+    };
+    let ahead = encoded(&codes[..start]);
+    if paths::walks_whole(ahead.as_bytes()).map_err(failed)? {
+        return Err(refused(reason_of(&codes[start..end])));
     }
-    let name = path.to_os().ok_or_else(|| refused(UNENCODED))?;
-    let resolved = paths::resolve(Path::new(&name)).map_err(|error| refused(&error.to_string()))?;
-    Ok((name, resolved))
+    let walked = paths::realpath(Path::new(&ahead)).map_err(failed)?;
+    let mut rest: Vec<u32> = Text::from_os(walked.as_os_str()).code_points().collect();
+    rest.push(u32::from(b'/'));
+    rest.extend_from_slice(&codes[start..]);
+    let (root, names) = normalized(&rest);
+    let surviving = names.concat();
+    if first_unwalkable(&surviving).is_some() {
+        return Err(refused(reason_of(&surviving)));
+    }
+    let mut joined = vec![u32::from(b'/'); root];
+    joined.extend_from_slice(&names.join(&u32::from(b'/')));
+    let joined = PathBuf::from(encoded(&joined));
+    match fs::metadata(&joined) {
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            Err(refused(&format!("symlink loop from {}", joined.display())))
+        }
+        _ => Ok(joined),
+    }
 }
 
-/// `unresolvable` returns the reason for the first component of `path` that holds a NUL or a
-/// surrogate outside U+DC80 to U+DCFF. If that component holds both, it returns `UNENCODED`. Where
-/// [`paths::resolve`] refuses the path ahead of that component, the whole of `path` decides between
-/// the two reasons in the same way.
-fn unresolvable(path: &Text) -> Option<&'static str> {
-    let codes: Vec<u32> = path.code_points().collect();
-    let unencodable =
-        |code: &u32| (0xD800..=0xDFFF).contains(code) && !(0xDC80..=0xDCFF).contains(code);
+fn unencodable(code: &u32) -> bool {
+    (0xD800..=0xDFFF).contains(code) && !(0xDC80..=0xDCFF).contains(code)
+}
+
+/// `first_unwalkable` returns the code point range of the first `/`-separated component of `codes`
+/// that holds a NUL or a surrogate outside U+DC80 to U+DCFF.
+fn first_unwalkable(codes: &[u32]) -> Option<(usize, usize)> {
     let mut start = 0;
     while start <= codes.len() {
         let end = codes[start..]
@@ -363,19 +388,48 @@ fn unresolvable(path: &Text) -> Option<&'static str> {
             .map_or(codes.len(), |at| start + at);
         let component = &codes[start..end];
         if component.iter().any(unencodable) || component.contains(&0) {
-            let ahead = Text::from_code_points(codes[..start].iter().copied())
-                .and_then(|ahead| ahead.to_os())
-                .is_some_and(|ahead| paths::resolve(Path::new(&ahead)).is_ok());
-            let judged = if ahead { component } else { &codes[..] };
-            return Some(if judged.iter().any(unencodable) {
-                UNENCODED
-            } else {
-                NUL
-            });
+            return Some((start, end));
         }
         start = end + 1;
     }
     None
+}
+
+fn reason_of(codes: &[u32]) -> &'static str {
+    if codes.iter().any(unencodable) {
+        UNENCODED
+    } else {
+        NUL
+    }
+}
+
+/// `encoded` holds `codes` as bytes, each surrogate U+DC80 to U+DCFF as the byte it escapes. Its
+/// callers pass code points in which `first_unwalkable` finds no component.
+fn encoded(codes: &[u32]) -> OsString {
+    Text::from_code_points(codes.iter().copied())
+        .and_then(|text| text.to_os())
+        .expect("code points of a path text with no unencodable surrogate have bytes")
+}
+
+fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
+    let slash = u32::from(b'/');
+    let root = if codes.starts_with(&[slash, slash]) && codes.get(2) != Some(&slash) {
+        2
+    } else {
+        1
+    };
+    let mut names: Vec<&[u32]> = Vec::new();
+    for name in codes.split(|&code| code == slash) {
+        match name {
+            [] => {}
+            [dot] if *dot == u32::from(b'.') => {}
+            [dot, other] if *dot == u32::from(b'.') && *other == u32::from(b'.') => {
+                names.pop();
+            }
+            name => names.push(name),
+        }
+    }
+    (root, names)
 }
 
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping
@@ -385,14 +439,11 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
     if lead == named || !sentence.starts_with(lead) {
         return refusal;
     }
-    let rest = sentence.code_points().skip(lead.code_points().count());
-    let Some(rest) = Text::from_code_points(rest) else {
-        return refusal;
-    };
-    let sentence = text!(named, rest);
+    let mut rewritten = named.clone();
+    rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
     match refusal.kind() {
-        Kind::Refused => Refusal::refused(sentence),
-        Kind::Fault => Refusal::fault(sentence),
+        Kind::Refused => Refusal::refused(rewritten),
+        Kind::Fault => Refusal::fault(rewritten),
     }
 }
 
@@ -409,7 +460,7 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 /// `--output <repr> names an existing entry: the judge creates its receipt and replaces no file`
 /// where `fs::symlink_metadata` of `path` succeeds, a dangling link included.
 pub fn guard_output(path: &Text, judges: &Adapters<'_>, named: &[PathBuf]) -> Result<(), Refusal> {
-    let (name, target) = resolving(path, "--output")?;
+    let target = resolved(path, "--output")?;
     let root = &judges.ctx.context.root;
     let pinned = PINS.iter().map(|(_, file, _)| root.join(file));
     let mut read = BTreeSet::new();
@@ -428,7 +479,10 @@ pub fn guard_output(path: &Text, judges: &Adapters<'_>, named: &[PathBuf]) -> Re
             " names evidence this run read"
         )));
     }
-    if fs::symlink_metadata(name).is_ok() {
+    if path
+        .to_os()
+        .is_some_and(|name| fs::symlink_metadata(name).is_ok())
+    {
         return Err(Refusal::refused(text!(
             "--output ",
             path.repr(),
