@@ -27,10 +27,11 @@ use super::super::fetch::Outcome;
 use super::super::frame::{Kind, Status};
 use super::super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::super::link::Landed;
-use super::super::observe::Failure;
+use super::super::observe::{Failure, Registry};
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
 use super::super::upload::{SupplyRefused, UploadOutcome};
+use super::narrate::rules::PREFIX_MISREAD;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_reads;
@@ -139,8 +140,9 @@ pub(super) struct State<'s, 'm> {
     /// count of reads that waited when SS2's peer GET was issued, the table
     /// slot of the one PUT the owner held when LW's waiter began, the
     /// length of the volume's record of bound commands when the fill-serial
-    /// histories' upload began, or, for I1's sweep, the slot and incarnation
-    /// its publication bound, as one word.
+    /// histories' upload began, the maintenance calls the owner's storage
+    /// had run when H1's maintenance wait began, or, for I1's sweep, the
+    /// slot and incarnation its publication bound, as one word.
     kept: u64,
     /// Frames the owner had sent when it closed.
     sent: u64,
@@ -808,7 +810,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 70] = [
+const CHECKS: [(&str, Obligation); 71] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -903,6 +905,10 @@ const CHECKS: [(&str, Obligation); 70] = [
     (
         "the deferred upload ended at its one deadline",
         Obligation::Resources,
+    ),
+    (
+        "the deferred upload ended at its one deadline",
+        Obligation::History,
     ),
     ("charges reconciled by peer", Obligation::Resources),
     ("B progressed beside A's capped share", Obligation::Progress),
@@ -1005,7 +1011,6 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&deferred_deadlines::CHECKS)
         .chain(&displaced_charges::CHECKS)
         .chain(&healed_pools::CHECKS)
-        .chain(&deferred_outcomes::CHECKS)
         .chain(&share_charges::CHECKS)
         .chain(&peer_charges::CHECKS)
         .chain(&rekeys::CHECKS)
@@ -3374,10 +3379,12 @@ const H1_MOST_OTHERS: usize = 16;
 const H1_MAINTENANCE_US: u64 = 20_000;
 
 /// Acknowledges the invalidation of key 1 and has the run reach the end of
-/// the maintenance time.
+/// the maintenance time. The step keeps the count of maintenance calls the
+/// owner's storage had run before the invalidation.
 fn invalidate_then_wait(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.since = now;
     world.history.wake = Some(now + H1_MAINTENANCE_US);
+    world.history.kept = world.scene.owner.report().maintained;
     invalidate(world, now)
 }
 
@@ -3385,11 +3392,17 @@ fn maintenance_passed(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     now >= world.history.since + H1_MAINTENANCE_US
 }
 
+const MAINTENANCE_RAN: &str = "owner maintenance ran after the invalidation";
+
 /// The maintenance time counts only while the device still holds the old
-/// read.
+/// read, and only when the owner's report counts a maintenance call its
+/// storage ran since the invalidation: `OwnerReport::maintained` rose past
+/// the count `invalidate_then_wait` kept. A call the storage refused and a
+/// turn that made no call leave that counter as it was.
 fn maintained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let held = !world.history.held.is_empty() && !old_decided(world, now);
-    premised(world, held, "owner maintenance ran after the invalidation")
+    let ran = world.scene.owner.report().maintained > world.history.kept;
+    premised(world, held && ran, MAINTENANCE_RAN)
 }
 
 /// Other keys' fills the history published so far.
@@ -3485,11 +3498,15 @@ fn free_nic(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// reachable from the index. The owner then fills, writes and publishes
 /// objects of other keys, one after another, until the store grants no
 /// further fill or sixteen were published. The held read is released and
-/// the old right must still end with its own version. A premise that does
-/// not form ends the run unsuccessful under its name: the read held, the
-/// invalidation acknowledged, the maintenance time passed with the read
-/// still held, and the store's free space spent on other keys' fills, each
-/// written and published.
+/// the old right must still end `Complete` with its own version's exact
+/// bytes: the step `old-right` is the judge step of
+/// `histories/old_rights.rs`, which fails an old GET that ended any other
+/// way, a failure with no byte included. A premise that does not form ends
+/// the run unsuccessful under its name: the read held, the invalidation
+/// acknowledged, the maintenance time passed with the read still held and
+/// a maintenance call of the owner's storage counted since the
+/// invalidation, and the store's free space spent on other keys' fills,
+/// each written and published.
 const H1_GET_CROWDED: [Step; 10] = [
     step("arm", always, arm),
     step("old-get", active_get, old_get),
@@ -3498,7 +3515,7 @@ const H1_GET_CROWDED: [Step; 10] = [
     step("maintenance", maintenance_passed, maintained),
     step("fill-others", fill_settled, fill_others),
     step("release-old-read", always, release_reads),
-    step("old-right", old_decided, old_exact),
+    step("old-right", old_decided, old_rights::old_complete),
     step("release-nic", always, free_nic),
     JUDGE,
 ];
@@ -3511,7 +3528,7 @@ const H1_GET_MAINTAINED: [Step; 9] = [
     step("invalidate", always, invalidate_then_wait),
     step("maintenance", maintenance_passed, maintained),
     step("release-old-read", always, release_reads),
-    step("old-right", old_decided, old_exact),
+    step("old-right", old_decided, old_rights::old_complete),
     step("release-nic", always, free_nic),
     JUDGE,
 ];
@@ -3520,7 +3537,7 @@ const H1_GET_CROWDED_WITNESSES: &[&str] = &[
     "holds armed",
     "old read held",
     "invalidation acknowledged",
-    "owner maintenance ran after the invalidation",
+    MAINTENANCE_RAN,
     "another key's fill written and published",
     "the store's free space went to other keys",
     "old read released",
@@ -3531,13 +3548,55 @@ const H1_GET_MAINTAINED_WITNESSES: &[&str] = &[
     "holds armed",
     "old read held",
     "invalidation acknowledged",
-    "owner maintenance ran after the invalidation",
+    MAINTENANCE_RAN,
     "old read released",
     "old right returned its version",
 ];
 
 /// The old right's bytes are the one check these two histories witness.
 const H1_OLD_RIGHT: &[Obligation] = &[Obligation::Bytes];
+
+/// A control's step in place of `release-old-read`: the GET client ends
+/// the old GET while the device still holds its read, so the old right ends
+/// `Failed` with no byte, and the holds are then released.
+fn end_old_get_then_release(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.gets[1].as_ref().expect("the old GET").id;
+    world.scene.clients[1].cancel(id);
+    release_reads(world, now)
+}
+
+/// `H1_GET_CROWDED` whose old GET ends failed with no byte, which its step
+/// `old-right` must fail.
+const H1_GET_CROWDED_ENDED_FAILED: [Step; 10] = replaced(
+    H1_GET_CROWDED,
+    "release-old-read",
+    step("end-old-get-and-release", always, end_old_get_then_release),
+);
+
+/// `H1_GET_MAINTAINED` whose old GET ends failed with no byte, which its
+/// step `old-right` must fail.
+const H1_GET_MAINTAINED_ENDED_FAILED: [Step; 9] = replaced(
+    H1_GET_MAINTAINED,
+    "release-old-read",
+    step("end-old-get-and-release", always, end_old_get_then_release),
+);
+
+/// The premises of the crowded H1 history, each marked before its old read
+/// is released.
+const H1_GET_CROWDED_PREMISE: &[&str] = &[
+    "old read held",
+    "invalidation acknowledged",
+    MAINTENANCE_RAN,
+    "another key's fill written and published",
+    "the store's free space went to other keys",
+];
+
+/// The premises of the same steps without the other keys' fills.
+const H1_GET_MAINTAINED_PREMISE: &[&str] = &[
+    "old read held",
+    "invalidation acknowledged",
+    MAINTENANCE_RAN,
+];
 
 /// H1 for PUT: a remote upload of the replacement on the same key beside
 /// the acknowledged invalidation, while the old read is held.
@@ -4513,6 +4572,7 @@ const H5_PUT_RESET: [Step; 12] = replaced(
 const HANDED_OUT: &str = "a prefix was handed out with later reads held";
 const ENDED_AFTER_HANDOUT: &str = "the GET ended with no further fragment";
 const INCOMPLETE_OVER_PREFIX: &str = "the ended GET is Incomplete over its prefix";
+const HANDOUT_DRAINED: &str = "the owner's requests drained after the release";
 
 /// Marks `witness` when `formed`, and otherwise ends the run unsuccessful
 /// under it.
@@ -4594,6 +4654,24 @@ fn handout_misread(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]
     })
 }
 
+/// Judges `outcome` and `bytes` by the world's read check against the
+/// published replacement alone, and records a failure that check finds.
+/// Whether it found one. The world's registry holds every content of key 1,
+/// the resident object the replacement removed among them, so
+/// [`handout_misread`] accepts a failed read over bytes that start that
+/// object. The history's GET was issued after the replacement's
+/// publication, so the verified prefix of a read it failed is a prefix of
+/// the replacement.
+fn handout_stale(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) -> bool {
+    let mut published = Registry::new(1);
+    published.register(key(1), LABEL_B, 0, long_b());
+    let failure = super::misread(&published, &key(1), true, outcome, bytes);
+    failure.is_some_and(|failure| {
+        misread_failed(world, failure);
+        true
+    })
+}
+
 /// The ended GET's outcome and bytes are read and judged.
 fn ended_incomplete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let Some((outcome, bytes)) = handout_ended(world) else {
@@ -4611,19 +4689,39 @@ fn ended_missing(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_incomplete(world, Outcome::Missing, &bytes)
 }
 
+/// A control: the judgment is handed the ended GET as `Incomplete` over the
+/// first half of the resident object the replacement removed, an ending the
+/// world's read check accepts against its registry of every content of the
+/// key.
+fn ended_stale(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if handout_ended(world).is_none() {
+        return STAY;
+    }
+    let stale = version_a();
+    judge_incomplete(
+        world,
+        Outcome::Incomplete(Status::Cancelled),
+        &stale[..stale.len() / 2],
+    )
+}
+
 /// The ended GET handed out bytes, so it is `Incomplete` and its bytes are
 /// a prefix of the published object; a miss, a pressure refusal or a
-/// failure with those bytes is the read check's violation.
+/// failure with those bytes is the read check's violation, and so is an
+/// `Incomplete` ending over bytes that differ from the published object's
+/// prefix. An ending other than `Incomplete`, and an `Incomplete` ending
+/// over zero bytes, is a hold that did not form.
 fn judge_incomplete(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) -> u64 {
     if handout_misread(world, outcome, bytes) {
         return 0;
     }
-    let incomplete = matches!(outcome, Outcome::Incomplete(_)) && long_b().starts_with(bytes);
-    premised(
-        world,
-        incomplete && !bytes.is_empty(),
-        INCOMPLETE_OVER_PREFIX,
-    )
+    let Outcome::Incomplete(_) = outcome else {
+        return premised(world, false, INCOMPLETE_OVER_PREFIX);
+    };
+    if handout_stale(world, outcome, bytes) {
+        return 0;
+    }
+    premised(world, !bytes.is_empty(), INCOMPLETE_OVER_PREFIX)
 }
 
 /// The released GET's outcome and bytes are read and judged.
@@ -4664,13 +4762,24 @@ fn judge_exact(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) ->
     mark(world, "qualified exact read")
 }
 
+/// Ends a handout history. Its step waits until the owner holds no live
+/// request; the drain is marked from the owner's census, and then every
+/// declared witness must be marked.
+fn judge_drained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let drained = drained(world, now);
+    if premised(world, drained, HANDOUT_DRAINED) == 0 {
+        return 0;
+    }
+    judge(world, now)
+}
+
 /// H2 for a GET that handed bytes out: a three-fragment GET whose first
 /// read runs while every later one is held, so only a prefix reaches the
 /// client, which hands it to the application. The client then cancels the
 /// GET, which must end `Incomplete` over a prefix of the published object,
 /// never as a miss, a pressure refusal or a failure with bytes. The held
-/// reads are released before the history ends, so the owner's request
-/// drains.
+/// reads are then released, and the last step waits until the owner holds
+/// no live request, so the history ends with the owner's request drained.
 const H2_GET_HANDOUT: [Step; 8] = [
     step("fill-long", always, fill_long),
     step("publish-long", fill_written, publish_fill),
@@ -4679,7 +4788,7 @@ const H2_GET_HANDOUT: [Step; 8] = [
     step("end", always, cancel_after_handout),
     step("outcome", fresh_decided, ended_incomplete),
     step("release", always, release_reads),
-    JUDGE,
+    step("judge", drained, judge_drained),
 ];
 
 /// The sibling: the held reads are released in place of the cancel, the GET
@@ -4701,6 +4810,12 @@ const H2_GET_HANDOUT_MISSING: [Step; 8] = replaced(
     step("outcome-missing", fresh_decided, ended_missing),
 );
 
+const H2_GET_HANDOUT_STALE: [Step; 8] = replaced(
+    H2_GET_HANDOUT,
+    "outcome",
+    step("outcome-stale", fresh_decided, ended_stale),
+);
+
 const H2_GET_HANDOUT_SHORT: [Step; 8] = replaced(
     H2_GET_HANDOUT_RELEASED,
     "outcome",
@@ -4716,6 +4831,7 @@ const H2_HANDOUT_WITNESSES: &[&str] = &[
     ENDED_AFTER_HANDOUT,
     INCOMPLETE_OVER_PREFIX,
     "old read released",
+    HANDOUT_DRAINED,
 ];
 
 const H2_HANDOUT_RELEASED_WITNESSES: &[&str] = &[
@@ -4723,6 +4839,7 @@ const H2_HANDOUT_RELEASED_WITNESSES: &[&str] = &[
     HANDED_OUT,
     "old read released",
     "qualified exact read",
+    HANDOUT_DRAINED,
 ];
 
 /// What a history's run must end in.
@@ -5235,7 +5352,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 92] = [
+pub(crate) const HISTORIES: [History; 95] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -5290,13 +5407,7 @@ pub(crate) const HISTORIES: [History; 92] = [
             H1_OLD_RIGHT,
             Expect::Pass,
         ),
-        &[
-            "old read held",
-            "invalidation acknowledged",
-            "owner maintenance ran after the invalidation",
-            "another key's fill written and published",
-            "the store's free space went to other keys",
-        ],
+        H1_GET_CROWDED_PREMISE,
     ),
     control(
         history(
@@ -5306,11 +5417,27 @@ pub(crate) const HISTORIES: [History; 92] = [
             H1_OLD_RIGHT,
             Expect::Pass,
         ),
-        &[
-            "old read held",
-            "invalidation acknowledged",
-            "owner maintenance ran after the invalidation",
-        ],
+        H1_GET_MAINTAINED_PREMISE,
+    ),
+    control(
+        history(
+            "h1-get-held-across-other-fills-ended-failed",
+            &H1_GET_CROWDED_ENDED_FAILED,
+            H1_GET_CROWDED_WITNESSES,
+            H1_OLD_RIGHT,
+            Expect::Violation(Obligation::Bytes, old_rights::ENDED_SHORT),
+        ),
+        H1_GET_CROWDED_PREMISE,
+    ),
+    control(
+        history(
+            "h1-get-held-across-maintenance-ended-failed",
+            &H1_GET_MAINTAINED_ENDED_FAILED,
+            H1_GET_MAINTAINED_WITNESSES,
+            H1_OLD_RIGHT,
+            Expect::Violation(Obligation::Bytes, old_rights::ENDED_SHORT),
+        ),
+        H1_GET_MAINTAINED_PREMISE,
     ),
     uploading(
         history("h1-put", &H1_PUT, H1_PUT_WITNESSES, H1, Expect::Pass),
@@ -6195,6 +6322,16 @@ pub(crate) const HISTORIES: [History; 92] = [
     ),
     control(
         history(
+            "h2-get-handout-judged-stale",
+            &H2_GET_HANDOUT_STALE,
+            H2_HANDOUT_WITNESSES,
+            &[Obligation::Contain],
+            Expect::Violation(Obligation::Contain, PREFIX_MISREAD),
+        ),
+        H2_HANDOUT_PREMISE,
+    ),
+    control(
+        history(
             "h2-get-handout-judged-short",
             &H2_GET_HANDOUT_SHORT,
             H2_HANDOUT_RELEASED_WITNESSES,
@@ -6758,7 +6895,7 @@ mod tests {
 
     /// A GET that handed a prefix out ends `Incomplete` over it once
     /// cancelled and completes exactly once its reads are released, under
-    /// each pinned root, and each of the two judgments' controls ends in its
+    /// each pinned root, and each control of the two judgments ends in its
     /// violation there.
     #[test]
     fn a_get_that_handed_bytes_out_ends_as_declared_under_pinned_roots() {
@@ -6766,11 +6903,60 @@ mod tests {
             "h2-get-cancelled-after-handout",
             "h2-get-released-after-handout",
             "h2-get-handout-judged-missing",
+            "h2-get-handout-judged-stale",
             "h2-get-handout-judged-short",
         ] {
             let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
             for root in ROOTS {
                 ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    fn handout_as_complete(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        if super::handout_ended(world).is_none() {
+            return super::STAY;
+        }
+        super::judge_incomplete(world, super::Outcome::Complete, &super::long_b())
+    }
+
+    fn handout_without_bytes(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        if super::handout_ended(world).is_none() {
+            return super::STAY;
+        }
+        let cancelled = super::Outcome::Incomplete(super::Status::Cancelled);
+        super::judge_incomplete(world, cancelled, &[])
+    }
+
+    /// The premise `INCOMPLETE_OVER_PREFIX` forms only for an `Incomplete`
+    /// ending over bytes. The steps of `h2-get-cancelled-after-handout` end
+    /// unsuccessful under it, and record no violation, when the judgment is
+    /// handed the GET as complete with the published object and as
+    /// `Incomplete` over no bytes, two endings the world's read check
+    /// accepts, under each pinned root.
+    #[test]
+    fn a_handout_that_ended_complete_or_over_no_bytes_leaves_its_premise_unformed() {
+        const COMPLETE: [super::Step; 8] = super::replaced(
+            super::H2_GET_HANDOUT,
+            "outcome",
+            super::step("outcome", super::fresh_decided, handout_as_complete),
+        );
+        const EMPTY: [super::Step; 8] = super::replaced(
+            super::H2_GET_HANDOUT,
+            "outcome",
+            super::step("outcome", super::fresh_decided, handout_without_bytes),
+        );
+        let scripts: [&'static [super::Step]; 2] = [&COMPLETE, &EMPTY];
+        for (at, script) in scripts.into_iter().enumerate() {
+            for root in ROOTS {
+                let (profile, mut plan, goal) =
+                    super::named("h2-get-cancelled-after-handout", root).expect("the history");
+                plan.script = script;
+                assert_eq!(
+                    ended_of((profile, plan, goal)).1,
+                    Some(super::Failure::Unsuccessful(super::INCOMPLETE_OVER_PREFIX)),
+                    "script {at} at {root}"
+                );
             }
         }
     }
@@ -7421,6 +7607,16 @@ mod tests {
                 "the old right returned bytes other than its own version",
             ),
             (
+                "h1-get-held-across-other-fills-ended-failed",
+                Bytes,
+                "the old right ended without its version",
+            ),
+            (
+                "h1-get-held-across-maintenance-ended-failed",
+                Bytes,
+                "the old right ended without its version",
+            ),
+            (
                 "h1-put-wrong",
                 History,
                 "a qualified GET missed the visible version's exact bytes",
@@ -7559,6 +7755,11 @@ mod tests {
                 "h2-get-handout-judged-missing",
                 Contain,
                 "a refused read exposed bytes",
+            ),
+            (
+                "h2-get-handout-judged-stale",
+                Contain,
+                "a failed read exposed bytes outside the verified prefix",
             ),
             (
                 "h2-get-handout-judged-short",
@@ -7784,9 +7985,24 @@ mod tests {
                 "an attempt that did not publish published",
             ),
             (
+                "so1-put-result-lost-as-published",
+                History,
+                "an upload claimed publication without a delivered RESULT",
+            ),
+            (
+                "so1-put-result-delivered-as-unknown",
+                History,
+                "the upload's result was other than published",
+            ),
+            (
                 "pg1-get-undecided-past-deadline",
                 Resources,
                 "a pressured request outlived its one deadline",
+            ),
+            (
+                "pg1-get-refusal-delivered-untyped",
+                Resources,
+                "a GET past the share ended without a typed pressure outcome",
             ),
             (
                 "lr1-put-late-as-published",
@@ -7797,6 +8013,16 @@ mod tests {
                 "lr1-put-late-as-no-effect",
                 History,
                 "a timed-out upload claimed no effect after its DATA reached the owner",
+            ),
+            (
+                "lr1-put-in-time-unpublished",
+                History,
+                "the upload's result was other than published",
+            ),
+            (
+                "lr1-put-in-time-uncounted",
+                History,
+                "an upload claimed publication without a delivered RESULT",
             ),
             (
                 "de1-publish-below-judged-reached",
@@ -7949,6 +8175,16 @@ mod tests {
                 "an eligible peer's GET starved behind a saturated share",
             ),
             (
+                "pc1-get-beside-one-judged-late-after-a",
+                Progress,
+                "an eligible peer's GET starved behind a saturated share",
+            ),
+            (
+                "pc1-get-beside-one-read-held",
+                Progress,
+                "an eligible peer's GET starved behind a saturated share",
+            ),
+            (
                 "rk1-get-after-a-rekey-judged-late",
                 Progress,
                 "a healed request stalled past its bound",
@@ -7965,6 +8201,11 @@ mod tests {
             ),
             (
                 "rk1-get-with-keys-kept-read-altered",
+                History,
+                "a qualified GET missed the visible version's exact bytes",
+            ),
+            (
+                "rk1-get-with-keys-kept-read-incomplete",
                 History,
                 "a qualified GET missed the visible version's exact bytes",
             ),
@@ -8011,10 +8252,6 @@ mod tests {
         ];
         let unsuccessful = [
             (
-                "lr1-put-in-time-unpublished",
-                "upload published by an accepted RESULT",
-            ),
-            (
                 "ss1-get-beside-a-drained-share",
                 "saturating reads held at the peer's read",
             ),
@@ -8054,6 +8291,14 @@ mod tests {
                 "ss2-one-command-trades-stalled",
                 "a terminal met the next GET at the owner",
             ),
+            (
+                "sc1-get-share-held-get-ended",
+                "the peer's share was full at the owner",
+            ),
+            (
+                "sc1-get-share-held-read-ended",
+                "the peer's share was full at the owner",
+            ),
         ];
         let controls: Vec<_> = super::scenarios()
             .filter(|h| h.expect != Expect::Pass)
@@ -8072,39 +8317,133 @@ mod tests {
     }
 
     mod old_right_beside_other_fills {
-        use super::super::super::{End, LIMITS, mixed_run, sites_for};
-        use super::super::{Failure, named};
+        use crate::oracle::Obligation::Bytes;
+
+        use super::super::old_rights::ENDED_SHORT;
+        use super::super::{
+            Expect, Failure, H1_GET_MAINTAINED, HISTORIES, MAINTENANCE_RAN, Mixed, Step,
+            maintained, maintenance_passed, named, release_reads, replaced, step,
+        };
+        use super::{ended_of, ends_as_declared_at};
 
         const NAMES: [&str; 2] = [
             "h1-get-held-across-other-fills",
             "h1-get-held-across-maintenance",
         ];
 
-        /// Whether the run of history `name` under `root` ran to its end,
-        /// and the first failure it records.
-        fn ending(name: &str, root: u64) -> (bool, Option<Failure>) {
-            let (profile, plan, goal) = named(name, root).expect(name);
-            let chooser = profile.recorder(&sites_for(&plan));
-            let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
-            (ran.report.end == End::Done, first)
-        }
+        /// Each history's control, whose old GET the client ends before its
+        /// read is released.
+        const CONTROLS: [&str; 2] = [
+            "h1-get-held-across-other-fills-ended-failed",
+            "h1-get-held-across-maintenance-ended-failed",
+        ];
 
-        /// Both histories run to their end and record no failure at four
-        /// pinned roots. At root 21 the store never refuses a fill, so the
-        /// fills of other keys end at their bound.
+        /// Both histories declare a pass and end in it at four pinned roots.
+        /// Each recording's pass needs the run's end at its goal, no first
+        /// failure and a passing audit of the links and the device, and the
+        /// recording replays to an equal digest. At root 21 the store never
+        /// refuses a fill, so the fills of other keys end at their bound.
         #[test]
         fn both_histories_pass_at_pinned_roots() {
-            let mut endings = Vec::new();
             for name in NAMES {
+                let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+                assert_eq!(history.expect, Expect::Pass, "{name}");
                 for root in [1, 21, 250, 500] {
-                    endings.push((name, root, ending(name, root)));
+                    ends_as_declared_at(history, root);
                 }
             }
-            let failed: Vec<_> = endings
-                .iter()
-                .filter(|(_, _, ending)| *ending != (true, None))
-                .collect();
-            assert!(failed.is_empty(), "{failed:?}");
+        }
+
+        /// The owner's count of maintenance calls is kept again as the step
+        /// runs, so the step reads no call since the count it compares with.
+        fn maintained_with_no_call_counted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            world.history.kept = world.scene.owner.report().maintained;
+            maintained(world, now)
+        }
+
+        /// The history releases the old read ahead of the premise.
+        fn maintained_after_the_release(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            release_reads(world, now);
+            maintained(world, now)
+        }
+
+        /// The GET client ends the old GET ahead of the premise.
+        fn maintained_after_the_get_ended(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let id = world.gets[1].as_ref().expect("the old GET").id;
+            world.scene.clients[1].cancel(id);
+            maintained(world, now)
+        }
+
+        const NO_CALL_COUNTED: [Step; 9] = replaced(
+            H1_GET_MAINTAINED,
+            "maintenance",
+            step(
+                "maintenance-uncounted",
+                maintenance_passed,
+                maintained_with_no_call_counted,
+            ),
+        );
+        const READ_RELEASED: [Step; 9] = replaced(
+            H1_GET_MAINTAINED,
+            "maintenance",
+            step(
+                "maintenance-after-release",
+                maintenance_passed,
+                maintained_after_the_release,
+            ),
+        );
+        const GET_ENDED: [Step; 9] = replaced(
+            H1_GET_MAINTAINED,
+            "maintenance",
+            step(
+                "maintenance-after-the-get-ended",
+                maintenance_passed,
+                maintained_after_the_get_ended,
+            ),
+        );
+
+        /// The premise of the maintenance step needs each of its three
+        /// conditions: a maintenance call the owner's report counted since
+        /// the invalidation, the old read still held by the history, and the
+        /// old GET undecided. With one of them unmet and the other two as the
+        /// history leaves them, the run ends unsuccessful under the premise,
+        /// at the four pinned roots.
+        #[test]
+        fn the_maintenance_premise_stays_unformed_with_one_condition_unmet() {
+            let scripts: [(&str, &'static [Step]); 3] = [
+                ("no call counted", &NO_CALL_COUNTED),
+                ("the read released", &READ_RELEASED),
+                ("the old GET ended", &GET_ENDED),
+            ];
+            for (unmet, script) in scripts {
+                for root in [1, 21, 250, 500] {
+                    let (profile, mut plan, goal) = named(NAMES[1], root).expect(NAMES[1]);
+                    plan.script = script;
+                    assert_eq!(
+                        ended_of((profile, plan, goal)).1,
+                        Some(Failure::Unsuccessful(MAINTENANCE_RAN)),
+                        "{unmet} at {root}"
+                    );
+                }
+            }
+        }
+
+        /// An old GET that ends `Failed` with no byte fails each history's
+        /// step `old-right` through the rule of the old right's version, at
+        /// the same four roots, and each recording replays equal.
+        #[test]
+        fn an_old_get_that_ends_failed_fails_both_histories_at_pinned_roots() {
+            for name in CONTROLS {
+                let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+                assert_eq!(
+                    history.expect,
+                    Expect::Violation(Bytes, ENDED_SHORT),
+                    "{name}"
+                );
+                for root in [1, 21, 250, 500] {
+                    ends_as_declared_at(history, root);
+                }
+            }
         }
     }
 }
