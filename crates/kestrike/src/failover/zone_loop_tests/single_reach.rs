@@ -1167,6 +1167,8 @@ fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protect
             held.record.reach = reach;
             assert!(held.record.attempts > 0, "{case}");
             held.entries = vec![owner_entry(1, change)];
+            let mut restart = held.clone();
+            restart.held = true;
             let plan = Scene::new(vec![held]).plan_under(&bounds_with(|_| {}));
             let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
             assert_eq!((row.state, row.blocker), (state, Some(blocker)), "{case}");
@@ -1175,6 +1177,13 @@ fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protect
                 plan.steps.iter().all(|step| step.shard() != id(1)),
                 "{case}"
             );
+            let plan = Scene::new(vec![restart]).plan_under(&bounds_with(|_| {}));
+            let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            let ahead = match state {
+                ShardState::Protected => Blocker::RestartHeld,
+                _ => blocker,
+            };
+            assert_eq!((row.state, row.blocker), (state, Some(ahead)), "{case}");
         }
     }
 }
@@ -1199,6 +1208,51 @@ fn a_clock_a_shared_record_opened_closes_at_the_first_survey_that_reads_single_r
                 let row = (read.state, read.blocker, read.exposure_us, read.clock_us);
                 assert_eq!(row, (ShardState::Protected, None, None, None), "{reach:?}");
                 assert!(read.blockers.iter().all(|count| *count == 0), "{read:?}");
+            }
+        }
+        cell.clean();
+    }
+}
+
+fn tick_with_shard_1_unread(cell: &mut Cell) -> Reading {
+    use crate::storage::store::sim::Arm;
+    cell.fixture.store.schedule(Arm::Pass);
+    cell.fixture.store.schedule(Arm::Unavailable);
+    let tick = super::slot_host::part_tick(cell);
+    let read = reading(cell, &tick);
+    assert!(
+        matches!(read.state, ShardState::Unobserved(_)),
+        "the store refused shard 1's record: {read:?}"
+    );
+    read
+}
+
+#[test]
+fn a_survey_that_leaves_the_shard_unread_keeps_an_open_clock_counting_and_opens_none() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = without_a_candidate(Reach::Shared);
+        let tick = super::slot_host::part_tick(&mut cell);
+        assert_eq!(reading(&cell, &tick).clock_us, Some(0), "{reach:?}");
+        with_reach(&cell, reach);
+        cell.now_us += 10 * S;
+        let unread = tick_with_shard_1_unread(&mut cell);
+        let open = (unread.exposure_us, unread.clock_us);
+        assert_eq!(open, (Some(10 * S), Some(10 * S)), "{reach:?}: {unread:?}");
+        cell.now_us += 10 * S;
+        let tick = super::slot_host::part_tick(&mut cell);
+        let read = reading(&cell, &tick);
+        cell.now_us += 10 * S;
+        let unread = tick_with_shard_1_unread(&mut cell);
+        match reach {
+            Reach::Shared => {
+                assert_eq!(read.clock_us, Some(20 * S), "{read:?}");
+                assert_eq!(unread.clock_us, Some(30 * S), "{unread:?}");
+            }
+            _ => {
+                let row = (read.state, read.exposure_us, read.clock_us);
+                assert_eq!(row, (ShardState::Protected, None, None), "{reach:?}");
+                let closed = (unread.exposure_us, unread.clock_us, unread.overdue);
+                assert_eq!(closed, (None, None, false), "{reach:?}: {unread:?}");
             }
         }
         cell.clean();
@@ -1304,24 +1358,25 @@ fn the_release_of_an_omitted_single_reach_shards_census_entry_alarms_on_each_tur
     }
 }
 
-fn starts_beside(reach: Reach) -> Vec<u32> {
+fn starts_beside(reach: Reach, impaired: bool) -> Vec<u32> {
     use super::survey::{Scene, bounds_with, records, volume_record};
+    use crate::failover::loss::Health;
     use crate::storage::store_tests::OWNER;
     let owners = [(1, 13), (2, 13), (3, OWNER), (4, OWNER), (5, OWNER)];
     let shards = owners.map(|(number, owner)| {
         let mut held = records(number, owner, None, volume_record());
         if number > 3 {
             held.record.reach = reach;
+            if impaired {
+                held.judgement.health = Some(Health::Impaired);
+            }
         }
         held
     });
     let scene = Scene::new(shards.to_vec());
     let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
     let plan = scene.plan_under(&bounds);
-    for (number, _) in owners
-        .into_iter()
-        .filter(|(number, _)| *number <= 3 || reach == Reach::Shared)
-    {
+    for (number, _) in owners {
         let (state, _) = super::survey::state_of(&plan, number);
         let standby = matches!(
             state,
@@ -1330,7 +1385,13 @@ fn starts_beside(reach: Reach) -> Vec<u32> {
                 ..
             }
         );
-        assert!(standby, "{number}: {state:?}");
+        match (number > 3, impaired, reach) {
+            (true, true, _) => assert_eq!(state, ShardState::VolumeImpaired, "{number}"),
+            (true, false, Reach::Instance | Reach::Attached) => {
+                assert_eq!(state, ShardState::Protected, "{number}");
+            }
+            _ => assert!(standby, "{number}: {state:?}"),
+        }
     }
     (super::survey::reserves(&plan).iter())
         .map(|(shard, _)| *shard)
@@ -1341,8 +1402,109 @@ fn starts_beside(reach: Reach) -> Vec<u32> {
 /// alone.
 #[test]
 fn the_start_order_counts_an_owners_shared_shards_alone_in_a_zone_of_mixed_reaches() {
-    assert_eq!(starts_beside(Reach::Shared), [3, 4, 5, 1, 2]);
+    assert_eq!(starts_beside(Reach::Shared, false), [3, 4, 5, 1, 2]);
+    assert_eq!(starts_beside(Reach::Shared, true), [3, 1, 2]);
     for reach in [Reach::Instance, Reach::Attached] {
-        assert_eq!(starts_beside(reach), [1, 2, 3], "{reach:?}");
+        for impaired in [false, true] {
+            let starts = starts_beside(reach, impaired);
+            assert_eq!(starts, [1, 2, 3], "{reach:?} impaired {impaired}");
+        }
+    }
+}
+
+fn tick_with_shard_2_unread(cell: &mut Cell) -> Tick {
+    use crate::storage::store::sim::Arm;
+    for _ in 0..4 {
+        cell.fixture.store.schedule(Arm::Pass);
+    }
+    cell.fixture.store.schedule(Arm::Unavailable);
+    let tick = super::slot_host::part_tick(cell);
+    let neighbor = super::survey::state_of(&tick.survey.plan, 2).0;
+    assert!(
+        matches!(neighbor, ShardState::Unobserved(_)),
+        "the store refused shard 2's record: {neighbor:?}"
+    );
+    tick
+}
+
+#[test]
+fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clock_at_the_loop() {
+    let slot = Blocker::LossUnconfirmed.position();
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 2);
+        with_reach(&cell, reach);
+        cell.fixture.world.volume(volume(1), error());
+        let decided = match reach {
+            Reach::Shared => ShardState::Replacing { phase: Phase::Open },
+            _ => ShardState::Protected,
+        };
+        let before = tick_until(&mut cell, decided);
+        assert_eq!(before.blockers[slot], 0, "{reach:?}: {before:?}");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            cell.now_us += 10 * S;
+            let tick = tick_with_shard_2_unread(&mut cell);
+            seen.push(reading(&cell, &tick));
+        }
+        for read in &seen {
+            assert_eq!((read.state, read.blocker), unconfirmed, "{reach:?}");
+            assert_eq!(read.blockers[slot], 1, "{reach:?}: {read:?}");
+            match reach {
+                Reach::Shared => assert!(read.clock_us.is_some(), "{read:?}"),
+                _ => {
+                    let closed = (read.exposure_us, read.clock_us, read.overdue);
+                    assert_eq!(closed, (None, None, false), "{reach:?}: {read:?}");
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{reach:?}");
+                }
+            }
+            assert_eq!(read.exposure_us, read.clock_us, "{reach:?}: {read:?}");
+        }
+        cell.now_us += 10 * S;
+        let after = tick_until(&mut cell, decided);
+        assert_eq!(after.blockers[slot], 0, "{reach:?}: {after:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_retirement_request_keeps_a_single_reach_shard_in_its_slot_with_no_clock_at_the_loop() {
+    let slot = Blocker::RetirementRequested.position();
+    let requested = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        let record = cell.shard(1);
+        assert!(record.attempts > 0, "{reach:?}");
+        let mut entry = super::observe::entry("vol-0a", 1, record.generation.get(), 1);
+        entry.volume = volume(1);
+        entry.serving = Some(crate::failover::serving::State::Serving);
+        entry.flip = true;
+        let entries = [entry];
+        for at in 0..6 {
+            let publisher = Some((record.owner, &entries[..]));
+            let tick = super::slot_host::publishing_tick(&mut cell, publisher);
+            let read = reading(&cell, &tick);
+            assert_eq!((read.state, read.blocker), requested, "{reach:?} {at}");
+            assert_eq!(read.blockers[slot], 1, "{reach:?} {at}: {read:?}");
+            let elapsed = Some(at * 10 * S);
+            match reach {
+                Reach::Shared => {
+                    let open = (read.exposure_us, read.clock_us);
+                    assert_eq!(open, (elapsed, elapsed), "{at}: {read:?}");
+                }
+                _ => {
+                    let closed = (read.exposure_us, read.clock_us, read.overdue);
+                    assert_eq!(closed, (None, None, false), "{reach:?} {at}: {read:?}");
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{reach:?} {at}");
+                    assert_no_plan(&tick.survey, &format!("{reach:?} {at}"));
+                }
+            }
+            cell.now_us += 10 * S;
+        }
+        cell.clean();
     }
 }
