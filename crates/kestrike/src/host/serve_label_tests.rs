@@ -1340,13 +1340,19 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
     }
 }
 
-fn production_sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
+fn production_sources(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    found: &mut Vec<(String, String)>,
+) {
     for entry in std::fs::read_dir(dir).expect("a source directory") {
         let path = entry.expect("an entry").path();
-        let name = path.to_string_lossy().into_owned();
+        let name = (path.strip_prefix(root).expect("a path under the root"))
+            .to_string_lossy()
+            .into_owned();
         if path.is_dir() {
             if !name.ends_with("tests") {
-                production_sources(&path, found);
+                production_sources(root, &path, found);
             }
         } else if name.ends_with(".rs") && !name.contains("test") {
             found.push((name, std::fs::read_to_string(&path).expect("a source file")));
@@ -1358,7 +1364,7 @@ fn production_sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) 
 fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
-    production_sources(&root, &mut sources);
+    production_sources(&root, &root, &mut sources);
     assert!(sources.len() > 100, "premise: the crate's sources are read");
     let source = |suffix: &str| {
         let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
@@ -1389,8 +1395,15 @@ fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers(
         "the handle enrolls an Enrollment alone"
     );
     for (name, text) in &sources {
-        let calls =
-            text.matches(".label_pending(").count() + text.matches(".label_commit(").count();
+        let calls = [
+            ".label_pending(",
+            ".label_commit(",
+            "::label_pending(",
+            "::label_commit(",
+        ]
+        .iter()
+        .map(|call| text.matches(call).count())
+        .sum::<usize>();
         let expected = if name.ends_with("host/renewal.rs") {
             2
         } else {
