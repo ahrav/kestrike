@@ -209,7 +209,8 @@ pub(crate) fn gated() -> Ungated {
 /// Why the attach refused at its gate, with no medium command issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateRefusal {
-    /// At the deciding gate step the driver states both reservation limits and single reach, or states neither.
+    /// At the deciding gate step the driver states both reservation limits and single reach, or states neither; or a
+    /// pending [`Basis::Report`] value belongs to the driver's pair and the driver states single reach only.
     Unsupported,
     /// The table refused the Register, the Acquire or the Report for a reason other than a full queue or the device's loss, or the command completed without success; a Report whose status deposes the serving machine ends `AuthorityLost` instead.
     CommandFailed(GateStep),
