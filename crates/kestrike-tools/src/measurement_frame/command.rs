@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::check::check;
 use super::floors::floor_kind;
 use super::level::level;
-use super::records::{RecordKind, load};
+use super::records::{RecordKind, Records, load};
 use super::repository::{Sources, prior_log};
 use super::vocabulary::RECORDS_PATH;
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
@@ -93,9 +93,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 }
 
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
-/// [`command`] for `args` on the resolved top, with the process's standard output and standard error.
-/// Where `top` does not resolve, `run` writes the refusal line to standard error and returns 2, or 120
-/// where that write fails.
+/// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with the
+/// process's standard output and standard error. Where `top` does not resolve, `run` writes the refusal
+/// line to standard error and returns 2, or 120 where that write fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     match checkout_sources(top, std::env::vars_os().collect()) {
@@ -116,9 +116,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// `checkout_sources` returns the `Sources` whose root and build directory are `top` resolved by
-/// [`paths::resolve`], with `environ` and the defaults of [`Sources::new`]: `cargo`, `python3`, the
-/// 600-second limit and the blob limit. Each Cargo, lister and Python child of a check runs under the
-/// 600-second limit, and the Git children of the tracked listing and of [`prior_log`] run with no bound.
+/// [`paths::resolve`], with the first variable of each name of `environ` in order and the defaults of
+/// [`Sources::new`]: `cargo`, `python3`, the 600-second limit and the blob limit. Each Cargo, lister
+/// and Python child of a check runs under the 600-second limit, and the Git children of the tracked
+/// listing and of [`prior_log`] run with no bound.
 ///
 /// # Errors
 ///
@@ -167,7 +168,7 @@ fn command(
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
-        Parsed::Run((word, values)) => match commanded(top, word, &values, sources) {
+        Parsed::Run((word, values)) => match commanded(top, words[word].word, &values, sources) {
             Ok(printed) => printed,
             Err(refusal) => return refused(err, &refusal),
         },
@@ -182,10 +183,12 @@ fn command(
     }
 }
 
-/// `commanded` returns the text of `check` for `word` 0 and of `floors` for `word` 1.
+/// `commanded` reads the manifest, the catalog and the records, with the hit gate's check of the
+/// manifest ahead of the records, and returns the text of `checked` for the word `check` and of `floors`
+/// for `floors`.
 fn commanded(
     top: &Path,
-    word: usize,
+    word: &str,
     values: &Values,
     sources: &mut Sources,
 ) -> Result<String, Refusal> {
@@ -203,26 +206,46 @@ fn commanded(
         _ => None,
     }
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
-    if word == 0 {
-        let base = values.get("--base").map(Text::from_os);
-        if base.as_ref().is_some_and(Text::is_empty) {
-            return Err(Refusal::refused(Text::from("--base names no revision")));
-        }
-        let prior = match &base {
-            Some(base) => prior_log(sources, base)?,
-            None => None,
-        };
-        let open = check(sources, &records, &log, qualification, prior.as_ref())?;
-        let mut printed = Object::new();
-        printed.insert(
-            "open",
-            Value::Array(open.into_iter().map(Value::String).collect()),
-        );
-        return Ok(format!(
-            "{}\n",
-            json::indented_by_nonfinite(&Value::Object(printed), 1)
-        ));
+    match word {
+        "check" => checked(values, sources, &records, &log, qualification),
+        _ => floors(values, sources, &records, &log, qualification),
     }
+}
+
+fn checked(
+    values: &Values,
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    qualification: &Value,
+) -> Result<String, Refusal> {
+    let base = values.get("--base").map(Text::from_os);
+    if base.as_ref().is_some_and(Text::is_empty) {
+        return Err(Refusal::refused(Text::from("--base names no revision")));
+    }
+    let prior = match &base {
+        Some(base) => prior_log(sources, base)?,
+        None => None,
+    };
+    let open = check(sources, records, log, qualification, prior.as_ref())?;
+    let mut printed = Object::new();
+    printed.insert(
+        "open",
+        Value::Array(open.into_iter().map(Value::String).collect()),
+    );
+    Ok(format!(
+        "{}\n",
+        json::indented_by_nonfinite(&Value::Object(printed), 1)
+    ))
+}
+
+fn floors(
+    values: &Values,
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    qualification: &Value,
+) -> Result<String, Refusal> {
     let given = Text::from_os(values.get("--requests").unwrap_or_default());
     let requests = count(&given).map_err(|error| Refusal::fault(Text::from(error)))?;
     if requests < Integer::from(0_u64) {
@@ -235,7 +258,7 @@ fn commanded(
             " is above 18446744073709551615, the largest count a floor takes"
         ))
     })?;
-    check(sources, &records, &log, qualification, None)?;
+    check(sources, records, log, qualification, None)?;
     let (m, tail, z) = level(
         records.get(RecordKind::Statistics).document(),
         records.get(RecordKind::Policy).document(),

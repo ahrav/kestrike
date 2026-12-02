@@ -233,7 +233,8 @@ fn the_usage_and_help_texts_are_the_recorded_ones_under_the_two_edits() {
 
 #[test]
 fn help_at_both_levels_prints_the_recorded_text_and_starts_nothing() {
-    idle(&["help", "check help", "floors help"], "check");
+    idle(&["help", "check help"], "check");
+    idle(&["floors help"], "floors 4000");
 }
 
 #[test]
@@ -260,7 +261,62 @@ fn an_absent_or_unknown_command_word_is_a_usage_fault_and_report_and_ticket_are_
 
 #[test]
 fn a_count_that_is_missing_or_no_integer_is_a_usage_fault() {
-    idle(&["no count", "no integer"], "floors 0");
+    idle(
+        &[
+            "no count",
+            "no integer",
+            "a count with two separators in a row",
+            "a usage fault over a refused manifest",
+        ],
+        "floors 0",
+    );
+}
+
+#[test]
+fn a_count_is_read_as_python_3_9_reads_an_integer_text() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    for (name, plain) in [
+        (
+            "a count with a sign, spaces, a separator and Arabic-Indic digits",
+            "floors 4000",
+        ),
+        ("a count of minus zero", "floors 0"),
+    ] {
+        let found = replayed(name, &mut sources, "");
+        assert_eq!(found, replayed(plain, &mut sources, ""), "{name}");
+    }
+    let minus = row("a negative count of an Arabic-Indic digit");
+    let script = expected(minus, "", "");
+    assert_eq!(
+        (script.exit, script.err.as_str()),
+        (2, "measurement-frame: refused: --requests is negative\n")
+    );
+    let inputs = Inputs::of(minus);
+    let found = ran(&recorded_args(minus, &inputs.path(), ""), &mut sources);
+    let own = format!(
+        "{FLOORS_USAGE}\nmeasurement-frame floors: error: argument --requests: expected one argument\n"
+    );
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: own,
+        }
+    );
+}
+
+#[test]
+fn the_command_refusals_and_the_count_read_stand_behind_the_four_reads() {
+    idle(
+        &[
+            "a negative count over a refused manifest",
+            "a count above the largest over a refused manifest",
+            "an empty base over a refused manifest",
+        ],
+        "check",
+    );
 }
 
 #[test]
@@ -339,6 +395,7 @@ fn the_floors_command_prints_the_4000_request_example() {
     assert_eq!(printed.get("m"), Some(&Value::Integer(m.into())));
     assert_eq!(printed.get("per_tail"), Some(&Value::Float(tail)));
     assert_eq!(printed.get("z"), Some(&Value::Float(z)));
+    assert_eq!((m, tail), (11, 0.05 / 22.0));
 }
 
 #[test]
@@ -372,23 +429,36 @@ fn a_negative_request_count_is_refused_as_itself() {
 
 #[test]
 fn the_committed_records_check_and_a_report_writes_no_pass() {
-    for name in [
-        "a base with the log",
-        "a base with a rewritten log",
-        "a base without a log",
+    let log = input("log");
+    let rewritten = match row("a base with a rewritten log").get("committed") {
+        Some(Value::String(rewritten)) => rewritten.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    for (name, at_base, at_head) in [
+        ("a base with the log", Some(&log), &rewritten),
+        ("a base with a rewritten log", Some(&rewritten), &log),
+        ("a base without a log", None, &rewritten),
     ] {
-        let committed = match row(name).get("committed") {
-            Some(Value::String(log)) => Some(log.to_string()),
-            Some(Value::Null) => None,
-            other => panic!("{name}: a row holds its committed log, not {other:?}"),
-        };
-        let files: Vec<(&str, &[u8])> = committed.iter().map(|log| (LOG, log.as_bytes())).collect();
+        let files: Vec<(&str, &[u8])> = at_base.iter().map(|log| (LOG, log.as_bytes())).collect();
         let tree = tree(&files);
         let base = commit(tree.root(), name);
+        let head = tree.root().join(LOG);
+        if at_base.is_some() {
+            std::fs::remove_file(&head).expect("the committed log is removed");
+        }
+        written(&head, at_head.as_bytes());
+        assert_ne!(commit(tree.root(), "head"), base);
         let mut sources = tree.sources();
         replayed(name, &mut sources, &base);
     }
-    idle(&["an empty base"], "check");
+    let tree = tree(&[(LOG, log.as_bytes())]);
+    let base = commit(tree.root(), "base");
+    let mut sources = tree.sources();
+    let replies = tree.unread();
+    replayed("an empty base", &mut sources, "");
+    assert_eq!(tree.unread(), replies);
+    replayed("a base with the log", &mut sources, &base);
+    assert_eq!(tree.unread(), Vec::<String>::new());
 }
 
 #[test]
@@ -396,9 +466,13 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
     idle(
         &[
             "check over a large-object ceiling past R6",
-            "floors over a large-object ceiling past R6",
+            "a ceiling past R6 over a refused record",
         ],
         "check",
+    );
+    idle(
+        &["floors over a large-object ceiling past R6"],
+        "floors 4000",
     );
 }
 
@@ -427,6 +501,19 @@ impl Write for Full {
     }
 }
 
+/// `Unflushed` takes every write and refuses its flush.
+struct Unflushed;
+
+impl Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(28))
+    }
+}
+
 fn through(name: &str, sources: &mut Sources, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let row = row(name);
     let inputs = Inputs::of(row);
@@ -441,6 +528,15 @@ fn through(name: &str, sources: &mut Sources, out: &mut dyn Write, err: &mut dyn
 fn a_failed_write_of_either_stream_exits_120() {
     let tree = tree(&[]);
     let mut sources = tree.sources();
+    let mut err = Vec::new();
+    assert_eq!(
+        through("floors 4000", &mut sources, &mut Unflushed, &mut err),
+        120
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("the error stream is UTF-8"),
+        "measurement-frame: standard output: No space left on device (os error 28)\n"
+    );
     for name in ["help", "floors 4000"] {
         let mut err = Vec::new();
         assert_eq!(
@@ -498,5 +594,13 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
     assert_eq!(sources.limit(), Duration::from_secs(600));
     assert_eq!(sources.blob_limit(), READ_LIMIT);
     std::os::unix::fs::symlink("loop", scratch.0.join("loop")).expect("the loop is made");
-    assert!(checkout_sources(&scratch.0.join("loop"), Vec::new()).is_err());
+    assert_eq!(
+        checkout_sources(&scratch.0.join("loop"), Vec::new())
+            .map(drop)
+            .map_err(|error| error.to_string()),
+        Err(format!(
+            "symlink loop from {}",
+            scratch.0.join("loop").display()
+        ))
+    );
 }

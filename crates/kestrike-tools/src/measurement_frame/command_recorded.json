@@ -2,7 +2,7 @@
  "recorded": {
   "commit": "7b107b8e62e136b3884bc63047f8d813bfbad416",
   "python": "3.9.25",
-  "command": "import contextlib, hashlib, importlib.util, io, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom unittest import mock\n\nSOURCE = sys.argv[1]\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv = [\"scripts/measurement-frame.py\"]\n\n\ndef module(name, path):\n    spec = importlib.util.spec_from_file_location(name, path)\n    loaded = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(loaded)\n    return loaded\n\n\nmf = module(\"measurement_frame\", \"scripts/measurement-frame.py\")\nselftest = module(\"test_measurement_frame\", \"scripts/test-measurement-frame.py\")\nFILES = {\"manifest\": \"manifest.json\", \"obligations\": \"obligations.json\", \"frame\": \"records/frame.json\",\n         \"statistics\": \"records/statistics.json\", \"policy\": \"records/policy.json\", \"log\": \"records/revisions.json\"}\ncatalog = json.loads(Path(\"verification/obligations.json\").read_bytes())\ninputs = {\"manifest\": Path(\"scripts/hardware-profiles.json\").read_bytes().decode(),\n          \"obligations\": json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in catalog[\"records\"]]}) + \"\\n\"}\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    inputs[kind] = Path(f\"verification/measurement/{kind}.json\").read_bytes().decode()\ninputs[\"log\"] = Path(\"verification/measurement/revisions.json\").read_bytes().decode()\n\n\ndef encode(document):\n    return json.dumps(document, indent=1) + \"\\n\"\n\n\ndef written(name, document):\n    return json.dumps(document) if name == \"log\" else encode(document)\n\n\ndef apply(document, steps):\n    for operation, path, value in steps:\n        assert operation == \"set\"\n        parent = document\n        for key in path[:-1]:\n            parent = parent[key]\n        parent[path[-1]] = value\n    return document\n\n\nstatistics = apply(json.loads(inputs[\"statistics\"]), [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16],\n                                                      [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]])\nheld_statistics = hashlib.sha256(encode(statistics).encode()).hexdigest()\npolicy = apply(json.loads(inputs[\"policy\"]), [[\"set\", [\"statistics\", \"sha256\"], held_statistics]])\nheld_policy = hashlib.sha256(encode(policy).encode()).hexdigest()\nSMALL = {\"statistics\": [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16], [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]],\n         \"policy\": [[\"set\", [\"statistics\", \"sha256\"], held_statistics]],\n         \"log\": [[\"set\", [\"statistics\", -1, \"sha256\"], held_statistics], [\"set\", [\"policy\", -1, \"sha256\"], held_policy]]}\nbuilt, built_log = selftest.build(statistics=lambda s: s[\"familywise_alpha\"].update(value=1e-16, status=\"accepted\"))\nheld = selftest.held(built)\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    edited = apply(json.loads(inputs[kind]), SMALL.get(kind, []))\n    data = inputs[kind].encode() if kind not in SMALL else written(kind, edited).encode()\n    assert held[f\"verification/measurement/{kind}.json\"] == data, kind\nassert json.dumps(built_log) == written(\"log\", apply(json.loads(inputs[\"log\"]), SMALL[\"log\"]))\nCEILING = {\"manifest\": [[\"set\", [\"qualification\", \"workloads\", \"large-object\", \"p99_ms\"], 8.0]]}\nREWRITTEN = encode({**json.loads(inputs[\"log\"]), \"statistics\": [{\"version\": 1, \"sha256\": \"0\" * 64}]})\nB = [\"--records\", \"{inputs}/records\", \"--manifest\", \"{inputs}/manifest.json\", \"--obligations\", \"{inputs}/obligations.json\"]\nrows = [\n    {\"name\": \"help\", \"args\": [\"-h\"]},\n    {\"name\": \"check help\", \"args\": [\"check\", \"-h\"]},\n    {\"name\": \"floors help\", \"args\": [\"floors\", \"--help\"]},\n    {\"name\": \"no command\", \"args\": []},\n    {\"name\": \"another word\", \"args\": [\"frob\"]},\n    {\"name\": \"no count\", \"args\": [\"floors\", *B]},\n    {\"name\": \"no integer\", \"args\": [\"floors\", \"--requests\", \"x\", *B]},\n    {\"name\": \"check\", \"args\": [\"check\", *B]},\n    {\"name\": \"floors 4000\", \"args\": [\"floors\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"floors 0\", \"args\": [\"floors\", \"--requests\", \"0\", *B]},\n    {\"name\": \"floors at the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551615\", *B]},\n    {\"name\": \"floors above the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B],\n     \"differs\": \"c\"},\n    {\"name\": \"a negative count\", \"args\": [\"floors\", \"--requests\", \"-1\", *B]},\n    {\"name\": \"a small accepted alpha\", \"args\": [\"floors\", \"--requests\", \"10\", *B], \"edits\": SMALL},\n    {\"name\": \"check over a large-object ceiling past R6\", \"args\": [\"check\", *B], \"edits\": CEILING},\n    {\"name\": \"floors over a large-object ceiling past R6\", \"args\": [\"floors\", \"--requests\", \"10\", *B],\n     \"edits\": CEILING},\n    {\"name\": \"a refused manifest, catalog and record\", \"args\": [\"check\", *B],\n     \"directories\": [\"manifest\", \"obligations\", \"frame\"]},\n    {\"name\": \"a refused catalog and record\", \"args\": [\"check\", *B], \"directories\": [\"obligations\", \"frame\"]},\n    {\"name\": \"a refused record\", \"args\": [\"check\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"an empty base\", \"args\": [\"check\", \"--base\", \"\", *B]},\n    {\"name\": \"a base with the log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": inputs[\"log\"]},\n    {\"name\": \"a base with a rewritten log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": REWRITTEN},\n    {\"name\": \"a base without a log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": None},\n]\n\n\ndef run(row):\n    with tempfile.TemporaryDirectory() as scratch:\n        (Path(scratch) / \"records\").mkdir()\n        for name, text in inputs.items():\n            path = Path(scratch) / FILES[name]\n            if name in row.get(\"directories\", ()):\n                path.mkdir()\n            elif name in row.get(\"edits\", {}):\n                path.write_text(written(name, apply(json.loads(text), row[\"edits\"][name])))\n            else:\n                path.write_bytes(text.encode())\n        args = [arg.replace(\"{inputs}\", scratch) for arg in row[\"args\"]]\n        out, err = io.StringIO(), io.StringIO()\n        with contextlib.ExitStack() as stack:\n            if \"committed\" in row:\n                committed = row[\"committed\"]\n                prior = stack.enter_context(mock.patch.object(\n                    mf, \"prior_log\", return_value=None if committed is None else json.loads(committed)))\n            stack.enter_context(contextlib.redirect_stdout(out))\n            stack.enter_context(contextlib.redirect_stderr(err))\n            try:\n                code = mf.main(args)\n            except SystemExit as stop:\n                code = stop.code\n        if \"committed\" in row:\n            prior.assert_called_once_with(\"{base}\")\n        return {**row, \"exit\": code, \"stdout\": out.getvalue().replace(scratch, \"{inputs}\"),\n                \"stderr\": err.getvalue().replace(scratch, \"{inputs}\")}\n\n\nrecorded = [run(row) for row in rows]\nby_name = {row[\"name\"]: row for row in recorded}\ntexts = {}\nfor level, name in ((\"\", \"help\"), (\"check \", \"check help\"), (\"floors \", \"floors help\")):\n    texts[f\"{level}usage\"] = by_name[name][\"stdout\"].split(\"\\n\", 1)[0]\n    texts[f\"{level}help\"] = by_name[name][\"stdout\"]\nEDITS = [[\"measurement-frame.py\", \"measurement-frame\"], [\"{check,floors,report,ticket}\", \"{check,floors}\"],\n         [\"'check', 'floors', 'report', 'ticket'\", \"'check', 'floors'\"]]\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, check=True, text=True).stdout.strip()\ndocument = {\"recorded\": {\"commit\": commit, \"python\": sys.version.split()[0], \"command\": SOURCE,\n                         \"run\": 'python3 -I -B -c \"$RECORDER\" \"$RECORDER\"'},\n            \"edits\": EDITS, \"texts\": texts, \"inputs\": inputs, \"rows\": recorded}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
+  "command": "import contextlib, hashlib, importlib.util, io, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom unittest import mock\n\nSOURCE = sys.argv[1]\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv = [\"scripts/measurement-frame.py\"]\n\n\ndef module(name, path):\n    spec = importlib.util.spec_from_file_location(name, path)\n    loaded = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(loaded)\n    return loaded\n\n\nmf = module(\"measurement_frame\", \"scripts/measurement-frame.py\")\nselftest = module(\"test_measurement_frame\", \"scripts/test-measurement-frame.py\")\nFILES = {\"manifest\": \"manifest.json\", \"obligations\": \"obligations.json\", \"frame\": \"records/frame.json\",\n         \"statistics\": \"records/statistics.json\", \"policy\": \"records/policy.json\", \"log\": \"records/revisions.json\"}\ncatalog = json.loads(Path(\"verification/obligations.json\").read_bytes())\ninputs = {\"manifest\": Path(\"scripts/hardware-profiles.json\").read_bytes().decode(),\n          \"obligations\": json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in catalog[\"records\"]]}) + \"\\n\"}\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    inputs[kind] = Path(f\"verification/measurement/{kind}.json\").read_bytes().decode()\ninputs[\"log\"] = Path(\"verification/measurement/revisions.json\").read_bytes().decode()\n\n\ndef encode(document):\n    return json.dumps(document, indent=1) + \"\\n\"\n\n\ndef written(name, document):\n    return json.dumps(document) if name == \"log\" else encode(document)\n\n\ndef apply(document, steps):\n    for operation, path, value in steps:\n        assert operation == \"set\"\n        parent = document\n        for key in path[:-1]:\n            parent = parent[key]\n        parent[path[-1]] = value\n    return document\n\n\nstatistics = apply(json.loads(inputs[\"statistics\"]), [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16],\n                                                      [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]])\nheld_statistics = hashlib.sha256(encode(statistics).encode()).hexdigest()\npolicy = apply(json.loads(inputs[\"policy\"]), [[\"set\", [\"statistics\", \"sha256\"], held_statistics]])\nheld_policy = hashlib.sha256(encode(policy).encode()).hexdigest()\nSMALL = {\"statistics\": [[\"set\", [\"familywise_alpha\", \"value\"], 1e-16], [\"set\", [\"familywise_alpha\", \"status\"], \"accepted\"]],\n         \"policy\": [[\"set\", [\"statistics\", \"sha256\"], held_statistics]],\n         \"log\": [[\"set\", [\"statistics\", -1, \"sha256\"], held_statistics], [\"set\", [\"policy\", -1, \"sha256\"], held_policy]]}\nbuilt, built_log = selftest.build(statistics=lambda s: s[\"familywise_alpha\"].update(value=1e-16, status=\"accepted\"))\nheld = selftest.held(built)\nfor kind in (\"frame\", \"statistics\", \"policy\"):\n    edited = apply(json.loads(inputs[kind]), SMALL.get(kind, []))\n    data = inputs[kind].encode() if kind not in SMALL else written(kind, edited).encode()\n    assert held[f\"verification/measurement/{kind}.json\"] == data, kind\nassert json.dumps(built_log) == written(\"log\", apply(json.loads(inputs[\"log\"]), SMALL[\"log\"]))\nCEILING = {\"manifest\": [[\"set\", [\"qualification\", \"workloads\", \"large-object\", \"p99_ms\"], 8.0]]}\nREWRITTEN = encode({**json.loads(inputs[\"log\"]), \"statistics\": [{\"version\": 1, \"sha256\": \"0\" * 64}]})\nB = [\"--records\", \"{inputs}/records\", \"--manifest\", \"{inputs}/manifest.json\", \"--obligations\", \"{inputs}/obligations.json\"]\nrows = [\n    {\"name\": \"help\", \"args\": [\"-h\", \"check\", *B]},\n    {\"name\": \"check help\", \"args\": [\"check\", \"-h\", *B]},\n    {\"name\": \"floors help\", \"args\": [\"floors\", \"--help\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"no command\", \"args\": []},\n    {\"name\": \"another word\", \"args\": [\"frob\"]},\n    {\"name\": \"no count\", \"args\": [\"floors\", *B]},\n    {\"name\": \"no integer\", \"args\": [\"floors\", \"--requests\", \"x\", *B]},\n    {\"name\": \"a usage fault over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"x\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count with a sign, spaces, a separator and Arabic-Indic digits\",\n     \"args\": [\"floors\", \"--requests\", \" +\\u0664_000 \", *B]},\n    {\"name\": \"a count of minus zero\", \"args\": [\"floors\", \"--requests\", \"-0\", *B]},\n    {\"name\": \"a count with two separators in a row\", \"args\": [\"floors\", \"--requests\", \"1__0\", *B]},\n    {\"name\": \"a negative count of an Arabic-Indic digit\", \"args\": [\"floors\", \"--requests\", \"-\\u0665\", *B],\n     \"differs\": \"f\"},\n    {\"name\": \"check\", \"args\": [\"check\", *B]},\n    {\"name\": \"floors 4000\", \"args\": [\"floors\", \"--requests\", \"4000\", *B]},\n    {\"name\": \"floors 0\", \"args\": [\"floors\", \"--requests\", \"0\", *B]},\n    {\"name\": \"floors at the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551615\", *B]},\n    {\"name\": \"floors above the largest\", \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B],\n     \"differs\": \"c\"},\n    {\"name\": \"a negative count\", \"args\": [\"floors\", \"--requests\", \"-1\", *B]},\n    {\"name\": \"a negative count over a refused manifest\", \"args\": [\"floors\", \"--requests\", \"-1\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a count above the largest over a refused manifest\",\n     \"args\": [\"floors\", \"--requests\", \"18446744073709551616\", *B], \"directories\": [\"manifest\"]},\n    {\"name\": \"a small accepted alpha\", \"args\": [\"floors\", \"--requests\", \"10\", *B], \"edits\": SMALL},\n    {\"name\": \"check over a large-object ceiling past R6\", \"args\": [\"check\", *B], \"edits\": CEILING},\n    {\"name\": \"floors over a large-object ceiling past R6\", \"args\": [\"floors\", \"--requests\", \"4000\", *B],\n     \"edits\": CEILING},\n    {\"name\": \"a ceiling past R6 over a refused record\", \"args\": [\"check\", *B], \"edits\": CEILING,\n     \"directories\": [\"frame\"]},\n    {\"name\": \"a refused manifest, catalog and record\", \"args\": [\"check\", *B],\n     \"directories\": [\"manifest\", \"obligations\", \"frame\"]},\n    {\"name\": \"a refused catalog and record\", \"args\": [\"check\", *B], \"directories\": [\"obligations\", \"frame\"]},\n    {\"name\": \"a refused record\", \"args\": [\"check\", *B], \"directories\": [\"frame\"]},\n    {\"name\": \"an empty base\", \"args\": [\"check\", \"--base\", \"\", *B]},\n    {\"name\": \"an empty base over a refused manifest\", \"args\": [\"check\", \"--base\", \"\", *B],\n     \"directories\": [\"manifest\"]},\n    {\"name\": \"a base with the log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": inputs[\"log\"]},\n    {\"name\": \"a base with a rewritten log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": REWRITTEN},\n    {\"name\": \"a base without a log\", \"args\": [\"check\", \"--base\", \"{base}\", *B], \"committed\": None},\n]\n\n\ndef run(row):\n    with tempfile.TemporaryDirectory() as scratch:\n        (Path(scratch) / \"records\").mkdir()\n        for name, text in inputs.items():\n            path = Path(scratch) / FILES[name]\n            if name in row.get(\"directories\", ()):\n                path.mkdir()\n            elif name in row.get(\"edits\", {}):\n                path.write_text(written(name, apply(json.loads(text), row[\"edits\"][name])))\n            else:\n                path.write_bytes(text.encode())\n        args = [arg.replace(\"{inputs}\", scratch) for arg in row[\"args\"]]\n        out, err = io.StringIO(), io.StringIO()\n        with contextlib.ExitStack() as stack:\n            if \"committed\" in row:\n                committed = row[\"committed\"]\n                prior = stack.enter_context(mock.patch.object(\n                    mf, \"prior_log\", return_value=None if committed is None else json.loads(committed)))\n            stack.enter_context(contextlib.redirect_stdout(out))\n            stack.enter_context(contextlib.redirect_stderr(err))\n            try:\n                code = mf.main(args)\n            except SystemExit as stop:\n                code = stop.code\n        if \"committed\" in row:\n            prior.assert_called_once_with(\"{base}\")\n        return {**row, \"exit\": code, \"stdout\": out.getvalue().replace(scratch, \"{inputs}\"),\n                \"stderr\": err.getvalue().replace(scratch, \"{inputs}\")}\n\n\nrecorded = [run(row) for row in rows]\nby_name = {row[\"name\"]: row for row in recorded}\ntexts = {}\nfor level, name in ((\"\", \"help\"), (\"check \", \"check help\"), (\"floors \", \"floors help\")):\n    texts[f\"{level}usage\"] = by_name[name][\"stdout\"].split(\"\\n\", 1)[0]\n    texts[f\"{level}help\"] = by_name[name][\"stdout\"]\nEDITS = [[\"measurement-frame.py\", \"measurement-frame\"], [\"{check,floors,report,ticket}\", \"{check,floors}\"],\n         [\"'check', 'floors', 'report', 'ticket'\", \"'check', 'floors'\"]]\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, check=True, text=True).stdout.strip()\ndocument = {\"recorded\": {\"commit\": commit, \"python\": sys.version.split()[0], \"command\": SOURCE,\n                         \"run\": 'python3 -I -B -c \"$RECORDER\" \"$RECORDER\"'},\n            \"edits\": EDITS, \"texts\": texts, \"inputs\": inputs, \"rows\": recorded}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
   "run": "python3 -I -B -c \"$RECORDER\" \"$RECORDER\""
  },
  "edits": [
@@ -39,7 +39,14 @@
   {
    "name": "help",
    "args": [
-    "-h"
+    "-h",
+    "check",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
    ],
    "exit": 0,
    "stdout": "usage: measurement-frame.py [-h] {check,floors,report,ticket} ...\n\nCheck the measurement frame and report a campaign against it.\n\npositional arguments:\n  {check,floors,report,ticket}\n\noptional arguments:\n  -h, --help            show this help message and exit\n",
@@ -49,7 +56,13 @@
    "name": "check help",
    "args": [
     "check",
-    "-h"
+    "-h",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
    ],
    "exit": 0,
    "stdout": "usage: measurement-frame.py check [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] [--base BASE]\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --records RECORDS\n  --manifest MANIFEST\n  --obligations OBLIGATIONS\n  --base BASE\n",
@@ -59,7 +72,15 @@
    "name": "floors help",
    "args": [
     "floors",
-    "--help"
+    "--help",
+    "--requests",
+    "4000",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
    ],
    "exit": 0,
    "stdout": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --records RECORDS\n  --manifest MANIFEST\n  --obligations OBLIGATIONS\n  --requests REQUESTS\n",
@@ -112,6 +133,95 @@
    "exit": 2,
    "stdout": "",
    "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument --requests: invalid int value: 'x'\n"
+  },
+  {
+   "name": "a usage fault over a refused manifest",
+   "args": [
+    "floors",
+    "--requests",
+    "x",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "manifest"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument --requests: invalid int value: 'x'\n"
+  },
+  {
+   "name": "a count with a sign, spaces, a separator and Arabic-Indic digits",
+   "args": [
+    "floors",
+    "--requests",
+    " +\u0664_000 ",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "{\"requests\": 4000, \"kinds\": {\"p50\": \"quantile\", \"p90\": \"quantile\", \"p99\": \"quantile\", \"p999\": \"edge\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "a count of minus zero",
+   "args": [
+    "floors",
+    "--requests",
+    "-0",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 0,
+   "stdout": "{\"requests\": 0, \"kinds\": {\"p50\": \"beyond the sample\", \"p90\": \"beyond the sample\", \"p99\": \"beyond the sample\", \"p999\": \"beyond the sample\"}, \"m\": 11, \"per_tail\": 0.002272727272727273, \"z\": 2.8375969129437926}\n",
+   "stderr": ""
+  },
+  {
+   "name": "a count with two separators in a row",
+   "args": [
+    "floors",
+    "--requests",
+    "1__0",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: measurement-frame.py floors [-h] [--records RECORDS] [--manifest MANIFEST] [--obligations OBLIGATIONS] --requests REQUESTS\nmeasurement-frame.py floors: error: argument --requests: invalid int value: '1__0'\n"
+  },
+  {
+   "name": "a negative count of an Arabic-Indic digit",
+   "args": [
+    "floors",
+    "--requests",
+    "-\u0665",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "differs": "f",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: --requests is negative\n"
   },
   {
    "name": "check",
@@ -215,6 +325,46 @@
    "stderr": "measurement-frame: refused: --requests is negative\n"
   },
   {
+   "name": "a negative count over a refused manifest",
+   "args": [
+    "floors",
+    "--requests",
+    "-1",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "manifest"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: manifest '{inputs}/manifest.json' is not a regular file\n"
+  },
+  {
+   "name": "a count above the largest over a refused manifest",
+   "args": [
+    "floors",
+    "--requests",
+    "18446744073709551616",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "manifest"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: manifest '{inputs}/manifest.json' is not a regular file\n"
+  },
+  {
    "name": "a small accepted alpha",
    "args": [
     "floors",
@@ -315,7 +465,7 @@
    "args": [
     "floors",
     "--requests",
-    "10",
+    "4000",
     "--records",
     "{inputs}/records",
     "--manifest",
@@ -337,6 +487,38 @@
      ]
     ]
    },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: malformed qualification: workload large-object p99_ms over 5.0\n"
+  },
+  {
+   "name": "a ceiling past R6 over a refused record",
+   "args": [
+    "check",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "edits": {
+    "manifest": [
+     [
+      "set",
+      [
+       "qualification",
+       "workloads",
+       "large-object",
+       "p99_ms"
+      ],
+      8.0
+     ]
+    ]
+   },
+   "directories": [
+    "frame"
+   ],
    "exit": 2,
    "stdout": "",
    "stderr": "measurement-frame: refused: malformed qualification: workload large-object p99_ms over 5.0\n"
@@ -414,6 +596,26 @@
    "exit": 2,
    "stdout": "",
    "stderr": "measurement-frame: refused: --base names no revision\n"
+  },
+  {
+   "name": "an empty base over a refused manifest",
+   "args": [
+    "check",
+    "--base",
+    "",
+    "--records",
+    "{inputs}/records",
+    "--manifest",
+    "{inputs}/manifest.json",
+    "--obligations",
+    "{inputs}/obligations.json"
+   ],
+   "directories": [
+    "manifest"
+   ],
+   "exit": 2,
+   "stdout": "",
+   "stderr": "measurement-frame: refused: manifest '{inputs}/manifest.json' is not a regular file\n"
   },
   {
    "name": "a base with the log",
