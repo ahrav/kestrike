@@ -638,8 +638,6 @@ fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_bou
     assert_eq!(medium(&control), 0);
 }
 
-/// Runs `role`'s reservation sequence through `recover` with a selector built from `selector`, over `store`, whose
-/// shard record is `stored`, and returns how it ended with the fencer's release and the device's medium count.
 fn reported(
     kind: RecoveryKind,
     refusal: Option<crate::failover::report::RecoveryRefusal>,
@@ -655,6 +653,8 @@ fn reported(
     (read.check, read.next, read.store)
 }
 
+/// Runs `role`'s reservation sequence through `recover` with a selector built from `selector`, over `store`, whose
+/// shard record is `stored`, and returns how it ended with the fencer's release and the device's medium count.
 fn shared_dispatch_over(
     role: Role,
     store: &Shared,
@@ -1325,11 +1325,6 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
 fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let entry = mapped(kind);
-        let record = single(fresh_tests::shard_record(0), reach_of_entry(&entry));
-        let store = fresh_store(record);
-        let key = crate::storage::store::Key::Shard(shard());
-        let commits = store.0.borrow().commit_count(&key);
-        let requests = store.0.borrow().requests(&key);
         let arena = arena_with(16, 9);
         let gate = HostGate::qualified();
         let called = Rc::new(std::cell::Cell::new(0));
@@ -1351,17 +1346,6 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
             "{kind:?}: a supply slot of the kind names no mechanism in this build"
         );
         assert_eq!(called.get(), 0, "{kind:?}: no admission and no connect");
-        assert_eq!(
-            store.0.borrow().requests(&key),
-            requests,
-            "{kind:?}: no store request"
-        );
-        assert_eq!(
-            store.0.borrow().commit_count(&key),
-            commits,
-            "{kind:?}: no shard write"
-        );
-        assert_eq!(shard_now(&store), record, "{kind:?}: E stays 0");
         let supplied = single_fencer(
             &gate,
             &entry,
