@@ -1771,20 +1771,35 @@ fn each_sequence_returns_the_label_of_its_last_shard_read() {
         Some(pending),
         "the bump keeps the label"
     );
-    let store = fresh_store(labelled(single(fresh_fixture::shard_record(0), instance())));
+    for state in [LabelState::Pending, LabelState::Committed] {
+        let held = Label { state, ..pending };
+        let record = ShardRecord {
+            label: Some(held),
+            ..single(fresh_fixture::shard_record(0), instance())
+        };
+        let store = fresh_store(record);
+        let mut locals = Locals::default();
+        let refused = activated(&store, &mut locals, &mut fresh_script())
+            .map(drop)
+            .unwrap_err();
+        let field = StoreError::Codec(crate::failover::records::CodecError::Field);
+        assert_eq!(refused.check, SingleReachCheck::Records(field), "{state:?}");
+        assert_eq!(locals.persists, 0, "{state:?}: no local record is written");
+        assert_eq!(
+            shard_now(&store),
+            record,
+            "{state:?}: the record is unchanged"
+        );
+    }
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let (_, label) =
         activated(&store, &mut Locals::default(), &mut fresh_script()).expect("activates");
-    assert_eq!(label, Some(pending), "the fresh sequence's label");
-    assert_eq!(
-        shard_now(&store).label,
-        Some(pending),
-        "the confirm keeps the label"
-    );
+    assert_eq!(label, None, "the fresh sequence's label");
     let relabelled = Label {
         id: FormatId([9; crate::failover::records::LABEL_ID]),
         ..pending
     };
-    let store = fresh_store(labelled(single(fresh_fixture::shard_record(0), instance())));
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let writer = store.clone();
     let mut script = fresh_script().on("mint", move || {
         use crate::failover::records::Record;
