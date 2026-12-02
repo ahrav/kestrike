@@ -6878,7 +6878,11 @@ fn standing(include: &str, plants: Vec<(&str, Plant)>) -> ((bool, bool), Vec<Str
 /// standing even when a test-only path attribute in the crate root names the same file. Each row
 /// contains a label, the included file's path, the crate-root declarations, the module file's path,
 /// its source, and the expected `(production, excluded)` pair. In the controls, only the test-only
-/// path attribute reaches the file, so the scope classifies the file as excluded. A path attribute
+/// path attribute reaches the file, so the scope classifies the file as excluded. A
+/// `scope_parent/mod.rs` read failure makes the scope report that path and still classify the
+/// included file as excluded. The scope refuses a macro in `scope_parent/mod.rs` whose tokens
+/// contain `mod` when the path attribute is test-only and skips reading the macro when the path
+/// attribute is live. A path attribute
 /// inside the inline module of `scope_parent/mod.rs` gives the refusal of a file declared outside
 /// its module files.
 #[test]
@@ -6985,6 +6989,29 @@ fn an_inline_module_of_a_module_file_above_declares_its_file() {
         let plants = vec![(TREE, text(root)), (module, text(held.to_owned()))];
         assert_eq!(standing(include, plants), (expected, vec![]), "{label}");
     }
+    let rooted = |declarations: &str, held: &str| {
+        let root = format!("{}{declarations}", committed(TREE));
+        vec![(TREE, text(root)), (parent, text(held.to_owned()))]
+    };
+    let in_a_macro = "m! { mod leaf; }\n";
+    assert_eq!(
+        standing(leaf, rooted(&live, in_a_macro)),
+        ((false, true), vec![format!("{parent}:1: {MACRO_TOKENS}")])
+    );
+    let by_path = "#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    assert_eq!(
+        standing(leaf, rooted(by_path, in_a_macro)),
+        ((true, false), vec![])
+    );
+    let unread = vec![
+        (TREE, text(format!("{}{live}", committed(TREE)))),
+        (parent, Plant::Refused),
+    ];
+    let refusal = format!(
+        "{parent} cannot be read to classify {leaf}: {}",
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(standing(leaf, unread), ((false, true), vec![refusal]));
     let (_scratch, root, crate_dir) = scratch_crate("sources-inline-attribute");
     let attributed = "mod ab {\n    #[path = \"leaf.rs\"]\n    mod other;\n}\n";
     written(

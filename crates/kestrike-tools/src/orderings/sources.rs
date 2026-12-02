@@ -2134,8 +2134,8 @@ impl Classifier<'_> {
     /// The standings the module files whose bare declarations load from `directory` give `file`,
     /// and those module files. With `own` set, `directory` is the one `file` is declared from, the
     /// search also reads the roots and path holders, and a path attribute gives a standing. When
-    /// `own` is false, `loaded` calls `source` for each candidate it visits before checking the
-    /// module's text for the declaration name, and returns bare standings alone.
+    /// `own` is false, `loaded` visits the module files of `directory` alone and returns bare
+    /// standings alone.
     fn loaded(
         &mut self,
         file: &str,
@@ -2150,13 +2150,7 @@ impl Classifier<'_> {
             .filter(|module| own && !modules.contains(module))
             .cloned()
             .collect();
-        let file_name = if own {
-            name(file).to_owned()
-        } else if name(file) == "mod.rs" {
-            name(&parent(file)).to_owned()
-        } else {
-            stem(file).to_owned()
-        };
+        let file_name = name(file).to_owned();
         let mut found: Standings = [None, None];
         let mut dropped = BTreeSet::new();
         for module in modules.iter().chain(&extra) {
@@ -2180,7 +2174,7 @@ impl Classifier<'_> {
             let Source::Text(text, _) = source else {
                 continue;
             };
-            if !((own && home) || is_root || text.contains(&file_name)) {
+            if !(home || is_root || text.contains(&file_name)) {
                 continue;
             }
             let child = if home {
