@@ -1819,12 +1819,18 @@ fn parks_until_its_first_role_read(class: Withdraws) {
     use std::sync::atomic::AtomicBool;
     {
         let (store, _log, mut parked, refused) = reread_that_withdraws(class, Unjudged::Nothing);
-        let withdrew = match (&refused.check, class) {
-            (SingleReachCheck::Reread(StoreError::Log), Withdraws::Log) => true,
-            (SingleReachCheck::Reread(StoreError::Regression(_)), Withdraws::Regression) => true,
-            (SingleReachCheck::Reread(StoreError::Namespace), Withdraws::Namespace) => true,
-            _ => false,
-        };
+        let withdrew = matches!(
+            (&refused.check, class),
+            (SingleReachCheck::Reread(StoreError::Log), Withdraws::Log)
+                | (
+                    SingleReachCheck::Reread(StoreError::Regression(_)),
+                    Withdraws::Regression
+                )
+                | (
+                    SingleReachCheck::Reread(StoreError::Namespace),
+                    Withdraws::Namespace
+                )
+        );
         assert!(withdrew, "{class:?}: {:?}", refused.check);
         assert_eq!(
             super::recover::single_exit(&refused, Role::Fresh).0,
@@ -1924,11 +1930,11 @@ fn reads_no_role(class: Withdraws) {
             store.schedule(Arm::StaleCurrentRead);
         }
         let role = super::recover::role(&mut next, shard(), &holder);
-        let failed = match (&role, class) {
-            (Err(StoreError::Regression(_)), Withdraws::Regression) => true,
-            (Err(StoreError::Namespace), Withdraws::Namespace) => true,
-            _ => false,
-        };
+        let failed = matches!(
+            (&role, class),
+            (Err(StoreError::Regression(_)), Withdraws::Regression)
+                | (Err(StoreError::Namespace), Withdraws::Namespace)
+        );
         assert!(failed, "{class:?}: {role:?}: with no role no sequence runs");
         assert_eq!(
             stored_under_its_namespace(&store),
