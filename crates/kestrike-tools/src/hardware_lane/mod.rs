@@ -45,6 +45,7 @@ pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
 pub use order::{judge_order, unmatched_acknowledgements};
+#[cfg(target_os = "linux")]
 pub(crate) use profile::profile_lane;
 pub use profile::{ENVELOPE, judge_profile};
 pub use record::{

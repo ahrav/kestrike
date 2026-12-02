@@ -451,6 +451,7 @@ pub fn judge_profile(
 
 /// `profile_lane` is [`judge_profile`] under the revision `revision`, with the arguments of
 /// [`crate::hit_gate::Lane`] in their order.
+#[cfg(target_os = "linux")]
 pub(crate) fn profile_lane(
     platforms: &Value,
     profile_name: &Text,

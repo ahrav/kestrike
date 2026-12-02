@@ -1,8 +1,9 @@
-//! Each case calls [`command`] in a scratch tree containing the committed documents read in place,
-//! the committed acceptance record and the stand-in verifier at `scripts/verify-receipts.py`. The
-//! tests commit the tree so the scratch tree's `HEAD` identifies the input revision. The tree's Python
-//! command runs the replaying stand-in when its first argument is `-I` and `/bin/sh` otherwise, so
-//! each lane starts the stand-in verifier, which logs each start.
+//! The cases that call [`command`] run it in a scratch tree containing the committed documents read in
+//! place, the committed acceptance record and the stand-in verifier at `scripts/verify-receipts.py`.
+//! The tests commit the tree so the scratch tree's `HEAD` identifies the input revision. The tree's
+//! Python command runs the replaying stand-in when its first argument is `-I` and `/bin/sh` otherwise,
+//! so each lane starts the stand-in verifier, which logs each start. The other cases call `exit`,
+//! `refused`, `unresolved`, `Standard`, `digests`, `adapter` and `profile_lane` directly.
 //!
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
 //! refusal row, plus the usage and help texts.
@@ -10,20 +11,23 @@
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, USAGE, command, exit,
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, Standard, USAGE,
+    adapter, command, digests, exit, refused, unresolved,
 };
-use crate::acceptance::lane_support::verifier;
-use crate::acceptance::{Context, check, context};
+use crate::acceptance::lane_support::{directory, verifier};
+use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
 use crate::hit_gate::test_support::top;
-use crate::hit_gate::{MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
+use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, edited, written as added};
@@ -37,6 +41,7 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
 use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::check_support::word;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -66,13 +71,6 @@ fn recorded(name: &str) -> &'static Value {
     RECORDED
         .get(name)
         .unwrap_or_else(|| panic!("the recorded document holds {name}"))
-}
-
-fn word(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("a text, not {other:?}"),
-    }
 }
 
 fn recorded_text(name: &str) -> String {
@@ -111,10 +109,12 @@ fn differs(name: &str) -> bool {
 }
 
 /// The stand-in verifier sources `act` after printing its report. `act` appends the value of
-/// `KESTRIKE_TWIN_MARKER` to the log, and appends `summary` to the file named by
-/// `GITHUB_STEP_SUMMARY` when the variable is nonempty in the child's environment.
+/// `KESTRIKE_TWIN_MARKER` to the log, then `summary=x` where `GITHUB_STEP_SUMMARY` is set in the
+/// child's environment, empty or not, and `summary=` where it is unset; it appends `summary` to the
+/// file named by `GITHUB_STEP_SUMMARY` when the variable is nonempty.
 const ACT: &str = concat!(
     "printf 'marker=%s\\n' \"$KESTRIKE_TWIN_MARKER\" >> log\n",
+    "printf 'summary=%s\\n' \"${GITHUB_STEP_SUMMARY+x}\" >> log\n",
     "[ -z \"$GITHUB_STEP_SUMMARY\" ] || echo summary >> \"$GITHUB_STEP_SUMMARY\"\nexit 0\n",
 );
 
@@ -198,7 +198,7 @@ impl Twin {
     }
 
     /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
-    /// own path and its arguments.
+    /// own path, its arguments, and the `marker=` and `summary=` lines that `act` appends.
     fn starts(&self) -> Vec<Vec<String>> {
         let log = match fs::read_to_string(self.root().join("log")) {
             Ok(log) => log,
@@ -259,13 +259,6 @@ fn owned(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
-fn directory(path: &Path) {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
 fn edited_record() -> Vec<u8> {
     let mut record = json::parse(std::str::from_utf8(&committed(RECORD)).expect("UTF-8"))
         .expect("the committed record is JSON");
@@ -285,6 +278,7 @@ fn laid_out() -> Scratch {
     added(&scratch.0.join("in.json"), inputs.as_bytes());
     added(&scratch.0.join("head.json"), b"{\"revision\": \"HEAD\"}");
     added(&scratch.0.join("record.json"), &edited_record());
+    added(&scratch.0.join("malformed.json"), b"{");
     scratch
 }
 
@@ -292,7 +286,7 @@ fn path_text(path: &Path) -> &str {
     let text = path.to_str().expect("a scratch path is UTF-8");
     assert!(
         text.bytes()
-            .all(|byte| byte.is_ascii_graphic() && !b"\"\\'{}".contains(&byte)),
+            .all(|byte| (byte == b' ' || byte.is_ascii_graphic()) && !b"\"\\'{}".contains(&byte)),
         "the scratch path {text} stands in a sentence as it is"
     );
     text
@@ -332,7 +326,7 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
         }
         compared += 1;
     }
-    assert_eq!(compared, items(recorded("rows")).len() - 2);
+    assert_eq!(compared, items(recorded("rows")).len() - 5);
 }
 
 #[test]
@@ -355,10 +349,7 @@ fn the_usage_and_help_texts_are_the_recorded_ones_under_the_edit() {
 fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
-    assert!(
-        !Path::new("--").exists(),
-        "the working directory holds no entry `--`"
-    );
+    let private = Scratch::new("acceptance-dashes");
     for (name, what) in [
         ("an inputs path of two dashes attached", "inputs file"),
         ("a record path of two dashes attached", "acceptance record"),
@@ -369,7 +360,7 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
             .iter()
             .map(|arg| word(arg).to_owned())
             .collect();
-        let found = ran(twin.root(), &args, &mut sources);
+        let found = within(&private.0, || ran(twin.root(), &args, &mut sources));
         let line =
             format!("acceptance: refused: {what} '--' is unreadable: No such file or directory\n");
         assert_eq!(
@@ -381,7 +372,75 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
             found.err,
             word(row.get("stderr").expect("a row holds stderr"))
         );
+        assert!(crate::paths::tests::names_in(&private.0).is_empty());
     }
+}
+
+fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+#[test]
+fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_subject() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let at = path_text(&scratch.0).to_owned();
+    let parsed = |what: &str| {
+        let refusal = hit_gate::parse(b"{", &Text::from(what)).expect_err("`{` is no JSON");
+        format!("acceptance: refused: {refusal}\n")
+    };
+    for (name, what) in [
+        ("a record that is no JSON", "acceptance record"),
+        (
+            "a record that is no JSON ahead of a refused inputs file",
+            "acceptance record",
+        ),
+        ("an inputs file that is no JSON", "inputs file"),
+    ] {
+        assert!(differs(name), "{name}");
+        let row = row(name);
+        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
+            .iter()
+            .map(|arg| word(arg).replace(TOKEN, &at))
+            .collect();
+        let line = parsed(what);
+        assert_eq!(
+            ran(twin.root(), &args, &mut sources),
+            expect(recorded_exit(row), "", line.clone()),
+            "{name}"
+        );
+        let subject = format!("acceptance: refused: {what} is not JSON: ");
+        let script = word(row.get("stderr").expect("a row holds stderr"));
+        assert!(
+            line.starts_with(&subject) && script.starts_with(&subject),
+            "{name}"
+        );
+        assert_ne!(line, script, "{name}");
+    }
+    let control = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{at}/in.json"),
+        "--record",
+        &format!("{at}/malformed.json"),
+    ]);
+    assert_eq!(
+        ran(twin.root(), &control, &mut sources).err,
+        parsed("acceptance record")
+    );
 }
 
 #[test]
@@ -737,18 +796,24 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
         &format!("{}/receipt.json", path_text(&evidence)),
         "--read-only",
         "marker=twin",
+        "summary=",
     ]);
     assert_eq!(twin.starts(), [start.clone(), start.clone(), start]);
-    let control = std::process::Command::new("/bin/sh")
-        .arg(twin.root().join(VERIFIER))
-        .current_dir(twin.root())
-        .env("GITHUB_STEP_SUMMARY", &summary)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("the stand-in starts");
-    assert!(control.success());
-    assert_eq!(fs::read_to_string(&summary).expect("reads"), "summary\n");
+    for (value, written) in [("", ""), (path_text(&summary), "summary\n")] {
+        let control = std::process::Command::new("/bin/sh")
+            .arg(twin.root().join(VERIFIER))
+            .current_dir(twin.root())
+            .env("GITHUB_STEP_SUMMARY", value)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the stand-in starts");
+        assert!(control.success());
+        assert_eq!(fs::read_to_string(&summary).expect("reads"), written);
+        let starts = twin.starts();
+        let last = starts.last().expect("the control logs its start");
+        assert_eq!(last.last().map(String::as_str), Some("summary=x"));
+    }
     judged_again(&twin, &bench, &mut sources);
 }
 
@@ -905,14 +970,6 @@ fn owned_digests(
     real: &Value,
     (cmp, pkg): (&str, &str),
 ) {
-    let lane = |platforms: &Value,
-                name: &Text,
-                profile: &Value,
-                receipts: &[Value],
-                manifest: &Text,
-                revision: &Text| {
-        judge_profile(platforms, name, profile, receipts, manifest, Some(revision))
-    };
     let manifest = Text::from(ctx.manifest_sha256.as_str());
     let other = Text::from("0".repeat(64));
     let digest = |name: &str| Text::from(judges::digest(name).expect("a judge's digest"));
@@ -922,7 +979,7 @@ fn owned_digests(
             &ctx.document,
             &manifest,
             &campaign,
-            &lane,
+            &profile_lane,
             Some(&Text::from(hexdigest(pkg.as_bytes()))),
             judge_sha256,
         )
@@ -957,7 +1014,7 @@ fn owned_digests(
             &ctx.document,
             &manifest,
             &ids,
-            &lane,
+            &profile_lane,
             &judge_sha256,
         )
         .expect("the frame's report gives a receipt");
@@ -988,11 +1045,12 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
         render(&json::parse(&text).expect("the receipt is JSON"))
     );
     fs::remove_file(&output).expect("the receipt is removed");
+    let private = Scratch::new("acceptance-output");
     for extra in [&[][..], &["--output", ""][..], &["--output=--"][..]] {
         let mut args = owned(&["judge", "--inputs", &inputs]);
         args.extend(owned(extra));
         assert_eq!(
-            ran(twin.root(), &args, &mut sources),
+            within(&private.0, || ran(twin.root(), &args, &mut sources)),
             expect(1, text.clone(), String::new()),
             "{extra:?}"
         );
@@ -1001,7 +1059,20 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
             listed,
             "{extra:?}"
         );
+        assert!(
+            crate::paths::tests::names_in(&private.0).is_empty(),
+            "{extra:?}"
+        );
     }
+    let named = owned(&["judge", "--inputs", &inputs, "--output=./--"]);
+    assert_eq!(
+        within(&private.0, || ran(twin.root(), &named, &mut sources)),
+        expect(1, "", "")
+    );
+    assert_eq!(
+        fs::read_to_string(private.0.join("--")).expect("the receipt is written"),
+        text
+    );
 }
 
 #[test]
@@ -1046,5 +1117,109 @@ fn profile_lane_is_the_profile_judgment_under_the_revision_it_is_given() {
     assert!(
         !unnamed.iter().any(|reason| reason.to_str() == Some(named)),
         "{unnamed:?}"
+    );
+}
+
+#[test]
+fn the_digests_and_the_lane_adapter_are_the_build_time_ones_and_pin_under_the_top() {
+    let found = digests().expect("each judge has a digest");
+    let digest = |name: &str| Text::from(judges::digest(name).expect("a judge's digest"));
+    assert_eq!(found.packages, digest("recovery_packages"));
+    assert_eq!(found.frame, digest("measurement_frame"));
+    assert_eq!(found.worksheet, digest("sizing_worksheet"));
+    let named = [
+        &found.packages,
+        &found.frame,
+        &found.worksheet,
+        &digest("acceptance"),
+    ];
+    for (at, one) in named.iter().enumerate() {
+        assert!(named[at + 1..].iter().all(|other| other != one));
+    }
+    let scratch = Scratch::new("acceptance-adapter");
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), Vec::new())
+        .with_python("python-of-the-sources".into())
+        .with_limit(Duration::from_secs(7));
+    let lane = adapter(&scratch.0, &sources);
+    assert_eq!(lane.limit, LANE_TIMEOUT);
+    assert_eq!(lane.limit, Duration::from_secs(900));
+    assert_eq!(lane.interpreter, PathBuf::from("python-of-the-sources"));
+    assert_eq!(lane.verifier, scratch.0.join(VERIFIER));
+    assert_eq!(lane.catalog, scratch.0.join(OBLIGATIONS));
+    assert_eq!(lane.quint, scratch.0.join(QUINT));
+    assert_eq!(lane.top, scratch.0);
+}
+
+#[test]
+fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
+    let scratch = Scratch::new("acceptance-streams");
+    let mut sources = Sources::new(scratch.0.clone(), scratch.0.clone(), Vec::new());
+    let read = fs::File::open("/dev/null").expect("the null device opens for reading");
+    let writable = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens for writing");
+    let mut err = Vec::new();
+    let status = through(
+        &scratch.0,
+        &["--help"],
+        &mut sources,
+        &mut Standard(read.as_fd()),
+        &mut err,
+    );
+    assert_eq!(status, 120);
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "acceptance: standard output: Bad file descriptor (os error 9)\n"
+    );
+    let mut err = Vec::new();
+    let status = through(
+        &scratch.0,
+        &["--help"],
+        &mut sources,
+        &mut Standard(writable.as_fd()),
+        &mut err,
+    );
+    assert_eq!(status, 0);
+    assert!(err.is_empty());
+    let mut out = Vec::new();
+    assert_eq!(
+        through(
+            &scratch.0,
+            &["frob"],
+            &mut sources,
+            &mut out,
+            &mut Standard(read.as_fd())
+        ),
+        120
+    );
+    assert_eq!(
+        through(
+            &scratch.0,
+            &["frob"],
+            &mut sources,
+            &mut out,
+            &mut Standard(writable.as_fd())
+        ),
+        2
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_top_that_does_not_resolve_is_refused_on_one_line() {
+    let mut err = Vec::new();
+    let error = io::Error::other("first\nsecond");
+    assert_eq!(
+        refused(&mut err, &unresolved(Path::new("/a\nb"), &error)),
+        2
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "acceptance: refused: the checkout '/a\\nb' does not resolve: first\\nsecond\n"
+    );
+    assert_eq!(
+        refused(&mut Failing, &unresolved(Path::new("/a"), &error)),
+        120
     );
 }
