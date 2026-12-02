@@ -2,11 +2,12 @@
 
 use super::SoakFailure;
 use crate::entropy::{nonce_from, os_entropy};
-use crate::failover::records::{Label, LabelState};
+use crate::failover::records::{Label, LabelState, ShardRecord};
 use crate::failover::report::StoreClass;
+use crate::failover::retire::Target;
 use crate::host::renewal::Renewal;
 use crate::storage::store::StoreError;
-use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Volume};
+use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Session, Volume};
 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
@@ -20,12 +21,17 @@ fn metadata(outcome: MetadataOutcome) -> SoakFailure {
 
 /// For an enrolled volume, `records` must successfully write the pending label before `volume` formats with the
 /// label's ID.
+///
+/// # Errors
+///
+/// [`SoakFailure::Label`] on a record-basis tenure whose handle holds no enrolled read, or on any tenure whose
+/// handle holds an enrolled read of another tenure; [`SoakFailure::Records`] when the pending label's write fails;
+/// [`SoakFailure::Metadata`] when the format refuses.
 pub(crate) fn format<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<(), SoakFailure> {
-    let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
-        unlabeled(volume)?;
+    let Some(records) = labeled(volume, records)? else {
         return volume.format_from(os_entropy).map_err(metadata);
     };
     let id = match nonce_from(os_entropy) {
@@ -43,17 +49,32 @@ pub(crate) fn format<P: Platform, D: Disk>(
     formatted.map_err(metadata)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// No read was due.
+    Idle,
+    /// `Renewal::read` succeeded and the record window was open at the next sample.
+    Renewed,
+    /// The tenure stands. Either the read returned `StoreError::Unavailable`, whose class `store` holds, or the read
+    /// succeeded and the next sample found the record window closed, with `store` `None`.
+    Closed { store: Option<StoreClass> },
+}
+
 /// After a due read, authority withdrawal takes precedence over the read result and yields
-/// [`SoakFailure::Withdrawn`].
+/// [`SoakFailure::Withdrawn`]. While the tenure stands, `StoreError::Unavailable` maps to [`Step::Closed`].
+///
+/// # Errors
+///
+/// [`SoakFailure::Label`] ahead of any read where the handle's enrolled read is missing on the record basis or names
+/// another tenure; [`SoakFailure::Withdrawn`] on a read that withdrew the tenure; [`SoakFailure::Records`] on a
+/// store error other than `StoreError::Unavailable`.
 pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
-) -> Result<(), SoakFailure> {
-    if records.enrolled().is_none() {
-        unlabeled(volume)?;
-    }
+) -> Result<Step, SoakFailure> {
+    enrolled_for(volume, records)?;
     if !records.due(volume, 0) {
-        return Ok(());
+        return Ok(Step::Idle);
     }
     let read = records.read(volume, 0);
     if let Some(cause) = volume.authority_withdrawal() {
@@ -61,7 +82,11 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
     }
     match read {
         Err(error) if error != StoreError::Unavailable => Err(self::records(&error)),
-        _ => Ok(()),
+        Err(error) => Ok(Step::Closed {
+            store: Some(StoreClass::from(&error)),
+        }),
+        Ok(()) if window_open(volume) => Ok(Step::Renewed),
+        Ok(()) => Ok(Step::Closed { store: None }),
     }
 }
 
@@ -70,6 +95,15 @@ pub(crate) fn window_open<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
     volume.window_basis() != Some(Basis::Record) || volume.record_window_open()
 }
 
+/// `Ok(true)` means the volume entered replay. `Ok(false)` means the record window read closed at the sample ahead
+/// of the label's commit or at the sample after it, or the volume refused the transition. If the second sample finds
+/// the record window closed, the label stays committed.
+///
+/// # Errors
+///
+/// [`SoakFailure::Label`] where the handle's enrolled read is missing on the record basis or names another tenure,
+/// or where the pending label's format ID differs from the volume's; [`SoakFailure::Records`] when the commit's
+/// write fails.
 pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
@@ -77,12 +111,60 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(false);
     }
-    match records.filter(|records| records.enrolled().is_some()) {
-        Some(records) => commit(volume, records)?,
-        None => unlabeled(volume)?,
+    if let Some(records) = labeled(volume, records)? {
+        commit(volume, records)?;
+        #[cfg(test)]
+        AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
+        if !window_open(volume) {
+            return Ok(false);
+        }
     }
     let feed = volume.storage().feed_contract();
     Ok(volume.begin_replay(feed, 0).is_ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A one-shot test step that runs behind a successful label commit, ahead of the replay's second window sample.
+    pub(crate) static AT_COMMIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether `record` names `session`: its shard, `(g, owner, E)` and active volume.
+fn names(record: &ShardRecord, session: &Session) -> bool {
+    record.shard == session.shard()
+        && Target::of(record) == session.target()
+        && record.active == session.active()
+}
+
+/// Whether the handle holds an enrolled read that names the volume's tenure. Off the record basis, a handle with no
+/// enrolled read answers `false`.
+///
+/// # Errors
+///
+/// [`SoakFailure::Label`] for a handle with no enrolled read on the record basis, and for an enrolled read that
+/// names another tenure on any basis.
+fn enrolled_for<P: Platform, D: Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    records: &Renewal<'_>,
+) -> Result<bool, SoakFailure> {
+    match records.enrolled() {
+        None => unlabeled(volume).map(|()| false),
+        Some(read) if names(read.value(), volume.tenure()) => Ok(true),
+        Some(_) => Err(SoakFailure::Label),
+    }
+}
+
+/// The handle that takes the label's writes: one whose enrolled read names the volume's tenure, or `None` off the
+/// record basis for a handle with no enrolled read.
+fn labeled<'h, 'c, P: Platform, D: Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    records: Option<&'h mut Renewal<'c>>,
+) -> Result<Option<&'h mut Renewal<'c>>, SoakFailure> {
+    match records {
+        Some(records) if enrolled_for(volume, records)? => Ok(Some(records)),
+        Some(_) => Ok(None),
+        None => unlabeled(volume).map(|()| None),
+    }
 }
 
 fn unlabeled<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Result<(), SoakFailure> {

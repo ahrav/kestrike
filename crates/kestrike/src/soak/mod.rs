@@ -113,6 +113,10 @@ const TRIES: usize = 4;
 /// Steps a window holds at most; each step records up to three decisions.
 pub const STEPS_PER_WINDOW: u32 = 4096;
 
+/// [`SoakFailure::Unrenewed`] requires [`CLOSED_READS`] consecutive due shard-record reads that return
+/// [`open::Step::Closed`].
+pub const CLOSED_READS: u32 = 3;
+
 #[derive(Debug, Clone, Copy)]
 pub struct SoakConfig {
     pub seed: u64,
@@ -273,8 +277,15 @@ pub enum SoakFailure {
     Withdrawn {
         cause: crate::failover::serving::Cause,
     },
+    /// The store returned an error of class `class` during a shard-record read.
     Records {
         class: crate::failover::report::StoreClass,
+    },
+    /// [`CLOSED_READS`] consecutive due reads each answered [`open::Step::Closed`]. `store` comes from the final
+    /// [`open::Step::Closed`] response.
+    Unrenewed {
+        reads: u32,
+        store: Option<crate::failover::report::StoreClass>,
     },
     Label,
 }
@@ -309,6 +320,7 @@ impl SoakFailure {
             | Self::Receipt
             | Self::Withdrawn { .. }
             | Self::Records { .. }
+            | Self::Unrenewed { .. }
             | Self::Label => false,
         }
     }
@@ -419,6 +431,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     formatted: bool,
     live: bool,
     enrolled: bool,
+    closed_reads: u32,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -488,6 +501,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             formatted: false,
             live: false,
             enrolled: false,
+            closed_reads: 0,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -594,19 +608,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.enrolled |= records.enrolled().is_some();
             self.renew(records);
         }
-        let action = self
-            .chooser
-            .index(ACTION, 0, &WORKLOAD.map(candidate))
-            .map_or(Action::Read, |at| WORKLOAD[at]);
-        let n = self.choose(KEY, u64::from(self.config.keys.get())) as u8;
-        let outcome = match action {
-            Action::Fill => self.fill(n),
-            Action::Read => self.read(n),
-            Action::Acquire => self.acquire(n),
-            Action::Release => self.release(1),
-            Action::Invalidate => self.invalidate(n),
-            _ => self.pressure(n),
-        };
+        let outcome = if self.paused() { Ok(()) } else { self.act() };
         self.poll_with(records);
         self.stepped += 1;
         if outcome.is_err() {
@@ -620,6 +622,31 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.checkpoint();
         }
         outcome
+    }
+
+    fn act(&mut self) -> Result<(), Inconclusive> {
+        let action = self
+            .chooser
+            .index(ACTION, 0, &WORKLOAD.map(candidate))
+            .map_or(Action::Read, |at| WORKLOAD[at]);
+        let n = self.choose(KEY, u64::from(self.config.keys.get())) as u8;
+        match action {
+            Action::Fill => self.fill(n),
+            Action::Read => self.read(n),
+            Action::Acquire => self.acquire(n),
+            Action::Release => self.release(1),
+            Action::Invalidate => self.invalidate(n),
+            _ => self.pressure(n),
+        }
+    }
+
+    /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
+    /// workload actions. During the pause, the polls absorb a `Closed` read refusal, a `Quiesced` read terminal, and
+    /// a failed fill.
+    fn paused(&mut self) -> bool {
+        self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            && self.volume.authority_withdrawal().is_none()
+            && !self.volume.record_window_open()
     }
 
     pub(crate) fn fill(&mut self, n: u8) -> Result<(), Inconclusive> {
@@ -690,7 +717,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         let progress = filling.fill.progress(&self.volume);
         if progress.failed || filling.begun.elapsed() > self.config.patience {
-            self.fail(SoakFailure::Fill { key: filling.key });
+            if !(progress.failed && self.paused()) {
+                self.fail(SoakFailure::Fill { key: filling.key });
+            }
             filling.fill.abort();
             self.settled += 1;
             return;
@@ -710,7 +739,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Budget(_),
                     ) => {}
                     Err(_) => {
-                        self.fail(SoakFailure::Fill { key: filling.key });
+                        if !self.paused() {
+                            self.fail(SoakFailure::Fill { key: filling.key });
+                        }
                         filling.fill.abort();
                         self.settled += 1;
                         return;
@@ -743,6 +774,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
+            Err(_) if self.paused() => {}
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -826,6 +858,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         ..
                     }),
                 ) => {}
+                ReadRefusal::Closed if self.paused() => {}
                 refusal => self.fail(SoakFailure::Refused { key: n, refusal }),
             },
         }
@@ -959,8 +992,19 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if PLANT_UNRENEWED.get() {
             return;
         }
-        if let Err(failure) = open::read_step(&mut self.volume, records) {
-            self.fail(failure);
+        match open::read_step(&mut self.volume, records) {
+            Ok(open::Step::Idle) => {}
+            Ok(open::Step::Renewed) => self.closed_reads = 0,
+            Ok(open::Step::Closed { store }) => {
+                self.closed_reads = self.closed_reads.saturating_add(1);
+                if self.closed_reads >= CLOSED_READS {
+                    self.fail(SoakFailure::Unrenewed {
+                        reads: self.closed_reads,
+                        store,
+                    });
+                }
+            }
+            Err(failure) => self.fail(failure),
         }
     }
 
@@ -1104,6 +1148,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
             ReadStatus::Cancelled => {}
+            ReadStatus::Quiesced if self.paused() => {}
             status => self.fail(SoakFailure::Read { key, status }),
         }
         self.settled += 1;

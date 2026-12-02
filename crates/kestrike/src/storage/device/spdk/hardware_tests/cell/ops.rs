@@ -84,6 +84,10 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
+    fn failed(&self) -> Option<String> {
+        None
+    }
+
     /// Reports each operation that ended. The default calls `step`, for an implementation that keeps `poll` empty.
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.step(ended);
@@ -531,6 +535,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.rig.read_failure()
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {

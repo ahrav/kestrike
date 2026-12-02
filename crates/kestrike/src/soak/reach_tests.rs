@@ -128,7 +128,9 @@ fn run_with(
         now: Rc::clone(&now),
     };
     let mut records = Renewal::new(&mut client);
-    if !UNENROLLED.get() {
+    if let Some(foreign) = FOREIGN.take() {
+        records.enroll(Some(foreign));
+    } else if !UNENROLLED.get() {
         records.enroll(Some(read));
     }
     let bounds = bounds_with(limits(), window, 0);
@@ -634,7 +636,7 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
     mappings.write(&setup.state.join("mappings")).unwrap();
     let draws = [(); 2].map(|()| super::draw(&mut setup.lock, own()));
     for (at, draw) in draws.into_iter().enumerate() {
-        let tenancy = draw.take();
+        let tenancy = draw.take(&setup.lock).unwrap();
         let record = shard_now(&setup.lock);
         let records = tenancy.records.expect("a single-reach store handle");
         let read = records.enrolled().expect("the bump's read");
@@ -650,6 +652,8 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
 
 thread_local! {
     static UNENROLLED: Cell<bool> = const { Cell::new(false) };
+    static FOREIGN: std::cell::RefCell<Option<crate::storage::store::Read<ShardRecord>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A store handle that holds no enrolled read ends a record-basis run `Label` at its first step: the device with
@@ -670,4 +674,221 @@ fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_wri
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
+}
+
+#[test]
+fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_before_any_device_write()
+ {
+    let (other_state, mut other_lock, other) = formatted("reach-foreign-source");
+    let foreign = open(&mut other_lock, &nvme()).unwrap().read;
+    let (state, mut lock) = scratch("reach-foreign");
+    for _ in 0..2 {
+        open(&mut lock, &nvme()).unwrap();
+    }
+    assert_ne!(
+        foreign.value().attempts,
+        shard_now(&lock).attempts + 1,
+        "premise: the two stores' bumps name different tenures"
+    );
+    let before = other.borrow().clone();
+    FOREIGN.set(Some(foreign));
+    let run = run_over(&mut lock, &other, WIDE, soak_for(600));
+    FOREIGN.take();
+    let run = run.unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*other.borrow() == before, "the device keeps every byte");
+    assert!(!run.witnesses.served);
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+#[test]
+fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until_the_next_read() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-commit-window");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let fired = Rc::new(Cell::new(false));
+        let (now, at) = (Rc::clone(&scene.now), Rc::clone(&fired));
+        super::open::AT_COMMIT.with_borrow_mut(|hook| {
+            *hook = Some(Box::new(move || {
+                now.set(WINDOW);
+                at.set(true);
+            }));
+        });
+        for _ in 0..400 {
+            scene.step();
+            if fired.get() {
+                break;
+            }
+        }
+        super::open::AT_COMMIT.with_borrow_mut(Option::take);
+        assert!(fired.get(), "the run committed its label");
+        assert_eq!(scene.soak.readiness(), Readiness::Loaded, "held short");
+        assert_eq!(scene.soak.failure(), None);
+        let label = shard_now(lock).label.map(|label| label.state);
+        assert_eq!(label, Some(LabelState::Committed));
+        scene.step();
+        assert_eq!(scene.soak.readiness(), Readiness::Live);
+        for _ in 0..200 {
+            scene.step();
+        }
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+const PERIOD: u64 = 100;
+
+fn shard_mode(lock: &OwnerLock, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let shard = lock.state_dir().join(super::STORE_DIR).join("shard-1");
+    std::fs::set_permissions(shard, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn paused_for_fifty_turns(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    close: impl FnOnce(&mut Scene<'_, '_, '_, '_>),
+) {
+    let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+    assert!(scene.until(400, live));
+    for _ in 0..200 {
+        scene.step();
+    }
+    assert_eq!(scene.soak.failure(), None);
+    assert!(
+        scene.soak.published.iter().any(Option::is_some),
+        "premise: published keys"
+    );
+    close(scene);
+    assert!(
+        !scene.soak.volume.record_window_open(),
+        "the window reads closed"
+    );
+    let admitted = scene.soak.next_id;
+    for _ in 0..50 {
+        scene.step();
+    }
+    assert_eq!(scene.soak.failure(), None, "a closed window is no failure");
+    assert_eq!(
+        scene.soak.next_id, admitted,
+        "no operation was admitted while closed"
+    );
+}
+
+#[test]
+fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-unavailable");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        paused_for_fifty_turns(scene, |scene| {
+            shard_mode(lock, 0o644);
+            scene.now.set(PERIOD);
+            scene.step();
+        });
+        shard_mode(lock, 0o600);
+        scene.now.set(2 * PERIOD);
+        scene.step();
+        assert!(
+            scene.soak.volume.record_window_open(),
+            "the next read renews"
+        );
+        let admitted = scene.soak.next_id;
+        for _ in 0..200 {
+            scene.step();
+        }
+        assert!(scene.soak.next_id > admitted, "the workload goes on");
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_record_window_past_its_end_pauses_a_live_soak_until_the_next_read_renews_it() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-expired");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let planted = std::cell::RefCell::new(None);
+        paused_for_fifty_turns(scene, |scene| {
+            *planted.borrow_mut() = Some(Unrenewed::planted());
+            scene.now.set(WINDOW);
+            scene.step();
+        });
+        drop(planted.take());
+        scene.step();
+        assert!(
+            scene.soak.volume.record_window_open(),
+            "the next read renews"
+        );
+        for _ in 0..200 {
+            scene.step();
+        }
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-unrenewed-bound");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        shard_mode(lock, 0o644);
+        for read in 1..=u64::from(super::CLOSED_READS) {
+            assert_eq!(scene.soak.failure(), None, "before read {read}");
+            scene.now.set(read * PERIOD);
+            scene.step();
+        }
+        shard_mode(lock, 0o600);
+    })
+    .unwrap();
+    let class =
+        crate::failover::report::StoreClass::from(&crate::storage::store::StoreError::Unavailable);
+    let unrenewed = SoakFailure::Unrenewed {
+        reads: super::CLOSED_READS,
+        store: Some(class),
+    };
+    assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let first = super::draw(&mut setup.lock, own()).take(&setup.lock);
+    assert_eq!(first.map(|_| shard_now(&setup.lock).attempts), Ok(1));
+    let draw = super::draw(&mut setup.lock, own());
+    std::fs::remove_dir_all(setup.state.join(super::STORE_DIR)).unwrap();
+    let tenancy = draw
+        .take(&setup.lock)
+        .expect("the take recreates the store");
+    let record = shard_now(&setup.lock);
+    assert_eq!(record.attempts, 1, "a fresh record's first bump");
+    assert_eq!(record.label, None);
+    assert_eq!(tenancy.authority.session().target().attempts, 1);
 }

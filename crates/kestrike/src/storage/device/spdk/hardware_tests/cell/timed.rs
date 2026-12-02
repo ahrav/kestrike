@@ -223,6 +223,9 @@ pub(crate) fn run(
         }
         timely(now()?)?;
         ops.poll();
+        if let Some(failure) = ops.failed() {
+            return Err(Cut::new(format!("read-step {failure}")));
+        }
         let polled_us = now()?;
         ops.settle(&mut ended);
         let read = |id: u64| {

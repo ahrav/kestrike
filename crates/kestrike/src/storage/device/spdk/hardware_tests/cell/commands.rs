@@ -466,6 +466,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         registration: None,
         authorities,
         records: None,
+        failed: None,
         serial: serial.to_owned(),
         bytes: shape.bytes,
         unstopped: false,

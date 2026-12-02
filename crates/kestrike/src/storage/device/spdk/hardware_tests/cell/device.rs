@@ -61,7 +61,9 @@ pub(crate) fn no_iommu_allowed() -> bool {
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
     let drawn = authorities(lock, 1).pop_front()?.ok()?;
-    let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take())).ok()?;
+    let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&lock.0)))
+        .ok()?
+        .ok()?;
     Some(drawn.authority.session().get())
 }
 
@@ -159,6 +161,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<crate::soak::Draw, Refused>>,
     pub(crate) records: Option<crate::soak::Records>,
+    pub(crate) failed: Option<String>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
@@ -279,12 +282,18 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if let Some(records) = &mut self.records
+        if self.failed.is_none()
+            && let Some(records) = &mut self.records
             && let Err(failure) = crate::soak::read_step(volume, records)
         {
             noted("read-step", &failure);
+            self.failed = Some(format!("{failure:?}"));
         }
         let _ = volume.poll_storage(0, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.failed.clone()
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
@@ -311,8 +320,12 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
-        let drawn =
-            catch_unwind(AssertUnwindSafe(|| drawn.take())).map_err(|_| Refused::new("store"))?;
+        let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&self.lock.0)))
+            .map_err(|_| Refused::new("store"))?
+            .map_err(|error| {
+                noted("store", &error);
+                Refused::new("store")
+            })?;
         self.records = drawn.records;
         Ok(drawn.authority)
     }

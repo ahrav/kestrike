@@ -763,6 +763,7 @@ fn driven<T>(
         registration: None,
         authorities,
         records: None,
+        failed: None,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
         unstopped: false,

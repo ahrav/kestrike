@@ -49,7 +49,12 @@ pub(crate) struct SingleReach<'a> {
     pub(crate) pair: crate::failover::evidence::Pair,
     pub(crate) reach: crate::failover::records::Reach,
     pub(crate) records: Option<crate::soak::Records>,
+    pub(crate) failed: Option<String>,
+    pub(crate) turn: Option<Turn<'a>>,
 }
+
+pub(crate) type Turn<'a> =
+    Box<dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut crate::soak::Records) + 'a>;
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
@@ -128,14 +133,27 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if let Some(records) = self.records() {
-            let _ = crate::soak::read_step(volume, records);
+        if let Some(reach) = &mut self.reach
+            && reach.failed.is_none()
+            && let Some(records) = &mut reach.records
+            && let Err(failure) = crate::soak::read_step(volume, records)
+        {
+            reach.failed = Some(format!("{failure:?}"));
         }
         step(
             volume,
             self.control.as_ref().expect("an attached disk"),
             out,
         );
+        if let Some(reach) = &mut self.reach
+            && let (Some(turn), Some(records)) = (&mut reach.turn, &mut reach.records)
+        {
+            turn(volume, records);
+        }
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.reach.as_ref().and_then(|reach| reach.failed.clone())
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {

@@ -458,8 +458,6 @@ const TENANCY_PERIOD_US: u64 = 1_000_000;
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
-        dir: PathBuf,
-        owner: u32,
         volume: String,
         reach: Reach,
         own: crate::failover::evidence::Pair,
@@ -468,16 +466,13 @@ pub(crate) enum Draw {
 
 #[cfg(test)]
 impl Draw {
-    pub(crate) fn take(self) -> Tenancy {
+    pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
-            Self::Drawn(tenancy) => return *tenancy,
-            Self::Deferred {
-                dir,
-                owner,
-                volume,
-                reach,
-                own,
-            } => (open_in(dir, owner, &volume, reach).unwrap(), own),
+            Self::Drawn(tenancy) => return Ok(*tenancy),
+            Self::Deferred { volume, reach, own } => {
+                let (dir, owner) = store_dir(lock)?;
+                (open_in(dir, owner, &volume, reach)?, own)
+            }
         };
         let Opened {
             session,
@@ -491,10 +486,10 @@ impl Draw {
                 .expect("a window above the period and the deadline");
         let clock = Box::new(crate::storage::BootClock::default());
         let authority = super::bound::tenure(bounds, session, own, clock, Some(&records));
-        Tenancy {
+        Ok(Tenancy {
             authority,
             records: Some(records),
-        }
+        })
     }
 }
 
@@ -519,10 +514,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
         attaches_kind(nvme.kind, nvme.pci),
         "the driver attaches the recorded kind"
     );
-    let (dir, owner) = store_dir(lock).unwrap();
     Draw::Deferred {
-        dir,
-        owner,
         volume: nvme.volume,
         reach,
         own,
@@ -531,7 +523,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
 
 #[cfg(test)]
 pub(crate) fn tenancy(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Tenancy {
-    draw(lock, own).take()
+    draw(lock, own).take(lock).unwrap()
 }
 
 /// The fixture authority of [`tenure_authority`] whose machine serves the pair of the state directory's local

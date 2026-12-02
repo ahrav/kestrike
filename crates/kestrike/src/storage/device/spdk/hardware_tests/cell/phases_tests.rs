@@ -135,6 +135,10 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         self.sim.step(volume, out);
     }
 
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
         self.sim.fault(volume, captured);
     }

@@ -527,15 +527,35 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
     }
 }
 
-fn live<'a, R: CellRig<'a>>(rig: &mut R, volume: &mut RigVolume<'_, 'a, R::Disk>) -> bool {
-    if crate::soak::begin_replay(volume, rig.records()) != Ok(true) {
-        return false;
+fn replayed<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    out: &mut Vec<ReadEvent<'a>>,
+) -> Option<Result<(), String>> {
+    if let Some(failure) = rig.read_failure() {
+        return Some(Err(failure));
     }
     match volume.readiness() {
+        Readiness::Live => Some(Ok(())),
+        Readiness::Loaded => match crate::soak::begin_replay(volume, rig.records()) {
+            Err(failure) => Some(Err(format!("{failure:?}"))),
+            Ok(true) => replayed(rig, volume, out),
+            Ok(false) => {
+                idle(rig, volume, out);
+                None
+            }
+        },
         Readiness::Replaying if crate::soak::window_open(volume) => {
-            volume.complete_replay() == Ok(Readiness::Live)
+            Some(match volume.complete_replay() {
+                Ok(Readiness::Live) => Ok(()),
+                _ => Err("Replay".to_owned()),
+            })
         }
-        readiness => readiness == Readiness::Live,
+        Readiness::Replaying => {
+            idle(rig, volume, out);
+            None
+        }
+        _ => Some(Err("Replay".to_owned())),
     }
 }
 
@@ -550,6 +570,9 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let opened = waited::<R, _>(|| {
+        if let Some(failure) = rig.read_failure() {
+            return Some(Err(failure));
+        }
         if volume.metadata_outcome() == MetadataOutcome::Unformatted
             && let Err(failure) = crate::soak::format(&mut volume, rig.records())
         {
@@ -562,15 +585,15 @@ fn cold<'s, 'a, R: CellRig<'a>>(
             idle(rig, &mut volume, &mut out);
         }
         match volume.metadata_outcome() {
-            MetadataOutcome::Open => Some(Ok(())),
+            MetadataOutcome::Open => replayed(rig, &mut volume, &mut out),
             MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted => None,
             outcome => Some(Err(label(&outcome))),
         }
     });
     let refusal = match opened {
-        Some(Ok(())) if live(rig, &mut volume) => return Ok(volume),
-        Some(Ok(())) => "Replay".to_owned(),
+        Some(Ok(())) => return Ok(volume),
         Some(Err(code)) => code,
+        None if volume.metadata_outcome() == MetadataOutcome::Open => "Replay".to_owned(),
         None => "Bootstrapping".to_owned(),
     };
     Err(Refused::new(refusal).behind(shut(rig, volume)))
@@ -587,6 +610,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
+        if rig.read_failure().is_some() {
+            return Some(());
+        }
         if volume.readiness().initializing() {
             idle(rig, &mut volume, &mut out);
         }
@@ -594,7 +620,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     });
     let outcome = volume.metadata_outcome();
     let warm = volume.recovery_report().warm;
-    let refusal = if loaded.is_none() {
+    let refusal = if let Some(failure) = rig.read_failure() {
+        return Err(Refused::new(failure).behind(shut(rig, volume)));
+    } else if loaded.is_none() {
         "Bootstrapping".to_owned()
     } else if outcome != MetadataOutcome::Open {
         label(&outcome)
@@ -602,10 +630,15 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         "Damage".to_owned()
     } else if warm.installed != entries as u64 {
         "Installed".to_owned()
-    } else if !live(rig, &mut volume) {
-        "Replay".to_owned()
     } else {
-        return Ok(Ok(volume));
+        match waited::<R, _>(|| replayed(rig, &mut volume, &mut out)) {
+            Some(Ok(())) => return Ok(Ok(volume)),
+            Some(Err(code)) if rig.read_failure().is_some() => {
+                return Err(Refused::new(code).behind(shut(rig, volume)));
+            }
+            Some(Err(code)) => code,
+            None => "Replay".to_owned(),
+        }
     };
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
@@ -817,9 +850,16 @@ fn checkpoint<'a, R: CellRig<'a>>(
             .stage_unit_write(&possible, &mut stage, unit)
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
+            if rig.read_failure().is_some() {
+                return Some(None);
+            }
             idle(rig, volume, &mut out);
-            volume.take_unit()
+            volume.take_unit().map(Some)
         });
+        if let Some(failure) = rig.read_failure() {
+            return Err(Cut::new(format!("read-step {failure}")));
+        }
+        let done = done.flatten();
         let written = UnitDone::Written {
             slot: stage.slot(),
             unit,

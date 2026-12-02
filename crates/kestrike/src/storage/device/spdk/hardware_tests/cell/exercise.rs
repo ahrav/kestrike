@@ -435,7 +435,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     server.ended(outcome, ops.verified.take(), at_us);
                 }
             };
-            while !requested() {
+            while !requested() && ops.failed().is_none() {
                 turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
@@ -458,6 +458,10 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         }
     };
     drop(server);
+    if let Some(failure) = rig.read_failure() {
+        let cut = Cut::new(format!("read-step {failure}"));
+        return Err(cut.behind(stop(rig, tenure)));
+    }
     if !drained {
         let cut = Cut::new("an operation stayed in flight");
         return Err(cut.behind(stop(rig, tenure)));

@@ -175,6 +175,10 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         self.sim.step(volume, out);
     }
 
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
         self.sim.fault(volume, captured);
     }
@@ -3424,6 +3428,8 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         pair,
         reach: Reach::Instance,
         records: None,
+        failed: None,
+        turn: None,
     });
     let storages = Storages::default();
     let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
@@ -3443,5 +3449,106 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
     assert!(
         acked.iter().all(|&outcome| outcome == Outcome::Acked),
         "{acked:?}"
+    );
+}
+
+fn single_reach<'a>(
+    setup: &'a mut crate::bind::authority_tests::Setup,
+    arena: &'a BufferArena<TestPlatform>,
+    dir: &std::path::Path,
+    superseded: bool,
+) -> Sim<'a> {
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(crate::bind::NvmeBinding {
+        kind: crate::bind::DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let mut rig = Sim::new(arena, shape().bytes);
+    zero(&mut rig, dir, &shape()).unwrap();
+    let pair = crate::storage::gate_fixture::own();
+    let lock = &mut setup.lock;
+    rig.reach = Some(super::sim::SingleReach {
+        draw: Box::new(move || {
+            let drawn = crate::soak::tenancy(lock, pair);
+            if superseded {
+                drop(crate::soak::tenancy(lock, pair));
+            }
+            drawn
+        }),
+        pair,
+        reach: crate::failover::records::Reach::Instance,
+        records: None,
+        failed: None,
+        turn: None,
+    });
+    rig
+}
+
+#[test]
+fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_next_read() {
+    use crate::storage::Readiness;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let (mut closed, mut waited) = (false, 0);
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = std::rc::Rc::clone(&reads);
+    rig.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
+        if !closed && volume.readiness() == Readiness::Loaded {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            closed = true;
+        } else if closed && waited < 3 {
+            waited += 1;
+            if waited == 3 {
+                records.read(volume, 0).expect("a naming read");
+                counted.set(counted.get() + 1);
+            }
+        }
+    }));
+    let storages = Storages::default();
+    let (first, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert_eq!(
+        (first.open, first.reason_code.as_str()),
+        (Opened::Cold, "Open"),
+        "{first:?}"
+    );
+    assert_eq!(reads.get(), 1, "the open waited for the next read");
+    assert!(!first.fallback);
+    clean_stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+#[test]
+fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal() {
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), true);
+    let storages = Storages::default();
+    let (first, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert!(tenure.is_none(), "{first:?}");
+    assert_eq!(
+        (first.open, first.reason_code.as_str()),
+        (Opened::Refused, "Withdrawn { cause: Flipped }"),
+        "{first:?}"
     );
 }
