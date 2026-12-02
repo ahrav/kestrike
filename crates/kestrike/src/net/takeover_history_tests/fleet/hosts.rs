@@ -2973,10 +2973,10 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         let suffixes = record.ancestry.as_slice().iter();
         record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
     };
-    let drop = versions.windows(2).find(|pair| {
-        tenure(&pair[0]) == tenure(&pair[1]) && certified(&pair[0]) && pair[1].checkpoint.is_none()
-    });
     let shard = &report.shards[FAULTED];
+    let drop = versions
+        .windows(2)
+        .find(|pair| certified(&pair[0]) && drop_of(Some(shard), &pair[0], &pair[1]));
     let last = shard
         .recoveries
         .last()
@@ -3020,7 +3020,7 @@ fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &Shar
         ..*named
     };
     let refused = row.is_some_and(|row| {
-        row.activated.iter().any(|(of, _)| *of == tenure)
+        row.activated.contains(&(tenure, cleared.owner))
             && row
                 .recoveries
                 .iter()

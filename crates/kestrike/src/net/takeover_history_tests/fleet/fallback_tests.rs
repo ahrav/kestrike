@@ -174,6 +174,9 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         refusing.tenure.a -= 2;
         report.shards[FAULTED].recoveries.insert(0, refusing);
     };
+    let elsewhere_activated: Edit<'_> = &|report| {
+        report.shards[FAULTED].activated[0].1 = report.shards[FAULTED].standby;
+    };
     let unactivated: Edit<'_> = &|report| {
         report.shards[FAULTED].activated.remove(0);
     };
@@ -203,6 +206,10 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         ("a drop that clears the standby", unnamed_standby),
         ("a dropping tenure that recovered", served),
         ("a dropping tenure that never activated", unactivated),
+        (
+            "a dropping tenure activated on another host",
+            elsewhere_activated,
+        ),
         ("the seeded checkpoint named again", named_again),
     ];
     let checkpoint = "a shard record dropped or replaced its named checkpoint";
