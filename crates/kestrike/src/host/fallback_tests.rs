@@ -4,7 +4,8 @@ use crate::failover::restart::tests::shard_now;
 use crate::failover::serving::State;
 use crate::host::recover_tests::{Identity, own_holds, reached_over, restarted_through, tenure};
 use crate::host::serve::tests::{
-    Wire, attachment, endpoint, host_over, inline, release, turns, warm_volume, warm_volume_with,
+    Wire, attachment, endpoint, host_over, inline, release, turns, warm_volume,
+    warm_volume_holding, warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
 use crate::host::{Exit, HostGate};
@@ -357,6 +358,16 @@ fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key)
 }
 
+fn cleared(named: ShardRecord, attempts: u32) -> ShardRecord {
+    ShardRecord {
+        attempts,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..named
+    }
+}
+
 fn the_next_incarnation_opens_cold(world: (&Shared, &Control, &Media), row: &str) -> ShardRecord {
     incarnation(world, |brought, read, cold| {
         let read = read.expect("a restart returns its committed read");
@@ -543,14 +554,7 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
     );
     assert_eq!(commits(&store), at + 2, "its bump and its one drop");
     let cold = the_next_incarnation_opens_cold(world, "behind the moved record");
-    let opened = ShardRecord {
-        attempts: moved.attempts + 2,
-        checkpoint: None,
-        cut: 0,
-        ancestry: Ancestry::default(),
-        ..moved
-    };
-    assert_eq!(cold, opened);
+    assert_eq!(cold, cleared(moved, moved.attempts + 2));
 }
 
 #[test]
@@ -748,12 +752,7 @@ fn a_clear_parked_at_the_store_lands_on_either_side_of_the_next_bump_and_the_run
             attempts: before.attempts + 1,
             ..before
         };
-        let cleared = ShardRecord {
-            checkpoint: None,
-            cut: 0,
-            ancestry: Ancestry::default(),
-            ..named
-        };
+        let cleared = cleared(named, named.attempts);
         let parked = store.0.borrow().parked().len();
         assert_eq!((shard_now(&store), parked), (named, 1), "{row}");
         let released = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -862,28 +861,9 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
 }
 
 fn overlong_volume() -> (Shared, Media) {
-    use crate::failover::records::Suffix;
-    use crate::host::serve::tests::content;
-    use crate::storage::warm_sim::{
-        block_unit, region, shard_store_with, suffix_block, tenure_replacing,
-    };
-    let capturing = crate::storage::session_at(3, 0);
-    let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
-    let replace = replace.expect("the replacement's record");
-    let lap = region();
-    let recorded = [Suffix {
-        session: before,
-        start: lap,
-        certified: lap + 1,
-        end: 2 * lap + 1,
-    }];
-    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = suffix_block(before, lap, &[replace]);
-    let at = block_unit(lap) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
-    (records, a.media)
+    let end = crate::storage::warm_sim::region() + 1;
+    let (store, media, _) = warm_volume_holding((1, end), false, |replace, _| vec![replace]);
+    (store, media)
 }
 
 #[test]
@@ -968,13 +948,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
         assert!(matches!(fallen, Fallback::Dropped(_)), "{name}: {fallen:?}");
         assert_eq!(commits(&store), at + 2, "{name}: the drop is one write");
         assert_eq!(after.checkpoint, None, "{name}");
-        incarnation(world, |brought, _, _| {
-            let Ok(owner) = brought else {
-                panic!("{name}: the cold incarnation ended short of Live");
-            };
-            assert_eq!(owner.readiness(), Readiness::Live, "{name}");
-            assert_eq!(owner.recovery_report().warm.installed, 0, "{name}");
-        });
+        the_next_incarnation_opens_cold(world, name);
     }
 }
 
@@ -1130,29 +1104,11 @@ fn negative_control_a_cold_incarnation_that_reads_its_pages_as_fenced_fails_the_
 }
 
 pub(crate) fn limit_volume(several_extents: bool) -> (Shared, Media) {
-    use crate::failover::records::Suffix;
-    use crate::host::serve::tests::content;
-    use crate::storage::warm_sim::{
-        block_unit, past_limits, region, shard_store_with, suffix_block, tenure_replacing,
-    };
-    let capturing = crate::storage::session_at(3, 0);
-    let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
-    let replace = replace.expect("the replacement's record");
-    let replace = past_limits(replace, &a.entries, several_extents);
-    let lap = region();
-    let recorded = [Suffix {
-        session: before,
-        start: lap,
-        certified: lap + 1,
-        end: lap + 1,
-    }];
-    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = suffix_block(before, lap, &[replace]);
-    let at = block_unit(lap) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
-    (records, a.media)
+    use crate::storage::warm_sim::past_limits;
+    let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
+        vec![past_limits(replace, captured, several_extents)]
+    });
+    (store, media)
 }
 
 #[test]
@@ -1178,25 +1134,8 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
             matches!(fallen, Fallback::Dropped(_)),
             "{reason}: {fallen:?}"
         );
-        incarnation((&store, &registry, &media), |brought, read, _| {
-            let read = read.expect("a restart returns its committed read");
-            assert_eq!(
-                *read.value(),
-                ShardRecord {
-                    attempts: before.attempts + 2,
-                    checkpoint: None,
-                    cut: 0,
-                    ancestry: Ancestry::default(),
-                    ..before
-                },
-                "{reason}"
-            );
-            let Ok(owner) = brought else {
-                panic!("{reason}: the cold incarnation ended short of Live");
-            };
-            assert_eq!(owner.readiness(), Readiness::Live, "{reason}");
-            assert_eq!(owner.recovery_report().warm.installed, 0, "{reason}");
-        });
+        let cold = the_next_incarnation_opens_cold((&store, &registry, &media), reason);
+        assert_eq!(cold, cleared(before, before.attempts + 2), "{reason}");
     }
 }
 
@@ -1205,8 +1144,11 @@ fn other_encoding_volume() -> (Shared, Media) {
 }
 
 fn other_encoding_block() -> ((Shared, Media), u32) {
+    removal_block(crate::storage::device::BlockWrite::Sealed)
+}
+
+fn removal_block(write: crate::storage::device::BlockWrite) -> ((Shared, Media), u32) {
     use crate::host::serve::tests::content;
-    use crate::storage::device::BlockWrite;
     use crate::storage::warm_sim::{
         append_suffix_as, block_unit, object_key, removal_of, shard_store, tenure_a_with,
     };
@@ -1214,7 +1156,7 @@ fn other_encoding_block() -> ((Shared, Media), u32) {
     let records = shard_store(a.named, false);
     let entry = (a.entries.iter()).find(|entry| entry.key == object_key(2));
     let removal = removal_of(entry.expect("the checkpoint holds object 2"));
-    let appended = append_suffix_as(&records, (0, BlockWrite::Sealed), &[removal], false);
+    let appended = append_suffix_as(&records, (0, write), &[removal], false);
     assert!(appended.unreserved.is_none(), "the suffix reserves");
     let [(lsn, bytes)] = &appended.blocks[..] else {
         panic!("one block");
@@ -1244,24 +1186,8 @@ fn a_suffix_block_of_the_other_encoding_drops_through_the_clear_and_the_next_inc
         fall_back(&gate, unbrought, &mut client(&store))
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
-    incarnation((&store, &registry, &media), |brought, read, _| {
-        let read = read.expect("a restart returns its committed read");
-        assert_eq!(
-            *read.value(),
-            ShardRecord {
-                attempts: before.attempts + 2,
-                checkpoint: None,
-                cut: 0,
-                ancestry: Ancestry::default(),
-                ..before
-            }
-        );
-        let Ok(owner) = brought else {
-            panic!("the cold incarnation ended short of Live");
-        };
-        assert_eq!(owner.readiness(), Readiness::Live);
-        assert_eq!(owner.recovery_report().warm.installed, 0);
-    });
+    let cold = the_next_incarnation_opens_cold((&store, &registry, &media), "the other encoding");
+    assert_eq!(cold, cleared(before, before.attempts + 2));
 }
 
 #[test]
@@ -1360,13 +1286,7 @@ fn a_takeover_and_the_drop_on_one_read_version_commit_one(
         assert_eq!(after, taken, "{reason}: a superseded tenure clears nothing");
         return;
     }
-    let cleared = ShardRecord {
-        attempts: before.attempts + 1,
-        checkpoint: None,
-        cut: 0,
-        ancestry: Ancestry::default(),
-        ..before
-    };
+    let cleared = cleared(before, before.attempts + 1);
     assert_eq!(after, cleared, "{reason}: the drop committed");
     let mut standby = client(&store);
     let current = standby
@@ -1434,29 +1354,11 @@ fn of_a_takeover_and_the_drop_of_each_limit_class_one_commits_and_a_takeover_beh
 }
 
 fn clock_and_limit_volume(clock_first: bool) -> (Shared, Media) {
-    use crate::failover::records::Suffix;
-    use crate::host::serve::tests::content;
-    use crate::storage::warm_sim::{
-        block_unit, clock_and_limit, region, shard_store_with, suffix_block, tenure_replacing,
-    };
-    let capturing = crate::storage::session_at(3, 0);
-    let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
-    let replace = replace.expect("the replacement's record");
-    let records = clock_and_limit(replace, &a.entries, clock_first);
-    let lap = region();
-    let recorded = [Suffix {
-        session: before,
-        start: lap,
-        certified: lap + 1,
-        end: lap + 1,
-    }];
-    let store = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = suffix_block(before, lap, &records);
-    let at = block_unit(lap) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
-    (store, a.media)
+    use crate::storage::warm_sim::clock_and_limit;
+    let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
+        clock_and_limit(replace, captured, clock_first)
+    });
+    (store, media)
 }
 
 #[test]
@@ -1558,16 +1460,7 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
             assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
         },
     );
-    assert_eq!(
-        shard_now(&store),
-        ShardRecord {
-            attempts: before.attempts + 2,
-            checkpoint: None,
-            cut: 0,
-            ancestry: Ancestry::default(),
-            ..before
-        }
-    );
+    assert_eq!(shard_now(&store), cleared(before, before.attempts + 2));
 }
 
 #[test]
@@ -1597,12 +1490,17 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
     );
 }
 
+const CANDIDATE: usize = 2 * IO_UNIT;
+
+fn a_whole_longer_root(media: &Media) {
+    let whole = crate::storage::wide_root(CANDIDATE as u32, false);
+    media.borrow_mut()[CANDIDATE..2 * CANDIDATE].copy_from_slice(&whole);
+}
+
 fn sealed_damaged_volume(wide: bool) -> (Shared, Media) {
     let (store, media, _) = warm_volume_with(true);
     if wide {
-        let candidate = 2 * IO_UNIT;
-        let whole = crate::storage::wide_root(candidate as u32, false);
-        media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
+        a_whole_longer_root(&media);
     }
     (store, media)
 }
@@ -1641,12 +1539,7 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
             continue;
         }
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
-        incarnation(world, |brought, _, _| {
-            let Ok(owner) = brought else {
-                panic!("the cold incarnation ended short of Live");
-            };
-            assert_eq!(owner.readiness(), Readiness::Live);
-        });
+        the_next_incarnation_opens_cold(world, "a damaged suffix on a sealed area");
     }
 }
 
@@ -1739,28 +1632,11 @@ fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() 
 }
 
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
-    use crate::host::serve::tests::content;
-    use crate::storage::device::BlockWrite;
-    use crate::storage::warm_sim::{
-        append_suffix_as, block_unit, object_key, removal_of, shard_store, tenure_a_with,
-    };
-    let a = tenure_a_with(4, |n| content(n, n));
-    let records = shard_store(a.named, false);
-    let entry = (a.entries.iter()).find(|entry| entry.key == object_key(2));
-    let removal = removal_of(entry.expect("the checkpoint holds object 2"));
-    let appended = append_suffix_as(&records, (0, BlockWrite::Atomic), &[removal], false);
-    assert!(appended.unreserved.is_none(), "the suffix reserves");
-    let [(lsn, bytes)] = &appended.blocks[..] else {
-        panic!("one block");
-    };
-    let at = block_unit(*lsn) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
-    let candidate = 2 * IO_UNIT;
+    let (volume, _) = removal_block(crate::storage::device::BlockWrite::Atomic);
     if wide {
-        let whole = crate::storage::wide_root(candidate as u32, false);
-        a.media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
+        a_whole_longer_root(&volume.1);
     }
-    ((records, a.media), (candidate / IO_UNIT) as u32)
+    (volume, (CANDIDATE / IO_UNIT) as u32)
 }
 
 #[test]
@@ -1801,13 +1677,7 @@ fn on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_che
             continue;
         }
         assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
-        incarnation(world, |brought, _, _| {
-            let Ok(owner) = brought else {
-                panic!("{row}: the cold incarnation ended short of Live");
-            };
-            assert_eq!(owner.readiness(), Readiness::Live, "{row}");
-            assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
-        });
+        the_next_incarnation_opens_cold(world, &row);
     }
 }
 

@@ -389,7 +389,7 @@ fn tenure_on(
 }
 
 /// A suffix record.
-type SuffixRecord = super::super::super::recovery::delta::Record;
+pub(crate) type SuffixRecord = super::super::super::recovery::delta::Record;
 
 /// The suffix record of `entry`'s eviction.
 pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {

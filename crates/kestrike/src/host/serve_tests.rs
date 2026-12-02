@@ -26,12 +26,12 @@ use crate::storage::store::sim::Shared;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts};
 use crate::storage::warm_sim::{
-    block_unit, object_key, region, replacement_unit, shard_store_with, storage, suffix_block,
-    tenure_replacing,
+    SuffixRecord, block_unit, object_key, region, replacement_unit, shard_store_with, storage,
+    suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation, PoolKind,
-    Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation,
+    PoolKind, Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -59,6 +59,17 @@ pub(crate) fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
 }
 
 fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
+    warm_volume_holding((certified, 1), damaged, |replace, _| vec![replace])
+}
+
+/// [`warm_volume`] whose recorded suffix is certified `certified` blocks and ends `end` blocks past its start. The
+/// on-media suffix block stores the records that `records` returns for the replacement record and captured entries,
+/// with every bit flipped when `damaged`. The third value is the device unit of the replacement's payload.
+pub(crate) fn warm_volume_holding(
+    (certified, end): (u64, u64),
+    damaged: bool,
+    records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
+) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
     let (a, replace) =
@@ -70,16 +81,17 @@ fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
         session: before,
         start: lap,
         certified: lap + certified,
-        end: lap + 1,
+        end: lap + end,
     }];
-    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let mut block = suffix_block(before, lap, &[replace]);
+    let records = records(replace, &a.entries);
+    let store = shard_store_with(a.named, false, 4, (lap, &recorded));
+    let mut block = suffix_block(before, lap, &records);
     if damaged {
         block.iter_mut().for_each(|byte| *byte = !*byte);
     }
     let at = block_unit(lap) as usize * IO_UNIT;
     a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
-    (records, a.media, new_unit)
+    (store, a.media, new_unit)
 }
 
 /// This host's driver over `media` on `registry`, issuing as `own` from controller 1.
