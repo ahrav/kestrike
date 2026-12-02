@@ -313,13 +313,15 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   the volume as unmatched second. The step
   acts on no volume, so it needs the shard alone.
 - **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
-  with its `phase`, or `ReplacementHeld` (go to step 1). A shard of single reach goes from `LossUnconfirmed` to
-  `Protected`, or `Initial` at `E = 0`, behind a confirmed loss, which the decision retains, and behind a volume
-  that reads healthy again, and the row does not tell the two apart. List the zone's volumes again as step 1
+  with its `phase`, or `ReplacementHeld` (go to step 1). A row that goes from `LossUnconfirmed` to
+  `Protected`, or to `Initial` at `E = 0`, with no replacement state between reads so behind a retained loss,
+  which the decision gives a shard of single reach, and behind a volume that reads healthy again. The step reads
+  no record's reach, and the row does not tell the two apart. List the zone's volumes again as step 1
   does: with a volume still in state `error`, escalate as [a volume lost alone](#a-volume-lost-alone) says; with
-  none, take both listings to
+  none, take the listing joined with its status checks to
   [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series), which records the end or
-  keeps the page open for a volume the full listing no longer shows or whose status reads no value.
+  keeps the page open for a volume that the listing no longer shows, whose status reads no value or whose state
+  reads neither `in-use` nor `available`.
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
