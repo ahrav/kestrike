@@ -61,9 +61,7 @@ pub(crate) fn no_iommu_allowed() -> bool {
 
 pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
     let drawn = authorities(lock, 1).pop_front()?.ok()?;
-    let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&lock.0)))
-        .ok()?
-        .ok()?;
+    let drawn = drawn.take(&lock.0).ok()?;
     Some(drawn.authority.session().get())
 }
 

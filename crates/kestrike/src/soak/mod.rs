@@ -95,7 +95,7 @@ fn candidate(action: Action) -> Candidate {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static PLANT_UNRENEWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1036,7 +1036,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn renew(&mut self, records: &mut Renewal<'_>) {
         #[cfg(test)]
-        if PLANT_UNRENEWED.get() {
+        if PLANT_NO_READ.get() {
             return;
         }
         match open::read_step(&mut self.volume, records) {

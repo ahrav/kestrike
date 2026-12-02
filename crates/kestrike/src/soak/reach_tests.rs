@@ -7,7 +7,7 @@ use super::bound::{store_opened, tenure};
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
 use super::store::{Opened, open};
-use super::{PLANT_UNRENEWED, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
+use super::{PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::serving::Cause;
@@ -29,6 +29,8 @@ const CONFIG: SoakConfig = SoakConfig {
 };
 
 const WIDE: u64 = 1 << 40;
+
+const WINDOW: u64 = 10_000;
 
 const SERIAL: &str = "AWS1F2E3D4C5B6A7980";
 
@@ -264,16 +266,16 @@ fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_co
     remove(&state);
 }
 
-struct Unrenewed;
-impl Unrenewed {
+struct NoRead;
+impl NoRead {
     fn planted() -> Self {
-        PLANT_UNRENEWED.set(true);
+        PLANT_NO_READ.set(true);
         Self
     }
 }
-impl Drop for Unrenewed {
+impl Drop for NoRead {
     fn drop(&mut self) {
-        PLANT_UNRENEWED.set(false);
+        PLANT_NO_READ.set(false);
     }
 }
 
@@ -283,7 +285,7 @@ impl Drop for Unrenewed {
 fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving() {
     let (state, mut lock) = scratch("reach-unrenewed");
     let device = media(MEDIA);
-    let planted = Unrenewed::planted();
+    let planted = NoRead::planted();
     let run = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     drop(planted);
     assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
@@ -301,7 +303,6 @@ fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving(
 /// and the transition follows the first read that opens a window.
 #[test]
 fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read_opens_it() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-window");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -316,7 +317,7 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
             }
         }
         let held = held.expect("slot B's RESET write");
-        let planted = Unrenewed::planted();
+        let planted = NoRead::planted();
         scene.now.set(WINDOW);
         control.release(held);
         for _ in 0..50 {
@@ -345,7 +346,6 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
 
 #[test]
 fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-never-live");
     let device = media(MEDIA);
     let planted = std::cell::RefCell::new(None);
@@ -361,7 +361,7 @@ fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code(
             }
         }
         let held = held.expect("slot B's RESET write");
-        *planted.borrow_mut() = Some(Unrenewed::planted());
+        *planted.borrow_mut() = Some(NoRead::planted());
         scene.now.set(WINDOW);
         control.release(held);
         for _ in 0..50 {
@@ -410,7 +410,6 @@ fn a_report_basis_soak_begins_replay_with_no_record_read() {
 /// A read that names another tenure ends the run withdrawn, with the withdrawal in the receipt.
 #[test]
 fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-withdrawn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -446,8 +445,6 @@ fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
 /// clock sample reaches the last send sample plus the report period.
 #[test]
 fn the_loop_reads_the_shard_record_once_a_report_period_of_the_serving_clock() {
-    const WINDOW: u64 = 10_000;
-    const PERIOD: u64 = 100;
     let (state, mut lock) = scratch("reach-period");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -670,7 +667,7 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
     assert!(run.witnesses.served, "{run:?}");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    let planted = Unrenewed::planted();
+    let planted = NoRead::planted();
     let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
     drop(planted);
     assert_eq!(
@@ -768,7 +765,6 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
 
 #[test]
 fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until_the_next_read() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-commit-window");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -812,7 +808,6 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
 #[test]
 fn begin_replay_on_a_live_volume_answers_a_refusal_with_no_store_write() {
     use super::open::begin_replay;
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-replay-answer");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -874,7 +869,6 @@ fn paused_for_fifty_turns(
 
 #[test]
 fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-unavailable");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -905,13 +899,12 @@ fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() 
 
 #[test]
 fn a_record_window_past_its_end_pauses_a_live_soak_until_the_next_read_renews_it() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-expired");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let planted = std::cell::RefCell::new(None);
         paused_for_fifty_turns(scene, |scene| {
-            *planted.borrow_mut() = Some(Unrenewed::planted());
+            *planted.borrow_mut() = Some(NoRead::planted());
             scene.now.set(WINDOW);
             scene.step();
         });
@@ -933,7 +926,6 @@ fn a_record_window_past_its_end_pauses_a_live_soak_until_the_next_read_renews_it
 
 #[test]
 fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-unrenewed-bound");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1032,7 +1024,6 @@ fn close_by_an_unavailable_read(scene: &mut Scene<'_, '_, '_, '_>, lock: &OwnerL
 #[test]
 fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
     use crate::storage::device::sim::Fault;
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-pause-failed-fill");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1059,7 +1050,6 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
 
 #[test]
 fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-pause-open-fill");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1183,14 +1173,13 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
 
 #[test]
 fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failure() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-close-in-turn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         staged_fill(scene).expect("a staged fill's write");
-        let planted = Unrenewed::planted();
+        let planted = NoRead::planted();
         let now = Rc::clone(&scene.now);
         super::AT_ADVANCE.with_borrow_mut(|hook| *hook = Some(Box::new(move || now.set(WINDOW))));
         scene.step();
@@ -1223,7 +1212,6 @@ fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failur
 #[test]
 fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     use crate::storage::device::sim::Fault;
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-pause-late-failure");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1251,7 +1239,6 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
 
 #[test]
 fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-end-paused");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1308,7 +1295,6 @@ fn begin_replay_ahead_of_loaded_writes_no_label() {
 
 #[test]
 fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
-    const WINDOW: u64 = 10_000;
     for n in 1..=16 {
         let (state, mut lock) = scratch(&format!("reach-submit-closed-{n}"));
         let device = media(MEDIA);
@@ -1324,7 +1310,7 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
                 .iter()
                 .position(Option::is_some)
                 .unwrap() as u8;
-            let planted = Unrenewed::planted();
+            let planted = NoRead::planted();
             STEP_AT.set(Some((n, WINDOW)));
             let _ = scene.soak.read(key);
             STEP_AT.set(None);
@@ -1370,7 +1356,6 @@ fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_sto
 
 #[test]
 fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first() {
-    const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-pause-renew-held");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
