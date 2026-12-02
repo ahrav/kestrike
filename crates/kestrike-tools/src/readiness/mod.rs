@@ -11,11 +11,13 @@ pub(crate) mod documents_support;
 mod effect;
 mod entry;
 mod fis_grade;
+mod gameday_grade;
 mod gamedays;
 mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
 mod items;
+mod judges;
 mod marks;
 mod pin;
 mod reads;
@@ -27,6 +29,9 @@ mod runbooks;
 mod scan;
 mod sections;
 mod sources;
+mod verdict;
+#[cfg(test)]
+pub(crate) mod verdict_support;
 
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
@@ -45,6 +50,7 @@ pub use effect::{
 };
 pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
+pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
@@ -53,6 +59,7 @@ pub use inputs::{
     unusable, worst,
 };
 pub use items::{check_item, check_items, check_launch, item_source};
+pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
@@ -80,3 +87,4 @@ pub use sources::{
     Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
     check_sections, source_text,
 };
+pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -495,5 +495,5 @@ while the plan reads it `Enrolling` in phase `Reserved` or later, which the entr
 phase `Unreserved` with the reservation the tick's plan admitted, and `within`, then `past`, only otherwise, where
 `no-standby-past-target` counts it. A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
-shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard that
-stays so shows only as its blocker.
+shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard
+whose named standby's pair is enrolled and that stays displaced shows only as its blocker.
