@@ -24,6 +24,13 @@ const LOCAL: [(usize, DeviceKind); 3] = [
     (3, DeviceKind::Hdd),
 ];
 
+/// `KINDS` selects one recorded row per `DeviceKind`.
+const KINDS: [(usize, DeviceKind); 3] = [
+    (0, DeviceKind::Ebs),
+    (1, DeviceKind::Nvme),
+    (2, DeviceKind::Hdd),
+];
+
 fn limits() -> ReservationLimits {
     ReservationLimits::new(2, 2, 10, 10).unwrap()
 }
@@ -805,9 +812,14 @@ fn an_inspection_s_driver_states_no_single_reach_under_an_accepted_single_reach_
 
 #[test]
 fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
-    for (index, rollback) in [false, true].into_iter().enumerate() {
-        let bdf = format!("0000:5d:1f.{}", index + 4);
-        let setup = recorded_attach(1, Live::Recorded, &bdf);
+    let arms = KINDS
+        .into_iter()
+        .flat_map(|row| [(row, false), (row, true)]);
+    for (index, ((row, kind), rollback)) in arms.enumerate() {
+        let bdf = format!("0000:5d:19.{index}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let recorded = setup.lock.mappings().unwrap().nvme.map(|nvme| nvme.kind);
+        assert_eq!(recorded, Some(kind), "row {row}");
         SCRIPT.with_borrow_mut(|script| {
             if rollback {
                 script.namespace_data = None;
@@ -838,7 +850,7 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
         assert_eq!(
             registration.devices(),
             before + 1,
-            "an unwind with the controller attached keeps its device counted, rollback {rollback}"
+            "an unwind with the controller attached keeps its device counted, {kind:?}, rollback {rollback}"
         );
         let watchdog = Watchdog::arm(
             Duration::from_secs(60),
@@ -851,7 +863,7 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
                 .err()
                 .map(|retained| (retained.error.step, retained.error.retained)),
             Some((RegistrationStep::DeviceStop, true)),
-            "the registration undid under the controller the unwind left attached, rollback {rollback}"
+            "the registration undid under the controller the unwind left attached, {kind:?}, rollback {rollback}"
         );
     }
 }
@@ -863,8 +875,14 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let before = registration.devices();
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
     drop(disk);
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a dropped running driver keeps its device counted"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
