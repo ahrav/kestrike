@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::json::{
     INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, UniqueError, Value, dump,
-    indented, indented_in_order, indented_unescaped, line, line_sorted, parse, parse_members,
-    parse_unique, text, text_sorted,
+    indented, indented_in_order, indented_unescaped, line, line_sorted, member_spans, parse,
+    parse_members, parse_unique, text, text_sorted,
 };
 
 fn round_trip(text: &str) -> String {
@@ -1182,4 +1182,89 @@ mod four_reads {
             assert_eq!(told(&read(text)), recorded, "{text}");
         }
     }
+}
+
+fn spans_of(text: &str, at: usize) -> Vec<(String, &str)> {
+    member_spans(text, at)
+        .unwrap_or_else(|error| panic!("{text:?} at {at}: {error}"))
+        .into_iter()
+        .map(|(key, span)| (key.to_string(), &text[span]))
+        .collect()
+}
+
+#[test]
+fn member_spans_gives_each_member_s_key_and_the_text_of_its_value() {
+    let text = r#"{"a": 1, "b": "x\"}y", "c": [1, {"d": null}], "e": {"f": true}, "g": -1.5e3, "h": false, "i": null, "j": NaN}"#;
+    assert_eq!(
+        spans_of(text, 0),
+        [
+            ("a", "1"),
+            ("b", r#""x\"}y""#),
+            ("c", r#"[1, {"d": null}]"#),
+            ("e", r#"{"f": true}"#),
+            ("g", "-1.5e3"),
+            ("h", "false"),
+            ("i", "null"),
+            ("j", "NaN"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value))
+    );
+    let nested = text.find(r#"{"f""#).expect("the nested object");
+    assert_eq!(spans_of(text, nested), [("f".to_owned(), "true")]);
+    let inner = text.find(r#"{"d""#).expect("the object inside the array");
+    assert_eq!(spans_of(text, inner), [("d".to_owned(), "null")]);
+    assert_eq!(spans_of("{}", 0), []);
+    assert_eq!(spans_of("{ \t\r\n}", 0), []);
+}
+
+#[test]
+fn member_spans_leaves_the_white_space_around_each_value_out_of_its_span() {
+    for space in [" ", "\t", "\n", "\r", "", " \t\n\r"] {
+        let text = format!(
+            "{{{space}\"a\"{space}:{space}[1]{space},{space}\"b\"{space}:{space}\"v\"{space}}}"
+        );
+        assert_eq!(
+            spans_of(&text, 0),
+            [("a".to_owned(), "[1]"), ("b".to_owned(), "\"v\"")],
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn member_spans_gives_a_repeated_key_a_pair_for_each_member() {
+    assert_eq!(
+        spans_of(r#"{"k": 1, "j": 2, "k": {"k": 3}}"#, 0),
+        [("k", "1"), ("j", "2"), ("k", r#"{"k": 3}"#)].map(|(key, value)| (key.to_owned(), value))
+    );
+}
+
+#[test]
+fn member_spans_decodes_each_key_and_counts_bytes() {
+    let text = "{\"\u{e9}\": \"\u{fc}\", \"p\\u0069ns\": 1}";
+    let spans = member_spans(text, 0).expect("the object reads");
+    assert_eq!(spans[0].0, "\u{e9}");
+    assert_eq!(spans[0].1, 7..11);
+    assert_eq!(&text[spans[0].1.clone()], "\"\u{fc}\"");
+    assert_eq!(spans[1].0, "pins");
+    assert_eq!(&text[spans[1].1.clone()], "1");
+}
+
+#[test]
+fn member_spans_refuses_what_is_no_object_at_its_offset() {
+    let refused = |text: &str, at: usize| {
+        member_spans(text, at)
+            .map(|spans| spans.len())
+            .map_err(|error| (error.reason(), error.offset()))
+    };
+    assert_eq!(refused(r#"{"a": 1}"#, 0), Ok(1));
+    assert_eq!(refused(r#" {"a": 1}"#, 0), Err(("expected '{'", 0)));
+    assert_eq!(refused(r#"[{"a": 1}]"#, 0), Err(("expected '{'", 0)));
+    assert_eq!(refused(r#"{"a": 1}"#, 8), Err(("expected '{'", 8)));
+    assert_eq!(refused(r#"{"a": 1}"#, 20), Err(("expected '{'", 20)));
+    assert_eq!(refused(r#"{"a": 1"#, 0), Err(("expected ',' or '}'", 7)));
+    assert_eq!(refused(r#"{"a""#, 0), Err(("expected ':'", 4)));
+    assert_eq!(refused(r#"{"a": "#, 0), Err(("expected a value", 6)));
+    assert_eq!(refused(r#"{"a": 1,}"#, 0), Err(("expected a key", 8)));
+    assert_eq!(refused(r#"{"a" 1}"#, 0), Err(("expected ':'", 5)));
 }

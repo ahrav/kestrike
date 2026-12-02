@@ -24,6 +24,7 @@ use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use crate::decimal::{nearest_double, spells_shortest};
 use crate::python::repr_float;
@@ -456,6 +457,50 @@ pub fn parse_members(text: &str) -> Result<Value, Error> {
                 unreachable!("a read that keeps every member and every number refuses neither")
             }
         })
+}
+
+/// `member_spans` reads the object whose `{` is the byte at `at` and gives each of its members in document
+/// order as its decoded key and the byte span of its value's text, which starts and ends on a byte that is
+/// no white space. A key that the object repeats gives one pair for each of its members.
+///
+/// # Errors
+///
+/// `member_spans` returns an error where the byte at `at` is no `{` and where the text from `at` is no object
+/// of the forms [`parse`] reads, a member's value nested past [`MAX_DEPTH`] levels included.
+pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, Error> {
+    fn walk(reader: &mut Reader, spans: &mut Vec<(Text, Range<usize>)>) -> Result<(), StrictError> {
+        reader.nest(0)?;
+        if reader.peek() == Some(b'}') {
+            return Ok(());
+        }
+        loop {
+            let key = reader.key()?;
+            let start = reader.at;
+            reader.value()?;
+            spans.push((key, start..reader.at));
+            reader.space();
+            if reader.separator(b'}', "expected ',' or '}'")? {
+                return Ok(());
+            }
+        }
+    }
+
+    let mut reader = Reader {
+        text: text.as_bytes(),
+        at,
+        mode: Mode::Keep,
+    };
+    if reader.peek() != Some(b'{') {
+        return Err(error_at(at, "expected '{'"));
+    }
+    let mut spans = Vec::new();
+    walk(&mut reader, &mut spans).map_err(|error| match error {
+        StrictError::Syntax(error) => error,
+        StrictError::Repeated(..) | StrictError::Number(_) => {
+            unreachable!("a read that keeps repeated keys and every number refuses neither")
+        }
+    })?;
+    Ok(spans)
 }
 
 /// Counts `key` in `runs`, runs of one key and the count of its spellings in a row.

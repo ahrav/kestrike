@@ -11,6 +11,7 @@ mod effect;
 mod gamedays;
 mod items;
 mod marks;
+mod pin;
 mod reads;
 mod record;
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub use items::{check_item, check_items, check_launch, item_source};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
+pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
