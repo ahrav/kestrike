@@ -54,6 +54,7 @@ pub(super) struct Metadata<'a> {
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
+    pub(super) cold_reads: bool,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -222,6 +223,7 @@ impl<'a> Metadata<'a> {
             },
             wider: None,
             wide_a: None,
+            cold_reads: false,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -532,6 +534,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.slot_read(range, None);
                     return 0;
                 }
+                if let Target::Probe(_) = target
+                    && self.metadata.cold_reads
+                {
+                    self.rooted(false);
+                    return 0;
+                }
                 if let Target::Probe(slot) = target
                     && self.warm_rooting()
                 {
@@ -567,6 +575,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let usable = self.table.geometry().capacity();
                 match self.metadata.area.piece(wide.block(), usable) {
                     Some(range) => Some((wide.block(), range)),
+                    None if self.metadata.cold_reads => return self.rooted(false),
                     None => return self.end(MetadataOutcome::SlotUnreadable { slot }),
                 }
             }
@@ -610,7 +619,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             self.report.metadata_failed += 1;
         }
-        let warm = self.warm_rooting();
+        let cold = !self.warm_rooting() || self.metadata.cold_reads;
         let metadata = &mut self.metadata;
         let cell = cell as usize;
         let Some(command) = metadata.commands[cell].as_mut() else {
@@ -646,7 +655,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
-                    None => probe(self.crc, &metadata.area, block, slot, !warm),
+                    None => probe(self.crc, &metadata.area, block, slot, cold),
                 };
                 if let (Probe::Read(wide), Slot::A, None) = (&step, slot, metadata.wide_a) {
                     let unit = wide.unit().map_or(0, u64::from);
@@ -692,7 +701,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (ended, _) => {
                 metadata.commands[cell] = None;
                 drop(ended);
-                if let Target::Probe(slot) = target
+                if let Target::Probe(_) = target
+                    && self.metadata.cold_reads
+                {
+                    self.rooted(false);
+                } else if let Target::Probe(slot) = target
                     && self.warm_rooting()
                 {
                     self.probed(slot, None);
@@ -735,28 +748,43 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unreachable!("slot B's probe follows slot A's")
         };
         let label = self.authority.label;
-        if self.warm_rooting() {
+        let writes = !matches!(
+            decide_under(&a, &probed, self.authority.session(), label),
+            Decision::Refused(_)
+        );
+        let sealed = self.metadata.area.block_write() == BlockWrite::Sealed;
+        if self.warm_rooting() && !self.metadata.cold_reads {
             match warm_gate_under(&a, &probed, label) {
                 Some(outcome) => self.end(outcome),
                 None => {
                     self.metadata.format = [&a, &probed]
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
-                    let cold = decide_under(&a, &probed, self.authority.session(), label);
-                    (self.recovery).warm_rooted(!matches!(cold, Decision::Refused(_)));
-                    self.metadata.phase = Phase::Rooted;
+                    if sealed && writes {
+                        self.metadata.cold_reads = true;
+                        self.metadata.phase = Phase::ProbeA;
+                    } else {
+                        self.rooted(writes);
+                    }
                 }
             }
             return;
         }
-        let writes = !matches!(
-            decide_under(&a, &probed, self.authority.session(), label),
-            Decision::Refused(_)
-        );
-        if self.metadata.area.block_write() == BlockWrite::Sealed && writes {
+        if self.metadata.cold_reads && !writes {
+            return self.rooted(false);
+        }
+        if sealed && writes {
             return self.scan(Box::new((a, probed)), Slot::B.block());
         }
         self.decided(&a, &probed);
+    }
+
+    fn rooted(&mut self, cold_root: bool) {
+        self.recovery.warm_rooted(cold_root);
+        self.metadata.cold_reads = false;
+        self.metadata.wider = None;
+        self.metadata.wide_a = None;
+        self.metadata.phase = Phase::Rooted;
     }
 
     /// Stages the read of the scan's next slot B candidate above area block `after`, or decides `pair` once each candidate was read. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A.
@@ -768,6 +796,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
                 self.metadata.phase = Phase::Scan { pair, block };
             }
+            None if self.metadata.cold_reads => self.rooted(true),
             None => self.decided(&pair.0, &pair.1),
         }
     }
@@ -781,6 +810,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(Err(whole)) = candidate
             && whole != Undecodable::Invalid
         {
+            if self.metadata.cold_reads {
+                return self.rooted(false);
+            }
             return self.end(beside(&pair.0, &pair.1, whole));
         }
         self.scan(pair, block);

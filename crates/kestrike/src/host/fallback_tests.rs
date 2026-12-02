@@ -1051,3 +1051,76 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
         }
     );
 }
+
+fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
+    use crate::host::serve::tests::content;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::warm_sim::{
+        append_suffix_as, block_unit, object_key, removal_of, shard_store, tenure_a_with,
+    };
+    let a = tenure_a_with(4, |n| content(n, n));
+    let records = shard_store(a.named, false);
+    let entry = (a.entries.iter()).find(|entry| entry.key == object_key(2));
+    let removal = removal_of(entry.expect("the checkpoint holds object 2"));
+    let appended = append_suffix_as(&records, (0, BlockWrite::Atomic), &[removal], false);
+    assert!(appended.unreserved.is_none(), "the suffix reserves");
+    let [(lsn, bytes)] = &appended.blocks[..] else {
+        panic!("one block");
+    };
+    let at = block_unit(*lsn) as usize * IO_UNIT;
+    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
+    let candidate = 2 * IO_UNIT;
+    if wide {
+        let whole = crate::storage::wide_root(candidate as u32, false);
+        a.media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
+    }
+    ((records, a.media), (candidate / IO_UNIT) as u32)
+}
+
+#[test]
+fn on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for (wide, failed) in [(true, false), (false, true), (false, false)] {
+        let row = format!("a longer root {wide}, a failed candidate read {failed}");
+        let ((store, media), candidate) = sealed_volume(wide);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let failing = failed.then_some(candidate);
+        let fallen = incarnation_failing(world, failing, |brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the load reached Live");
+            };
+            let (_, owner) = held(unbrought);
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::OtherEncoding cause=Limit",
+                "{row}"
+            );
+            let warm = owner.recovery_report().warm;
+            assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0), "{row}");
+            assert_eq!(warm.cold_root, !wide && !failed, "{row}");
+            fall_back(&gate, unbrought, &mut client(&store))
+        });
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        if wide || failed {
+            assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
+            assert_eq!(shard_now(&store), bumped, "{row}");
+            continue;
+        }
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+        incarnation(world, |brought, _, _| {
+            let Ok(owner) = brought else {
+                panic!("{row}: the cold incarnation ended short of Live");
+            };
+            assert_eq!(owner.readiness(), Readiness::Live, "{row}");
+            assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
+        });
+    }
+}

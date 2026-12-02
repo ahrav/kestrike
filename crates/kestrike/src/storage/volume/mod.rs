@@ -194,6 +194,10 @@ mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
+pub(crate) fn wide_root(unit: u32, other_version: bool) -> Vec<u8> {
+    sealed_sim_tests::wide_root(unit, other_version, crate::storage::recovery::Slot::B)
+}
+#[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_remove_tests;

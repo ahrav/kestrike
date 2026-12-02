@@ -2405,8 +2405,18 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
             assert_eq!(resident(storage), 3, "the named checkpoint's entries load");
             assert_eq!(
                 root_reads(control),
-                [(0, 4096), (4096, 4096)],
-                "one 4096-byte read for each root slot, at bytes 0 and 4096"
+                [
+                    (0, 4096),
+                    (4096, 4096),
+                    (0, 4096),
+                    (4096, 4096),
+                    (8192, 4096)
+                ],
+                "the gate's read of each root slot, then slot A at its recorded length and its slot B"
+            );
+            assert!(
+                !volume.recovery_report().warm.cold_root,
+                "a cold bootstrap refuses the whole longer root"
             );
             assert_eq!(writes(control), 0);
         },
