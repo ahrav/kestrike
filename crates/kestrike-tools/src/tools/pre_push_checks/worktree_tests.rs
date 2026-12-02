@@ -584,7 +584,14 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
         let skipped = unrunnable(row.check, false);
         assert_eq!(
             skipped.is_some(),
-            matches!(row.check, Check::HostStop | Check::Gameday | Check::Replay),
+            matches!(
+                row.check,
+                Check::HostStop
+                    | Check::Gameday
+                    | Check::Replay
+                    | Check::Links
+                    | Check::LinksSelfTest
+            ),
             "{:?}",
             row.check
         );
@@ -603,6 +610,18 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert_eq!(
         line,
         "the chaos receipt replay runs on Linux alone, so this host does not run it"
+    );
+    let line = unrunnable(Check::Links, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the links check runs on Linux alone, so this host does not run it"
+    );
+    let line = unrunnable(Check::LinksSelfTest, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the links check's cases run on Linux alone, so this host runs none of them; the workspace \
+         job runs them with every case of the crate once its workflow is enabled, and no CI job runs \
+         them until then"
     );
 }
 
@@ -3142,7 +3161,10 @@ fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_els
 #[test]
 fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
     for row in ORDER {
-        let cargo = matches!(row.check, Check::HostStop | Check::Gameday);
+        let cargo = matches!(
+            row.check,
+            Check::HostStop | Check::Gameday | Check::LinksSelfTest
+        );
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert!(!placed(row.check, false), "{:?}", row.check);
     }
