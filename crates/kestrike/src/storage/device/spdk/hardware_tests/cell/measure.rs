@@ -1241,7 +1241,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
 }
 
 /// `collides` reports a collision when `owned` accepts an entry visited by `walked`, including entries of symlink targets, or the path `located` returns.
-fn collides(state: &Path, path: &Path) -> io::Result<bool> {
+pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {

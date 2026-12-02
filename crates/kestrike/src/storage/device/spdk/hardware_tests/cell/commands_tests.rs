@@ -11,9 +11,10 @@ use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
-    custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by, patterned,
-    peer, prelaunch, prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of,
-    settle_step, settled_by, stated, stop_run, stopped, taken, unit_env, within_state, yielded,
+    custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
+    outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
+    ruled_by, settle_of, settle_step, settled_by, stated, stop_run, stopped, taken, unit_env,
+    within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -685,6 +686,73 @@ fn a_workload_or_manifest_inside_the_state_directory_is_refused() {
     assert!(
         within_state(&state, &entry.join("cell-start.2")),
         "an absent name under it"
+    );
+}
+
+#[test]
+fn a_start_input_through_a_link_that_crosses_an_owned_entry_is_refused_and_stands_unchanged() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let named = |short: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_{short}: a path outside the state directory"
+        ))
+    };
+    let away = scratch.path().join("away");
+    std::fs::create_dir(&away).unwrap();
+    let held = away.join("workload.json");
+    std::fs::write(&held, b"{}").unwrap();
+    let unresolved = outside_state(&state, &[("WORKLOAD", &held)]).unwrap_err();
+    assert!(
+        unresolved.starts_with("KESTRIKE_CELL_STATE: "),
+        "{unresolved}"
+    );
+    assert!(
+        unresolved.contains(&state.display().to_string()),
+        "{unresolved}"
+    );
+    std::fs::create_dir_all(state.join("cell-release")).unwrap();
+    let admitted = [
+        ("WORKLOAD", held.as_path()),
+        ("WC_MANIFEST", held.as_path()),
+    ];
+    assert_eq!(outside_state(&state, &admitted), Ok(()));
+    let inside = state.join("cell-start.1");
+    std::fs::write(&inside, b"{}").unwrap();
+    let given = [
+        ("WORKLOAD", held.as_path()),
+        ("WC_MANIFEST", inside.as_path()),
+    ];
+    assert_eq!(outside_state(&state, &given), named("WC_MANIFEST"));
+    let crossing = state.join("cell-release/mappings.tmp");
+    std::os::unix::fs::symlink(&away, &crossing).unwrap();
+    let alias = scratch.path().join("alias");
+    std::os::unix::fs::symlink(&crossing, &alias).unwrap();
+    let relative = scratch.path().join("relative");
+    std::os::unix::fs::symlink("state/cell-release/mappings.tmp", &relative).unwrap();
+    let slash = scratch.path().join("slash");
+    std::os::unix::fs::symlink("alias/", &slash).unwrap();
+    let slashdot = scratch.path().join("slashdot");
+    std::os::unix::fs::symlink("alias/.", &slashdot).unwrap();
+    for through in [&alias, &relative, &slash, &slashdot] {
+        let spelling = through.join("workload.json");
+        assert!(!within_state(&state, &spelling), "{}", spelling.display());
+        for short in ["WORKLOAD", "WC_MANIFEST"] {
+            let given = [(short, spelling.as_path())];
+            assert_eq!(
+                outside_state(&state, &given),
+                named(short),
+                "{}",
+                spelling.display()
+            );
+            assert!(crossing.is_symlink());
+            assert_eq!(std::fs::read(&held).unwrap(), b"{}");
+        }
+    }
+    let absent = alias.join("absent/workload.json");
+    assert_eq!(
+        outside_state(&state, &[("WORKLOAD", &absent)]),
+        named("WORKLOAD")
     );
 }
 

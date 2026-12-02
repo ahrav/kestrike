@@ -15,7 +15,8 @@ use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
-    custody_begun, custody_ended, marked, regular, release, state_rule, tagged, unrecorded_read,
+    collides, custody_begun, custody_ended, marked, regular, release, state_rule, tagged,
+    unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -228,6 +229,30 @@ pub(crate) fn within_state(state: &Path, path: &Path) -> bool {
         .into_iter()
         .flatten()
         .any(|resolved| resolved.starts_with(&state))
+}
+
+/// Each `(short, path)` of `given` pairs a variable's short name with its input path. `outside_state` refuses a path
+/// that [`within_state`] places under `state`, or whose walk [`collides`] with an owned entry of `state` or fails, and
+/// names the first refused path's variable. If canonicalizing `state` fails, the error includes
+/// `Reader::name("STATE")`, the `state` path and the error kind.
+pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(state).map_err(|error| {
+        let kind = error.kind();
+        let name = Reader::name("STATE");
+        format!(
+            "{name}: the state directory {} does not resolve: {kind:?}",
+            state.display()
+        )
+    })?;
+    let refused =
+        |path: &Path| within_state(&resolved, path) || collides(&resolved, path).unwrap_or(true);
+    match given.iter().find(|(_, path)| refused(path)) {
+        Some((short, _)) => Err(format!(
+            "{}: a path outside the state directory",
+            Reader::name(short)
+        )),
+        None => Ok(()),
+    }
 }
 
 fn settled(
@@ -701,16 +726,11 @@ fn start_command(var: Var<'_>) -> i32 {
         micros(libc::CLOCK_REALTIME),
     );
     let read = Exercise::read(var).and_then(|exercise| {
-        let (state, given) = (&exercise.base.state, ["WORKLOAD", "WC_MANIFEST"]);
-        let paths = [&exercise.workload, &exercise.base.wc_manifest];
-        if let Some((short, _)) =
-            (given.iter().zip(paths)).find(|(_, path)| within_state(state, path))
-        {
-            return Err(format!(
-                "{}: a path outside the state directory",
-                Reader::name(short)
-            ));
-        }
+        let given = [
+            ("WORKLOAD", exercise.workload.as_path()),
+            ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
+        ];
+        outside_state(&exercise.base.state, &given)?;
         exercise.loaded()?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, 0)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
