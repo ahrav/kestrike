@@ -287,17 +287,18 @@ fn created(record: VolumeRecord) -> (Shared, Steps) {
 }
 
 /// A provisioning record with no event that is not the one provisioning wrote takes no attach event: created
-/// with a foreign source, a lineage, a modification record or a layout below the floor, it refuses the first
-/// `record_attach` with `Conflict` and nothing is written. One store per case.
+/// with a foreign source, a lineage, a modification record, a layout below the floor or a nonzero fence, it
+/// refuses the first `record_attach` with `Conflict` and nothing is written. One store per case.
 #[test]
 fn a_provisioning_record_provisioning_did_not_write_takes_no_event() {
-    let cases: [Edit; 6] = [
+    let cases: [Edit; 7] = [
         ("a foreign source", foreign),
         ("a snapshot lineage", snapshot),
         ("a clone lineage", cloned),
         ("a modification in progress", modifying),
         ("a completed modification", modified),
         ("a layout below the floor", below_floor),
+        ("a nonzero fence", fenced),
     ];
     let provisioning = VolumeRecord {
         state: VolumeState::Provisioning,
