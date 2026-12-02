@@ -50,7 +50,7 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
-    /// When a cold root probe meets a longer recorded unit, `wider` holds its reads in progress; `phase` identifies the slot.
+    /// `wider` holds a cold probe's wider read while it awaits a read: slot A's fold once its first block begins one, and a slot B candidate from the step that stages its first read; `phase` identifies the slot.
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
@@ -457,6 +457,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return 0;
         }
+        // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
         // At submission, slot and checkpoint-unit commands and probe reads staged from `wider` charge their byte counts
         // against the recovery I/O share. If the share has insufficient capacity, the command keeps its staged buffer.
         // Device rejection releases the charge.

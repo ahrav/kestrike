@@ -173,8 +173,12 @@ pub enum MetadataOutcome {
     /// `slot` holds a block of encoding version `version`, which this build reads as foreign: a block whose role byte
     /// or crc does not check, such as a root whose version field was damaged, or a whole root of another version
     /// beside a valid root of this version.
+    /// A sealed cold bootstrap also ends `Unsupported` with `slot` `B` for a whole block of another version at a longer
+    /// layout's slot B position: a root there beside a valid sealed root, or a block of another role.
     Unsupported { slot: Slot, version: u16 },
     /// The slots hold roots of two format IDs, or a slot records the layout of another prefix or block length.
+    /// A sealed cold bootstrap also ends `FormatMismatch` for a whole root of this version under a longer unit, in
+    /// slot A or at a longer layout's slot B position.
     FormatMismatch,
     /// Both slots hold roots of equal `(generation, root sequence)` whose other decoded fields differ.
     TiedRoots,
@@ -191,6 +195,9 @@ pub enum MetadataOutcome {
     /// `slot` holds a whole root of encoding version `version`, which this build refuses, and neither slot holds a valid
     /// root of this build's version: a volume another build formatted (FOREIGN-FORMAT in `recovery::root`). A cold or
     /// a warm bootstrap ends so after its two root probes, before any other read and with no write.
+    /// On a sealed area a cold bootstrap first reads a longer root at its recorded length and the slot B candidates,
+    /// and ends `ForeignFormat` with `slot` `B` for a whole root of another version at a candidate beside two invalid
+    /// sealed slots.
     ForeignFormat { slot: Slot, version: u16 },
     /// A warm load refused for the reason given before its readiness commit, with no device or record write: the guard's verdict, an unread unit or suffix block (`Unreadable`), damaged suffix history (`StaleWrite`), warm allocations past the engine budget (`Memory`), an extent, tail or slot past this storage's geometry, or a chunk or a place in its run that 32 bits cannot name (`Bounds`), an entry the install cannot restore, a slot or suffix entry the decode withheld, or a clock contract, reading or sample that withholds every pair (`Unrestorable`), overlapping restored extents (`Overlap`), or a restored slot the pool cannot take or an exhausted insertion clock (`Slot`).
     Unloadable(LoadRefusal),
