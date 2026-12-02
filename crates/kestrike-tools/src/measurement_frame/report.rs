@@ -80,9 +80,11 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
-/// Cargo and lister child, counted from its spawn (default: 600 seconds; a limit past what `Instant`
+/// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
+/// (default: 600 seconds; a limit past what `Instant`
 /// holds sets no deadline), and the byte limit of each blob [`git_show`] reads. `report` waits with
-/// no bound to reap a child killed at its limit, and Git children run with no time limit, so the
+/// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
+/// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
 /// the files [`check`] reads.
 ///

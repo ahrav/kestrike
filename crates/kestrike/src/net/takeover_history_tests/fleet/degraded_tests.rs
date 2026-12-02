@@ -3615,8 +3615,12 @@ fn passes(report: &Report) -> bool {
 /// acknowledgement fewer or one more than its shards, whose first shard's acknowledged INVALIDATEs lack the
 /// workload's object, or whose hosts' boot list lacks a shard; and the store-fault report with its zone's booted row
 /// removed, moved to the round of a later tick, or moved to a round with no tick of that zone, or with the zone
-/// taken out of the loops' booted zones (`ReconLog::booted`), or with the row's tick logged under a host's actor or
+/// taken out of the loops' booted zones (`ReconLog::booted`), or with the row's tick logged as not actuated, under
+/// a host's actor or
 /// under the actor after the shape's one reconciler, which is a tick of the zone's loops on a shape of two a zone.
+/// The row moved to the round with no tick fails it too where the window, the script's crash and both logged firings
+/// move a round later with it: the row's round plus one is then the firing's round, and the row's round lacks its
+/// tick.
 #[test]
 fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
     // A serving-fault window's rounds are bound to the serving phase's counts, which a moved window leaves.
@@ -3681,12 +3685,38 @@ fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
     for rows in [Vec::new(), vec![(zone, later)], vec![(zone, unticked)]] {
         assert_eq!(booted(rows.clone()), Some(oracles::UNFIRED), "{rows:?}");
     }
+    let first = tick_at(&store, |tick| (tick.zone, tick.round) == (zone, round));
+    // The window moved a round later with the crash that fired in its round, so that the firing log keeps its
+    // round order, and the booted row moved to the round with no tick: the row's round plus one is the firing's
+    // round, and the report fails only for the tick the row's round lacks.
+    let window = &store.degraded.windows[0];
+    let (episode, fired) = (window.episode, window.fired);
+    let mut moved = moved_window(&store, episode, 1);
+    let mut crashes = 0;
+    for firing in &mut moved.degraded.firings {
+        if firing.episode != episode && firing.round == fired {
+            firing.round += 1;
+            moved.hosts.fired[firing.episode] = Some(firing.round);
+            crashes += 1;
+        }
+    }
+    assert_eq!(crashes, 1);
+    moved.degraded.booted = vec![(zone, unticked)];
+    assert_eq!(judged(&moved), Some(oracles::UNFIRED));
+    // A copy of the zone's first tick in the row's round stands one round from the first tick of the moved fault:
+    // the fault bound, read ahead of the unfired rule, fails the two as ticks of one period.
+    repeat(&mut moved, first).round = unticked;
+    assert_eq!(judged(&moved), Some(oracles::FAULT_BOUND));
     let mut unbooted = store.clone();
     assert!(unbooted.recon.booted.remove(&zone));
     assert_eq!(judged(&unbooted), Some(oracles::UNFIRED));
     let shape = store.config.shape;
     assert_eq!((shape.zones, shape.reconcilers), (1, 1));
-    let first = tick_at(&store, |tick| (tick.zone, tick.round) == (zone, round));
+    // The row's tick holds no step, so the unplanned rule passes it logged as not actuated.
+    assert!(store.degraded.ticks[first].steps.is_empty());
+    let mut idle = store.clone();
+    idle.degraded.ticks[first].actuated = false;
+    assert_eq!(judged(&idle), Some(oracles::UNFIRED));
     let under = |actor: u32, reconcilers: u8| {
         let mut foreign = store.clone();
         foreign.degraded.ticks[first].actor = actor;
@@ -3699,10 +3729,12 @@ fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
 }
 
 /// A store window whose episode's trigger counts takeovers fires at the episodes that first read the count at its
-/// occurrence: the takeovers that returned a session and that the hosts logged before the firing number the
+/// occurrence: the takeovers that returned a tenure and that the hosts logged before the firing number the
 /// logged count, those of the rounds before the firing round number fewer than the occurrence, and each was
-/// addressed a nomination witness and is the run of a takeover that began in its round and ended with a tenure
-/// (`RestartLog::incarnations`). The returning successive cell's window, moved one round later with its logged
+/// addressed a nomination witness and is the run of a takeover that began in its round and acquired a tenure
+/// (`RestartLog::incarnations`), whether its bring-up then opened a session or none: the fleet logs the returned
+/// takeover as the takeover returns its tenure, ahead of that bring-up. The returning successive
+/// cell's window, moved one round later with its logged
 /// firing, the hosts' round of its episode and the requests of its spans ([`respan`]), fails the unfired rule, and
 /// so does that report with its second
 /// returned takeover's round moved with them. In the takeover-latency cell the second and a third takeover returned
@@ -3710,13 +3742,39 @@ fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
 /// three fails the unfired rule, and fails it too with the crash episode's firing logged twice ahead of it; the
 /// third takeover logged before the firing or the second after it each fail it,
 /// and so does a returned takeover whose shard's witnesses reached its host after its round, one logged twice in
-/// place of another, and one whose incarnation began in another round, ran as a restart or ended with no tenure.
+/// place of another, and one whose incarnation began in another round, ran as a restart or ended with no tenure;
+/// one whose incarnation ended unopened or with its tenure dropped stays bound.
+/// Each run of a takeover that acquired a tenure has a returned takeover of its round, shard and host in turn: with
+/// the third takeover logged before the firing, so that two rows still read the logged count, the report with the
+/// first returned takeover removed or logged as refused fails the unfired rule, with that takeover's run ended
+/// served, unopened or with its tenure dropped, and so does the report that holds a second run of the first
+/// takeover a round later or on the next host, or at the first's own round, shard and host, where one returned
+/// row would answer for two runs. The returning cell's report passes with a restart that ended with a
+/// tenure and with takeovers that ended refused, none of which has a returned row.
 #[test]
 fn an_after_window_fires_at_the_episodes_that_first_read_its_count() {
     use super::faults::{Pattern, Read};
+    use super::restarting::Ending;
     let returning = Config::successive(1, super::successive::Cell::Returning);
     let returning = run_shared(&returning).expect("a run inside the limits");
     assert!(passes(&returning));
+    // The passing report holds runs that take no returned row: a restart that ended with a tenure and a takeover that
+    // acquired none.
+    let rowless = |takeover: bool, tenure: bool| {
+        let mut runs = returning.degraded.restarts.incarnations.iter();
+        runs.any(|run| {
+            let of = (run.round, run.shard, run.host);
+            let mut rows = returning.hosts.takeovers.iter();
+            let returned =
+                rows.any(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of);
+            let ended = matches!(
+                run.ending,
+                Ending::Tenure { .. } | Ending::Unopened | Ending::Discarded
+            );
+            (run.takeover, ended, returned) == (takeover, tenure, false)
+        })
+    };
+    assert!(rowless(false, true) && rowless(true, false));
     let episode = returning.degraded.windows[0].episode;
     // The moved window's spans hold the incarnations of its new rounds, so the cell's request bound passes it.
     let mut same = returning.clone();
@@ -3797,12 +3855,61 @@ fn an_after_window_fires_at_the_episodes_that_first_read_its_count() {
     assert_eq!(judged(&doubled), unfired);
     assert_eq!(run(&|run| run.round += 1), unfired);
     assert_eq!(run(&|run| run.takeover = false), unfired);
-    let refused = super::restarting::Ending::Refused {
+    let refused = Ending::Refused {
         check: None,
         store: None,
         held: None,
     };
     assert_eq!(run(&|run| run.ending = refused.clone()), unfired);
+    // The fleet logs a takeover's returned row as the takeover returns its tenure, ahead of the bring-up that ends
+    // its run with a session or with none: the row stays bound to a run that ended unopened, and to one logged
+    // with its tenure dropped, the third ending that holds a tenure.
+    for acquired in [Ending::Unopened, Ending::Discarded] {
+        let ended = run(&|run| run.ending = acquired.clone());
+        assert_eq!(ended, None, "{acquired:?}");
+    }
+    // With the third takeover logged before the firing, the two returned rows left once the first is removed, or
+    // logged as refused, give the logged count of two with no row of an earlier round: each report fails only by the
+    // first takeover's run, which acquired a tenure and has no returned row.
+    let mut dropped = latency.clone();
+    dropped.hosts.takeovers[third].firings = index;
+    let mut stopped = dropped.clone();
+    dropped.hosts.takeovers.remove(returned[0]);
+    assert_eq!(judged(&dropped), unfired);
+    stopped.hosts.takeovers[returned[0]].refused = Some("Stopped".to_owned());
+    assert_eq!(judged(&stopped), unfired);
+    // The run takes its row however its bring-up ended: the report without the row fails too where the first
+    // takeover's run ended unopened, or with its tenure dropped.
+    for acquired in [Ending::Unopened, Ending::Discarded] {
+        let mut bare = dropped.clone();
+        let of = (taken.round, taken.shard, taken.host);
+        let mut runs = bare.degraded.restarts.incarnations.iter_mut();
+        let first = runs.find(|run| run.takeover && (run.round, run.shard, run.host) == of);
+        first.expect("the first takeover's run").ending = acquired.clone();
+        assert_eq!(judged(&bare), unfired, "{acquired:?}");
+    }
+    // A second run of the first takeover, with no request and no command, a round later or on the next host under
+    // that host's owner actor: a takeover that acquired a tenure, whose round or whose host no returned row of its
+    // shard names. The same run at the first's own round, shard and host fails too: the first's returned row is
+    // then the row of two runs, and a row is bound to one.
+    let again = |alter: &dyn Fn(&mut super::restarting::Incarnation)| {
+        let mut altered = latency.clone();
+        let of = (taken.round, taken.shard, taken.host);
+        let mut runs = latency.degraded.restarts.incarnations.iter();
+        let run = runs.find(|run| run.takeover && (run.round, run.shard, run.host) == of);
+        let mut copy = run.expect("the first takeover's run").clone();
+        (copy.sent, copy.commands) = (Vec::new(), Vec::new());
+        alter(&mut copy);
+        altered.degraded.restarts.incarnations.push(copy);
+        judged(&altered)
+    };
+    assert_eq!(again(&|_| ()), unfired);
+    assert_eq!(again(&|run| run.round += 1), unfired);
+    let next_host = |run: &mut super::restarting::Incarnation| {
+        run.host += 1;
+        run.actor += 1;
+    };
+    assert_eq!(again(&next_host), unfired);
 }
 
 /// A window held on a reconciler's plan fires in the round after the first logged tick whose plan holds the step
