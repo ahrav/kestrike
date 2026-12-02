@@ -2666,9 +2666,8 @@ fn the_hold_file_stands_whatever_its_bytes_until_a_release_removes_it() {
     assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
 }
 
-/// A failed write leaves no hold before its rename and the hold behind it. A failed release leaves the hold at its
-/// unlink and removes it at the directory's open or sync, and the next release syncs the directory although the
-/// file is absent. The local record stays through each.
+/// Rename publishes the hold during both the initial write and release write-back. An unlink failure preserves the
+/// original file bytes.
 #[test]
 fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_step_left_it() {
     use crate::failover::fresh::LocalRecords;
@@ -2676,6 +2675,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let authority = fs::read(setup.state.join("authority")).unwrap();
+    let entries = fs::read_dir(&setup.state).unwrap().count();
     let mut local = owner_records(&setup);
     let failing = |step| {
         SCRIPT.set(Some(Script {
@@ -2726,6 +2726,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                 Err(AdmissionError::DurableWrite),
                 "{step:?}: a release of an absent hold fails where its sync fails"
             );
+            assert_eq!(hold_files(&setup), 0, "{step:?}: no hold where none stood");
         }
     }
     let absent = reached(|| assert_eq!(setup.lock.held(&own), Ok(false)));
@@ -2738,6 +2739,8 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let standing = reached(|| assert_eq!(setup.lock.held(&own), Ok(true)));
     assert!(standing.is_empty(), "{standing:?}");
     assert_eq!(setup.lock.release_held(&own), Ok(()));
+    let path = hold_path(&setup, &own);
+    let planted = [0x5a; 64];
     for step in [
         RecordStep::Unlink,
         RecordStep::DirectoryOpen,
@@ -2745,26 +2748,73 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     ] {
         for through_the_lock in [false, true] {
             local.hold(&own).unwrap();
+            fs::write(&path, planted).unwrap();
             failing(step);
             let released = match through_the_lock {
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
             };
-            SCRIPT.take().unwrap();
+            let steps = SCRIPT.take().unwrap().reached;
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-            assert_eq!(
-                hold_files(&setup),
-                usize::from(step == RecordStep::Unlink),
-                "{step:?}: the hold stays only where the unlink failed"
-            );
+            assert_eq!(hold_files(&setup), 1, "{step:?}: the hold stands");
+            let bytes = fs::read(&path).unwrap();
+            if step == RecordStep::Unlink {
+                assert_eq!(bytes, planted, "a failed unlink's entry is not replaced");
+                assert_eq!(steps.len(), 1, "{steps:?}");
+            } else {
+                assert_eq!(
+                    LocalRecord::decode(&bytes),
+                    Ok(own.clone()),
+                    "{step:?}: the release wrote the hold back with its record"
+                );
+                assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            }
+            assert_eq!(local.held(&own), Ok(true), "{step:?}");
             assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
             let again = reached(|| assert_eq!(setup.lock.release_held(&own), Ok(())));
-            assert!(
-                again.ends_with(&[RecordStep::DirectoryOpen, RecordStep::DirectorySync]),
-                "{step:?}: the next release syncs the directory: {again:?}"
+            assert_eq!(
+                again,
+                [
+                    RecordStep::Unlink,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync
+                ],
+                "{step:?}: a clean retry removes the hold"
             );
             assert_eq!(local.held(&own), Ok(false), "{step:?}");
         }
+    }
+    for (second, stands) in [
+        (RecordStep::Create, false),
+        (RecordStep::Rename, false),
+        (RecordStep::DirectorySync, true),
+    ] {
+        local.hold(&own).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes: vec![
+                (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+                (second, Scripted::Errno(libc::EIO)),
+            ],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let released = setup.lock.release_held(&own);
+        SCRIPT.take().unwrap();
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{second:?}");
+        assert_eq!(
+            local.held(&own),
+            Ok(stands),
+            "a write-back that fails at {second:?}"
+        );
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
+        local.hold(&own).unwrap();
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
+        assert_eq!(
+            fs::read_dir(&setup.state).unwrap().count(),
+            entries,
+            "{second:?}: no staging file stays"
+        );
     }
 }
 
@@ -2876,6 +2926,103 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
             1,
             "no bump"
         );
+    }
+}
+
+/// Row 18 over the files: a restart whose release fails at the directory's open or sync ends `Release` behind its
+/// own bump with the hold standing. A checkpoint named behind that stop refuses `Unconfirmed` before the connect,
+/// and without such a name the next restart bumps again and removes the hold.
+#[test]
+fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_standing() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script as Device, fresh_for, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    let shard_now = crate::failover::fresh::tests::shard_now;
+    let own = crate::failover::fresh::tests::local_record();
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        for raced in [false, true] {
+            let setup = owner_setup();
+            let store = fresh_store(single(
+                crate::failover::fresh::tests::shard_record(0),
+                instance(),
+            ));
+            fresh_for(instance())
+                .run(
+                    &mut client(&store),
+                    &mut owner_records(&setup),
+                    &mut Device::new(own.pair()),
+                )
+                .map(drop)
+                .expect("the fresh sequence enrolls the pair");
+            owner_records(&setup).hold(&own).unwrap();
+            let restart = restart_for(crate::failover::fresh::tests::holder(), instance());
+            let mut script = Device::new(own.pair());
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let refused = restart
+                .run(&mut client(&store), &setup.lock, &mut script)
+                .map(drop);
+            SCRIPT.take().unwrap();
+            assert_eq!(
+                refused.map_err(|refused| refused.check),
+                Err(SingleReachCheck::Release(AdmissionError::DurableWrite)),
+                "{step:?}"
+            );
+            assert_eq!(shard_now(&store).attempts, 2, "behind its own bump");
+            assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());
+            assert_eq!(
+                LocalRecord::decode(&fs::read(hold_path(&setup, &own)).unwrap()),
+                Ok(own.clone()),
+                "{step:?}: the hold stands behind the failed release"
+            );
+            if raced {
+                let mut other = client(&store);
+                let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                let held = *read.value();
+                let checkpoint = NamedCheckpoint {
+                    slot: 1,
+                    session: crate::net::ownership::session_of(held.generation.get() as u32, 4),
+                    capture: 1,
+                    units: 2,
+                };
+                let next = ShardRecord {
+                    checkpoint: Some(checkpoint),
+                    cut: 5,
+                    ..held
+                };
+                other.replace(&read, next).unwrap();
+            }
+            let mut script = Device::new(own.pair());
+            let next = restart
+                .run(&mut client(&store), &setup.lock, &mut script)
+                .map(drop);
+            if raced {
+                assert_eq!(
+                    next.map_err(|refused| refused.check),
+                    Err(SingleReachCheck::Unconfirmed),
+                    "{step:?}"
+                );
+                assert!(script.calls().is_empty(), "no device call");
+                assert_eq!(shard_now(&store).attempts, 2, "no bump");
+                assert_eq!(hold_files(&setup), 1);
+            } else {
+                assert_eq!(next.map_err(|refused| refused.check), Ok(()), "{step:?}");
+                assert_eq!(shard_now(&store).attempts, 3);
+                assert_eq!(
+                    hold_files(&setup),
+                    0,
+                    "{step:?}: the retry removed the hold"
+                );
+            }
+        }
     }
 }
 

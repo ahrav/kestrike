@@ -224,15 +224,33 @@ impl OwnerLock {
         self.write_record_file(&hold_name(record), record)
     }
 
+    /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
+    ///
+    /// If the first probe finds an entry, `Mappings::discard` returns an error other than `NotFound`, and the second
+    /// probe returns `NotFound`, `discard_hold` attempts to restore the hold from `record` through
+    /// `write_record_file` and returns `AdmissionError::DurableWrite` regardless of the restoration result.
+    ///
+    /// # Errors
+    ///
+    /// `discard_hold` returns `AdmissionError::DurableWrite` if the initial probe returns an error other than
+    /// `NotFound`, `Mappings::discard` fails, or syncing the directory for an absent hold fails.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
-        let path = self.state_dir().join(hold_name(record));
+        let name = hold_name(record);
+        let path = self.state_dir().join(&name);
         let removed = match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Mappings::sync_directory_of(&path)
             }
             Err(error) => Err(error),
-            Ok(_) => Mappings::discard(&path),
+            Ok(_) => Mappings::discard(&path).inspect_err(|error| {
+                let unlinked = error.kind() != std::io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path)
+                        .is_err_and(|probe| probe.kind() == std::io::ErrorKind::NotFound);
+                if unlinked {
+                    let _ = self.write_record_file(&name, record);
+                }
+            }),
         };
         removed.map_err(|_| AdmissionError::DurableWrite)
     }

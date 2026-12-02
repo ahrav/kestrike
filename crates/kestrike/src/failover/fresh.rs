@@ -143,8 +143,6 @@ pub trait LocalRecords {
     }
 
     /// Durably removes the hold that [`LocalRecords::hold`] recorded for `record`; an absent hold counts as removed.
-    /// A failed removal leaves the local record in place. The hold stays too, except where the removal failed after
-    /// unlinking the hold's file.
     fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
         let _ = record;
         Ok(())

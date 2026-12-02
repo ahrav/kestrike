@@ -49,8 +49,9 @@
 //!   value, and returns `SingleReachCheck::Release` if the release fails. The fresh sequence returns
 //!   `SingleReachCheck::SuffixOnly` in place of the release when its confirmed record names ancestry. The restart
 //!   reads the hold at its local-record step, and while the hold stands it refuses a record that names a checkpoint
-//!   as `SingleReachCheck::Unconfirmed` before its connect and bump. A name that lands after a release is the next
-//!   restart's warm source
+//!   as `SingleReachCheck::Unconfirmed` before its connect and bump. The fresh sequence mints before its confirming
+//!   write; the restart mints after releasing the hold. After release, a record naming a checkpoint the next restart
+//!   accepts serves as its warm source
 //!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`,
 //!   `tests::single_reach_check_unconfirmed_on_a_raced_name_under_the_hold`,
 //!   `tests::negative_control_a_fresh_sequence_that_skips_the_hold_s_write`,
