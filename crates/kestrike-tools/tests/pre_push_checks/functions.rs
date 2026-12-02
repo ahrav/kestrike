@@ -450,7 +450,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         kestrike_tools::hook::ORDER
             .iter()
             .all(|other| other.tools_target
-                == matches!(other.check, Check::HostStop | Check::Gameday))
+                == matches!(
+                    other.check,
+                    Check::HostStop | Check::Gameday | Check::LinksSelfTest
+                ))
     );
     let own = [
         "crates/kestrike-tools/src/host_stop/launch.rs",
@@ -486,7 +489,12 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         );
     }
     for path in own {
-        assert_eq!(selected(path, unheld), [Check::HostStop], "{path}");
+        let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
+            &[Check::Links, Check::HostStop]
+        } else {
+            &[Check::HostStop]
+        };
+        assert_eq!(selected(path, unheld), expected, "{path}");
     }
     for path in inputs {
         assert!(!selected(path, unheld).contains(&Check::HostStop), "{path}");
