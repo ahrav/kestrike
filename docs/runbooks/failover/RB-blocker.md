@@ -136,7 +136,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | none, with `entries.metadata` `foreign-format` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the bring-up requested the volume's retirement where `entries.serving` reads a state other than `withdrawn` or `closed`, and step M1 tells a bring-up that held apart. |
   | none, with `entries.metadata` `unsupported` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses) |
   | none, with `entries.metadata` `other-device` or `blank-device` | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one) |
-  | none, with `entries.metadata` `format-mismatch` on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one): a root at another layout's position carries the label's own ID, so the device's unit or layout changed. |
+  | none, with `entries.metadata` `format-mismatch` on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one): that section lists the causes, one of which is a root at another layout's position that carries the label's own ID; retain the medium and the record and escalate. |
   | none, with `entries.metadata` `slot-unreadable` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the read of a root slot failed, the bring-up holds with no retirement request, and the next attach probes both slots again. |
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. |
@@ -1084,14 +1084,20 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   valid root, or under a pending label with a valid root of another format ID, the device holds roots of another
   enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll
   the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). The same code ends a
-  cold open, under no label or any label, and a warm open under a committed label, where both nominal slots are
-  invalid and a root at another layout's position verifies with another format ID than the label's: the device
-  was enrolled under another unit or layout, and the two nominal slots alone look blank. The remedy there is to
-  clear the whole root area, the device's first 32,768 bytes, and not the two nominal slots alone:
-  `TBD - BLOCKS EXECUTION` (no tool of this build clears a root area). Where the root at the other position
-  carries the label's own ID the entry reads `format-mismatch`: the device is the recorded one and its unit or
-  layout changed, the change is refused, and the roots and the record are retained. A read of the root area that
-  fails ends the open `slot-unreadable` and proves neither. On a warm open under
+  cold open under no label or any label, and a warm open under a committed label over two invalid nominal slots,
+  where a root at another layout's position verifies with another format ID than the label's: the device was
+  enrolled under another unit or layout. On a cold open the nominal slots are then either both invalid, so the
+  pair alone looks blank, or hold the label's own valid roots, which the open would otherwise reset. On a cold
+  open under no label or a pending one, the remedy within an approved re-enrollment is to clear the whole root
+  area, the device's first 32,768 bytes, and not the two nominal slots alone: `TBD - BLOCKS EXECUTION` (no tool
+  of this build clears a root area); the clear also erases valid nominal roots. Under a committed label, cold or
+  warm, retain the whole root area and the record and escalate; the code alone authorizes no clear. Where the
+  root at the other position carries a pending or committed label's own ID the entry reads `format-mismatch`:
+  that root is the recorded enrollment's under another unit or layout, the change is refused, and the roots and
+  the record are retained. `format-mismatch` on such a record also ends an open whose nominal slot records
+  another layout than the area's, under any label or none, where no ID is compared, so the code alone proves
+  neither the device's identity nor a change of unit: retain the medium and the record and escalate. A read of
+  the root area that fails ends the open `slot-unreadable` and proves neither. On a warm open under
   no label or a pending one, and under a committed label, retain both root slots and the record: clearing them
   does not make the next attempt cold, and under a committed label a cleared pair reads `blank-device`. A warm
   open under a pending label whose roots carry its ID retains the roots. In each case escalate to
