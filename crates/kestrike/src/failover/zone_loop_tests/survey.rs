@@ -727,7 +727,10 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
     assert_eq!(starts.len(), 16);
 }
 
-fn owner_entry(number: u32, change: impl FnOnce(&mut VolumeEntry)) -> (Host, VolumeEntry) {
+pub(super) fn owner_entry(
+    number: u32,
+    change: impl FnOnce(&mut VolumeEntry),
+) -> (Host, VolumeEntry) {
     let mut entry = super::observe::entry("vol-0a", number, record().generation.get(), 1);
     entry.volume = volume(number);
     change(&mut entry);
