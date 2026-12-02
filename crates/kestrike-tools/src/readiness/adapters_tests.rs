@@ -137,6 +137,16 @@ fn folder(path: &Path) {
         .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
 }
 
+struct Modes(Vec<PathBuf>);
+
+impl Drop for Modes {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 fn hex(value: &Value) -> Vec<u8> {
     plain(value)
         .as_bytes()
@@ -294,20 +304,30 @@ impl acceptance::Judges for StandIn<'_> {
 
     fn package(&mut self, path: &Text) -> Result<Value, Refusal> {
         self.asked.borrow_mut().push(Value::String(path.clone()));
-        Err(Refusal::fault(Text::from("the stand-in judges no package")))
+        Err(Refusal::refused(Text::from(
+            "the stand-in judges no package",
+        )))
     }
 
     fn comparison(&mut self, path: &Text) -> Result<Value, Refusal> {
         self.asked.borrow_mut().push(Value::String(path.clone()));
-        Err(Refusal::fault(Text::from(
+        Err(Refusal::refused(Text::from(
             "the stand-in judges no comparison",
         )))
     }
 
     fn sizing(&mut self, path: &Text) -> Result<Value, Refusal> {
         self.asked.borrow_mut().push(Value::String(path.clone()));
-        Err(Refusal::fault(Text::from("the stand-in judges no sizing")))
+        Err(Refusal::refused(Text::from(
+            "the stand-in judges no sizing",
+        )))
     }
+}
+
+fn sorted_texts(value: &Value) -> Value {
+    let mut texts = text_list(Some(value));
+    texts.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+    Value::Array(texts.into_iter().map(Value::String).collect())
 }
 
 fn texts_of(paths: &std::collections::BTreeSet<PathBuf>) -> Value {
@@ -434,28 +454,43 @@ fn run(
     edit: impl FnOnce(&mut Committed),
 ) -> Vec<Result<Value, Refusal>> {
     let name = plain(field(row, "name")).to_owned();
-    let moved = shifted(
+    let cwd = std::env::current_dir().expect("the working directory resolves");
+    let rooted = shifted(
         &Value::Object(row.clone()),
         string(head("root")),
         &Text::from_os(root.as_os_str()),
     );
+    let moved = shifted(
+        &rooted,
+        string(head("cwd")),
+        &Text::from_os(cwd.as_os_str()),
+    );
+    let recorded_plant = items(field(row, "plant"));
     let row = members(&moved);
     let here = root.join(plain(field(row, "folder")));
     folder(&here);
     let mut digests = BTreeMap::new();
-    let mut modes = Vec::new();
-    for entry in items(field(row, "plant")) {
+    let mut modes = Modes(Vec::new());
+    for (entry, as_recorded) in items(field(row, "plant")).iter().zip(recorded_plant) {
         let entry = items(entry);
         let (entry_name, kind) = (plain(&entry[0]), plain(&entry[1]));
         if kind == "mode" {
-            modes.push(here.join(entry_name));
+            modes.0.push(here.join(entry_name));
         }
         let own = place(&here, entry_name, kind, &entry[2]);
         if let (Some(own), Some(Value::String(recorded))) = (own, entry.get(3)) {
-            digests.insert(recorded.clone(), own);
+            let names_root = json::line(&items(as_recorded)[2]).contains("{root}");
+            if names_root {
+                digests.insert(recorded.clone(), own);
+            } else {
+                assert_eq!(&own, recorded, "{name}: the bytes of {entry_name}");
+            }
         }
     }
     let mut ctx = committed(root, row.get("fis"), row.get("manifest"));
+    for key in row.get("pinned").map_or(&[][..], items) {
+        set_pinned(&mut ctx.context, plain(key), None);
+    }
     edit(&mut ctx);
     let asked = RefCell::new(Vec::new());
     let answers = RefCell::new(
@@ -494,10 +529,14 @@ fn run(
         }
     };
     let registered = Cell::new(0_usize);
+    let handed = RefCell::new(Vec::new());
     let refusals =
         RefCell::new(items(row.get("registry").unwrap_or(&Value::Array(Vec::new()))).to_vec());
-    let registry = |_: &Value| {
+    let registry = |profiles: &Value| {
         registered.set(registered.get() + 1);
+        handed
+            .borrow_mut()
+            .push(Value::String(Text::from(canonical(profiles))));
         let mut refusals = refusals.borrow_mut();
         match (!refusals.is_empty()).then(|| refusals.remove(0)) {
             Some(Value::String(refusal)) => Err(refusal),
@@ -561,23 +600,20 @@ fn run(
         }
         outcomes.push(got);
     }
-    for path in &modes {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .unwrap_or_else(|error| panic!("{} takes mode 0700: {error}", path.display()));
-    }
     if !checked {
         return outcomes;
     }
     let mut after = Vec::new();
     entries(&here, &mut after);
+    drop(modes);
     assert_eq!(
         before, after,
         "{name}: the adapters change no entry of the case's tree"
     );
-    assert_eq!(
-        Value::Array(asked.take()),
-        *field(row, "asked"),
-        "{name}: the lane function's calls"
+    let asked = Value::Array(asked.take());
+    assert!(
+        python::same(&asked, field(row, "asked")),
+        "{name}: the lane function's calls: {asked:?}"
     );
     assert!(
         answers.borrow().is_empty(),
@@ -598,13 +634,18 @@ fn run(
         "{name}: the registry's checks"
     );
     assert_eq!(
+        Value::Array(handed.take()),
+        *field(row, "handed"),
+        "{name}: the profiles the registry's check is handed"
+    );
+    assert_eq!(
         texts_of(judges.adapters().trees()),
-        *field(row, "trees"),
+        sorted_texts(field(row, "trees")),
         "{name}: trees"
     );
     assert_eq!(
         texts_of(judges.adapters().opened()),
-        *field(row, "opened"),
+        sorted_texts(field(row, "opened")),
         "{name}: opened"
     );
     let here_text = Text::from_os(here.as_os_str());
@@ -627,9 +668,25 @@ fn judge_case(case: &str) {
             .iter()
             .any(|entry| plain(&items(entry)[1]) == "mode");
         if moded && superuser {
+            eprintln!(
+                "{}: skipped, the superuser lists and reads entries of any mode",
+                plain(field(row, "name"))
+            );
             continue;
         }
-        run(row, &root.0, &owning, true, |_| {});
+        let outcomes = run(row, &root.0, &owning, true, |_| {});
+        if plain(field(row, "name")) == "a lane tree with a sealed directory" {
+            let refusal = outcomes[0]
+                .as_ref()
+                .expect_err("a sealed directory is refused");
+            assert!(
+                refusal
+                    .sentence()
+                    .ends_with(&Text::from("Permission denied (os error 13)")),
+                "{:?}",
+                refusal.sentence()
+            );
+        }
     }
 }
 
@@ -778,29 +835,6 @@ fn the_acceptance_receipt_carries_the_owning_maps_entry_as_its_judge_digest() {
         Kind::Fault,
         "an owning map without the acceptance judge's entry"
     );
-}
-
-#[test]
-fn a_missing_pinned_file_is_a_fault_beside_its_control() {
-    let recorded = owning();
-    for (row, key) in [
-        ("a bare acceptance input", "acceptance_sha256"),
-        ("an episode read whole", "fis_profiles_sha256"),
-        ("an episode read whole", "hardware_profiles_sha256"),
-    ] {
-        let control = Scratch::new("readiness-adapters");
-        let passed = run(named(row), &control.0, &recorded, true, |_| {});
-        assert!(passed[0].is_ok(), "{row}: the control passes");
-        let root = Scratch::new("readiness-adapters");
-        let faulted = run(named(row), &root.0, &recorded, false, |ctx| {
-            set_pinned(&mut ctx.context, key, None);
-        });
-        assert_eq!(
-            kind_of(&faulted[0]),
-            Kind::Fault,
-            "{row} without the file of {key}"
-        );
-    }
 }
 
 #[test]
@@ -965,4 +999,88 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
             "a bare input calls no acceptance judge"
         );
     }
+}
+
+#[test]
+fn the_other_calls_are_the_first_adapters() {
+    let lane = |_: &Value,
+                _: &Text,
+                _: &Value,
+                _: &[Value],
+                _: &Text,
+                _: &Text|
+     -> Result<Vec<Text>, Text> {
+        Err(Text::from("the lane function judges no other call"))
+    };
+    let registry = |_: &Value| Ok(());
+    let root = Scratch::new("readiness-adapters");
+    let record = root.0.join("gd.json");
+    put(&record, br#"{"id": "GD-9", "date": "2026-11-20"}"#);
+    let rehearsal = root.0.join("rehearsal.txt");
+    put(&rehearsal, b"walked\n");
+    let campaign = root.0.join("hit.json");
+    put(&campaign, b"[]");
+    let ctx = committed(&root.0, None, None);
+    let owning = owning();
+    let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
+    let accepted = RefCell::new(Vec::new());
+    let mut first = Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
+    let mut judges = OwningJudges::new(
+        Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ),
+        &ctx,
+        &lane,
+        &owning,
+        ACCEPTANCE,
+        |_, _| {
+            Box::new(StandIn {
+                asked: &accepted,
+                credit: None,
+                raises: None,
+            })
+        },
+        &registry,
+    );
+    let judges: &mut dyn Judges = &mut judges;
+    let texts = |path: &Path| Text::from_os(path.as_os_str());
+    assert_eq!(
+        format!("{:?}", judges.gameday(&texts(&record))),
+        format!("{:?}", first.gameday(&texts(&record)))
+    );
+    assert_eq!(
+        format!("{:?}", judges.rehearsal(&texts(&rehearsal))),
+        format!("{:?}", first.rehearsal(&texts(&rehearsal)))
+    );
+    assert_eq!(
+        format!("{:?}", judges.hit_gate(&texts(&campaign))),
+        format!("{:?}", first.hit_gate(&texts(&campaign)))
+    );
+    assert_ne!(
+        format!("{:?}", judges.gameday(&texts(&record))),
+        format!("{:?}", judges.rehearsal(&texts(&record))),
+        "the two reads give two results over one file"
+    );
+    assert_eq!(judges.seen(), first.seen());
+    assert_eq!(judges.seen().len(), 3);
+    judges.forget();
+    assert!(judges.seen().is_empty());
+    assert!(accepted.borrow().is_empty());
+}
+
+#[test]
+fn the_tree_listing_sees_an_entry_added_between_two_reads() {
+    let root = Scratch::new("readiness-adapters");
+    let tree = root.0.join("lane");
+    folder(&tree);
+    let mut before = Vec::new();
+    entries(&root.0, &mut before);
+    let mut again = Vec::new();
+    entries(&root.0, &mut again);
+    assert_eq!(before, again, "two listings of one tree agree");
+    put(&tree.join("added.json"), b"{}");
+    let mut after = Vec::new();
+    entries(&root.0, &mut after);
+    assert_ne!(
+        before, after,
+        "a listing holds an entry added below the root"
+    );
 }

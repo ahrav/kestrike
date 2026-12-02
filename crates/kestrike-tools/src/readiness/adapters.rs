@@ -17,7 +17,7 @@ use crate::hit_gate::binding::got;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{canonical, digest, text as nonempty};
-use crate::python::{self, equal, repr, str_of};
+use crate::python::{self, equal, repr, same, str_of};
 use crate::recovery_packages;
 use crate::text::{Text, text};
 
@@ -54,7 +54,7 @@ pub struct OwningJudges<'a> {
     ctx: &'a Committed,
     lane: &'a Lane<'a>,
     owning: &'a Object,
-    acceptance: &'a str,
+    acceptance_key: &'a str,
     judges: Box<dyn acceptance::Judges + 'a>,
     registry: &'a Registry<'a>,
     manifest: Option<Manifest>,
@@ -71,7 +71,7 @@ impl<'a> OwningJudges<'a> {
         ctx: &'a Committed,
         lane: &'a Lane<'a>,
         owning: &'a Object,
-        acceptance: &'a str,
+        acceptance_key: &'a str,
         judges: impl FnOnce(&'a acceptance::Context, &'a Value) -> Box<dyn acceptance::Judges + 'a>,
         registry: &'a Registry<'a>,
     ) -> Self {
@@ -81,7 +81,7 @@ impl<'a> OwningJudges<'a> {
             ctx,
             lane,
             owning,
-            acceptance,
+            acceptance_key,
             judges,
             registry,
             manifest: None,
@@ -112,8 +112,7 @@ impl<'a> OwningJudges<'a> {
     /// under the acceptance judge's name, or the receipt holds no `revision` or no `accepted`.
     pub fn acceptance(&mut self, path: &Text) -> Result<Value, Refusal> {
         const WHAT: &str = "acceptance inputs file";
-        let data = self.adapters.read(path, WHAT)?;
-        let inputs_sha256 = Text::from(python::hexdigest(&data));
+        let (data, inputs_sha256) = self.took(&Value::String(path.clone()), WHAT)?;
         let inputs = recovery_packages::parse(&data, &Text::from(WHAT))?;
         if let Value::Object(named) = &inputs {
             let mut files = vec![got(named, "sizing")];
@@ -144,7 +143,7 @@ impl<'a> OwningJudges<'a> {
             self.ctx,
             "acceptance_sha256",
         )?));
-        let judge_sha256 = owned(self.owning, self.acceptance)?;
+        let judge_sha256 = owned(self.owning, self.acceptance_key)?;
         let receipt = Value::Object(acceptance::judge(
             &self.ctx.context.acceptance,
             &inputs,
@@ -199,11 +198,9 @@ impl<'a> OwningJudges<'a> {
         }
         walk(&root, &lane)?;
         let path = Text::from_os(root.join("receipt.json").as_os_str());
-        let data = self
-            .adapters
-            .read(&path, "lane receipt")
+        let (data, receipt_sha256) = self
+            .took(&Value::String(path.clone()), "lane receipt")
             .map_err(|refusal| posix(refusal, &path))?;
-        let receipt_sha256 = Text::from(python::hexdigest(&data));
         let receipt = recovery_packages::parse(&data, &Text::from("lane receipt"))?;
         let cited = match &receipt {
             Value::Object(receipt) => got(receipt, "revision"),
@@ -244,9 +241,11 @@ impl<'a> OwningJudges<'a> {
     ///
     /// # Errors
     ///
-    /// The refusal of [`recovery_packages::parse`]; `the hardware lane refuses its manifest:
+    /// The refusal of [`recovery_packages::parse`], and `hardware manifest is not JSON: the JSON
+    /// object must be str, bytes or bytearray, not NoneType` where the pinned manifest is absent;
+    /// `the hardware lane refuses its manifest:
     /// <sentence>` with the sentence of a refusal of [`check_manifest`] or of the registry's check;
-    /// a [`Refusal::fault`] where the pinned manifest is absent or [`check_manifest`] fails with
+    /// a [`Refusal::fault`] where [`check_manifest`] fails with
     /// another kind of error.
     pub fn manifest(&mut self) -> Result<(&Value, &Object, &Text), Refusal> {
         let kept = checked(&mut self.manifest, self.ctx, self.registry)?;
@@ -299,10 +298,10 @@ impl<'a> OwningJudges<'a> {
             }
             _ => &Value::Null,
         };
-        let Value::Object(section) = episode else {
+        let Value::Object(fields) = episode else {
             return Err(unenveloped());
         };
-        let field = |key: &str| match section.get(key) {
+        let field = |key: &str| match fields.get(key) {
             Some(Value::String(field)) => Some(field),
             _ => None,
         };
@@ -349,12 +348,13 @@ impl<'a> OwningJudges<'a> {
         }
         let (data, lane_sha256) = self.took(lane_path, LANE_RECEIPT)?;
         let lane = recovery_packages::parse(&data, &Text::from(LANE_RECEIPT))?;
-        let section_value = match &lane {
-            Value::Object(lane) => got(lane, "hardware"),
-            _ => &Value::Null,
+        let lane_object = match &lane {
+            Value::Object(lane) => Some(lane),
+            _ => None,
         };
+        let section = lane_object.map_or(&Value::Null, |lane| got(lane, "hardware"));
         let episode_name = Value::String(name.clone());
-        let bound = match section_value {
+        let bound = match section {
             Value::Object(hardware) => Some(hardware),
             _ => None,
         };
@@ -372,13 +372,11 @@ impl<'a> OwningJudges<'a> {
         let lane_of = subscript(pinned, "lane", "the pinned profile")?;
         let role_profile = subscript(lane_of, "profile", "the pinned profile's lane")?;
         let role = subscript(lane_of, "role", "the pinned profile's lane")?;
-        let enveloped = match &lane {
-            Value::Object(lane) => equal(got(lane, "envelope"), &hardware_lane::ENVELOPE),
-            _ => false,
-        };
+        let enveloped =
+            lane_object.is_some_and(|lane| equal(got(lane, "envelope"), &hardware_lane::ENVELOPE));
         if !enveloped
-            || !equal(got(hardware, "profile"), role_profile)
-            || !equal(got(hardware, "role"), role)
+            || !same(got(hardware, "profile"), role_profile)
+            || !same(got(hardware, "role"), role)
         {
             return Err(Refusal::refused(text!(
                 "the lane receipt is no hardware lane receipt of profile ",
@@ -388,7 +386,7 @@ impl<'a> OwningJudges<'a> {
             )));
         }
         let kept = checked(&mut self.manifest, self.ctx, self.registry)?;
-        let timeouts = match got(section, "timeouts") {
+        let timeouts = match got(fields, "timeouts") {
             Value::Object(timeouts) => got(timeouts, "test_timeout_io_us"),
             _ => &Value::Null,
         };
@@ -399,7 +397,7 @@ impl<'a> OwningJudges<'a> {
             "fis_profiles_sha256",
         )?));
         let mut drift = Vec::new();
-        let action = got(section, "action");
+        let action = got(fields, "action");
         let pinned_action = subscript(pinned, "action", "the pinned profile")?;
         if !equal(action, pinned_action) {
             drift.push(text!(
@@ -418,7 +416,7 @@ impl<'a> OwningJudges<'a> {
                 str_of(timeout)
             ));
         }
-        let ran_profile = got(section, "profile_sha256");
+        let ran_profile = got(fields, "profile_sha256");
         if digest(ran_profile) && !equal(ran_profile, &Value::String(profile_sha256.clone())) {
             drift.push(text!(
                 "the episode ran profile definition ",
@@ -427,7 +425,7 @@ impl<'a> OwningJudges<'a> {
                 profile_sha256
             ));
         }
-        let ran_profiles = got(section, "fis_profiles_sha256");
+        let ran_profiles = got(fields, "fis_profiles_sha256");
         if digest(ran_profiles) && !equal(ran_profiles, &Value::String(whole.clone())) {
             drift.push(text!(
                 "the episode ran under fault-injection manifest ",
@@ -465,7 +463,7 @@ impl<'a> OwningJudges<'a> {
             revision,
         )
         .map_err(Refusal::fault)?;
-        let observed = lane_events(section_value)?;
+        let observed = lane_events(section)?;
         identity.insert("lane_sha256", Value::String(lane_sha256));
         let mut result = Object::new();
         result.insert("episode", episode.clone());
@@ -494,7 +492,15 @@ impl<'a> OwningJudges<'a> {
             )));
         };
         let data = self.adapters.read(path, what)?;
-        let digest = Text::from(python::hexdigest(&data));
+        let digest = match self.adapters.seen().get_text(path) {
+            Some(Value::String(digest)) => digest.clone(),
+            _ => {
+                return Err(Refusal::fault(text!(
+                    "seen holds no digest of ",
+                    path.repr()
+                )));
+            }
+        };
         Ok((data, digest))
     }
 }
@@ -553,41 +559,53 @@ fn checked<'m>(
     registry: &Registry<'_>,
 ) -> Result<&'m Manifest, Refusal> {
     if slot.is_none() {
-        let refuses = |sentence: &Text| {
-            Refusal::refused(text!("the hardware lane refuses its manifest: ", sentence))
-        };
-        let data = pinned_file(ctx, "hardware_profiles_sha256")?;
-        let document = recovery_packages::parse(data, &Text::from("hardware manifest"))?;
-        let platforms = match check_manifest(&document) {
-            Ok(platforms) => platforms.clone(),
-            Err(hardware_lane::Error::Refused(sentence)) => return Err(refuses(&sentence)),
-            Err(error) => {
-                return Err(Refusal::fault(text!(
-                    "the hardware lane's check of its manifest failed: ",
-                    error.to_string()
-                )));
-            }
-        };
-        let profiles = match &document {
-            Value::Object(top) => got(top, "profiles"),
-            _ => &Value::Null,
-        };
-        let Value::Object(listed) = profiles else {
-            return Err(Refusal::fault(text!(
-                "the admitted manifest's profiles are of type ",
-                python::type_name(profiles)
-            )));
-        };
-        registry(profiles).map_err(|sentence| refuses(&sentence))?;
-        *slot = Some(Manifest {
-            platforms: Value::Object(platforms),
-            profiles: listed.clone(),
-            sha256: Text::from(python::hexdigest(data)),
-        });
+        *slot = Some(admitted(ctx, registry)?);
     }
-    Ok(slot
-        .as_ref()
-        .expect("a manifest the hardware lane admitted fills the slot"))
+    slot.as_ref().ok_or_else(|| {
+        Refusal::fault(Text::from(
+            "the hardware lane's admitted manifest is not kept",
+        ))
+    })
+}
+
+fn admitted(ctx: &Committed, registry: &Registry<'_>) -> Result<Manifest, Refusal> {
+    const WHAT: &str = "hardware manifest";
+    let refuses = |sentence: &Text| {
+        Refusal::refused(text!("the hardware lane refuses its manifest: ", sentence))
+    };
+    let Some(data) = pinned_slot(ctx, "hardware_profiles_sha256")? else {
+        return Err(Refusal::refused(text!(
+            WHAT,
+            " is not JSON: the JSON object must be str, bytes or bytearray, not NoneType"
+        )));
+    };
+    let document = recovery_packages::parse(data, &Text::from(WHAT))?;
+    let platforms = match check_manifest(&document) {
+        Ok(platforms) => platforms.clone(),
+        Err(hardware_lane::Error::Refused(sentence)) => return Err(refuses(&sentence)),
+        Err(error) => {
+            return Err(Refusal::fault(text!(
+                "the hardware lane's check of its manifest failed: ",
+                error.to_string()
+            )));
+        }
+    };
+    let profiles = match &document {
+        Value::Object(top) => got(top, "profiles"),
+        _ => &Value::Null,
+    };
+    let Value::Object(listed) = profiles else {
+        return Err(Refusal::fault(text!(
+            "the admitted manifest's profiles are of type ",
+            python::type_name(profiles)
+        )));
+    };
+    registry(profiles).map_err(|sentence| refuses(&sentence))?;
+    Ok(Manifest {
+        platforms: Value::Object(platforms),
+        profiles: listed.clone(),
+        sha256: Text::from(python::hexdigest(data)),
+    })
 }
 
 /// `posix` writes the lane receipt's path in a refusal of its read as `PosixPath(<repr>)`, the
@@ -606,7 +624,7 @@ fn posix(refusal: Refusal, path: &Text) -> Refusal {
     }
 }
 
-fn missing(error: &io::Error) -> bool {
+fn unfound(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
         Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
@@ -625,7 +643,7 @@ fn unread(path: &Path, error: &io::Error) -> Refusal {
 fn directory(root: &Path) -> Result<bool, Refusal> {
     match fs::metadata(root) {
         Ok(status) => Ok(status.is_dir()),
-        Err(error) if missing(&error) => Ok(false),
+        Err(error) if unfound(&error) => Ok(false),
         Err(error) => Err(unread(root, &error)),
     }
 }
@@ -658,7 +676,7 @@ fn walk(root: &Path, lane: &Text) -> Result<(), Refusal> {
                     }
                     kind.is_symlink() || !(kind.is_file() || kind.is_dir())
                 }
-                Err(error) if missing(&error) => true,
+                Err(error) if unfound(&error) => true,
                 Err(error) => return Err(unread(&entry, &error)),
             };
             if special {
@@ -716,19 +734,19 @@ fn owned<'o>(owning: &'o Object, name: &str) -> Result<&'o Text, Refusal> {
     }
 }
 
-fn pinned_file<'c>(ctx: &'c Committed, key: &str) -> Result<&'c [u8], Refusal> {
+fn pinned_slot<'c>(ctx: &'c Committed, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
     match ctx.context.files.iter().find(|(name, _)| *name == key) {
-        Some((_, Some(data))) => Ok(data),
-        Some((_, None)) => Err(Refusal::fault(text!(
-            "the pinned file of ",
-            key,
-            " is absent"
-        ))),
+        Some((_, data)) => Ok(data.as_deref()),
         None => Err(Refusal::fault(text!(
             "the pinned files hold no member ",
             key
         ))),
     }
+}
+
+fn pinned_file<'c>(ctx: &'c Committed, key: &str) -> Result<&'c [u8], Refusal> {
+    pinned_slot(ctx, key)?
+        .ok_or_else(|| Refusal::fault(text!("the pinned file of ", key, " is absent")))
 }
 
 fn unenveloped() -> Refusal {
