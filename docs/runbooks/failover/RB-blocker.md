@@ -143,7 +143,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
   | any, with `entries.recovery.store` `unknown` | any | [RB-unknown-write](RB-unknown-write.md) |
-  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's removal of the hold's file failed behind its bump. The file stands unless the removal failed behind its own unlink and its write-back failed too; the next restart over a record that names nothing bumps again and removes the file where it stands. |
+  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's removal of the hold's file failed behind its bump. The file stands where the removal failed at its unlink or its write-back restored the file, and is gone where the removal failed behind its own unlink and the write-back did not run or failed. The next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
   | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
@@ -1222,11 +1222,13 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed removal of the hold's
   file behind the restart's own acknowledged bump: no page is fenced and nothing is served. A removal that
   failed at its unlink leaves the file, and one that failed behind its own unlink, at the directory's open or
-  sync, writes the file back with the restart's host-local record. That write is no atomic rollback: where
-  it fails ahead of its rename, or the process ends between the unlink and it, the file is gone, and where it
-  fails at its own directory sync the file stands with its durability unknown. With the file gone, a
-  checkpoint named behind that stop is the next restart's warm source. The next restart bumps again and
-  removes the file where it stands. Each such restart spends one attempt, so a `release` that recurs
+  sync, writes the file back with the restart's host-local record. That write is no atomic rollback. It
+  runs only where a probe behind the failed removal reads the name absent: where that probe fails, where
+  the write fails ahead of its rename, or where the process ends between the unlink and the write, the file
+  is gone, and where the write fails at its own directory sync the file stands with its durability unknown.
+  With the file gone, a checkpoint named behind that stop is the next restart's warm source. Over a record
+  that names nothing the next restart bumps again and removes the file where it stands; over a record that
+  names a checkpoint it parks `named` while the file stands, as the paragraph on the hold below states. Each such restart spends one attempt, so a `release` that recurs
   on consecutive restarts is a state directory that refuses the removal (a read-only file system, an I/O
   error, an entry under the name that is no file): escalate to `{escalation_owner}` with the entries and a
   listing of the directory before the attempts run out (`exhausted`).
