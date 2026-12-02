@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-983",
+  "kind": "contract-change",
+  "pull_request": 983,
+  "changed": "Four records are added for the generation change of a single-reach shard: single-reach-generation-rule-closed-evidence (the rule provisions g + 1 for three pairs of record and evidence and retains otherwise), single-reach-successor-write-exact-version (one exact-version write starts the generation, clears the label, the binding and the saved-state names and keeps the coverage pages), single-reach-invalidation-holds-across-generation (an invalidation acknowledged at g refuses its fill at g + 1) and single-reach-superseded-state-never-served (a device that carries roots of g ends OtherDevice at every open of g + 1). The record loss-decision-and-receipt-successor-rule-verified gains the rule's Kani harness, and tenure-writers-advance-verified gains the successor write among the computed writers.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-generation-rule-closed-evidence",
+    "reason": "A shard on a device that one host reaches changes generation by a rule and a writer of its own, so the catalog states the rule's closed evidence, the successor write, the invalidation across a generation and the refusal of superseded state, each with a planted break as its control."
+  }
+}
