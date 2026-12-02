@@ -554,10 +554,17 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
     );
 }
 
+fn holds_sigterm(status: &str, field: &str) -> bool {
+    let set = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap_or_else(|| panic!("a status record holds its {field} line"));
+    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (libc::SIGTERM - 1)) != 0
+}
+
 fn every_thread_blocks_sigterm() -> bool {
-    let bit = 1u64 << (libc::SIGTERM - 1);
-    // SAFETY: `gettid` takes no argument and returns the calling thread's id.
-    let me = unsafe { libc::gettid() }.to_string();
+    let me = std::fs::read_link("/proc/thread-self").unwrap();
+    let me = me.file_name().expect("the thread-self link names its task");
     let mut read_me = false;
     for task in std::fs::read_dir("/proc/self/task").unwrap() {
         let task = task.unwrap();
@@ -571,14 +578,10 @@ fn every_thread_blocks_sigterm() -> bool {
             }
             Err(error) => panic!("a thread's status: {error}"),
         };
-        let mask = status
-            .lines()
-            .find_map(|line| line.strip_prefix("SigBlk:"))
-            .expect("a thread's status holds its SigBlk line");
-        if u64::from_str_radix(mask.trim(), 16).unwrap() & bit == 0 {
+        if !holds_sigterm(&status, "SigBlk:") {
             return false;
         }
-        read_me |= task.file_name() == me.as_str();
+        read_me |= task.file_name() == me;
     }
     read_me
 }
