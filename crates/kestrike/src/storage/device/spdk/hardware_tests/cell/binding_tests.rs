@@ -358,7 +358,9 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
 #[test]
 fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
     let manifest = Record::sample().manifest();
-    assert!(requests_a_volume_alone(SERIAL, &manifest));
+    for serial in [SERIAL, OTHER_SERIAL] {
+        assert!(requests_a_volume_alone(serial, &manifest), "{serial}");
+    }
     assert_eq!(without_eni(&|_| None), Ok(()));
     let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".to_owned());
     let refused = without_eni(&asked).unwrap_err();

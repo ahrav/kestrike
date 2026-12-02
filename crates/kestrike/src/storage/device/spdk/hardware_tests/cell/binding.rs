@@ -347,7 +347,12 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
 
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
-    request.device.is_some() && request.eni.is_none() && request.others.is_empty()
+    let named = DeviceRequest {
+        kind: DeviceKind::Ebs,
+        volume: serial,
+        serial: None,
+    };
+    request.device == Some(named) && request.eni.is_none() && request.others.is_empty()
 }
 
 impl Binder {
