@@ -1,4 +1,4 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -245,7 +245,7 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// `Quiet` means the pipe held no byte within one `POLL` and stays open. `Staged` means the stage received the entire block. `Over` means the block exceeded the remaining byte budget. `Ended` means every writer has closed the pipe.
+/// `Quiet` means the turn moved no byte and did not see the pipe's end. `Staged` means the stage received the entire block. `Over` means the block exceeded the remaining byte budget. `Ended` means every writer has closed the pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Output {
     Quiet,
