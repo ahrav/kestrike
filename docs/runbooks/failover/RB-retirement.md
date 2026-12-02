@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -42,10 +42,13 @@ exit B has no volume to activate. Its generation changes by one rule and one wri
   record still names, on `Instance` and `Attached` reach; the owner hosts the successor;
 - the completed state `stopped` or `terminated` of the instance and execution incarnation that the record's
   binding names, on `Instance` reach;
-- the lost state of the active volume behind a complete loss run, with no shard unread and no other volume of the
-  zone impaired or lost, on `Attached` reach, where the judgement is made beside the record's generation, owner
-  and attempts. A judgement made ahead of an owner's bump is void for the bumped record; a later observation that
-  still sees the volume lost can provision against it.
+- the lost state of the active volume on `Attached` reach, on a complete view whose run of complete views has
+  reached the loss run, where that judgement finds no shard unread and counts no other volume of the zone
+  impaired or lost. The evidence carries the tenure of the shard record on the judgement's own row (generation,
+  owner and attempts), and the rule holds it equal to the record's. A judgement made ahead of an owner's bump is
+  void for the bumped record; a later observation that still sees the volume lost can provision against it.
+  Inside one survey the provider's listing is taken ahead of the shard record's read, and the evidence carries
+  nothing that dates its survey.
 
 Every other evidence retains the tenure: `stopping`, `shutting-down`, silence, absence from a listing, another
 instance or incarnation, a record with no binding under the ended-instance form, an outcome under no label or a
@@ -53,12 +56,19 @@ pending one, and a lost volume beside another impaired one. The three forms prov
 generation can activate: at the last generation a session activates, qualifying evidence holds with no successor
 (`Exhausted`), and an operator diagnoses the shard. `Reconciler::supersede` then commits
 `(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
-and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is:
-while that volume lists impaired or lost, it counts as an unnamed volume of the zone, and each later loss in the
-zone holds beside it until it is retired ([RB-volume-unnamed](RB-volume-unnamed.md)). Between the successor write
+and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is.
+While that volume lists impaired or lost, it counts as an unnamed volume of the zone beside each later loss: a
+later loss of a `Shared` shard holds beside it, and a later loss of an `Attached` shard retains, as the third
+form above states, with no hold and no receipt ([RB-volume-unnamed](RB-volume-unnamed.md) is the volume's
+procedure). Between the successor write
 and the creation of the record of `V'`, the zone loop reads the shard as unread, so it judges no shard of the zone
 complete until a rerun of the step completes the creation. The name `V'` is the
 caller's to keep exclusive: the step refuses a name that a volume record holds at its read and reserves nothing.
+The successor's host is the caller's to choose with a coverage interval bound (`intervals` of its host inputs) at
+least as large as that of every earlier tenure of the shard: the successor fences the kept pages under its own
+bound, and a page that holds more intervals of one key than that bound refuses its fence as malformed at each
+start ([RB-blocker](RB-blocker.md#a-coverage-fencing-refusal)). The step reads no host's bound. The remedy for
+such a refusal is the host's setting; the page's bytes are valid and stay as they are.
 
 The successor's first start formats and enrolls a device whose two root slots are invalid. A device that holds a
 valid root, of generation `g` or of another enrollment, the device whose `other-device` outcome was the evidence
@@ -68,9 +78,7 @@ validation and reach the label comparison, and an earlier refusal of root valida
 
 No shipped build performs this change in this increment: evidence values are built in the crate's test build
 alone, and a shipped composition that meets `other-device` or `blank-device` ends held with that code
-([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). For a single-reach shard whose
-`volume-lost` page stays open ([RB-route-device](RB-route-device.md), step G1), escalate to `{escalation_owner}`
-with the shard row and the zone's list of volumes in state `error`.
+([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
 
 ### Step 1: Confirm the request
 

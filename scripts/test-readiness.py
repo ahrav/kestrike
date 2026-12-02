@@ -7918,12 +7918,16 @@ class RouteGuides(unittest.TestCase):
 
     def test_the_committed_device_guide_keeps_the_lost_volume_page_open_for_a_retained_single_reach_shard(self):
         ended = step_field(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "G1", "Deviation")
-        kept = ("With both true, a volume in state `error` and a row of such a shard that reads `StandbyUnknown` or "
-                "`Initial`, keep the page open")
+        kept = ("With both true, the alarm's count above 0, a volume in state `error` and no row in a loss state, keep "
+                "the page open")
         for mark in ("A shard of `Instance` or `Attached` reach whose active volume is lost is retained",
                      "the loss decision returns `Retain` for every reach other than `Shared` (`decide` in "
                      "`failover/loss.rs`)",
-                     "so its row reads `StandbyUnknown` or `Initial` while the count still holds its volume", kept):
+                     "so its row reads `StandbyUnknown` or `Initial` while the count still holds its volume, and a "
+                     "healthy shard of such reach reads the same two states", kept,
+                     "The match of that volume to a row that reads `StandbyUnknown` or `Initial` is the row's shard "
+                     "record", "and it waits for the decoder as the match above does",
+                     "and record the match as unread where no record was read"):
             with self.subTest("step G1 Deviation, a retained single-reach shard", mark=mark):
                 self.assertIn(mark, ended)
         with self.subTest("the page stays open ahead of the condition's end"):
@@ -7931,20 +7935,23 @@ class RouteGuides(unittest.TestCase):
                             ended.find("On a status that reads none of these, record the condition as ended."))
         named = ended[ended.find(kept):].partition("On a status that reads none of these")[0]
         with self.subTest("the procedure the step names"):
-            self.assertEqual(GUIDE_LINK.findall(named), [("RB-retirement.md", "a-single-reach-shard")])
-            retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
-            section = retirement.partition("\n### A single-reach shard\n")[2].partition("\n### ")[0]
-            self.assertIn("escalate to `{escalation_owner}` with the shard row and the zone's list of volumes in "
-                          "state `error`", " ".join(section.split()))
+            self.assertEqual(GUIDE_LINK.findall(named), [("RB-correlated-hold.md", "a-volume-lost-alone")])
+            hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+            section = " ".join(hold.partition("\n## A volume lost alone\n")[2].partition("\n## ")[0].split())
+            self.assertIn("retains every record of single reach: such a shard's row then reads `StandbyUnknown`, or "
+                          "`Initial` at `E = 0`", section)
+            self.assertIn("escalate to `{escalation_owner}` with the row and the volume", section)
         loss = " ".join(committed("crates/kestrike/src/failover/loss.rs").split())
         decide = loss.partition("pub fn decide(")[2].partition("pub fn ")[0]
         with self.subTest("the loss decision's return for a reach other than Shared"):
             self.assertIn("if record.reach != Reach::Shared || evidence != (record.active, Health::Lost) { "
                           "return Decision::Retain; }", decide)
-        states = " ".join(committed("crates/kestrike/src/failover/zone_loop/status.rs").split())
+        status = committed("crates/kestrike/src/failover/zone_loop/status.rs")
+        variants = status.partition("pub enum ShardState {\n")[2].partition("\n}\n")[0].splitlines()
+        variants = {line.strip() for line in variants if not line.strip().startswith("//")}
         for state in ("StandbyUnknown", "Initial"):
-            with self.subTest("the row states the step names", state=state):
-                self.assertRegex(states, rf"\b{state}\b")
+            with self.subTest("the row states the step names are variants of the row's state", state=state):
+                self.assertIn(f"{state},", variants)
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A

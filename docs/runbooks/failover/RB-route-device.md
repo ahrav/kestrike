@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -66,11 +66,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `VolumeImpaired`, until `loss_ticks` complete listings in a row show it in `error` (`volume_health` in
   `failover/zone_loop/evidence.rs`). A shard of `Instance` or `Attached` reach whose active volume is lost is
   retained: the loss decision returns `Retain` for every reach other than `Shared` (`decide` in
-  `failover/loss.rs`), so its row reads `StandbyUnknown` or `Initial` while the count still holds its volume. With
-  both true, a volume in state `error` and a row of such a shard that reads `StandbyUnknown` or `Initial`, keep
-  the page open: the shard's procedure is
-  [RB-retirement's section for a single-reach shard](RB-retirement.md#a-single-reach-shard), which names the
-  escalation. On a status that reads none of these, record the condition as ended.
+  `failover/loss.rs`), so its row reads `StandbyUnknown` or `Initial` while the count still holds its volume, and
+  a healthy shard of such reach reads the same two states. With both true, the alarm's count above 0, a volume in
+  state `error` and no row in a loss state, keep the page open. The match of that volume to a row that reads
+  `StandbyUnknown` or `Initial` is the row's shard record, which states the reach and names the active
+  volume, and it waits for the decoder as the match above does: go on to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), which names the escalation, with the rows
+  that read `StandbyUnknown` or `Initial` and the volume, and record the match as unread where no record was
+  read. On a status that reads none of these, record the condition as ended.
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.
