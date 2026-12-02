@@ -30,19 +30,10 @@ const CONFIG: SoakConfig = SoakConfig {
 
 const WIDE: u64 = 1 << 40;
 
+const SERIAL: &str = "AWS1F2E3D4C5B6A7980";
+
 fn binding(kind: DeviceKind, device: u16) -> NvmeBinding {
-    NvmeBinding {
-        volume: "vol-0a".into(),
-        bdf: "0000:00:1f.0".into(),
-        nsid: 1,
-        sector_size: 4096,
-        capacity: 1 << 30,
-        original_driver: "nvme".into(),
-        original_override: None,
-        kind,
-        serial: "AWS1F2E3D4C5B6A7980".into(),
-        pci: (0x1d0f, device),
-    }
+    super::bound_tests::binding(kind, device, SERIAL)
 }
 
 fn nvme() -> NvmeBinding {
@@ -535,15 +526,7 @@ fn a_wiped_device_under_a_kept_soak_store_ends_blank_device_with_no_device_write
 }
 
 fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
-    let mut files: Vec<_> = std::fs::read_dir(state.join(super::STORE_DIR))
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (entry.file_name(), std::fs::read(entry.path()).unwrap())
-        })
-        .collect();
-    files.sort();
-    files
+    super::bound_tests::store_files(state).expect("the soak store")
 }
 
 /// A first create writes the bound kind's reach, and a record of the other reach ends the open with the reach code

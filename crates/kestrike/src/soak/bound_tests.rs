@@ -848,7 +848,7 @@ fn the_registration_is_still_held_when_the_controller_proves_its_stop() {
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
-fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
+pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
     NvmeBinding {
         volume: "vol-0a".into(),
         bdf: "0000:00:1f.0".into(),
@@ -871,7 +871,7 @@ fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
 /// `store_files` panics if the store path names a symlink or another
 /// non-directory entry, or if reading the metadata of an existing path, the
 /// listing or a file fails.
-fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
+pub(super) fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
     let dir = state.join(STORE_DIR);
     match fs::symlink_metadata(&dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
