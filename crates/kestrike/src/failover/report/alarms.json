@@ -3,7 +3,7 @@
  "version": 1,
  "contracts": {
   "report": {"path": "failover/report/contract.json", "schema": 3, "sha256": "68f0205fe5a44ca65a124107c9481143796e7cea78374253e497f6cc133c038d"},
-  "status": {"path": "failover/report/status_contract.json", "schema": 1, "sha256": "b333898e611b0ba2776b2cc5ba7a17fbc023738cb8bd1c86cd96e262ed014073"}
+  "status": {"path": "failover/report/status_contract.json", "schema": 1, "sha256": "cb43f4693bb74ae777c9fefadd508644246d3342861f7ad73849e301f3957d2a"}
  },
  "routes": ["ownership", "recovery", "standby-capacity", "store", "device", "control-plane", "network", "telemetry", "deploy"],
  "rows": [
@@ -69,6 +69,7 @@
   {"id": "fresh-held-operator", "class": "paging-rule", "source": "status", "signal": "zones.needs.fresh", "where": [{"field": "zones.flags.operator", "in": [true]}], "condition": {"op": "positive"}, "window": {"reports": 3}, "guard": [{"field": "zones.flags.warm-up", "in": [true]}, {"field": "zones.flags.store", "in": [false]}], "missing": "quiet", "severity": "ticket", "route": "standby-capacity", "runbook": "RB-route-standby-capacity", "basis": {"window.reports": "assumed"}, "control": "fresh_held_operator", "clean": "fresh_held_operator.clean"},
   {"id": "owner-attach-ended", "class": "paging-rule", "source": "status", "signal": "zones.owners_ended", "where": [], "condition": {"op": "positive"}, "window": {"reports": 3}, "guard": [{"field": "zones.flags.store", "in": [false]}], "missing": "quiet", "severity": "ticket", "route": "recovery", "runbook": "RB-route-recovery", "basis": {"window.reports": "assumed"}, "control": "owner_attach_ended", "clean": "owner_attach_ended.clean"},
   {"id": "instances-unread", "class": "paging-rule", "source": "status", "signal": "zones.flags.instances", "where": [], "condition": {"op": "in", "values": [false]}, "window": {"reports": 6}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "control-plane", "runbook": "RB-route-control-plane", "basis": {"window.reports": "assumed"}, "control": "instances_unread", "clean": "instances_unread.clean"},
-  {"id": "warm-up-unended", "class": "paging-rule", "source": "status", "signal": "zones.flags.warm-up", "where": [], "condition": {"op": "in", "values": [true]}, "window": {"reports": 30}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "control-plane", "runbook": "RB-route-control-plane", "basis": {"window.reports": "assumed"}, "control": "warm_up_unended", "clean": "warm_up_unended.clean"}
+  {"id": "warm-up-unended", "class": "paging-rule", "source": "status", "signal": "zones.flags.warm-up", "where": [], "condition": {"op": "in", "values": [true]}, "window": {"reports": 30}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "control-plane", "runbook": "RB-route-control-plane", "basis": {"window.reports": "assumed"}, "control": "warm_up_unended", "clean": "warm_up_unended.clean"},
+  {"id": "enrolling-past-stuck-bound", "class": "protocol-event", "source": "status", "signal": "zones.enrolling_past", "where": [], "condition": {"op": "positive"}, "window": {"reports": 1}, "guard": [{"field": "zones.flags.warm-up", "in": [true]}, {"field": "zones.flags.store", "in": [false]}], "missing": "quiet", "severity": "ticket", "route": "standby-capacity", "runbook": "RB-route-standby-capacity", "basis": {"window.reports": "derived"}, "control": "enrolling_past_stuck_bound", "clean": "enrolling_past_stuck_bound.clean"}
  ]
 }
