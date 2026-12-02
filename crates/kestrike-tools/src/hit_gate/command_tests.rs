@@ -1,0 +1,922 @@
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::{
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, SCHEDULE_HELP, SCHEDULE_USAGE, USAGE,
+    command, lane, verdict_exit,
+};
+use crate::hardware_lane::ENVELOPE;
+use crate::hit_gate::run_support::{Arranged as Campaign, EPISODE};
+use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, top};
+use crate::hit_gate::{
+    Counts, Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids,
+    schedule,
+};
+use crate::json::{self, Integer, Object, Value};
+use crate::judges;
+use crate::paths::tests::Scratch;
+use crate::python;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("command_recorded.json"))
+        .expect("the recorded document is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded document is an object, not {other:?}"),
+    }
+});
+
+fn members(value: &Value) -> &Object {
+    match value {
+        Value::Object(members) => members,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn items(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("an array, not {other:?}"),
+    }
+}
+
+fn string(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("a string, not {other:?}"),
+    }
+}
+
+fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the object holds {key}"))
+}
+
+fn utf8(value: &Value) -> String {
+    string(value)
+        .to_str()
+        .expect("a recorded text is UTF-8")
+        .to_owned()
+}
+
+fn row(name: &str) -> &'static Object {
+    members(at(members(at(&RECORDED, "rows")), name))
+}
+
+fn input(name: &str) -> String {
+    utf8(at(members(at(&RECORDED, "inputs")), name))
+}
+
+/// `edited` applies the recorded edits, which name the program `hit-gate` where the script names
+/// itself `hit-gate.py`.
+fn edited(text: &str) -> String {
+    items(at(&RECORDED, "edits"))
+        .iter()
+        .fold(text.to_owned(), |text, edit| {
+            let pair = items(edit);
+            text.replace(&utf8(&pair[0]), &utf8(&pair[1]))
+        })
+}
+
+/// `document_text` is the recorded manifest under the steps of the document `name`, written as
+/// `json.dumps` writes it; its SHA-256 equals the recorded one.
+fn document_text(name: &str) -> String {
+    let document = members(at(members(at(&RECORDED, "documents")), name));
+    let mut value = json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
+    for step in items(at(document, "steps")) {
+        let step = items(step);
+        let path: Vec<String> = items(&step[1]).iter().map(utf8).collect();
+        let (last, above) = path.split_last().expect("a step names a member");
+        let mut place = &mut value;
+        for key in above {
+            place = match place {
+                Value::Object(members) => members.get_mut(key).expect("the step's path stands"),
+                other => panic!("a step's path crosses {other:?}"),
+            };
+        }
+        let Value::Object(place) = place else {
+            panic!("a step's member stands in an object");
+        };
+        match utf8(&step[0]).as_str() {
+            "set" => place.insert(last.as_str(), step[2].clone()),
+            "delete" => drop(place.remove(last).expect("the deleted member stands")),
+            other => panic!("a step of kind {other}"),
+        }
+    }
+    let text = json::line(&value);
+    assert_eq!(
+        python::hexdigest(text.as_bytes()),
+        utf8(at(document, "sha256")),
+        "the document {name} is written as the recorder wrote it"
+    );
+    text
+}
+
+fn directory(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    fs::set_permissions(path, Permissions::from_mode(0o700)).expect("the directory's mode is set");
+}
+
+fn file(path: &Path, bytes: &[u8]) {
+    let mut made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    made.write_all(bytes).expect("the file is written");
+    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the file's mode is set");
+}
+
+fn fifo(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the FIFO's mode is set");
+}
+
+/// `Arranged` holds a row's scratch directory, built from the row's steps, and the names of the files
+/// that a `document`, `catalog` or `repeated` step wrote.
+struct Arranged {
+    scratch: Scratch,
+    written: Vec<String>,
+}
+
+impl Arranged {
+    fn of(row: &Object) -> Self {
+        let scratch = Scratch::new("hit-gate-command");
+        let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
+        assert!(
+            !dir.contains(['\'', '"', '\\']),
+            "the recorded sentences quote the scratch path as it stands"
+        );
+        let mut written = Vec::new();
+        for step in items(at(row, "steps")) {
+            let step = items(step);
+            let name = utf8(&step[1]);
+            let path = scratch.0.join(&name);
+            match utf8(&step[0]).as_str() {
+                "dir" => directory(&path),
+                "file" => file(&path, utf8(&step[2]).as_bytes()),
+                "document" => file(&path, document_text(&utf8(&step[2])).as_bytes()),
+                "catalog" => file(&path, input("catalog").as_bytes()),
+                "repeated" => {
+                    let Value::Integer(times) = &step[3] else {
+                        panic!("a repeated step holds a count");
+                    };
+                    let times = times.to_string().parse().expect("a count fits a usize");
+                    file(&path, utf8(&step[2]).repeat(times).as_bytes());
+                }
+                "link" => {
+                    symlink(utf8(&step[2]).replace("{dir}", dir), &path).expect("the link is made")
+                }
+                "fifo" => fifo(&path),
+                other => panic!("a step of kind {other}"),
+            }
+            if matches!(utf8(&step[0]).as_str(), "document" | "catalog" | "repeated") {
+                written.push(name);
+            }
+        }
+        Self { scratch, written }
+    }
+
+    fn dir(&self) -> &str {
+        self.scratch.0.to_str().expect("the scratch path is UTF-8")
+    }
+
+    /// `args` is the row's arguments with `{dir}` naming the scratch directory.
+    fn args(&self, row: &Object) -> Vec<OsString> {
+        items(at(row, "args"))
+            .iter()
+            .map(|arg| {
+                let arg = string(arg).to_os().expect("an argument encodes");
+                let bytes = arg.as_bytes();
+                let mut placed = Vec::new();
+                let mut at = 0;
+                while at < bytes.len() {
+                    if bytes[at..].starts_with(b"{dir}") {
+                        placed.extend_from_slice(self.dir().as_bytes());
+                        at += 5;
+                    } else {
+                        placed.push(bytes[at]);
+                        at += 1;
+                    }
+                }
+                OsString::from_vec(placed)
+            })
+            .collect()
+    }
+
+    /// `after` lists the scratch tree in the recorder's form: each entry's path, kind and detail, and for
+    /// a file outside `written` its text in place of the detail's null, then its mode.
+    fn after(&self) -> Value {
+        let mut found = Vec::new();
+        let mut pending = vec![PathBuf::new()];
+        while let Some(below) = pending.pop() {
+            for entry in fs::read_dir(self.scratch.0.join(&below)).expect("the directory lists") {
+                let name = below.join(entry.expect("the entry lists").file_name());
+                let path = self.scratch.0.join(&name);
+                let shown = name.to_str().expect("a name is UTF-8").to_owned();
+                let status = fs::symlink_metadata(&path).expect("the entry's status reads");
+                let kind = status.file_type();
+                let mut entry = vec![Value::String(Text::from(shown.as_str()))];
+                if kind.is_symlink() {
+                    let target = fs::read_link(&path).expect("the link reads");
+                    let target = target
+                        .to_str()
+                        .expect("a target is UTF-8")
+                        .replace(self.dir(), "{dir}");
+                    entry.extend([text("link"), text(&target)]);
+                } else if kind.is_dir() {
+                    pending.push(name.clone());
+                    entry.extend([text("dir"), Value::Null]);
+                } else if kind.is_fifo() {
+                    entry.extend([text("fifo"), Value::Null]);
+                } else if self.written.contains(&shown) {
+                    entry.extend([text("file"), Value::Null]);
+                } else {
+                    let bytes = fs::read(&path).expect("the file reads");
+                    let read = Text::from_os(OsStr::from_bytes(&bytes)).to_string();
+                    entry.extend([
+                        text(&placed(&read, self.dir())),
+                        Value::Integer(Integer::from(u64::from(
+                            status.permissions().mode() & 0o7777,
+                        ))),
+                    ]);
+                    entry.insert(1, text("file"));
+                }
+                found.push(entry);
+            }
+        }
+        found.sort_by(|left, right| string(&left[0]).cmp(string(&right[0])));
+        Value::Array(found.into_iter().map(Value::Array).collect())
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+fn judge_sha256() -> &'static str {
+    judges::digest("hit_gate").expect("the build holds the hit gate's digest")
+}
+
+/// `placed` writes `{dir}` for the scratch path and `{judge_sha256}` for the hit gate's digest, as the
+/// recorder writes them.
+fn placed(found: &str, dir: &str) -> String {
+    found
+        .replace(dir, "{dir}")
+        .replace(judge_sha256(), "{judge_sha256}")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Ran {
+    exit: u8,
+    out: String,
+    err: String,
+}
+
+/// `ran` runs `command` over `args` with the checkout's top, and writes `{dir}` and `{judge_sha256}` in
+/// its streams.
+fn ran(args: &[OsString], dir: &str) -> Ran {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&top(), args, &mut out, &mut err);
+    Ran {
+        exit,
+        out: placed(&String::from_utf8(out).expect("the output is UTF-8"), dir),
+        err: placed(&String::from_utf8(err).expect("the error is UTF-8"), dir),
+    }
+}
+
+fn recorded_ran(row: &Object) -> Ran {
+    let Value::Integer(exit) = at(row, "exit") else {
+        panic!("a row records its exit");
+    };
+    Ran {
+        exit: exit.to_string().parse().expect("an exit fits a u8"),
+        out: edited(&utf8(at(row, "stdout"))),
+        err: edited(&utf8(at(row, "stderr"))),
+    }
+}
+
+fn held(name: &str) -> Ran {
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    assert_eq!(found, recorded_ran(row), "{name}");
+    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
+    found
+}
+
+/// `held_to` runs the row `name` and holds its exit, standard output and scratch tree to the recorded
+/// ones, its standard error to the recorded one up to the first `split`, and its standard error whole
+/// to `own`, the entry's line with `{dir}` for the scratch path.
+fn held_to(name: &str, split: &str, own: &str) {
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    let recorded = recorded_ran(row);
+    assert_eq!(
+        (found.exit, &found.out),
+        (recorded.exit, &recorded.out),
+        "{name}"
+    );
+    let head = |err: &str| {
+        err.split_once(split)
+            .unwrap_or_else(|| panic!("{name}: {err:?} holds {split:?}"))
+            .0
+            .to_owned()
+    };
+    assert_eq!(head(&found.err), head(&recorded.err), "{name}");
+    assert_eq!(found.err, own, "{name}");
+    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
+}
+
+fn ids_of(path: &Path) -> Vec<Value> {
+    obligation_ids(path, Form::Text)
+        .expect("the catalog gives its ids")
+        .iter()
+        .cloned()
+        .collect()
+}
+
+fn lines(out: &str) -> Vec<Value> {
+    out.lines()
+        .map(|line| json::parse_unique(line).expect("each printed line is JSON"))
+        .collect()
+}
+
+fn object_of(pairs: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (key, value) in pairs {
+        object.insert(key, value);
+    }
+    Value::Object(object)
+}
+
+fn integer(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
+}
+
+#[test]
+fn the_committed_manifest_checks_and_judges_no_pass() {
+    let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
+    assert!(
+        committed == input("manifest"),
+        "the committed manifest is the recorded one; the rows are recorded again where it changes"
+    );
+    let catalog = Scratch::new("hit-gate-catalog");
+    file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
+    assert_eq!(
+        ids_of(&catalog.0.join("catalog.json")),
+        ids_of(&top().join(OBLIGATIONS)),
+        "the committed catalog holds the recorded ids"
+    );
+    let checked = held("check over the committed manifest in place");
+    let open = lines(&checked.out.replace('\n', " "));
+    let Value::Object(open) = &open[0] else {
+        panic!("check prints an object");
+    };
+    assert!(
+        items(at(open, "open")).contains(&text("the workload manifest declares no offered_rate"))
+    );
+    let judged = held("judge over the committed manifest in place");
+    assert_eq!(judged.exit, 1);
+    let receipt = json::parse_unique(&judged.out).expect("the receipt is JSON");
+    let receipt = members(&receipt);
+    assert_eq!(*at(receipt, "verdict"), text("handoff"));
+    let campaign = &items(at(
+        row("judge over the committed manifest in place"),
+        "steps",
+    ))[0];
+    assert_eq!(
+        *at(receipt, "campaign_sha256"),
+        text(&python::hexdigest(utf8(&items(campaign)[2]).as_bytes()))
+    );
+    assert_eq!(*at(receipt, "judge_sha256"), text("{judge_sha256}"));
+    for name in [
+        "a campaign of an empty list over the committed manifest in place",
+        "a campaign of a run whose block is true over the committed manifest in place",
+    ] {
+        assert_eq!(held(name).exit, 2, "{name}");
+    }
+    held_to(
+        "a campaign of an open brace over the committed manifest in place",
+        "is not JSON: ",
+        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: expected a key at byte 1\n",
+    );
+    held_to(
+        "a campaign of 100000 open brackets over the committed manifest in place",
+        "is not JSON: ",
+        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: nesting deeper than the reader takes at byte 1000\n",
+    );
+    let scheduled = held("schedule over the committed manifest in place");
+    assert_eq!(scheduled.exit, 2, "an undeclared protocol has no schedule");
+}
+
+#[test]
+fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
+    let found = held("the schedule of the filled manifest");
+    let filled = document_text("filled");
+    let digest = Text::from(python::hexdigest(filled.as_bytes()));
+    let seed = campaign_seed(&digest, &Text::from(MAIN), &Text::from(CANDIDATE))
+        .expect("the seed's key is UTF-8");
+    let head = object_of(vec![
+        ("campaign", text(&campaign_id(seed))),
+        ("seed", integer(seed)),
+    ]);
+    let filled = json::parse_unique(&filled).expect("the filled manifest is JSON");
+    let protocol = members(at(
+        members(at(members(&filled), "qualification")),
+        "protocol",
+    ));
+    let count = |key: &str| match at(protocol, key) {
+        Value::Integer(count) => count.to_string().parse().expect("a count fits a u32"),
+        other => panic!("{key} is a count, not {other:?}"),
+    };
+    let counts = Counts {
+        null_blocks: count("null_blocks"),
+        blocks: count("blocks"),
+        repeats: count("repeats"),
+    };
+    let cell = [
+        &Text::from("request-weighted"),
+        &Text::from("idle"),
+        &Text::from("0"),
+    ];
+    let positions =
+        schedule(&Text::from(seed.to_string()), cell, counts).expect("the key is UTF-8");
+    assert_eq!(positions.len(), 16);
+    let mut expected = vec![head];
+    expected.extend(positions.iter().map(|position| {
+        object_of(vec![
+            ("block", integer(position.block)),
+            ("slot", integer(u64::from(position.slot))),
+            ("repeat", integer(u64::from(position.repeat))),
+            ("arm", text(position.arm.name())),
+            ("null", Value::Bool(position.null)),
+        ])
+    }));
+    assert_eq!(lines(&found.out), expected);
+    let printed: String = expected
+        .iter()
+        .map(|line| json::line(line) + "\n")
+        .collect();
+    assert_eq!(
+        found.out, printed,
+        "each line's keys stand in the printed order"
+    );
+    for name in ["equal revisions", "an undeclared cell"] {
+        let refused = held(name);
+        assert_eq!((refused.exit, refused.out.as_str()), (2, ""), "{name}");
+    }
+}
+
+#[test]
+fn a_special_file_is_refused_instead_of_read() {
+    let found = held("a campaign that is a FIFO");
+    assert_eq!(found.exit, 2);
+    assert!(found.err.contains("not a regular file"), "{}", found.err);
+}
+
+#[test]
+fn a_manifest_the_lane_refuses_is_refused() {
+    let found = held("a manifest the lane refuses");
+    assert_eq!(found.exit, 2);
+    assert!(found.err.contains("top-level keys"), "{}", found.err);
+}
+
+/// `alone` gives the calling thread a file system context of its own and sets that context's umask
+/// to `mask`, so the process's umask stays as it is.
+fn alone(mask: u32) {
+    // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its own umask.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `umask` takes no pointer and sets the mask of the context that `unshare` gave this thread.
+    unsafe { libc::umask(mask) };
+}
+
+fn mask_of(name: &str) -> u32 {
+    match at(row(name), "mask") {
+        Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
+        other => panic!("a mask, not {other:?}"),
+    }
+}
+
+#[test]
+fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
+    for (name, mode) in [
+        ("a receipt over an earlier one under the mask 022", 0o644),
+        ("a receipt over an earlier one under the mask 002", 0o664),
+    ] {
+        let mask = mask_of(name);
+        assert_eq!(0o666 & !mask, mode, "{name}");
+        let found = std::thread::spawn(move || {
+            alone(mask);
+            held(name)
+        })
+        .join()
+        .expect("the row's thread ends");
+        assert_eq!((found.exit, found.out.as_str()), (1, ""), "{name}");
+        let after = items(at(row(name), "after"));
+        let receipt = after
+            .iter()
+            .map(items)
+            .find(|entry| utf8(&entry[0]) == "receipt.json")
+            .expect("the receipt stands");
+        assert_eq!(receipt[3], integer(u64::from(mode)), "{name}");
+    }
+    let linked = held("an output that is a link");
+    assert_eq!(linked.exit, 2);
+    let raised = items(at(row("an output under an absent directory"), "raised"));
+    assert_eq!(
+        raised.iter().map(utf8).collect::<Vec<_>>()[..2],
+        ["FileNotFoundError", "ENOENT"]
+    );
+    held_to(
+        "an output under an absent directory",
+        "hit-gate: refused: ",
+        &format!(
+            "hit-gate: refused: --output '{{dir}}/no/r' is not written: the sibling's create: {}\n",
+            utf8(&raised[2])
+        ),
+    );
+    let parent = held("an output with a parent step");
+    assert!(parent.err.contains("holds a `..` step"), "{}", parent.err);
+}
+
+#[test]
+fn the_real_lane_refuses_receipts_of_another_manifest() {
+    let arranged = Campaign::new();
+    let samples = arranged.samples_text(200, text("none"), None, &[]);
+    let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
+    for role in ["owner", "client"] {
+        arranged.edit_receipt(EPISODE, role, |hardware| {
+            let Value::Object(hardware) = hardware else {
+                panic!("a receipt's hardware section is an object");
+            };
+            hardware.insert("profile", text("hit-gate"));
+            hardware.insert("manifest_sha256", text(&"e".repeat(64)));
+        });
+        let path = arranged.receipt_path(EPISODE, role);
+        let mut receipt =
+            json::parse_unique(&fs::read_to_string(&path).expect("the receipt reads"))
+                .expect("the receipt is JSON");
+        let Value::Object(members) = &mut receipt else {
+            panic!("a receipt is an object");
+        };
+        members.insert("envelope", ENVELOPE.clone());
+        fs::write(&path, json::line(&receipt)).expect("the receipt is written");
+    }
+    run.insert("id", text("r"));
+    let refusal = admit(
+        &lane,
+        &arranged.document,
+        &Text::from(DIGEST),
+        &run,
+        &Text::from("r"),
+        &Text::from(MAIN),
+        SEED,
+    )
+    .expect_err("receipts of another manifest credit no run");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    let reason = format!(
+        "ran under manifest_sha256 '{}', not the current manifest's {DIGEST}",
+        "e".repeat(64)
+    );
+    let sentence = refusal.sentence().to_string();
+    assert!(
+        sentence.starts_with("run r is uncredited: role ") && sentence.ends_with(&reason),
+        "{sentence}"
+    );
+}
+
+/// The declared publish cell of the same manifest is the control.
+#[test]
+fn an_undeclared_cell_is_refused_beside_a_declared_one() {
+    let refused = held("an undeclared cell");
+    assert_eq!(
+        refused.err,
+        "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', 30)\n"
+    );
+    let declared = held("a declared publish cell");
+    assert_eq!((declared.exit, declared.out.lines().count()), (0, 17));
+}
+
+#[test]
+fn revisions_that_are_not_distinct_are_refused_beside_distinct_ones() {
+    for name in ["equal revisions", "an empty candidate"] {
+        let refused = held(name);
+        assert_eq!(
+            (refused.exit, refused.out.as_str(), refused.err.as_str()),
+            (
+                2,
+                "",
+                "hit-gate: refused: the schedule needs distinct main and candidate revisions\n"
+            ),
+            "{name}"
+        );
+    }
+    assert_eq!(held("the schedule of the filled manifest").exit, 0);
+}
+
+/// The committed manifest passes the check and declares no counts; the control declares its three
+/// counts.
+#[test]
+fn a_protocol_without_counts_is_refused_beside_declared_counts() {
+    for name in ["undeclared counts", "one undeclared count"] {
+        let refused = held(name);
+        assert_eq!(
+            (refused.exit, refused.out.as_str(), refused.err.as_str()),
+            (
+                2,
+                "",
+                "hit-gate: refused: the protocol declares no block or repeat counts\n"
+            ),
+            "{name}"
+        );
+    }
+    let declared = held("declared counts");
+    assert_eq!((declared.exit, declared.out.lines().count()), (0, 17));
+}
+
+/// Each row meets two or three refusals, and its recorded line names the first of the order check,
+/// cell, revisions, counts.
+#[test]
+fn the_schedule_refusals_come_in_the_scripts_order() {
+    for name in [
+        "a refused check ahead of an undeclared cell",
+        "an undeclared cell ahead of equal revisions and undeclared counts",
+        "equal revisions ahead of undeclared counts",
+    ] {
+        assert_eq!(held(name).exit, 2, "{name}");
+    }
+}
+
+#[test]
+fn a_share_is_read_as_python_3_9_reads_an_integer_text() {
+    for name in [
+        "a share of 4300 digits",
+        "a negative share",
+        "a share of 30 digits",
+    ] {
+        let found = held(name);
+        assert!(
+            found
+                .err
+                .starts_with("hit-gate: refused: the qualification declares no cell"),
+            "{name}: {}",
+            found.err
+        );
+    }
+    assert!(
+        held("a share of 4300 digits")
+            .err
+            .contains(&format!(", {})\n", "1".repeat(4300)))
+    );
+    let over = held("a share of 4301 digits");
+    assert!(over.err.starts_with(SCHEDULE_USAGE), "{}", over.err);
+    for name in [
+        "a share with a sign, an underscore and spaces",
+        "a share with leading zeros",
+        "a share of minus zero",
+        "a share of Arabic-Indic digits",
+    ] {
+        assert_eq!(held(name).exit, 0, "{name}");
+    }
+}
+
+/// The reader reads `-` and a non-ASCII digit as an option where the script reads a negative share:
+/// the row records the script's refusal of the cell, and the entry gives the reader's usage fault.
+#[test]
+fn a_negative_share_of_a_non_ascii_digit_is_a_usage_fault() {
+    let name = "a negative share of an Arabic-Indic digit";
+    let row = row(name);
+    assert_eq!(
+        recorded_ran(row).err,
+        "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', -5)\n"
+    );
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "{SCHEDULE_USAGE}\nhit-gate schedule: error: argument --permille: expected one argument\n"
+            ),
+        }
+    );
+}
+
+#[test]
+fn help_at_both_levels_prints_the_recorded_text() {
+    for name in [
+        "help",
+        "help of check",
+        "help of schedule",
+        "help of judge",
+        "help ahead of a refused manifest",
+    ] {
+        let found = held(name);
+        assert_eq!((found.exit, found.err.as_str()), (0, ""), "{name}");
+    }
+}
+
+#[test]
+fn the_usage_and_help_texts_are_the_recorded_ones() {
+    for (name, usage, help) in [
+        ("help", USAGE, HELP),
+        ("help of check", CHECK_USAGE, CHECK_HELP),
+        ("help of schedule", SCHEDULE_USAGE, SCHEDULE_HELP),
+        ("help of judge", JUDGE_USAGE, JUDGE_HELP),
+    ] {
+        assert_eq!(help, recorded_ran(row(name)).out, "{name}");
+        assert_eq!(
+            help.split_once("\n\n")
+                .expect("a help text opens with its usage")
+                .0,
+            usage,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_usage_fault_is_the_readers_and_comes_ahead_of_every_read() {
+    for name in [
+        "no command word",
+        "an unknown command word",
+        "a missing required option of schedule",
+        "a missing campaign",
+        "an unrecognized option",
+        "an ambiguous prefix",
+        "a share that is no integer over a refused manifest",
+    ] {
+        let found = held(name);
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{name}");
+        assert!(found.err.starts_with("usage: hit-gate "), "{name}");
+    }
+    assert_eq!(held("unique prefixes").exit, 0);
+}
+
+#[test]
+fn a_refused_manifest_catalog_or_campaign_is_the_refusal_line_alone() {
+    for name in [
+        "a manifest that is a directory, with a catalog that is one",
+        "a catalog that is a directory",
+        "a refused catalog in judge",
+    ] {
+        let found = held(name);
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{name}");
+    }
+    held_to(
+        "an absent manifest",
+        "is unreadable: ",
+        "hit-gate: refused: manifest '{dir}/absent' is unreadable: No such file or directory\n",
+    );
+    held_to(
+        "a catalog that is no JSON",
+        "is not JSON: ",
+        "hit-gate: refused: catalog {dir}/catalog.json is not JSON: expected a key at byte 1\n",
+    );
+    held_to(
+        "an absent campaign",
+        "is unreadable: ",
+        "hit-gate: refused: campaign '{dir}/campaign.json' is unreadable: No such file or directory\n",
+    );
+    assert_eq!(held("check over the filled manifest").exit, 0);
+}
+
+#[test]
+fn an_empty_output_prints_the_receipt_and_creates_no_file() {
+    let empty = held("an empty output");
+    let printed = held("a receipt on standard output");
+    assert_eq!((empty.exit, &empty.out), (1, &printed.out));
+    let row = row("an empty output");
+    assert!(
+        items(at(row, "after"))
+            .iter()
+            .all(|entry| utf8(&items(entry)[0]) != "receipt.json")
+    );
+    let arranged = Arranged::of(row);
+    let mut args = arranged.args(row);
+    *args.last_mut().expect("the row names an output") =
+        OsString::from(format!("{}/receipt.json", arranged.dir()));
+    let named = ran(&args, arranged.dir());
+    assert_eq!((named.exit, named.out.as_str()), (1, ""));
+    let written =
+        fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
+    assert_eq!(placed(&written, arranged.dir()), printed.out);
+}
+
+/// The control shows the output path refused alone, so the campaign's refusal comes first.
+#[test]
+fn a_refused_campaign_comes_ahead_of_a_refused_output() {
+    let found = held("a refused campaign ahead of a refused output");
+    assert!(
+        found.err.contains("the campaign is not an object"),
+        "{}",
+        found.err
+    );
+    let control = held("an output with a parent step");
+    assert!(control.err.contains("--output"), "{}", control.err);
+}
+
+#[test]
+fn a_revision_that_is_no_utf8_is_a_fault_the_entry_words() {
+    held_to(
+        "a main revision that is no UTF-8",
+        "hit-gate: refused: ",
+        "hit-gate: refused: the campaign seed's key holds a lone surrogate, which has no UTF-8 form\n",
+    );
+}
+
+#[test]
+fn the_verdict_pass_exits_0_and_every_other_verdict_exits_1() {
+    for (verdict, exit) in [
+        ("pass", 0),
+        ("handoff", 1),
+        ("inconclusive", 1),
+        ("fail", 1),
+    ] {
+        let receipt = object_of(vec![("verdict", text(verdict))]);
+        assert_eq!(verdict_exit(&receipt), exit, "{verdict}");
+    }
+}
+
+/// `Failing` returns its error from each write, or from each flush where `at_flush` holds.
+struct Failing {
+    at_flush: bool,
+}
+
+impl Write for Failing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.at_flush {
+            Ok(bytes.len())
+        } else {
+            Err(io::Error::other("the stream refuses"))
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.at_flush {
+            Err(io::Error::other("the stream refuses"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_failed_write_of_either_stream_exits_120() {
+    let name = "check over the filled manifest";
+    let arranged = Arranged::of(row(name));
+    let args = arranged.args(row(name));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(command(&top(), &args, &mut out, &mut err), 0);
+    for at_flush in [false, true] {
+        let mut err = Vec::new();
+        let exit = command(&top(), &args, &mut Failing { at_flush }, &mut err);
+        assert_eq!(
+            (exit, String::from_utf8(err).expect("UTF-8")),
+            (
+                120,
+                "hit-gate: standard output: the stream refuses\n".to_owned()
+            ),
+            "{at_flush}"
+        );
+        let help = [OsString::from("-h")];
+        assert_eq!(
+            command(&top(), &help, &mut Failing { at_flush }, &mut Vec::new()),
+            120
+        );
+        let unknown = [OsString::from("report")];
+        assert_eq!(
+            command(&top(), &unknown, &mut Vec::new(), &mut Failing { at_flush }),
+            120
+        );
+        let refused = row("equal revisions");
+        let arranged = Arranged::of(refused);
+        let mut out = Vec::new();
+        let exit = command(
+            &top(),
+            &arranged.args(refused),
+            &mut out,
+            &mut Failing { at_flush },
+        );
+        assert_eq!((exit, out.len()), (120, 0), "{at_flush}");
+    }
+}
