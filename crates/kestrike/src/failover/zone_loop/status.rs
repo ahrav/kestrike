@@ -29,10 +29,23 @@
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
 //!   `Enrolling` shard's step, the plan's holds report it. When
-//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` counting the reservations the
-//!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
-//!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
-//!   flight before the plan.
+//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` or at
+//!   `attach_starts_per_window`, the shard reads `Enrolling` with no blocker for that limit, and no status field
+//!   names the limit. [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
+//!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
+//!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
+//!   holds a unit and whose host's attach the tick ends passes the limit and adds none. The start window stops a
+//!   start whose new attach it does not hold yet: it counts the starts the loop holds inside the window and, ahead
+//!   of the start, each new attach of a charged fresh need or an admitted reservation that it did not hold. The
+//!   attach record of a shard in phase `Reserved` waits at `enroll_inflight_max` on another count: the units in
+//!   flight before the plan, less the unit of each shard the survey read whose slot host holds no live attach of
+//!   the active volume, and one for each attach record the plan took ahead of it, fresh need first, then by shard.
+//!   While a deploy phase is open ([`ZoneStatus::gate`] reads `Some`), the plan also leaves out the start, the
+//!   designation and the release of a shard that an unreleased transfer of the phase holds (TRANSFER-HOLD in
+//!   `plan`), and the survey drops the designation of a host that the deploy gate counts in flight, or that another
+//!   owner's unreleased transfer targets, for a shard whose owner host the gate counts in flight and the survey does
+//!   not read lost (`deploy::withhold`). Either way the shard keeps the state and blocker `Zone::assess` gave it,
+//!   and no member of [`Holds`] reports the step.
 //!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
 //!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
 //!   `Zone::choose` returns for a displacing slot host.
@@ -292,14 +305,15 @@ pub struct Holds {
     /// does not decode, and an absent record of a shard's active, spare or later-generation replacement volume,
     /// count as answered and a census that does not decode does not.
     pub warm_up: bool,
-    /// The lost or unknown hosts the directory has not retired, draining hosts included, outnumber the hosts of its
-    /// largest placement partition (`Directory::largest_partition`, which leaves retired hosts out), and the lost or
-    /// unknown active hosts exceed the configured fraction `host_hold` of the active hosts.
+    /// The lost or unknown hosts of the directory's zone that the directory has not retired, draining hosts included,
+    /// outnumber the hosts of that zone's largest placement partition (`Directory::largest_partition`, which leaves
+    /// retired hosts out), and the zone's lost or unknown active hosts exceed the configured fraction `host_hold` of
+    /// its active hosts.
     pub zone_host: bool,
     pub operator: bool,
 }
 
-/// `VerdictCounts` counts every host of the zone's directory by its verdict for the tick, retired hosts as lost. The
+/// `VerdictCounts` counts every host of the directory's zone by its verdict for the tick, retired hosts as lost. The
 /// totals merge the two cohorts [`Holds::zone_host`] reads: its partition test counts the lost or unknown hosts the
 /// directory has not retired, and its fraction counts the lost or unknown active hosts against the active hosts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

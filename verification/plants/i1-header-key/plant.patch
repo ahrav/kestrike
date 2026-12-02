@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/storage/record/header.rs b/crates/kestrike/src/storage/record/header.rs
+index 85cf7f2c..22f69ef8 100644
+--- a/crates/kestrike/src/storage/record/header.rs
++++ b/crates/kestrike/src/storage/record/header.rs
+@@ -440,7 +440,7 @@ pub(crate) fn check_header<'a>(
+ 
+ /// Whether a reader of session `reader` accepts a record whose header names `found` for the index entry naming `named`: the keys are equal and [`accepts`] holds.
+ pub(crate) fn admits(found: &RecordIdentity, named: &RecordIdentity, reader: u64) -> bool {
+-    found.key == named.key && accepts(compared(found), compared(named), reader)
++    accepts(compared(found), compared(named), reader)
+ }
+ 
+ /// The allocation word, session and cache version of `identity`, the words [`accepts`] compares.

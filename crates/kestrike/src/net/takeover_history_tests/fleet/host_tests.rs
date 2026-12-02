@@ -569,9 +569,9 @@ fn without_refused_takeovers(report: &Report, rounds: std::ops::Range<u64>) -> R
 /// A sweep row fills the one longer gap between the outage's refused takeovers
 /// (`takeover-refused-in-store-outage`) only for a takeover the report bears out whole. On root 1 the gap holds the
 /// sweeps of s0 and s1, each the recovery sweep of H3's takeover of that shard, and the run passes. Four copies each
-/// change one fact of s1's takeover and read the witness missing. `twice` logs the takeover a second time, its
-/// requests added to its actor's whole-run counts, and splits its sweep row in two, so two takeovers returned one
-/// tenure. `unactivated` removes that tenure from s1's activations. `misreturned` raises by one the attempt count
+/// change one fact of s1's takeover and read the witness missing. `twice` logs the takeover a second time a round
+/// later, with a returned row of its own in the hosts' log and its requests added to its actor's whole-run counts,
+/// and splits its sweep row in two, so two takeovers returned one tenure. `unactivated` removes that tenure from s1's activations. `misreturned` raises by one the attempt count
 /// of the target the takeover's recovery returned, the fact that ties the tenure it served to its one write of the
 /// shard record: the target keeps its generation, which the record clause of the row's judgment reads
 /// (`oracles::admitted`), so the copy stops at the write clause alone. `elsewhere` files the tenure's recovery
@@ -605,7 +605,21 @@ fn a_sweep_row_fills_the_refused_takeovers_gap_only_for_a_takeover_the_report_be
         total.writes += sent.writes;
         total.stopped += sent.stopped;
     }
-    log.incarnations.push(take.clone());
+    // The second log stands a round later with a returned row of its own, logged after the window's firing: the
+    // firing judgment binds one run that acquired a tenure to one returned row of its round, shard and host, so a
+    // copy at the takeover's own round stops there, ahead of the sweep row's judgment.
+    let mut again = take.clone();
+    again.round += 1;
+    log.incarnations.push(again);
+    let of_s1 = (take.round, take.shard, take.host);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s1);
+    let returned = hosts::Attempt {
+        round: take.round + 1,
+        firings: report.degraded.firings.len(),
+        ..row.expect("the returned takeover of s1").clone()
+    };
+    twice.hosts.takeovers.push(returned);
     let half = then + (to - then) / 2;
     assert!(then < half && half < to);
     (twice.hosts.sweeps).splice(1..2, [(2, then, half), (2, half, to)]);
@@ -699,9 +713,11 @@ fn a_sweep_row_fills_the_refused_takeovers_gap_only_under_the_record_its_takeove
 /// taken off the taker's counts of the whole run and of the store window's two closing snapshots, the one gap is
 /// wider than the sweeps of s0 and s1, and the witness `takeover-refused-in-store-outage` is missing. `partitioned`
 /// replaces s0's row in that report with four rows that divide the wider gap and logs s0's takeover three times
-/// more, each copy with an empty request list, so every row has a takeover at its place. `foreign` renames s1's
+/// more, each copy with an empty request list, a round after the one before it and with a returned row of its own
+/// in the hosts' log, so every row has a takeover at its place. `foreign` renames s1's
 /// row of the passing report to s5, which H4 serves for the whole run, and adds a takeover of s5 on its standby,
-/// H1, with an empty request list, and the recovery of its tenure on that host. Each made row lasts at most the
+/// H1, with an empty request list, its returned row in the hosts' log with a witness addressed for it, and the
+/// recovery of its tenure on that host. Each made row lasts at most the
 /// rounds a sweep may. Both copies read the witness missing.
 #[test]
 fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_hand() {
@@ -752,9 +768,24 @@ fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_h
         "{rows:?}"
     );
     partitioned.hosts.sweeps.splice(0..1, rows);
+    // Each copy stands a round after the one before it with a returned row of its own, logged after the window's
+    // firing: the firing judgment binds one run that acquired a tenure to one returned row of its round, shard and
+    // host.
     let mut copy = take_of(1);
     copy.sent.clear();
-    (partitioned.degraded.restarts.incarnations).extend([copy.clone(), copy.clone(), copy]);
+    let of_s0 = (copy.round, copy.shard, copy.host);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s0);
+    let row = row.expect("the returned takeover of s0");
+    for _ in 0..3 {
+        copy.round += 1;
+        partitioned.hosts.takeovers.push(hosts::Attempt {
+            round: copy.round,
+            firings: report.degraded.firings.len(),
+            ..row.clone()
+        });
+        (partitioned.degraded.restarts.incarnations).push(copy.clone());
+    }
 
     let mut foreign = report.clone();
     let (standby, host) = (
@@ -771,6 +802,25 @@ fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_h
     made.volume = report.shards[S5].placement.volume;
     made.sent.clear();
     foreign.hosts.sweeps[1].0 = made.shard;
+    // The made takeover's returned row, logged after the window's firing as the cell's third is, and a witness
+    // addressed on its host by its round, counted as the fleet counts each witness it writes a row for: the firing
+    // judgment binds each takeover that acquired a tenure to a returned row, and each returned row to a witness.
+    let of_s1 = (made.round, 2, H3);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s1);
+    let returned = hosts::Attempt {
+        shard: made.shard,
+        host: made.host,
+        firings: report.degraded.firings.len(),
+        ..row.expect("the returned takeover of s1").clone()
+    };
+    foreign.hosts.takeovers.push(returned);
+    let mut witnesses = report.hosts.addressed_witnesses.iter();
+    let witness =
+        witnesses.find(|&&(at, host, shard, _)| at <= made.round && (shard, host) == (2, H3));
+    let &(at, .., target) = witness.expect("a witness addressed for s1's takeover by its round");
+    (foreign.hosts.addressed_witnesses).push((at, made.host, made.shard, target));
+    foreign.hosts.addressed += 1;
     foreign.degraded.restarts.incarnations.push(made);
     let recoveries = &report.shards[1].recoveries;
     let recovery = recoveries.iter().find(|of| of.tenure == tenure);

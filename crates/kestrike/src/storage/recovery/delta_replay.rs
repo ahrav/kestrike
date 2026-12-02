@@ -66,8 +66,9 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
-    /// The LSNs at or above their suffix's certified end whose block passes every check of the other block-write
-    /// encoding.
+    /// The LSNs at or above their suffix's certified end whose block passes the other block-write encoding's checks
+    /// of its length, record header and chunk checksum and, for the sealed encoding, its sector stamps
+    /// (`delta::verifies`); the check parses no part.
     pub other: Vec<u64>,
 }
 
