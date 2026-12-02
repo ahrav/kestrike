@@ -430,7 +430,7 @@ fn tenure_on(
 }
 
 /// A suffix record.
-type SuffixRecord = super::super::super::recovery::delta::Record;
+pub(crate) type SuffixRecord = super::super::super::recovery::delta::Record;
 
 /// The suffix record of `entry`'s eviction.
 pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
@@ -609,6 +609,21 @@ pub(crate) fn suffix_block(
         lsn,
     };
     let blocks = super::super::super::recovery::delta_tests::packed_as(block, records);
+    assert_eq!(blocks.len(), 1);
+    blocks[0].to_vec()
+}
+
+pub(crate) fn sealed_suffix_block(
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
+    let block = super::super::super::recovery::delta::Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_sectored_at(block, 0, records);
     assert_eq!(blocks.len(), 1);
     blocks[0].to_vec()
 }
