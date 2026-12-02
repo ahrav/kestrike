@@ -299,7 +299,7 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
         capture: CAPTURE,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
