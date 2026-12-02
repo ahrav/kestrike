@@ -388,7 +388,8 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 ///
 /// If either output pipe is missing, `drained` returns `InvalidInput` and leaves `child.stdout` and
 /// `child.stderr` unchanged. `drained` propagates other errors from `look`, the wait, `fcntl`,
-/// `poll`, or a read. On error, the caller terminates and reaps a child that still runs.
+/// `poll`, or a read. On error, the caller terminates and reaps a child that still runs; after a look
+/// returned `ECHILD`, the child's pid can name another process, and the caller sends it no signal.
 pub(crate) fn drained(
     child: &mut Child,
     look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,

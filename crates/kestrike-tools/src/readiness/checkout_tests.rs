@@ -223,16 +223,43 @@ fn the_environment_s_git_dir_selects_the_checkout_read() {
         ""
     );
     assert_eq!(read(&clean.0), texts(&[]));
-    let mut equals = environ();
+}
+
+/// `modified_files` faults on the name `GIT=DIR` before the stand-in `git` writes its marker. The
+/// control run replaces `GIT=DIR` with `GIT_DIR`, so the marker distinguishes name validation from a
+/// failure to launch the stand-in.
+#[test]
+fn a_name_with_an_equals_sign_starts_no_git() {
+    let scratch = Scratch::new("checkout-equals");
+    let marker = scratch.0.join("ran");
+    let mut environ = stand_in(
+        &scratch,
+        &format!("printf ran >> '{}'", marker.display()),
+        "exit 0",
+    );
+    let mut equals = environ.clone();
     equals.push((OsString::from("GIT=DIR"), OsString::from("x")));
     assert_eq!(
-        refused(modified_files(&clean.0, &equals)),
+        refused(modified_files(&scratch.0, &equals)),
         (Kind::Fault, "illegal environment variable name".to_owned())
     );
+    assert!(!marker.exists(), "no git started");
+    environ.push((OsString::from("GIT_DIR"), OsString::from("x")));
+    assert_eq!(modified_files(&scratch.0, &environ), texts(&[]));
+    assert!(marker.exists(), "the stand-in started");
+}
+
+fn runs(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("State:"))
+            .is_some_and(|state| !state.trim_start().starts_with('Z'))
+    })
 }
 
 fn running(child: &Child) -> bool {
-    Path::new(&format!("/proc/{}", child.id())).exists()
+    runs(child.id())
 }
 
 /// Redirecting both output streams lets the reader reach the wait while `git` is still running. The
@@ -386,18 +413,15 @@ fn a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for() {
     let began = Instant::now();
     let names = modified_files(&scratch.0, &environ);
     let took = began.elapsed();
-    let holders: Vec<String> = fs::read_to_string(&started)
+    let holders: Vec<u32> = fs::read_to_string(&started)
         .expect("the stand-ins recorded their holders")
         .split_whitespace()
-        .map(str::to_owned)
+        .map(|pid| pid.parse().expect("a holder's id is a number"))
         .collect();
     assert_eq!((names, holders.len()), (texts(&["seen.txt"]), 2));
     assert!(took < Duration::from_secs(10), "{took:?}");
-    for pid in &holders {
-        assert!(
-            Path::new(&format!("/proc/{pid}")).exists(),
-            "the holder {pid} runs on behind the read"
-        );
+    for &pid in &holders {
+        assert!(runs(pid), "the holder {pid} runs on behind the read");
     }
     fs::remove_file(&live).expect("the first holders end");
 

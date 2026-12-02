@@ -528,6 +528,15 @@ fn shell(script: &str) -> Child {
 
 type Drained = (Option<ExitStatus>, Vec<u8>, Vec<u8>);
 
+fn runs(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("State:"))
+            .is_some_and(|state| !state.trim_start().starts_with('Z'))
+    })
+}
+
 fn drained_by(child: &mut Child) -> Drained {
     drained(child, &mut Child::try_wait).expect("the child's outputs are read")
 }
@@ -659,10 +668,8 @@ fn a_process_that_holds_the_pipes_behind_the_exit_is_not_waited_for() {
     assert_eq!(status.map(|status| status.success()), Some(true));
     assert_eq!(stdout, b"done");
     let holder = fs::read_to_string(&started).expect("the holder's id is recorded");
-    assert!(
-        Path::new(&format!("/proc/{}", holder.trim())).exists(),
-        "the holder {holder} still runs"
-    );
+    let holder: u32 = holder.trim().parse().expect("the holder's id is a number");
+    assert!(runs(holder), "the holder {holder} still runs");
     fs::remove_file(&live).expect("the first holder is ended");
 
     fs::write(&live, "").expect("the holder's file is made");
