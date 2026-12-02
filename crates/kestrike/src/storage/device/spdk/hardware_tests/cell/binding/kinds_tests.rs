@@ -619,19 +619,19 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         body.find(first).unwrap() < body.find(then).unwrap()
     };
     assert!(after(
-        "\nfn owned(",
-        "kind(binder(&exercise.base))?;",
+        "\nfn served(",
+        "match kind(binder(&exercise.base)) {",
         "tenure(exercise"
     ));
     assert!(after(
         "\nfn launched(",
         "match kind(binder(base)) {",
-        "prepared_by(base, 0)"
+        "super::measure::settled(&base.state, 0)"
     ));
     assert!(after(
-        "fn stop_of(",
-        "match kind(binder(&base)) {",
-        "stop_as("
+        "fn stop_by(",
+        "match kind(binder(base)) {",
+        "stop_run("
     ));
 
     let record = Record::sample();
