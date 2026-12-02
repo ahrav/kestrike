@@ -1,6 +1,6 @@
 //! Through a session replacement, a GET of the replaced
 //! session ends `SessionMismatch` at once, `Incomplete` when the application holds one of its fragments and
-//! `Failed` when it handed out nothing; the client decides both (`Decider::Session`) and sends no CANCEL
+//! `Failed` when it handed out nothing; the client decides both (`Decider::Session`) and queues no CANCEL
 //! for either; a successor on the same key is admitted and served to exact bytes; the held fragment keeps
 //! its bytes.
 //!
@@ -11,8 +11,10 @@
 //! undecided at the owner and at the client.
 //!
 //! - `a_replacement_ends_both_undecided_gets_session_mismatch_at_the_activation`: `Client::session` opens
-//!   a second session and the rounds run until the READY activates it. The outcomes are read in that
-//!   turn, long before either GET's 30-second wait. The owner then counts both requests draining. The
+//!   a second session and the rounds run until the READY activates it. Both GETs read undecided right
+//!   after `Client::session` and after each turn of the handshake, while the first session still serves
+//!   them. The outcomes are read in the READY's turn, long before either GET's 30-second wait, and each
+//!   carries that poll's time as the time it was decided. The owner then counts both requests draining. The
 //!   second GET's read returns, and the successor runs beside the first GET's draining custody: the owner
 //!   refuses a successor issued beside both draining requests with `Pressure(RequestPressure)`, since each
 //!   draining request keeps its share of the peer's cap.
@@ -47,12 +49,22 @@ struct Observed {
     owner_active_before: u32,
     /// The session state right after `Client::session`, when the run replaces.
     opening: Option<SessionState>,
-    /// The outcome of the first and the second GET, and who decided it, in the turn the READY activated
-    /// the second session, or after the control's rounds.
-    after: [Option<(Outcome, Decider)>; 2],
-    /// CANCEL frames seen leaving the client from the last step on.
+    /// The outcomes of the first and the second GET right after `Client::session` and at the end of each
+    /// turn that left the second session `Opening`: the turns that carry its HELLO, CHALLENGE and CONFIRM.
+    /// Empty in the control.
+    while_opening: Vec<[Option<Outcome>; 2]>,
+    /// The time of the poll that took the READY and left the second session `Active`.
+    activated_us: Option<u64>,
+    /// The outcome of the first and the second GET, who decided it and the time it was decided at, read
+    /// in the turn the READY activated the second session, or after the control's rounds.
+    after: [Option<(Outcome, Decider, u64)>; 2],
+    /// CANCEL frames seen leaving the client during the last step's rounds.
     cancels: usize,
-    /// The held fragment still reads the bytes it had.
+    /// Datagrams and frames the client's polls counted as dropped during the last step's rounds: a
+    /// datagram it refused, or a frame it left unsent because the frame's session had ended.
+    dropped: u32,
+    /// The held fragment still reads the bytes it had, read after the last round of the run, just before
+    /// the fragment drops.
     fragment_kept_its_bytes: bool,
     /// Requests the owner counted active and draining after the last step.
     owner_after: (u32, u32),
@@ -133,7 +145,12 @@ fn observe(replace: bool) -> Observed {
         client.session(turn * 100);
         client.state()
     });
-    let mut cancels = 0;
+    let mut while_opening = Vec::new();
+    if replace {
+        while_opening.push([client.outcome(first), client.outcome(second)]);
+    }
+    let mut activated_us = None;
+    let (mut cancels, mut dropped) = (0, 0);
     let mut turn = turn;
     for _ in 0..if replace { 5_000 } else { CONTROL_ROUNDS } {
         let (now, net) = (turn * 100, &nets[0]);
@@ -141,7 +158,7 @@ fn observe(replace: bool) -> Observed {
             Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
             // Each CANCEL is counted in flight right after the client's poll sends it, before the owner can take it.
             Act::new(Actor::Client(0), &mut || {
-                let _ = client.poll(now);
+                dropped += client.poll(now).dropped;
                 net.borrow_mut().retain(1, |datagram| {
                     let cancel = parse(Crc32c::detect(), datagram, false)
                         .is_ok_and(|frame| frame.header().kind == Kind::Cancel);
@@ -154,16 +171,19 @@ fn observe(replace: bool) -> Observed {
         ]);
         turn += 1;
         if replace && client.state() == SessionState::Active {
+            activated_us = Some(now);
             break;
+        }
+        if replace {
+            while_opening.push([client.outcome(first), client.outcome(second)]);
         }
     }
     let after = [first, second].map(|id| {
         client
             .terminal(id)
-            .map(|terminal| (terminal.outcome, terminal.decided_by))
-            .filter(|(outcome, _)| client.outcome(id) == Some(*outcome))
+            .map(|terminal| (terminal.outcome, terminal.decided_by, terminal.decided_us))
+            .filter(|(outcome, _, _)| client.outcome(id) == Some(*outcome))
     });
-    let fragment_kept_its_bytes = fragment.bytes() == &fragment_bytes[..];
     let owner_after = (owner.census().active, owner.census().draining);
     let mut owner_beside = None;
 
@@ -235,6 +255,9 @@ fn observe(replace: bool) -> Observed {
         50,
         |_| false,
     );
+    // Read once every transfer of the run is over: the replacement and the successor's transfer, or in the
+    // control both GETs' completions.
+    let fragment_kept_its_bytes = fragment.bytes() == &fragment_bytes[..];
     drop(second_fragment);
     drop(fragment);
     Observed {
@@ -243,8 +266,11 @@ fn observe(replace: bool) -> Observed {
         before,
         owner_active_before,
         opening,
+        while_opening,
+        activated_us,
         after,
         cancels,
+        dropped,
         fragment_kept_its_bytes,
         owner_after,
         owner_beside,
@@ -279,25 +305,43 @@ fn a_replacement_ends_both_undecided_gets_session_mismatch_at_the_activation() {
         Some(SessionState::Opening),
         "premise: the second session's handshake began"
     );
+    let Some(activated_us) = seen.activated_us else {
+        panic!("premise: the READY activated the second session: {seen:?}");
+    };
+    assert!(
+        seen.while_opening.len() >= 3,
+        "premise: the handshake took turns between Client::session and the READY: {seen:?}"
+    );
     // Judgment.
+    assert_eq!(
+        seen.while_opening,
+        vec![[None, None]; seen.while_opening.len()],
+        "both GETs stay undecided after Client::session and through every turn of the handshake before the READY"
+    );
     assert_eq!(
         seen.after,
         [
             Some((
                 Outcome::Incomplete(Status::SessionMismatch),
-                Decider::Session
+                Decider::Session,
+                activated_us
             )),
-            Some((Outcome::Failed(Status::SessionMismatch), Decider::Session)),
+            Some((
+                Outcome::Failed(Status::SessionMismatch),
+                Decider::Session,
+                activated_us
+            )),
         ],
-        "the replaced GETs end SessionMismatch in the turn the READY activates the new session: Incomplete after a fragment, Failed after none"
+        "the replaced GETs end SessionMismatch in the turn the READY activates the new session, decided at that poll's time: Incomplete after a fragment, Failed after none"
     );
     assert_eq!(
-        seen.cancels, 0,
-        "the client sends no CANCEL for a GET its session's end decided"
+        (seen.cancels, seen.dropped),
+        (0, 0),
+        "the client sends no CANCEL for a GET its session's end decided, and queues none: a queued one would count as dropped, unsent under the ended session"
     );
     assert!(
         seen.fragment_kept_its_bytes,
-        "the held fragment keeps its bytes"
+        "the held fragment keeps its bytes through the replacement and the successor's transfer"
     );
     assert_eq!(
         seen.owner_after,
@@ -336,14 +380,25 @@ fn without_a_replacement_both_gets_stay_undecided_and_complete_once_their_reads_
         seen.owner_active_before, 2,
         "premise: the owner serves both GETs"
     );
-    assert_eq!(seen.opening, None);
+    assert_eq!(
+        (seen.opening, &seen.while_opening, seen.activated_us),
+        (None, &Vec::new(), None),
+        "premise: the control opens no second session"
+    );
     assert_eq!(
         seen.after,
         [None, None],
         "with no replacement neither GET is decided while its read is held"
     );
-    assert_eq!(seen.cancels, 0);
-    assert!(seen.fragment_kept_its_bytes);
+    assert_eq!(
+        (seen.cancels, seen.dropped),
+        (0, 0),
+        "the control's rounds send no CANCEL and drop nothing"
+    );
+    assert!(
+        seen.fragment_kept_its_bytes,
+        "the held fragment keeps its bytes while both GETs complete"
+    );
     assert_eq!(
         (seen.owner_after, seen.owner_beside),
         ((2, 0), None),
