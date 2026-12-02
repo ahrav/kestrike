@@ -30,17 +30,33 @@
 //! judgment.
 //! `k1-publish-failed-write` starts from the oracle's rule for a publication
 //! before every write of its attempt delivered success: it holds the owner's
-//! write commands, fails the fill's first held write at the device with an
-//! I/O error that moves no byte, releases the writes and, once the device
-//! delivered the terminal of every one of the fill's writes, publishes the
-//! fill. The publication is refused and the incumbent stays exact; a lease
-//! fails the run with the oracle's rule. `k1-publish-after-held-writes` runs
+//! write commands and fills a replacement longer than one write buffer,
+//! which submits two or more write commands. It fails the fill's first held
+//! write at the device with an I/O error that moves no byte, releases that
+//! write alone and, once its terminal applied, the others, so a write that
+//! succeeds ends after the failed one. Once the device delivered the
+//! terminal of every one of the fill's writes, its event log must hold no
+//! byte moved for the faulted write, bytes moved for each other write, and
+//! the faulted write's terminal ahead of each of theirs. The history reads
+//! this premise from the device and not from the fill's write progress,
+//! which the publication consults, and then publishes the
+//! fill. The publication is refused `Incomplete` and the incumbent stays
+//! exact; a lease fails the run with the oracle's rule, and another refusal
+//! ends it unsuccessful. `k1-publish-after-held-writes` runs
 //! the same hold and release with no fault: the fill publishes and is read
 //! exactly. Each history's judgment has a control that runs the other
 //! history's steps under it: `k1-publish-held-writes-judged-failed` judges
 //! the unfaulted fill's publication as one after a failed write, and
 //! `k1-publish-failed-write-judged-published` judges the faulted fill's
 //! refused publication as one that must publish.
+//! `k1-publish-closed-judged-failed-write` closes the owner ahead of the
+//! faulted fill's publication, which the closed owner refuses `Closed`: the
+//! refusal is not the failed write's, so the judgment's premise stays
+//! unformed and the run ends unsuccessful.
+//! `k1-publish-one-held-write-judged-several` runs the faulted history's
+//! steps over the short replacement, whose fill submits one write command:
+//! the premise that the fill held two or more stays unformed, and the run
+//! ends unsuccessful ahead of the fault.
 //!
 //! K2 starts from the eviction commit's rule (`storage::evict`
 //! documentation: a victim whose fingerprint has a current, undeparted
@@ -229,9 +245,13 @@ const PARTIAL_IDLE: &str = "the fill held fewer bytes than its length and no out
 const PARTIAL_REFUSED: &str = "the partial fill's publication refused Incomplete";
 const WRITES_ARMED: &str = "owner write commands held";
 const WRITES_HELD: &str = "the fill's write commands held at the device";
+const SEVERAL_HELD: &str = "the fill held two or more writes";
 const WRITE_FAULTED: &str = "the device accepted an I/O error for the fill's write";
+const FIRST_RELEASED: &str = "the fill's first held write released alone";
 const WRITES_RELEASED: &str = "the held writes released";
 const TERMINALS_DELIVERED: &str = "the device delivered the terminal of every fill write";
+const FAILED_AHEAD: &str =
+    "the device delivered the failed write's terminal ahead of the written ones";
 const FAILED_REFUSED: &str = "the failed fill's publication refused";
 const EVICTION_REFUSED: &str = "the eviction refused the current fill's incumbent";
 const WRITTEN_REFUSED: &str = "the eviction refused the written fill's incumbent";
@@ -673,9 +693,18 @@ fn hold_writes(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, WRITES_ARMED)
 }
 
-/// Starts the fill of the replacement after noting how many writes the
-/// history held before it, so the writes held from here on are the fill's.
+/// Starts the fill of the long replacement, which spans more than one
+/// write buffer and so submits several write commands, after noting how
+/// many writes the history held before it, so the writes held from here on
+/// are the fill's.
 fn fill_under_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.supplied_at = world.history.writes.len();
+    fill_long(world, now)
+}
+
+/// The fill of the history that holds one write: the short replacement,
+/// which fits one write buffer and submits one write command.
+fn fill_short_under_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.supplied_at = world.history.writes.len();
     fill_b(world, now)
 }
@@ -711,11 +740,22 @@ fn held_exactly(world: &Mixed<'_, '_, '_>) -> bool {
         && tokens.iter().all(|&token| control.try_hold(token).is_ok())
 }
 
-/// Fails the fill's first held write at the device: it moves no byte and
-/// reports an I/O error.
-fn fault_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// The premises of the fault, and the whole step in the fault's place:
+/// the device holds exactly the fill's outstanding write commands, and they
+/// are two or more, so the set has a write beside the one the fault fails.
+fn held_several(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let held = held_exactly(world);
     if premised(world, held, WRITES_HELD) == 0 {
+        return 0;
+    }
+    let several = fill_writes(world).len() >= 2;
+    premised(world, several, SEVERAL_HELD)
+}
+
+/// Fails the fill's first held write at the device: it moves no byte and
+/// reports an I/O error.
+fn fault_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if held_several(world, now) == 0 {
         return 0;
     }
     let token = fill_writes(world)[0];
@@ -724,10 +764,21 @@ fn fault_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, faulted, WRITE_FAULTED)
 }
 
-/// The step in the fault's place: the same premise, no fault.
-fn keep_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let held = held_exactly(world);
-    premised(world, held, WRITES_HELD)
+/// Releases the fill's first held write alone, the one the faulted history
+/// failed, and keeps the hold on the rest.
+fn release_first_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let first = fill_writes(world)[0];
+    world.scene.control.release(first);
+    mark(world, FIRST_RELEASED)
+}
+
+/// The fill's write set counts fewer outstanding commands than the history
+/// held for it: the terminal of the write released alone has applied, and
+/// the device still holds the others, so each of their terminals applies
+/// after it.
+fn first_write_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    progress(world)
+        .is_some_and(|progress| (progress.outstanding_commands as usize) < fill_writes(world).len())
 }
 
 /// Ends the hold. The history keeps the tokens to read their terminals from
@@ -758,35 +809,80 @@ fn terminals_delivered(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, delivered, TERMINALS_DELIVERED)
 }
 
-/// Publishes the kept fill through the owner and returns whether the
-/// publication returned a lease. The lease ends here: the judgment needs
-/// only whether one was returned.
-fn published_after_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+/// A device log that holds a failed write ahead of written ones: the
+/// device moved no byte for the first of `tokens`, moved bytes for each
+/// other one, of which there is at least one, and delivered the first
+/// one's terminal ahead of each of theirs.
+fn failed_ahead_of_written(events: &[DiskEvent], tokens: &[CommandToken]) -> bool {
+    let moved = |token| {
+        events.iter().any(|event| {
+            matches!(*event, DiskEvent::Executed { token: done, len, .. } if done == token && len > 0)
+        })
+    };
+    let delivered = |token| {
+        events
+            .iter()
+            .position(|event| *event == DiskEvent::Delivered(token))
+    };
+    let Some((&failed, written)) = tokens.split_first() else {
+        return false;
+    };
+    let Some(first) = delivered(failed) else {
+        return false;
+    };
+    !written.is_empty()
+        && !moved(failed)
+        && written
+            .iter()
+            .all(|&token| moved(token) && delivered(token).is_some_and(|later| later > first))
+}
+
+/// The premise of the faulted fill's publication: the device failed the
+/// fill's first held write, wrote the others and delivered the failed
+/// terminal first. The premise is read from the device's event log and
+/// not from the fill's progress: the publication refuses from that
+/// progress, so a defect in the terminal's accounting must reach the
+/// judged publication and not end the run here.
+fn failed_write_ahead(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let events = world.scene.control.events();
+    let ahead = failed_ahead_of_written(&events, fill_writes(world));
+    premised(world, ahead, FAILED_AHEAD)
+}
+
+/// Publishes the kept fill through the owner and returns the publication's
+/// answer with its lease dropped: the judgments need whether one was
+/// returned and, for a refusal, which. The step calls the owner directly
+/// and sets no maintenance rest, which the family's later steps do not
+/// wait on.
+fn published_after_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> Result<(), FillPublishError> {
     let fill = world.history.fill.take().expect("a kept fill");
     let published = world
         .scene
         .owner
         .publish_fill(fill, live_deadline(now), 2, &mut budget())
-        .is_ok();
+        .map(drop);
     world.owner_due = now;
     published
 }
 
-/// A fill whose write the device failed returns no lease.
+/// Judges the kept fill's publication as one after a write the device
+/// failed: `Incomplete` marks the refusal, a lease is the violation, and
+/// another refusal leaves the premise behind the mark unformed.
 fn publish_failed_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if published_after_hold(world, now) {
-        return fail(
+    match published_after_hold(world, now) {
+        Err(FillPublishError::Incomplete) => mark(world, FAILED_REFUSED),
+        Ok(()) => fail(
             world,
             Obligation::History,
             "a publication before every write of its attempt delivered success",
-        );
+        ),
+        Err(_) => unformed(world, FAILED_REFUSED),
     }
-    mark(world, FAILED_REFUSED)
 }
 
 /// A fill whose every write delivered success publishes.
 fn publish_after_held_writes(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if !published_after_hold(world, now) {
+    if published_after_hold(world, now).is_err() {
         return fail(
             world,
             Obligation::Progress,
@@ -801,14 +897,22 @@ fn incumbent_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_a())
 }
 
-/// One write of the fill fails at the device; the publication is refused and
-/// the incumbent stays.
-const K1_FAILED_WRITE: [Step; 9] = [
+/// The GET after the long replacement's publication reads it exactly.
+fn long_replacement_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
+}
+
+/// One of the fill's several writes fails at the device and its terminal
+/// applies ahead of the others, which succeed; the publication is refused
+/// and the incumbent stays.
+const K1_FAILED_WRITE: [Step; 11] = [
     step("hold-writes", always, hold_writes),
     step("fill-replacement", always, fill_under_hold),
     step("fault-write", writes_held, fault_write),
-    step("release-writes", always, release_writes),
+    step("release-first-write", always, release_first_write),
+    step("release-writes", first_write_ended, release_writes),
     step("write-terminals", writes_ended, terminals_delivered),
+    step("failed-ahead", always, failed_write_ahead),
     step("publish-failed-write", always, publish_failed_write),
     step("qualified-get", active_put, fresh_get),
     step("incumbent-read", fresh_decided, incumbent_exact),
@@ -817,11 +921,12 @@ const K1_FAILED_WRITE: [Step; 9] = [
 
 /// The same hold, release and publication with no fault; the replacement
 /// publishes and is read.
-const K1_AFTER_HELD_WRITES: [Step; 9] = [
+const K1_AFTER_HELD_WRITES: [Step; 10] = [
     step("hold-writes", always, hold_writes),
     step("fill-replacement", always, fill_under_hold),
-    step("keep-write", writes_held, keep_write),
-    step("release-writes", always, release_writes),
+    step("keep-write", writes_held, held_several),
+    step("release-first-write", always, release_first_write),
+    step("release-writes", first_write_ended, release_writes),
     step("write-terminals", writes_ended, terminals_delivered),
     step(
         "publish-after-held-writes",
@@ -829,13 +934,13 @@ const K1_AFTER_HELD_WRITES: [Step; 9] = [
         publish_after_held_writes,
     ),
     step("qualified-get", active_put, fresh_get),
-    step("replacement-read", fresh_decided, fresh_exact_b),
+    step("replacement-read", fresh_decided, long_replacement_exact),
     JUDGE,
 ];
 
 /// A control: every write of the fill delivered success, and its
 /// publication is judged as one after a failed write.
-const K1_HELD_WRITES_JUDGED_FAILED: [Step; 9] = replaced(
+const K1_HELD_WRITES_JUDGED_FAILED: [Step; 10] = replaced(
     K1_AFTER_HELD_WRITES,
     "publish-after-held-writes",
     step("publish-judged-failed", always, publish_failed_write),
@@ -843,13 +948,45 @@ const K1_HELD_WRITES_JUDGED_FAILED: [Step; 9] = replaced(
 
 /// A control: the device failed one write of the fill, and its refused
 /// publication is judged as one that must publish.
-const K1_FAILED_WRITE_JUDGED_PUBLISHED: [Step; 9] = replaced(
+const K1_FAILED_WRITE_JUDGED_PUBLISHED: [Step; 11] = replaced(
     K1_FAILED_WRITE,
     "publish-failed-write",
     step(
         "publish-judged-published",
         always,
         publish_after_held_writes,
+    ),
+);
+
+/// The faulted history's steps over a fill of one write command: the
+/// premise that the fill held two or more stays unformed, and the run ends
+/// unsuccessful.
+const K1_ONE_HELD_WRITE: [Step; 11] = replaced(
+    K1_FAILED_WRITE,
+    "fill-replacement",
+    step("fill-short-replacement", always, fill_short_under_hold),
+);
+
+/// The owner closes ahead of the faulted fill's publication, so the owner
+/// refuses it `Closed`, and the judgment of a publication after a failed
+/// write leaves the premise behind its mark unformed.
+fn publish_closed_as_failed_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if close_admission(world, now) == 0 {
+        return 0;
+    }
+    publish_failed_write(world, now)
+}
+
+/// The faulted history's steps with the owner closed ahead of the
+/// publication: the refusal is not the failed write's, and the run ends
+/// unsuccessful.
+const K1_CLOSED_JUDGED_FAILED_WRITE: [Step; 11] = replaced(
+    K1_FAILED_WRITE,
+    "publish-failed-write",
+    step(
+        "publish-closed-judged-failed-write",
+        always,
+        publish_closed_as_failed_write,
     ),
 );
 
@@ -2482,27 +2619,35 @@ const PARTIAL_PREMISE: &[&str] = &[PREFIX_TAKEN, PARTIAL_IDLE];
 const FAILED_WRITE_WITNESSES: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
     WRITE_FAULTED,
+    FIRST_RELEASED,
     WRITES_RELEASED,
     TERMINALS_DELIVERED,
+    FAILED_AHEAD,
     FAILED_REFUSED,
     "qualified exact read",
 ];
 const FAILED_WRITE_PREMISE: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
     WRITE_FAULTED,
     TERMINALS_DELIVERED,
+    FAILED_AHEAD,
 ];
 const AFTER_HELD_WRITES_WITNESSES: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
+    FIRST_RELEASED,
     WRITES_RELEASED,
     TERMINALS_DELIVERED,
     "replacement published",
     "qualified exact read",
 ];
-const AFTER_HELD_WRITES_PREMISE: &[&str] = &[WRITES_ARMED, WRITES_HELD, TERMINALS_DELIVERED];
+const AFTER_HELD_WRITES_PREMISE: &[&str] =
+    &[WRITES_ARMED, WRITES_HELD, SEVERAL_HELD, TERMINALS_DELIVERED];
 const BESIDE_WITNESSES: &[&str] = &[
     "replacement filled",
     EVICTION_REFUSED,
@@ -2568,7 +2713,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 57] = [
+pub(super) const KEYOPS: [History; 59] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2688,6 +2833,20 @@ pub(super) const KEYOPS: [History; 57] = [
             Expect::Violation(Obligation::Progress, "the replacement never published"),
         ),
         FAILED_WRITE_PREMISE,
+    ),
+    history(
+        "k1-publish-closed-judged-failed-write",
+        &K1_CLOSED_JUDGED_FAILED_WRITE,
+        FAILED_WRITE_WITNESSES,
+        KEYED,
+        Expect::Unsuccessful(FAILED_REFUSED),
+    ),
+    history(
+        "k1-publish-one-held-write-judged-several",
+        &K1_ONE_HELD_WRITE,
+        FAILED_WRITE_WITNESSES,
+        KEYED,
+        Expect::Unsuccessful(SEVERAL_HELD),
     ),
     keyed(
         "k2-evict-beside-fill",
@@ -3390,6 +3549,34 @@ mod tests {
         }
     }
 
+    /// Under three pinned roots, each history of the failed-write family
+    /// records the first failure it declares: the faulted history and its
+    /// sibling none, the two controls their rule, and the history whose
+    /// owner closed ahead of the publication and the history over a fill of
+    /// one write command each their unformed premise. Each recorded bundle
+    /// ends as declared and replays equal.
+    #[test]
+    fn the_failed_write_family_ends_as_declared_under_pinned_roots() {
+        for name in [
+            "k1-publish-failed-write",
+            "k1-publish-after-held-writes",
+            "k1-publish-held-writes-judged-failed",
+            "k1-publish-failed-write-judged-published",
+            "k1-publish-closed-judged-failed-write",
+            "k1-publish-one-held-write-judged-several",
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    declared.expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
     /// Under three pinned roots, each history of the deadline family
     /// records the first failure it declares: the controls their rule, the
     /// two passing histories none. Each recorded bundle ends as declared
@@ -3412,6 +3599,65 @@ mod tests {
                 super::super::tests::ends_as_declared_at(declared, root);
             }
         }
+    }
+
+    /// A device log holds a failed write ahead of written ones only when
+    /// the device moved no byte for the first write, moved bytes for each
+    /// other write, of which there is one or more, and delivered the first
+    /// write's terminal ahead of each of theirs: each clause alone refuses
+    /// one log.
+    #[test]
+    fn a_device_log_holds_a_failed_write_ahead_of_the_written_ones() {
+        use super::{CommandToken, DiskEvent, failed_ahead_of_written};
+        let [failed, written, last] = [1, 2, 3].map(CommandToken::from_raw);
+        let moved = |token, len| DiskEvent::Executed {
+            token,
+            offset: 0,
+            len,
+        };
+        let ahead = [
+            DiskEvent::Delivered(failed),
+            moved(written, 4096),
+            DiskEvent::Delivered(written),
+            moved(last, 512),
+            DiskEvent::Delivered(last),
+        ];
+        assert!(failed_ahead_of_written(&ahead, &[failed, written, last]));
+        assert!(failed_ahead_of_written(&ahead[..3], &[failed, written]));
+        assert!(
+            !failed_ahead_of_written(&ahead[..1], &[failed]),
+            "a fill of one write read as holding a written write"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead, &[]),
+            "a fill of no write read as holding a failed write"
+        );
+        let mut executed = vec![moved(failed, 4096)];
+        executed.extend(ahead);
+        assert!(
+            !failed_ahead_of_written(&executed, &[failed, written, last]),
+            "a first write whose bytes moved read as failed"
+        );
+        let mut unmoved = ahead;
+        unmoved[3] = moved(last, 0);
+        assert!(
+            !failed_ahead_of_written(&unmoved, &[failed, written, last]),
+            "a write that moved no byte read as written"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead[1..], &[failed, written, last]),
+            "a first write with no terminal delivered read as failed ahead"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead[..4], &[failed, written, last]),
+            "a written write with no terminal delivered read as delivered"
+        );
+        let mut behind = ahead;
+        behind.swap(0, 2);
+        assert!(
+            !failed_ahead_of_written(&behind, &[failed, written, last]),
+            "a failed terminal behind a written one read as ahead of it"
+        );
     }
 
     #[test]
