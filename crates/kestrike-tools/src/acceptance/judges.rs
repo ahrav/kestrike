@@ -56,8 +56,9 @@ pub struct Digests {
     /// sizing evaluation compares it with the `judge_sha256` of the receipt a sizing inputs file
     /// cites.
     pub frame: Text,
-    /// The hit gate's judge: where a comparison campaign's `hit_gate` file is judged, the gate's
-    /// receipt under the comparison receipt's `hit_gate` writes it as `judge_sha256`.
+    /// The hit gate's judge: where a comparison campaign's `hit_gate` file is judged, the digest
+    /// stands in the comparison receipt as `hit_gate.gate.judge_sha256` and is part of the bytes
+    /// of the gate's whole receipt, which `hit_gate.receipt_sha256` digests.
     pub hit_gate: Text,
     /// The sizing worksheet's judge, which the sizing output writes as `judge_sha256`, apart from
     /// the context's `sizing_sha256`, the digest of the worksheet's bytes.

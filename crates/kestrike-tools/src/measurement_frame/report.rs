@@ -157,8 +157,8 @@ pub struct Judges<'a> {
     pub frame: &'a Text,
     /// The hit gate judge's digest, which the gate's receipt writes as `judge_sha256`: where the
     /// campaign's `hit_gate` file is judged, it stands in the report's receipt as
-    /// `hit_gate.gate.judge_sha256` and is part of the bytes that `hit_gate.receipt_sha256`
-    /// digests.
+    /// `hit_gate.gate.judge_sha256` and is part of the bytes of the gate's whole receipt, which
+    /// `hit_gate.receipt_sha256` digests.
     pub hit_gate: &'a Text,
 }
 

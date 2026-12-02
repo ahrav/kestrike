@@ -1768,7 +1768,7 @@ fn judged_with(runs: &[Value]) -> Value {
 
 #[test]
 fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
-    use crate::hit_gate::run_support::{IDS, JUDGE, counts, stand_in};
+    use crate::hit_gate::run_support::{IDS, counts, stand_in};
     use crate::hit_gate::{Arm, schedule};
     let (document, records, log) = filled();
     let cell_key = ["request-weighted", "idle", "0"].map(Text::from);
@@ -1798,7 +1798,7 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     let cell = c.hit(Some(&latencies(700, 4000)), &[]);
     let sha256 = at(at(&cell, "samples"), "sha256").clone();
     object(&mut runs[run]).insert("samples_sha256", sha256.clone());
-    let judge = Text::from(JUDGE);
+    let judge = Text::from(GATE_JUDGE);
     let gated = |runs: Vec<Value>| {
         let receipt = judged_with(&runs);
         let document = document.clone();
@@ -2489,18 +2489,31 @@ static RECORDED_JUDGES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
     json::parse_unique(include_str!("recorded_judges.json")).expect("the recorded document is JSON")
 });
 
-/// `like` keeps of `found` the members that `recorded` holds, at every depth of objects.
-fn like(found: &Value, recorded: &Value) -> Value {
-    let (Value::Object(found), Value::Object(recorded)) = (found, recorded) else {
-        return found.clone();
-    };
-    let mut kept = Object::new();
-    for (key, member) in recorded.iter() {
-        let name = key.to_str().expect("a recorded key is UTF-8");
-        if let Some(value) = found.get(name) {
-            kept.insert(name, like(value, member));
-        }
+/// `recorded_members` is the verdict and the reasons of a report's `hit_gate` and, of its `gate`,
+/// `manifest_sha256`, `judge_sha256`, `campaign`, `main`, `candidate`, `seed`, `reasons` and
+/// `cells[CELL]`, in the recorded document's order. It panics where `h` lacks one of them.
+fn recorded_members(h: &Value) -> Value {
+    let found = at(h, "gate");
+    let mut gate = Object::new();
+    for key in [
+        "manifest_sha256",
+        "judge_sha256",
+        "campaign",
+        "main",
+        "candidate",
+        "seed",
+        "reasons",
+    ] {
+        gate.insert(key, at(found, key).clone());
     }
+    let mut cells = Object::new();
+    cells.insert(CELL, at(at(found, "cells"), CELL).clone());
+    gate.insert("cells", Value::Object(cells));
+    let mut kept = Object::new();
+    for key in ["verdict", "reasons"] {
+        kept.insert(key, at(h, key).clone());
+    }
+    kept.insert("gate", Value::Object(gate));
     Value::Object(kept)
 }
 
@@ -2514,15 +2527,18 @@ fn leveled(receipt: &Value) -> Value {
     receipt
 }
 
-/// The gate campaign holds sixteen runs, which the hit gate's judgment decides as a failed cell
-/// and whose candidate-arm runs the binding binds. The recorded document holds the two digests and
-/// the gate members that the Python report wrote for the same arrangement, so the first receipt
-/// holds each Python file's digest where the Python report writes it. The control passes the two
-/// digests in each other's member and finds each in the other's place.
+/// The gate campaign holds sixteen runs, which the hit gate's judgment decides as a failed cell.
+/// The report's commit lookup for the gate's candidate fails, so the report demotes the gate's
+/// result to `inconclusive` and keeps no bound run. The recorded document supplies the expected
+/// digests and gate members for the same arrangement. Swapping the distinct digests tests whether
+/// each receipt follows its designated input, and the equal-digest report checks that one
+/// identity serves both judges. Each `receipt_sha256` identifies the receipt that the hit gate's
+/// judgment gives for the gate file under that report's gate digest.
 #[test]
 fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
-    use crate::hit_gate::run_support::{Arranged, campaign_with, stand_in};
+    use crate::hit_gate::run_support::{Arranged, IDS, campaign_with, stand_in};
     use crate::hit_gate::test_support::{CANDIDATE, DIGEST};
+    use crate::measurement_frame::edits_support::string as text_of;
     let arranged = Arranged::new();
     let q = at(&arranged.document, "qualification");
     let n_max = at(at(q, "recovery"), "n_max").clone();
@@ -2541,51 +2557,77 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
     object(c.fields().get_mut("revision").expect("a revision")).insert("commit", word(CANDIDATE));
     let id = id_at(&records, CANDIDATE, NO_PATCH);
     c.fields().insert("campaign", Value::String(id));
-    let judged = json::line(&campaign_with(&arranged, 800, None, None));
-    let gate = c.file("hit-gate.json", judged.as_bytes());
-    c.fields().insert("hit_gate", gate);
+    let gate_campaign = campaign_with(&arranged, 800, None, None);
+    let reference = c.file("hit-gate.json", json::line(&gate_campaign).as_bytes());
+    let gate_file_sha256 = text_of(at(&reference, "sha256")).clone();
+    c.fields().insert("hit_gate", reference);
     let recorded = at(&RECORDED_JUDGES, "hit_gate");
-    let digest = |value: &Value| match value {
-        Value::String(digest) => digest.clone(),
-        other => panic!("a recorded digest is a text, not {other:?}"),
-    };
-    let frame = digest(at(&RECORDED_JUDGES, "judge_sha256"));
-    let gate = digest(at(at(recorded, "gate"), "judge_sha256"));
+    let frame = text_of(at(&RECORDED_JUDGES, "judge_sha256")).clone();
+    let gate = text_of(at(at(recorded, "gate"), "judge_sha256")).clone();
     assert_ne!(frame, gate);
     let manifest_sha256 = Text::from(DIGEST);
-    let mut published = |judges: Judges<'_>| {
+    let identity = |judge_sha256: &Text| {
+        let receipt = crate::hit_gate::judge(
+            &arranged.document,
+            &manifest_sha256,
+            &IDS,
+            &gate_campaign,
+            &stand_in,
+            Some(&gate_file_sha256),
+            judge_sha256,
+        )
+        .unwrap_or_else(|refusal| panic!("the gate judges its campaign: {refusal}"));
+        word(&canonical(&receipt))
+    };
+    let mut published = |frame: &Text, hit_gate: &Text| {
         taken(c.published_under(
             &log,
             &arranged.document,
             &manifest_sha256,
             &stand_in,
-            judges,
+            Judges { frame, hit_gate },
         ))
     };
-    let receipt = published(Judges {
-        frame: &frame,
-        hit_gate: &gate,
-    });
-    assert_eq!(at(&receipt, "judge_sha256"), &Value::String(frame.clone()));
+    let digests = |receipt: &Value| {
+        let h = at(receipt, "hit_gate");
+        [
+            at(receipt, "judge_sha256").clone(),
+            at(at(h, "gate"), "judge_sha256").clone(),
+            at(h, "receipt_sha256").clone(),
+        ]
+    };
+    let stated = |digest: &Text| Value::String(digest.clone());
+    let (under_gate, under_frame) = (identity(&gate), identity(&frame));
+    assert_ne!(under_gate, under_frame);
+
+    let receipt = published(&frame, &gate);
+    assert_eq!(
+        digests(&receipt),
+        [stated(&frame), stated(&gate), under_gate]
+    );
     let h = at(&receipt, "hit_gate");
     assert!(
-        like(h, recorded) == *recorded,
-        "the gate's result differs from the recorded one; record recorded_judges.json again from \
-         the Python report, never from this result:\n{}",
+        recorded_members(h) == *recorded,
+        "the gate's result differs from the recorded one; record recorded_judges.json again with \
+         the python3 -I -B recorder of the section \"The recorded row\" in the body of pull \
+         request 1054, which reports through the real hit gate judgment; never record it from \
+         this result:\n{}",
         json::line(h)
     );
-    let turned = published(Judges {
-        frame: &gate,
-        hit_gate: &frame,
-    });
-    assert_eq!(at(&turned, "judge_sha256"), &Value::String(gate));
-    let turned_h = at(&turned, "hit_gate");
+
+    let turned = published(&gate, &frame);
     assert_eq!(
-        at(at(turned_h, "gate"), "judge_sha256"),
-        &Value::String(frame)
+        digests(&turned),
+        [stated(&gate), stated(&frame), under_frame.clone()]
     );
-    assert_ne!(at(turned_h, "receipt_sha256"), at(h, "receipt_sha256"));
     assert_eq!(leveled(&turned), leveled(&receipt));
+
+    let single = published(&frame, &frame);
+    assert_eq!(
+        digests(&single),
+        [stated(&frame), stated(&frame), under_frame]
+    );
+    assert_eq!(leveled(&single), leveled(&receipt));
 }
 
 #[test]
