@@ -20,7 +20,10 @@ use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, 
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, Tools, Unpinned, judged, sha256_of, sha256_through, taped};
+use super::tools::{
+    MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
+    sha256_through, taped,
+};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -1290,6 +1293,9 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
 }
 
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
     let Checked {
         inputs,
         workload,
@@ -1367,7 +1373,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
             );
-            let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));
+            let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
                 let of = Tenures {
@@ -1409,7 +1415,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
-            tools.unchanged().map(|()| lines)
+            tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
     };

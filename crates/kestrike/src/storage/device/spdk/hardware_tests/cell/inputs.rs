@@ -56,8 +56,9 @@ the owner's bound on the bytes of the fills in flight.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
 The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every
-write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. A file at
-KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
+write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
+the file that was opened for the copy is read again through that descriptor, under the limit: another length,
+other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
