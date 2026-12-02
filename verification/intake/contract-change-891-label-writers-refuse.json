@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-891-label-writers-refuse",
+  "kind": "contract-change",
+  "pull_request": 891,
+  "changed": "The invariant of the obligation record tenure-writers-refuse-before-any-request gains the label writes. The client's label writes refuse a read of another shard, another (g, owner, E), E = 0, a pending write over a committed label and a commit over no label or another ID with Stale(Target) before any request, each after the withdrawal check; each label write's guard refuses alone with Stale(Target) and no request: a pending write at E = 0 with its own target, one on a record of Shared reach and a commit of the same ID over its committed label; an accepted pending write and commit change only the label, and each refuses Refused(Condition) with no commit over a read whose version moved; the pure label writes refuse with Target on one guard each (E = 0, Shared reach with a matching pending label, another shard, a committed label for the pending write, and for the commit no label, another pending ID and the same ID committed) and return the read record with only the label changed. No clause of the record's earlier text, no rule text and no model changes. This row states what this stack changed against the record's text on main: the clauses on the client's label writes and on the pure label writes are added. The clauses main gained behind the stack's start are main's, and the take of the base joins them: the merged invariant is main's present text with these label clauses appended.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-writers-refuse-before-any-request",
+    "reason": "The label ticket adds two writers of the shard record, Client::label_pending and Client::label_commit over the pure writes failover::flip::label_pending and label_committed, and the record states every writer's refusal before any request; the clause states theirs. The record's tests list the store cases that call each client writer on each refused read and count the store's commits, and the flip cases and Kani covers that isolate each guard; each fails where its guard is taken out."
+  }
+}
