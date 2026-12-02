@@ -959,7 +959,8 @@ pub struct SuffixBounds {
 ///
 /// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
 ///
-/// The call returns `Tenure` when the set's shard and session differ from `storage.attached_pair()`.
+/// For a `read` that names a checkpoint and a `storage` that holds a verdict, the call returns `Tenure` when the
+/// set's shard and session differ from `storage.attached_pair()` or `possible` does not hold `read` under `own`.
 ///
 /// The store refuses the reservation with `Chain` while the record's chain is at its cap.
 /// `open_suffix` tries the capture mutex once to place the log.
@@ -1031,7 +1032,8 @@ pub struct SuffixDue {
 /// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. A step whose one try of the capture mutex fails, on a held or poisoned
+/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
+/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
 /// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
