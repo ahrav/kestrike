@@ -63,6 +63,12 @@ impl StandIn {
         &self.calls
     }
 
+    /// `primed` replaces the recorded path-to-digest map with `seen`.
+    pub(crate) fn primed(mut self, seen: Object) -> Self {
+        self.seen = seen;
+        self
+    }
+
     fn logged(&mut self, method: &str, arguments: Vec<Value>) {
         let mut call = vec![Value::String(Text::from(method))];
         call.extend(arguments);
