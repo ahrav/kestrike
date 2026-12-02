@@ -4,30 +4,35 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
 use super::Duties;
-use super::tests::{on_the_lane_thread, periods, records};
+use super::tests::{TEST_VIEW_US, on_the_lane_thread, periods, records};
+use super::view_tests::rewrite_volume;
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::evidence::Pair;
-use crate::failover::fresh::tests::holder;
+use crate::failover::evidence::{NotSole, Pair};
+use crate::failover::fresh::tests::{holder, registrant};
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
-    EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord, attachment_key,
+    EventKind, Host, Record, Registration, ShardRecord, VolumeId, VolumeRecord, attachment_key,
 };
-use crate::failover::restart::tests::volume_id;
+use crate::failover::restart::tests::{shard_now, volume_id};
+use crate::failover::retire::Target;
+use crate::failover::serving::{Cause, ReportTrigger, State};
 use crate::failover::takeover::tests::{c_host, c_pair, designate, instance_of, volume_now};
+use crate::host::fencer_tests::commands;
 use crate::host::lane::tests::{Locked, SharedLog, bounds, landed_or};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::{fresh_own, own_holds};
-use crate::host::serve::loop_tests::{Rounds, Stage, staged, staged_over_on};
+use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, staged, staged_over_on};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate};
 use crate::net::{Outcome as Fetched, RequestId};
+use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
-use crate::storage::{CpuSet, ReservationCommand};
+use crate::storage::{CpuSet, RegistrantJudgment, ReservationCommand};
 
 struct Attached;
 
@@ -55,6 +60,12 @@ fn keyed_c() -> Pair {
 /// fixture's record gives neither: its entries bind no instance, A's pair holds entry 1's key and C's an epoch-4
 /// key.
 fn staged_keyed<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    let (volume, registry) = keyed();
+    staged_over_on(volume, registry, || storage(1), body)
+}
+
+/// The store, the media and the reservation table a [`staged_keyed`] stage restarts over.
+fn keyed() -> ((Shared, Media), Control) {
     let (store, media) = warm_volume_certified(1);
     let key = Key::Volume(volume_id());
     let item = store.0.borrow().current(&key).cloned().unwrap();
@@ -84,7 +95,7 @@ fn staged_keyed<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
             false => fresh_own(),
         };
     }
-    staged_over_on((store, media), registry, || storage(1), body)
+    ((store, media), registry)
 }
 
 /// The reconciler's end of C's attach on a [`staged_keyed`] stage, once the shard record names no standby.
@@ -293,6 +304,150 @@ fn an_ended_standby_that_never_registered_drops_with_no_preempt() {
         assert_eq!((run.preempts, run.writes), (0, 1));
         assert!(dropped(&stage.store));
     });
+}
+
+/// A registrant cause inside the bound, removed by the requester's next tenure. C's attach stands in the volume
+/// record bound to its instance with no pair enrolled, and C's Register lands under that attach's key: the record
+/// classes the registrant `Unknown`, A's poll retires on `ForeignRegistrant`, and the tenure parks `Exit::Retire`
+/// at its own `(g, owner, E)` with the registration standing and no ended-key Preempt issued. The reconciler then
+/// ends C's attach, and the record classes the same registrant as an ended attach's. A's restart admits it at
+/// Report #1, bumps, takes the self preempt and serves, and over forty view periods its polls submit one ended-key
+/// Preempt, which names C's key and leaves A's pair the one registrant.
+#[test]
+fn a_registrant_the_record_ends_after_the_request_is_preempted_by_the_requesters_restart() {
+    let (volume, registry) = keyed();
+    rewrite_volume(&volume.0, |record| {
+        record.pairs.retain(|recorded| recorded.host != c_host());
+    });
+    (registry.borrow_mut().entries).retain(|entry| entry.pair != keyed_c());
+    let store = volume.0.clone();
+    let (volume, target, landed_serving, judged) = staged_over_on(
+        volume,
+        registry.clone(),
+        || storage(1),
+        |mut stage| {
+            let target = Target::of(&shard_now(&stage.store));
+            let mut duties = duties_on(&stage, store_client(&stage.store));
+            let table = stage.registry.clone();
+            let mut start = None;
+            let (mut landed_serving, mut judged) = (None, None);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let start = *start.get_or_insert(now);
+                    if landed_serving.is_none() && now >= start + 20 * ROUND_US {
+                        landed_serving = Some(owner.authority_state() == State::Serving);
+                        (table.borrow_mut().entries).push(registrant(keyed_c(), 2, false));
+                    }
+                    let exit = duties.turn(owner, now);
+                    judged = Some(owner.authority_report());
+                    exit
+                },
+            );
+            assert_eq!(
+                served.exit,
+                Exit::Retire(target),
+                "the poll's request parks"
+            );
+            assert!(served.teardown.is_ok());
+            let volume = (stage.store.clone(), stage.media.clone());
+            (volume, target, landed_serving, judged)
+        },
+    );
+    assert_eq!(landed_serving, Some(true), "A served until C's Register");
+    let judged = judged.expect("the tenure's last turn");
+    let foreign = ReportTrigger::new(NotSole::ForeignRegistrant).unwrap();
+    assert_eq!(
+        (judged.withdrawal, judged.flip, judged.registrants),
+        (
+            Some(Cause::Report(foreign)),
+            Some(target),
+            Some(RegistrantJudgment::Refused(NotSole::ForeignRegistrant))
+        ),
+        "the request names the registrant cause and A's own tenure"
+    );
+    assert!(c_registered(&registry), "the request removed nothing");
+    assert_eq!(
+        preempts(&registry),
+        0,
+        "a withdrawn owner issues no removal"
+    );
+    assert_eq!(
+        volume_now(&store).registrant(&keyed_c()),
+        Registration::Unknown
+    );
+
+    end_c(&store);
+    assert_eq!(
+        volume_now(&store).registrant(&keyed_c()),
+        Registration::Ended
+    );
+    assert_eq!(Target::of(&shard_now(&store)), target, "the request stands");
+
+    let before = commands(&registry).len();
+    let (exit, restarted, labels) = staged_over_on(
+        volume,
+        registry.clone(),
+        || storage(1),
+        |mut stage| {
+            let restarted = Target::of(&shard_now(&stage.store));
+            let mut duties = duties_on(&stage, store_client(&stage.store));
+            // Forty view periods, so the count of ended-key Preempts is over every poll of the span.
+            let mut first = None;
+            // The registrant judgments the tenure's Reports gave, in order, without repeats.
+            let mut labels = Vec::new();
+            let (served, _) = stage.serve_until(
+                |_, at, stop| {
+                    if at >= *first.get_or_insert(at) + 40 * TEST_VIEW_US / ROUND_US {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let judged = owner.authority_report().registrants;
+                    if labels.last() != Some(&judged) {
+                        labels.push(judged);
+                    }
+                    exit
+                },
+            );
+            (served.exit, restarted, labels)
+        },
+    );
+    assert_eq!(
+        commands(&registry)[before..before + 3],
+        ["report", "preempt", "report"],
+        "the restart admitted C's registration and took the self preempt"
+    );
+    let bumped = Target {
+        attempts: target.attempts + 1,
+        ..target
+    };
+    assert_eq!(restarted, bumped, "the restart serves the next tenure");
+    assert_eq!(
+        exit,
+        Exit::Stopped,
+        "the tenure served until the test's stop"
+    );
+    let ended: Vec<_> = (registry.borrow().log.iter())
+        .filter_map(|command| match command {
+            ReservationCommand::PreemptEnded(preempt) => Some(preempt.ended()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [keyed_c().key], "one ended-key Preempt, for C's key");
+    assert_eq!(
+        labels,
+        [
+            Some(RegistrantJudgment::Ended),
+            Some(RegistrantJudgment::Sole)
+        ],
+        "the tenure's Reports read an ended attach's registrant, then A's pair alone"
+    );
+    let left: Vec<_> = (registry.borrow().entries.iter())
+        .map(|entry| (entry.pair, entry.holder))
+        .collect();
+    assert_eq!(left, [(fresh_own(), true)], "A's pair alone, holding");
 }
 
 #[test]
