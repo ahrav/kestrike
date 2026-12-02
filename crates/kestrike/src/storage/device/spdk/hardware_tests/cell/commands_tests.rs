@@ -1721,3 +1721,35 @@ fn every_command_starts_behind_the_measure_commands_two_signal_dispositions() {
         assert_eq!(source.matches(&call).count(), 1, "{case}");
     }
 }
+
+/// The `ebs` binder selects `OWNER_CASE` with an empty set of unit variables. Under the owner lock, `Binder::admitted` must agree with `binding::admitted_volume` when both receive the same pair and serial and `None` for the record.
+#[test]
+fn the_ebs_owner_admits_through_the_binding_file_and_names_the_commands_owner_case() {
+    use super::binding::{Binder, Check, Host, admitted_volume};
+    use super::commands::Owner;
+    use super::measure_steps_tests::freed;
+    use super::units::OWNER_CASE;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let mappings = Record::sample();
+    mappings.write(state);
+    let binder = Binder::new(Host::system(), state.to_owned());
+    assert_eq!(binder.case(), OWNER_CASE);
+    assert!(binder.passed().is_empty());
+    let lock = freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let pair = mappings.pair();
+    let (recorded, _) = mappings.standing(Check::Current).unwrap();
+    let admitted = binder.admitted(&lock, pair, recorded.serial(), Some(&recorded));
+    assert_eq!(admitted, Ok(recorded.clone()));
+    for serial in [recorded.serial(), "vol0123456789abcdef9"] {
+        let named = admitted_volume(&lock, pair, serial, None);
+        assert_eq!(
+            binder.admitted(&lock, pair, serial, None),
+            named,
+            "{serial}"
+        );
+    }
+    let other = binder.admitted(&lock, pair, "vol0123456789abcdef9", None);
+    assert!(other.is_err());
+}

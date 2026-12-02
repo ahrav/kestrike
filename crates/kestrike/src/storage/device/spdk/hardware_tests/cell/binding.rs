@@ -27,6 +27,8 @@ use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
 use crate::storage::ReservationLimits;
 
+mod kinds;
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;

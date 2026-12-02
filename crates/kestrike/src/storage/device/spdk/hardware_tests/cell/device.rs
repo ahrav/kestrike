@@ -86,7 +86,7 @@ pub(crate) fn unmarked<E>(
     Ok((lock, env))
 }
 
-fn started(nvme: &Recorded) -> Result<Environment, Refused> {
+pub(crate) fn started(nvme: &Recorded) -> Result<Environment, Refused> {
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
     let allowed = [address(nvme.bdf())];

@@ -886,3 +886,26 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
     assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
     assert!(units.live.is_empty());
 }
+
+#[test]
+fn the_unit_s_words_name_the_owner_case_they_are_given() {
+    use super::units::cased_words;
+    let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
+    let executable = Path::new("/opt/kestrike-test");
+    let words = run_words("made-run-1-4-1", 60, &env, executable);
+    let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
+    assert_eq!(words, ebs);
+    let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
+    let mut other = cased_words("made-run-1-4-1", 60, &env, executable, case);
+    let exact = other.iter().position(|word| word == "--exact").unwrap();
+    assert_eq!(other[exact + 1], case);
+    assert_eq!(
+        other
+            .iter()
+            .filter(|word| word.ends_with("::owner"))
+            .count(),
+        1
+    );
+    other[exact + 1] = OWNER_CASE.to_owned();
+    assert_eq!(other, words);
+}

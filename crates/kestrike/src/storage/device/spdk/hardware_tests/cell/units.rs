@@ -162,12 +162,22 @@ pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
-/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
     executable: &Path,
+) -> Vec<String> {
+    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+}
+
+/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
+pub(crate) fn cased_words(
+    unit: &str,
+    limit_s: u64,
+    env: &[(String, String)],
+    executable: &Path,
+    case: &str,
 ) -> Vec<String> {
     let mut words = vec![
         format!("--unit={unit}"),
@@ -183,7 +193,7 @@ pub(crate) fn run_words(
     words.push(executable.display().to_string());
     let lane = [
         "--exact",
-        OWNER_CASE,
+        case,
         "--test-threads=1",
         "--ignored",
         "--nocapture",

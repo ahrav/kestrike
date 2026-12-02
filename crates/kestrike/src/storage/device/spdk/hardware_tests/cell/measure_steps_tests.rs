@@ -2632,3 +2632,78 @@ fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
         Err("release: the owner lock: WouldBlock".to_owned())
     );
 }
+
+/// The `ebs` binder must match `binding::attached` on kind checks. Both the binder and `Host` through `Reads` must match `binding::held` on standing records and `Host::resolved` on serial lookups.
+#[test]
+fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
+    use super::binding::{Binder, Check, attached, held};
+    use super::binding_tests::{BDF, EBS, planted};
+    use super::measure::{Reads, ebs};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let (recorded, _) = mappings.standing(Check::Current).unwrap();
+    planted(&host, "nvme1", BDF, recorded.serial(), EBS);
+    let binder = ebs(Binder::new(host.clone(), state.clone())).unwrap();
+    for word in ["ebs", "nvme", "hdd", "made"] {
+        assert_eq!(binder.attached(word), attached(word), "{word}");
+    }
+    assert!(binder.attached("ebs").is_ok() && binder.attached("nvme").is_err());
+    assert_eq!(binder.state_dir(), state.as_path());
+    assert_eq!(binder.host().sys(), host.sys());
+
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let standing = held(&lock, pair);
+    assert_eq!(standing, Ok(Some((recorded.clone(), true))));
+    assert_eq!(binder.held(&lock, pair), standing);
+    assert_eq!(Reads::held(&host, &lock, pair), standing);
+    let resolved = host.resolved(recorded.serial());
+    assert_eq!(resolved.as_ref().map(|found| found.bdf()), Ok(BDF));
+    assert_eq!(binder.resolved(recorded.serial()), resolved);
+    assert_eq!(Reads::resolved(&host, recorded.serial()), resolved);
+    let unplanted = "vol0123456789abcdef9";
+    assert!(host.resolved(unplanted).is_err());
+    assert_eq!(binder.resolved(unplanted), host.resolved(unplanted));
+}
+
+/// `tenures` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. After `tenures`, `command` uses the binder only for `release`.
+#[test]
+fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loop() {
+    use crate::oracle::guard_tests::tokens;
+    let source = include_str!("measure.rs");
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        &text[..text.find("\n}\n").unwrap()]
+    };
+    let tenures = body("pub(crate) fn tenures<T>(");
+    let read = "let (lock, env) = of.binder.bound(of.state, of.binding, of.boot)?;";
+    assert_eq!(tenures.matches("binder").count(), 1, "{tenures}");
+    assert!(tenures.find(read).unwrap() < tenures.find("driven(of").unwrap());
+    let unread = [
+        ("driven", body("fn driven<T>(")),
+        ("closed", body("pub(crate) fn closed<T>(")),
+        ("phases.rs", include_str!("phases.rs")),
+        ("timed.rs", include_str!("timed.rs")),
+    ];
+    for (place, text) in unread {
+        let tokens = tokens(text);
+        for name in ["binder", "Steps", "Reads"] {
+            assert!(!tokens.contains(&name), "{place} names {name}");
+        }
+    }
+    let command = body("pub(crate) fn command(");
+    let behind = &command[command.find("tenures(&of, &mut provenance.io").unwrap()..];
+    let reads: Vec<&str> = (behind.lines())
+        .filter(|line| tokens(line).contains(&"binder"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        reads,
+        ["release(&device.serial, Some(&binding), &*binder, || limit_us)"]
+    );
+}

@@ -3,9 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{Binder, Host, Manifest, OwnerLock};
+use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET};
-use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
+use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, clean, end_record, end_status, identity_serial, in_host_time,
     last_start, open_record, opening, record_name, serial_held, serve, start_reading, start_record,
@@ -14,9 +14,9 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
-    collides, custody_begun, custody_ended, marked, regular, release, state_rule, tagged,
-    unrecorded_read,
+    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured, admit,
+    bind, clock_us, collides, custody_begun, custody_ended, marked, regular, release, state_rule,
+    tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -24,7 +24,9 @@ use super::record::Released;
 use super::rules::{Case, Opening};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
-use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
+use super::units::{
+    OWNER_CASE, POLL, Systemd, Units, awaited, cased_words, ended, prefix, stop_exit, unit_name,
+};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
@@ -137,6 +139,46 @@ fn binder(base: &Base) -> Binder {
     Binder::new(Host::system(), base.state.clone())
 }
 
+pub(crate) trait Owner: Steps {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused>;
+
+    fn case(&self) -> &'static str;
+
+    fn passed(&self) -> Vec<(String, String)>;
+}
+
+pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Owner>, String>;
+
+fn ebs(binder: Binder) -> Result<Box<dyn Owner>, String> {
+    Ok(Box::new(binder))
+}
+
+impl Owner for Binder {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused> {
+        super::binding::admitted_volume(lock, pair, serial, whole)
+    }
+
+    fn case(&self) -> &'static str {
+        OWNER_CASE
+    }
+
+    fn passed(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short)?)))
@@ -221,11 +263,15 @@ pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
 }
 
 pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
+    settle_by(dir, pair, &Host::system())
+}
+
+pub(crate) fn settle_by(dir: &Path, pair: Option<(String, String)>, kind: &dyn Reads) -> Settle {
     let held = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
             let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
-            let held = super::binding::held(&lock, (&instance, &boot))?;
+            let held = kind.held(&lock, (&instance, &boot))?;
             Ok(held.map(|(_, current)| current))
         });
     if let Ok(Some(false)) = held {
@@ -279,13 +325,13 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
 fn settled(
     base: &Base,
     serial: &str,
-    binder: &Binder,
+    binder: &dyn Steps,
     limit_us: u64,
 ) -> (String, Result<(), String>) {
     settled_by(
-        settle_of(&base.state, binder.host().instance_and_boot()),
+        settle_by(&base.state, binder.host().instance_and_boot(), binder),
         || release(serial, None, binder, || limit_us),
-        || unrecorded_read(binder.host(), serial),
+        || unrecorded_read(binder, serial),
         (&mut clock_us, limit_us),
     )
 }
@@ -328,8 +374,8 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(base: &Base, serial: &str, limit_us: u64) -> bool {
-    let settled = settled(base, serial, &binder(base), limit_us);
+fn released(base: &Base, binder: &dyn Steps, serial: &str, limit_us: u64) -> bool {
+    let settled = settled(base, serial, binder, limit_us);
     released_by(settled, &mut std::io::stdout().lock())
 }
 
@@ -501,7 +547,13 @@ pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result
         .map_err(|error| Untenured::refused(format!("the took record: {:?}", error.kind())))
 }
 
-fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
+fn tenure(
+    exercise: &Exercise,
+    ordinal: u64,
+    serial: &str,
+    shape: &Shape,
+    binder: &dyn Owner,
+) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| {
         let line = open_record(base, ordinal, record);
@@ -513,7 +565,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         }
         drop(lock);
         let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
-        let released = release(serial, None, &binder(base), deadline);
+        let released = release(serial, None, binder, deadline);
         if let Err(error) = released {
             eprintln!("cell: {error}");
         }
@@ -529,7 +581,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     let binding = (Host::system().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
         .and_then(|(instance, boot)| {
-            let admitted = super::binding::admitted_volume(&lock, (&instance, &boot), serial, None);
+            let admitted = binder.admitted(&lock, (&instance, &boot), serial, None);
             admitted.map(|binding| (binding, boot))
         });
     let (binding, boot) = match binding {
@@ -541,7 +593,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         }
     };
     drop(lock);
-    let (mut lock, env) = match bound(dir, &binding, &boot) {
+    let (mut lock, env) = match binder.bound(dir, &binding, &boot) {
         Ok(bound) => bound,
         Err(untenured) if untenured.is_marked() => {
             eprintln!("cell: {}", untenured.why());
@@ -632,7 +684,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
         },
     };
     let freed = || {
-        let freed = binder(base).release(serial, None);
+        let freed = binder.release(serial, None);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
     let custody = (Some(boot), no_iommu_allowed());
@@ -640,25 +692,30 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
+    owner_of(var, &ebs)
+}
+
+pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
-        owned(var, &exercise)
+        owned(var, &exercise, kind)
     })
 }
 
-fn owned(var: Var<'_>, exercise: &Exercise) -> i32 {
+fn owned(var: Var<'_>, exercise: &Exercise, kind: Kind<'_>) -> i32 {
     let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
+        let binder = kind(binder(&exercise.base))?;
         let (_, shape) = exercise.loaded()?;
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
         started(&exercise.base.state, ordinal, &exercise.base)?;
         unentered(&exercise.base.state, ordinal)?;
-        Ok((ordinal, shape, serial))
+        Ok((ordinal, shape, serial, binder))
     });
-    let (ordinal, shape, serial) = match read {
+    let (ordinal, shape, serial, binder) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
     let serving = Serving::start(Duration::MAX);
-    let ended = match tenure(exercise, ordinal, &serial, &shape) {
+    let ended = match tenure(exercise, ordinal, &serial, &shape, &*binder) {
         true => Ended::Clean,
         false => Ended::Failed,
     };
@@ -751,6 +808,10 @@ pub(crate) fn opened_by(
 }
 
 fn start_command(var: Var<'_>) -> i32 {
+    start_of(var, &ebs)
+}
+
+pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -763,7 +824,9 @@ fn start_command(var: Var<'_>) -> i32 {
         var,
         (0, (own_euid(), &host)),
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units| launched(var, (exercise, manifest), units, (clocks, host_time)),
+        |exercise, manifest, units| {
+            launched(var, kind, (exercise, manifest), units, (clocks, host_time))
+        },
     )
 }
 
@@ -800,6 +863,7 @@ type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
 fn launched(
     var: Var<'_>,
+    kind: Kind<'_>,
     (exercise, manifest): (&Exercise, &Manifest),
     units: &mut Systemd,
     ((first, booted, wall), host_time): (Clocks, bool),
@@ -818,6 +882,10 @@ fn launched(
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
+    let binder = match kind(binder(base)) {
+        Ok(binder) => binder,
+        Err(reason) => return usage(&reason),
+    };
     if let Err(reason) = prepared_by(base, 0) {
         return usage(&reason);
     }
@@ -832,7 +900,7 @@ fn launched(
         return exit;
     }
     let (device, lock, ordinal) =
-        match admitted_start(base, 0, |lock| super::measure::device(base, &host, lock)) {
+        match admitted_start(base, 0, |lock| super::measure::device(base, &*binder, lock)) {
             Ok(admitted) => admitted,
             Err((1, reason)) => return failed(&reason),
             Err((_, reason)) => return usage(&reason),
@@ -845,20 +913,22 @@ fn launched(
         return failed("the clock");
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
-    let bound = bind(&device, manifest, &binder(base), lock, clock, base);
+    let bound = bind(&device, manifest, &*binder, lock, clock, base);
     let custody = || marked(dir, &boot);
     let handed = || {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(base, &device.serial, limit))
+            .is_some_and(|limit| released(base, &*binder, &device.serial, limit))
     };
     if let Some(exit) = prelaunch(bound, custody, handed) {
         return exit;
     }
     let mut env = unit_env(var, ordinal);
+    env.extend(binder.passed());
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
-    let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
+    let unit = unit_name(base, ordinal);
+    let words = cased_words(&unit, base.limit_s, &env, &executable, binder.case());
     let opened = units
         .run(&words)
         .map_err(|unlaunched| unlaunched.to_string())
@@ -872,14 +942,22 @@ fn launched(
         eprintln!("cell: {error}");
     }
     if let Some(limit) = window(&mut clock_us, base.limit_s) {
-        released(base, &device.serial, limit);
+        released(base, &*binder, &device.serial, limit);
     }
     1
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
+    stop_of(var, &ebs)
+}
+
+pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let base = match Reader(var).base() {
         Ok(base) => base,
+        Err(reason) => return usage(&reason),
+    };
+    let binder = match kind(binder(&base)) {
+        Ok(binder) => binder,
         Err(reason) => return usage(&reason),
     };
     let mut units = Systemd::new(base.limit_s);
@@ -889,7 +967,7 @@ fn stop_command(var: Var<'_>) -> i32 {
         (0, caller),
         &mut units,
         &mut clock_us,
-        |serial, limit| released(&base, serial, limit),
+        |serial, limit| released(&base, &*binder, serial, limit),
     )
 }
 
