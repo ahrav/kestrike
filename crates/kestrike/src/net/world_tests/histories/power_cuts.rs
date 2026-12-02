@@ -17,11 +17,23 @@
 
 use std::cell::Cell;
 
+use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, VolumeRecord};
+use crate::failover::restart::tests as restart_tests;
+use crate::failover::retire::Target;
+use crate::failover::takeover::tests::with_c;
 use crate::oracle::{KeyId, Outcome as Answer, Recorder, Script, Tenure, Verdict, check};
-use crate::storage::device::sim::{CacheSetting, Captured, Delivery, Report, SimControl};
-use crate::storage::device::{BlockWrite, CommandToken, DeriveRefusal, Operation, ProfileRefusal};
-use crate::storage::volume_fixture::root_generations;
-use crate::storage::{AttachError, IO_UNIT, MetadataOutcome, Storage};
+use crate::storage::checkpoint::{WriteRefused, publish};
+use crate::storage::device::identify_fixture::{Fields, HDD_CD02, facts_sized};
+use crate::storage::device::sim::{
+    CacheSetting, Capture, Captured, Delivery, HeldCommand, Report, SimControl,
+};
+use crate::storage::device::{
+    BlockWrite, CommandToken, DeriveRefusal, Disk, Operation, ProfileRefusal,
+};
+use crate::storage::store::Key as StoreKey;
+use crate::storage::store_tests::{client, shard};
+use crate::storage::volume_fixture::{RootRefusal, probed_roots};
+use crate::storage::{AttachError, IO_UNIT, LoadRefusal, MetadataOutcome, Session, Storage};
 
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
@@ -41,10 +53,17 @@ const FIRST_NAMED: &str = "the record still names the first checkpoint";
 const CAPTURED: &str = "the device capture held every event";
 const COVERED: &str = "the successor's coverage excludes key 1";
 const NAMED: &str = "the cut caught the named write before it executed";
+const SECOND_IN_FLIGHT: &str = "the second pass was in flight at the cut";
+const UNPUBLISHED: &str = "the publish refused the stage the cut caught";
+const ATTACHED: &str = "the attach between the incarnations began";
+const BUMPED: &str = "the bump before the attach activated a session";
+const SUFFIX_BLOCK: &str = "the caught write lies at the suffix's first block";
+const CARRIES_3: &str = "the caught write carries key 3's record";
 const ONLY_WAITING: &str = "the cut changed only writes that waited";
 const DROPPED: &str = "the cut left no command on the device";
 const HONEST: &str = "the cut was tagged honest";
 const LYING: &str = "the cut was tagged lying";
+const SINCE_ARM: &str = "the hidden cut changed only writes since the arm";
 const ACKED_CHANGED: &str = "the cut changed a sector of an acknowledged write";
 const HIDDEN: &str = "the device hides its cache";
 const IMAGE_OLD: &str = "the named block read its old image";
@@ -53,11 +72,20 @@ const IMAGE_TORN: &str = "the named block read its row";
 const ROOT_INVALID: &str = "the torn root slot read root-invalid";
 const TAIL: &str = "the torn block ended the suffix before key 3";
 const KEY_1_UNSERVED: &str = "the invalidated key 1 was not served";
+const UNCUT_LOADED: &str = "the probe before the cut loaded";
+const ONE_RECORD: &str = "both probes loaded one record under one session";
 const PROBE_REFUSED: &str = "the probe's load was refused";
 const REFUSED: &str = "the attach refused VolatileWriteCache";
 const NO_COMMAND: &str = "the refused attach sent no device command";
 
 const REOPEN: crate::oracle::Hypothesis = crate::oracle::Hypothesis("power-cut-reopen");
+
+const TORN_ROOT: &str = "a torn sealed root slot read other than root-invalid";
+const TORN_NAMED: &str = "a checkpoint with a torn unit was named";
+const TORN_BLOCK: &str = "a torn delta block did not end its suffix's tail";
+const CACHE_ATTACHED: &str =
+    "an attach over facts that report a cache was not refused VolatileWriteCache";
+const CACHE_COMMAND: &str = "an attach refused for a reported cache sent a device command";
 
 /// A cut step waits at most `CUT_WAITS` visits for its named write.
 const CUT_WAITS: u32 = 256;
@@ -67,7 +95,10 @@ const HIDDEN_JOURNAL: usize = 16 << 20;
 #[derive(Default)]
 pub(super) struct Cuts {
     waits: u32,
-    first: Option<crate::failover::records::NamedCheckpoint>,
+    first: Option<NamedCheckpoint>,
+    armed: u64,
+    uncut: Option<(ShardRecord, u64)>,
+    block: Option<(u64, u64)>,
 }
 
 thread_local! {
@@ -97,6 +128,7 @@ fn hide_cache(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         journal_bytes: HIDDEN_JOURNAL,
         cost: 0,
     });
+    cuts(world).armed = world.scene.control.capture().accepted;
     mark(world, HIDDEN)
 }
 
@@ -111,22 +143,30 @@ fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     1
 }
 
+fn stored_checkpoint(world: &mut Mixed<'_, '_, '_>) -> Option<Option<NamedCheckpoint>> {
+    let mut reader = client(&warm_state(world).records);
+    let stored = reader.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
+    Some(stored.value().checkpoint)
+}
+
 fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let read = warm_state(world).read.as_ref();
-    let first = read.and_then(|read| read.value().checkpoint);
-    cuts(world).first = first;
+    cuts(world).first = stored_checkpoint(world).flatten();
     match start_pass(world, now) {
         0 => 0,
         _ => mark(world, SECOND_STARTED),
     }
 }
 
-fn waiting_write(control: &SimControl, start: u64) -> Option<CommandToken> {
-    let held = control.held();
+type Seen = (Vec<HeldCommand>, Capture);
+
+fn seen(control: &SimControl) -> Seen {
+    (control.held(), control.capture())
+}
+
+fn waiting_write((held, capture): &Seen, start: u64) -> Option<CommandToken> {
     let waits = |token: CommandToken| {
         (held.iter()).any(|command| command.token == token && !command.moved && !command.posted)
     };
-    let capture = control.capture();
     capture.events.iter().rev().find_map(|event| match *event {
         Captured::Submitted {
             token,
@@ -138,15 +178,11 @@ fn waiting_write(control: &SimControl, start: u64) -> Option<CommandToken> {
     })
 }
 
-fn waiting_metadata(
-    control: &SimControl,
-    layout: &crate::failover::records::Layout,
-) -> Option<(CommandToken, u64)> {
+fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
     let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
     let first = crate::failover::records::FIRST_SLOT_UNIT + slots;
     let delta = first * IO_UNIT as u64..layout.units * IO_UNIT as u64;
-    let capture = control.capture();
-    let mut writes = capture.events.iter().filter_map(|event| match *event {
+    let mut writes = seen.1.events.iter().filter_map(|event| match *event {
         Captured::Submitted {
             token,
             operation: Operation::Write,
@@ -155,13 +191,12 @@ fn waiting_metadata(
         } if delta.contains(&device.start()) => Some((token, device.start())),
         _ => None,
     });
-    writes.find(|&(token, start)| waiting_write(control, start) == Some(token))
+    writes.find(|&(token, start)| waiting_write(seen, start) == Some(token))
 }
 
 type Caught = ([bool; 2], Report, [Vec<u8>; 3]);
 
-fn waiting_spans(control: &SimControl) -> Vec<(usize, usize)> {
-    let capture = control.capture();
+fn waiting_spans((held, capture): &Seen) -> Vec<(usize, usize)> {
     let span = |of: CommandToken| {
         capture.events.iter().rev().find_map(|event| match *event {
             Captured::Submitted {
@@ -169,37 +204,47 @@ fn waiting_spans(control: &SimControl) -> Vec<(usize, usize)> {
                 operation: Operation::Write,
                 device,
                 ..
-            } if token == of => Some((device.start() as usize, device.end() as usize)),
+            } if token == of => {
+                let (start, end) = (device.start(), device.end());
+                Some((usize::try_from(start).ok()?, usize::try_from(end).ok()?))
+            }
             _ => None,
         })
     };
-    let waits = |command: &crate::storage::device::sim::HeldCommand| {
+    let waits = |command: &HeldCommand| {
         command.operation == Operation::Write && !command.moved && !command.posted
     };
-    let held = control.held();
     (held.iter().filter(|command| waits(command)))
         .filter_map(|command| span(command.token))
         .collect()
 }
 
+/// `changed` returns the byte offset of each 512-byte sector that differs between `before` and `after`, or `None`
+/// when their lengths differ.
+fn changed(before: &[u8], after: &[u8]) -> Option<Vec<usize>> {
+    let sectors = before.chunks(512).zip(after.chunks(512)).enumerate();
+    let differing = sectors.filter(|(_, (old, new))| old != new);
+    (before.len() == after.len()).then(|| differing.map(|(sector, _)| sector * 512).collect())
+}
+
 fn cut_waiting(
-    control: &SimControl,
+    (control, seen): (&SimControl, &Seen),
     (token, start): (CommandToken, u64),
     seed: u64,
 ) -> Option<Caught> {
     let new = control.submitted(token)?;
-    let span = start as usize..start as usize + new.len();
-    let waiting = waiting_spans(control);
+    let from = usize::try_from(start).ok()?;
+    let span = from..from.checked_add(new.len())?;
+    let waiting = waiting_spans(seen);
     let media = control.shared_media();
     let before = media.borrow().clone();
+    let old = before.get(span.clone())?.to_vec();
     let cut = control.cut(seed);
     let media = media.borrow();
-    let waited = |at: usize| waiting.iter().any(|&(from, to)| from <= at && at < to);
-    let mut sectors = before.chunks(512).zip(media.chunks(512)).enumerate();
-    let only = sectors.all(|(sector, (old, new))| old == new || waited(sector * 512));
-    let dropped = control.pending() == 0 && control.held().is_empty();
-    let old = before[span.clone()].to_vec();
-    let after = media[span].to_vec();
+    let waited = |at: &usize| waiting.iter().any(|&(from, to)| from <= *at && *at < to);
+    let only = changed(&before, &media).is_some_and(|sectors| sectors.iter().all(waited));
+    let dropped = control.outstanding() == 0;
+    let after = media.get(span)?.to_vec();
     Some(([only, dropped], cut.report, [old, new, after]))
 }
 
@@ -233,9 +278,8 @@ fn record_cut(world: &mut Mixed<'_, '_, '_>, cut: Option<Caught>) -> u64 {
     mark(world, tag)
 }
 
-fn complete(world: &mut Mixed<'_, '_, '_>) -> bool {
-    let overflow = world.scene.control.capture().overflow;
-    !overflow || premised(world, false, CAPTURED) != 0
+fn complete(world: &mut Mixed<'_, '_, '_>, capture: &Capture) -> bool {
+    !capture.overflow || premised(world, false, CAPTURED) != 0
 }
 
 fn abandon_pass(world: &mut Mixed<'_, '_, '_>) {
@@ -256,44 +300,97 @@ fn waited(world: &mut Mixed<'_, '_, '_>) -> u64 {
 }
 
 fn cut_unit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if !complete(world) {
+    cut_unit_stage(world, now, false)
+}
+
+fn cut_unit_stage(world: &mut Mixed<'_, '_, '_>, now: u64, forged: bool) -> u64 {
+    let control = world.scene.control.clone();
+    let seen = seen(&control);
+    if !complete(world, &seen.1) {
         return 0;
     }
+    let named = cuts(world).first.map(|first| first.slot);
     let warm = warm_state(world);
-    let named = warm.possible.slots().first().copied();
     let staged = warm.pass.as_ref().and_then(|pass| pass.staged.as_ref());
     let slot = staged.map(|stage| stage.slot());
     let start = slot.and_then(|slot| warm.layout.prefix_unit(slot, 0));
     let start = start.map(|unit| unit * IO_UNIT as u64);
-    let control = world.scene.control.clone();
-    if let Some(start) = start
-        && let Some(token) = waiting_write(&control, start)
-    {
-        if premised(world, slot.is_some() && slot != named, OTHER_SLOT) == 0 {
+    let waiting = start.and_then(|start| Some((waiting_write(&seen, start)?, start)));
+    if let Some(named_write) = waiting {
+        if premised(world, named.is_some() && slot != named, OTHER_SLOT) == 0 {
             return 0;
         }
-        let cut = cut_waiting(&control, (token, start), world.profile.root);
+        let cut = cut_waiting((&control, &seen), named_write, world.profile.root);
+        let offered = offered(world, forged);
         abandon_pass(world);
+        match offered {
+            Some(Some(WriteRefused::Unverified)) => mark(world, UNPUBLISHED),
+            Some(None) => return fail(world, Obligation::Restart, TORN_NAMED),
+            _ => return premised(world, false, UNPUBLISHED),
+        };
         return record_cut(world, cut);
     }
     match advance(world, now) {
         Advanced::Waiting => waited(world),
-        _ => premised(world, false, NAMED),
+        _ => premised(world, false, SECOND_IN_FLIGHT),
     }
 }
 
+fn offered(world: &mut Mixed<'_, '_, '_>, forged: bool) -> Option<Option<WriteRefused>> {
+    let storage = world.storage();
+    let session = world.scene.owner.tenure().get();
+    let warm = warm_state(world);
+    let stage = warm.pass.as_mut()?.staged.as_mut()?;
+    if forged {
+        let slot = stage.slot();
+        for unit in 0..stage.named().units {
+            let bytes = stage.units().get(unit as usize)?.clone();
+            stage.read_back((slot, unit), &bytes);
+        }
+    }
+    let mut host = client(&warm.records);
+    let read = host.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
+    let proof = storage.cut_intact((shard(), session), stage.named().capture);
+    let named = (Target::of(read.value()), read.value().checkpoint);
+    let proven = (&proof.ok()?, storage.capture_epoch());
+    Some(publish(&mut host, &mut warm.possible, &read, named, proven, stage).err())
+}
+
 fn cut_block(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if !complete(world) {
+    let control = world.scene.control.clone();
+    let seen = seen(&control);
+    if !complete(world, &seen.1) {
         return 0;
     }
-    let control = world.scene.control.clone();
     let layout = warm_state(world).layout;
-    let Some((token, start)) = waiting_metadata(&control, &layout) else {
+    let Some((token, start)) = waiting_metadata(&seen, &layout) else {
         world.owner_due = now;
         return waited(world);
     };
-    let cut = cut_waiting(&control, (token, start), world.profile.root);
+    let first = suffix_first(world);
+    cuts(world).block = first.map(|(session, lsn, _)| (session, lsn));
+    let at_first = first.is_some_and(|(_, _, byte)| byte == start);
+    if premised(world, at_first, SUFFIX_BLOCK) == 0 {
+        return 0;
+    }
+    let unit = control.submitted(token);
+    let carries = unit.is_some_and(|unit| unit.windows(32).any(|bytes| bytes == key(3)));
+    if premised(world, carries, CARRIES_3) == 0 {
+        return 0;
+    }
+    let cut = cut_waiting((&control, &seen), (token, start), world.profile.root);
     record_cut(world, cut)
+}
+
+fn suffix_first(world: &mut Mixed<'_, '_, '_>) -> Option<(u64, u64, u64)> {
+    let session = world.scene.owner.tenure().get();
+    let warm = warm_state(world);
+    let record = warm.read.as_ref()?.value();
+    let suffixes = record.ancestry.as_slice();
+    let own = suffixes.last().filter(|suffix| suffix.session == session)?;
+    let blocks = crate::failover::records::delta_blocks(&warm.layout);
+    let unit = warm.layout.units - blocks + own.start.checked_rem(blocks)?;
+    Some((session, own.start, unit * IO_UNIT as u64))
 }
 
 fn publish_3_halted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -305,66 +402,91 @@ fn between(
     media: &crate::storage::device::sim::Media,
     session: crate::storage::Session,
     seed: u64,
-) -> Option<(u64, Caught)> {
+) -> Result<(u64, Caught), &'static str> {
     use crate::storage::owner_fixture::arena;
     let storage = super::super::Geometry::SealedWarm.storage();
     let buffers = arena(8);
     let authority = crate::storage::ServingAuthority::fixture_under(session);
     let attached =
         crate::storage::volume_fixture::attach_under(&storage, &buffers, media, authority);
-    let (mut volume, control) = attached.ok()?;
+    let (mut volume, control) = attached.map_err(|_| ATTACHED)?;
     let roots = [0, IO_UNIT as u64];
     let mut out = Vec::with_capacity(16);
-    let mut found = None;
     for _ in 0..1024 {
-        if control.capture().overflow {
-            return None;
+        let seen = seen(&control);
+        if seen.1.overflow {
+            return Err(CAPTURED);
         }
-        found = (roots.iter()).find_map(|&at| waiting_write(&control, at).map(|token| (token, at)));
-        if found.is_some() || volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+        let waiting = |&at: &u64| Some((waiting_write(&seen, at)?, at));
+        if let Some((token, start)) = roots.iter().find_map(waiting) {
+            let cut = cut_waiting((&control, &seen), (token, start), seed).ok_or(NAMED)?;
+            drop(volume);
+            return Ok((start, cut));
+        }
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
         control.tick(64);
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
     }
-    let (token, start) = found?;
-    let cut = cut_waiting(&control, (token, start), seed)?;
-    drop(volume);
-    Some((start, cut))
+    Err(NAMED)
 }
 
 fn cut_root(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    cut_root_slot(world, false)
+}
+
+fn cut_root_slot(world: &mut Mixed<'_, '_, '_>, mended: bool) -> u64 {
     let Some((_, session)) = bumped(world) else {
-        return premised(world, false, NAMED);
+        return premised(world, false, BUMPED);
     };
     let media = world.scene.control.shared_media();
-    let Some((start, cut)) = between(&media, session, world.profile.root) else {
-        return premised(world, false, NAMED);
+    let (start, cut) = match between(&media, session, world.profile.root) {
+        Ok(caught) => caught,
+        Err(premise) => return premised(world, false, premise),
     };
+    let old = cut.2[0].clone();
     if record_cut(world, Some(cut)) == 0 {
         return 0;
     }
     if !world.history.marks.contains(&IMAGE_TORN) {
         return 1;
     }
-    let slot = (start / IO_UNIT as u64) as usize;
-    let invalid = root_generations(&media, IO_UNIT as u32)[slot].is_none();
-    premised(world, invalid, ROOT_INVALID)
+    let Ok(start) = usize::try_from(start) else {
+        return premised(world, false, ROOT_INVALID);
+    };
+    let slot = start.checked_add(old.len()).map(|end| start..end);
+    if mended && let Some(slot) = slot {
+        let mut bytes = media.borrow_mut();
+        if let Some(held) = bytes.get_mut(slot) {
+            held.copy_from_slice(&old);
+        }
+    }
+    match probed_roots(&media).get(start / IO_UNIT).copied().flatten() {
+        Some(Err(RootRefusal::Invalid)) => mark(world, ROOT_INVALID),
+        Some(_) => fail(world, Obligation::Restart, TORN_ROOT),
+        None => premised(world, false, ROOT_INVALID),
+    }
 }
 
-fn acknowledged(control: &SimControl) -> Vec<(u64, u64)> {
+fn acknowledged(capture: &Capture, armed: u64) -> [Vec<(u64, u64)>; 2] {
     use crate::storage::device::Classification;
     let mut submitted = Vec::new();
+    let mut accepted = Vec::new();
     let mut acked = Vec::new();
-    for event in control.capture().events {
+    for &event in &capture.events {
         match event {
             Captured::Submitted {
                 token,
                 operation: Operation::Write,
                 device,
+                ordinal,
                 ..
-            } => submitted.push((token, device)),
+            } if ordinal >= armed => {
+                submitted.push((token, device));
+                accepted.push((device.start(), device.end()));
+            }
             Captured::Delivered { token, status } => {
                 let Some(at) = submitted.iter().rposition(|&(of, _)| of == token) else {
                     continue;
@@ -377,29 +499,65 @@ fn acknowledged(control: &SimControl) -> Vec<(u64, u64)> {
             _ => {}
         }
     }
-    acked
+    [accepted, acked]
 }
 
 fn cut_hidden(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !complete(world) {
-        return 0;
-    }
     let control = world.scene.control.clone();
-    let acked = acknowledged(&control);
-    let cut = control.cut(world.profile.root);
-    let lying = cut.report == Report::Lying;
-    let changed = (cut.sectors.iter())
-        .any(|&sector| (acked.iter()).any(|&(start, end)| start <= sector && sector < end));
-    if premised(world, lying, LYING) == 0 {
+    let capture = control.capture();
+    if !complete(world, &capture) {
         return 0;
     }
-    premised(world, changed, ACKED_CHANGED)
+    let [accepted, acked] = acknowledged(&capture, cuts(world).armed);
+    let media = control.shared_media();
+    let before = media.borrow().clone();
+    let cut = control.cut(world.profile.root);
+    let media = media.borrow();
+    let lying = cut.report == Report::Lying;
+    let within = |spans: &[(u64, u64)], sector: &usize| {
+        let sector = *sector as u64;
+        (spans.iter()).any(|&(start, end)| start <= sector && sector < end)
+    };
+    let changed = changed(&before, &media);
+    let since = (changed.as_ref())
+        .is_some_and(|sectors| sectors.iter().all(|sector| within(&accepted, sector)));
+    let acked = changed.is_some_and(|sectors| sectors.iter().any(|sector| within(&acked, sector)));
+    drop(media);
+    if premised(world, lying, LYING) == 0 || premised(world, since, SINCE_ARM) == 0 {
+        return 0;
+    }
+    premised(world, acked, ACKED_CHANGED)
+}
+
+fn twin(record: ShardRecord, layout: Layout) -> Option<(ShardRecord, Session)> {
+    let store = restart_tests::store(record, VolumeRecord { layout, ..with_c() });
+    let mut host = client(&store);
+    let read = host.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
+    let bumped = host.bump(&read).ok()?;
+    let record = *bumped.committed().value();
+    Some((record, Session::activate(bumped).ok()?))
+}
+
+fn probe_uncut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let warm = warm_state(world);
+    let layout = warm.layout;
+    let record = warm.read.as_ref().map(|read| *read.value());
+    let Some((record, session)) = record.and_then(|record| twin(record, layout)) else {
+        return premised(world, false, UNCUT_LOADED);
+    };
+    cuts(world).uncut = Some((record, session.get()));
+    let probed = world.probe_warm((&record, layout, session), |_| ());
+    premised(world, probed == Some(Ok(())), UNCUT_LOADED)
 }
 
 fn probe_hidden(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, PROBED);
     };
+    let same = cuts(world).uncut == Some((record, session.get()));
+    if premised(world, same, ONE_RECORD) == 0 {
+        return 0;
+    }
     let warm = warm_state(world);
     let layout = warm.layout;
     let store = warm.records.clone();
@@ -417,10 +575,11 @@ fn probe_hidden(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let probed = world.probe_warm((&record, layout, session), resident);
     let resident = match probed {
         Some(Ok(resident)) => resident,
-        Some(Err(MetadataOutcome::Unloadable(_))) => {
+        Some(Err(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite))) => {
             mark(world, PROBE_REFUSED);
             Vec::new()
         }
+        Some(Err(MetadataOutcome::Unloadable(_))) => return premised(world, false, PROBE_REFUSED),
         Some(Err(_)) | None => return premised(world, false, PROBED),
     };
     warm_state(world).probed = Some(resident);
@@ -428,21 +587,24 @@ fn probe_hidden(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn attach_reported(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    use crate::storage::device::identify_fixture::{HDD_CD02, facts_sized};
+    attach_over(world, HDD_CD02, false)
+}
+
+fn attach_over(world: &mut Mixed<'_, '_, '_>, fields: Fields, serviced: bool) -> u64 {
     use crate::storage::owner_fixture::arena;
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::volume_fixture::{DEPTH, TICK, config_for};
     let config = crate::storage::device::sim::SimConfig {
-        max_transfer: HDD_CD02.limits.command,
+        max_transfer: fields.limits.command,
         ..config_for(7)
     };
-    let facts = facts_sized(HDD_CD02, config.capacity / 512);
+    let facts = facts_sized(fields, config.capacity / 512);
     let media = crate::storage::device::sim::media(config.capacity);
     let (disk, control) = crate::storage::device::sim::sim_attached(config, media, facts);
     let storage = super::super::Geometry::SealedWarm.storage();
     let buffers = arena(8);
     let calls = control.driver_calls();
-    let attached = crate::storage::Volume::attach(
+    let mut attached = crate::storage::Volume::attach(
         &storage,
         &buffers,
         disk,
@@ -461,12 +623,19 @@ fn attach_reported(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
             _
         ))
     );
+    if serviced && let Err((_, disk)) = &mut attached {
+        disk.service();
+    }
     let sent = control.driver_calls() - calls;
     drop(attached);
-    if premised(world, refused, REFUSED) == 0 {
-        return 0;
+    if !refused {
+        return fail(world, Obligation::Restart, CACHE_ATTACHED);
     }
-    premised(world, sent == 0, NO_COMMAND)
+    mark(world, REFUSED);
+    if sent != 0 {
+        return fail(world, Obligation::Restart, CACHE_COMMAND);
+    }
+    mark(world, NO_COMMAND)
 }
 
 /// Either `SUFFIX_LANDED` or `IMAGE_NEW` suffices as capture evidence for key 3. For keys other than key 1, a probe establishes restoration from residency alone; an unprobed reopen requires both a lookup hit and a resident unit.
@@ -474,21 +643,23 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let marks = &world.history.marks;
     let landed = marks.contains(&SUFFIX_LANDED) || marks.contains(&IMAGE_NEW);
     let torn = marks.contains(&IMAGE_TORN) && marks.contains(&KEY_3);
+    let named = stored_checkpoint(world);
     let warm = world.history.warm.as_ref().expect("the warm-load state");
-    if warm.probed.is_none() {
-        let fencing = world.scene.owner.coverage_mut();
-        let covered = fencing
-            .is_some_and(|fencing| !fencing.admits(&key(1), crate::storage::CacheVersion(0)));
-        if premised(world, covered, COVERED) == 0 {
-            return 0;
-        }
-    }
-    let first = world.history.cuts.as_ref().and_then(|cuts| cuts.first);
-    let warm = world.history.warm.as_ref().expect("the warm-load state");
-    let named = warm.read.as_ref().and_then(|read| read.value().checkpoint);
-    if first.is_some() && premised(world, named == first, FIRST_NAMED) == 0 {
-        return 0;
-    }
+    let unprobed = warm.probed.is_none();
+    let fencing = world.scene.owner.coverage_mut();
+    let covered =
+        fencing.is_some_and(|fencing| !fencing.admits(&key(1), crate::storage::CacheVersion(0)));
+    let cuts = world.history.cuts.as_ref();
+    let (first, block) = (
+        cuts.and_then(|cuts| cuts.first),
+        cuts.and_then(|cuts| cuts.block),
+    );
+    let report = world.scene.owner.recovery_report().warm;
+    let ends = (torn.then(|| world.scene.owner.certified())).flatten();
+    let past =
+        |&(session, end): &(u64, u64)| block.is_none_or(|(of, lsn)| session == of && end > lsn);
+    let tail = (report.suffix_tails, report.suffix_damage) == (1, 0)
+        && !ends.is_some_and(|ends| ends.iter().any(past));
     let storage = world.storage();
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     let probed = warm.probed.as_ref();
@@ -503,6 +674,7 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         a: warm.successor & 0xFFFF_FFFF,
     };
     let (unserved, served_3) = (probed.is_none() && !served(1), served(3));
+    let cut_short = !served_3 && !resident(3) && tail;
     let mut kept = false;
     let mut ended = None;
     for &(n, label, unit) in &warm.published {
@@ -538,8 +710,24 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if unserved {
         mark(world, KEY_1_UNSERVED);
     }
-    if torn && premised(world, !served_3, TAIL) == 0 {
+    if ended.is_some_and(|ended| ended.is_some()) {
+        return judged_restart(world, ended);
+    }
+    if unprobed && premised(world, covered, COVERED) == 0 {
         return 0;
+    }
+    if first.is_some() {
+        match named {
+            Some(named) if named == first => mark(world, FIRST_NAMED),
+            Some(_) => return fail(world, Obligation::Restart, TORN_NAMED),
+            None => return premised(world, false, FIRST_NAMED),
+        };
+    }
+    if torn {
+        if !cut_short {
+            return fail(world, Obligation::Restart, TORN_BLOCK);
+        }
+        mark(world, TAIL);
     }
     judged_restart(world, ended.or((!kept).then_some(None)))
 }
@@ -635,14 +823,15 @@ const PC1_NO_CUT: [Step; 16] = joined(
     ),
 );
 
-const PC2_HIDDEN: [Step; 17] = joined(
+const PC2_HIDDEN: [Step; 18] = joined(
     joined::<2, 6, 8>(
         [ARM, step("hide-cache", device_drained, hide_cache)],
         TENURE,
     ),
-    joined::<5, 4, 9>(
+    joined::<5, 5, 10>(
         LANDED_3,
         [
+            step("probe-uncut", relaunchable, probe_uncut),
             step("cut-hidden", relaunchable, cut_hidden),
             step("probe", relaunchable, probe_hidden),
             step("judge-cut", always, judge_cut),
@@ -682,6 +871,7 @@ const PC1_UNIT_WITNESSES: &[&str] = &[
     PASS_PUBLISHED,
     SECOND_STARTED,
     OTHER_SLOT,
+    UNPUBLISHED,
     NAMED,
     ONLY_WAITING,
     DROPPED,
@@ -705,6 +895,8 @@ const PC1_BLOCK_WITNESSES: &[&str] = &[
     PASS_PUBLISHED,
     SUFFIX_OPENED,
     KEY_3,
+    SUFFIX_BLOCK,
+    CARRIES_3,
     NAMED,
     ONLY_WAITING,
     DROPPED,
@@ -749,14 +941,32 @@ const PC2_WITNESSES: &[&str] = &[
     KEY_3,
     SUFFIX_LANDED,
     OWNER_CLOSED,
+    UNCUT_LOADED,
     LYING,
+    SINCE_ARM,
     ACKED_CHANGED,
+    ONE_RECORD,
     COVERED,
     PROBED,
     KEPT,
 ];
 
-const PC2_PREMISE: &[&str] = &[HIDDEN, LYING, ACKED_CHANGED, COVERED, PROBED];
+const PC2_PREMISE: &[&str] = &[
+    SEALED,
+    HIDDEN,
+    INVALIDATED,
+    KEY_2,
+    PASS_PUBLISHED,
+    KEY_3,
+    SUFFIX_LANDED,
+    UNCUT_LOADED,
+    LYING,
+    SINCE_ARM,
+    ACKED_CHANGED,
+    ONE_RECORD,
+    COVERED,
+    PROBED,
+];
 
 const PC3_WITNESSES: &[&str] = &[REFUSED, NO_COMMAND];
 
@@ -780,7 +990,7 @@ const fn sealed(
 pub(super) struct Row {
     pub(super) name: &'static str,
     pub(super) record: &'static str,
-    /// Each mark must appear in `history.witnesses` or `history.premise`.
+    /// Each mark must appear in `history.premise` when `history.expect` matches `Expect::Violation(..)`, and in `history.witnesses` otherwise.
     pub(super) marks: &'static [&'static str],
     pub(super) point: Option<&'static str>,
     pub(super) end: Expect,
@@ -891,9 +1101,11 @@ pub(super) const POWER_CUTS: [History; 6] = [
 ];
 
 fn differs(history: &History, row: &Row) -> Option<String> {
-    let witnessed =
-        |mark: &&str| history.witnesses.contains(mark) || history.premise.contains(mark);
-    if let Some(mark) = row.marks.iter().find(|mark| !witnessed(mark)) {
+    let held = match history.expect {
+        Expect::Violation(..) => history.premise,
+        _ => history.witnesses,
+    };
+    if let Some(mark) = row.marks.iter().find(|mark| !held.contains(mark)) {
         return Some(format!(
             "{} witnesses no mark {mark:?} of its record",
             row.name
@@ -933,15 +1145,19 @@ fn differs(history: &History, row: &Row) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::failover::records::Ancestry;
     use crate::oracle::Obligation;
+    use crate::storage::checkpoint::PossiblyNamed;
 
     use super::super::super::{Geometry, LIMITS, mixed_run, sites_for};
     use super::super::tests::{ends_as_declared_at, first_failure};
     use super::super::{Expect, Failure, History, Mixed, Step, every, named, replaced, step};
     use super::{
-        ACKED_CHANGED, CAPTURED, IMAGE, IMAGE_TORN, LOADED_OPEN, MIXED, MetadataOutcome, PC1_BLOCK,
-        PC1_NO_CUT, PC2_HIDDEN, POWER_CUTS, PROFILE, RELAUNCHED, bumped, cut_hidden, differs,
-        hide_cache, premised, publish_3_halted, relaunchable, warm_state,
+        ACKED_CHANGED, CAPTURED, COVERED, Fields, HDD_CD02, HIDDEN, IMAGE, IMAGE_TORN, LOADED_OPEN,
+        LYING, MIXED, MetadataOutcome, OTHER_SLOT, PC1_BLOCK, PC1_NO_CUT, PC1_ROOT, PC1_UNIT,
+        PC2_HIDDEN, PC3_REPORTED, POWER_CUTS, PROBED, PROFILE, RELAUNCHED, attach_over, bumped,
+        cut_hidden, cut_root_slot, cut_unit_stage, differs, hide_cache, pass_ready, premised,
+        publish_3_halted, relaunchable, shard, start_second, warm_state,
     };
 
     /// In `pc1-root`, a cut at root 66 leaves the sealed root slot with both whole old sectors and whole new sectors.
@@ -983,6 +1199,10 @@ mod tests {
             assert_eq!(registered.len(), 1, "{} is registered once", row.name);
             assert_eq!(differs(registered[0], row), None);
         }
+        for history in &POWER_CUTS {
+            let rows = PROFILE.iter().filter(|row| row.name == history.name);
+            assert_eq!(rows.count(), 1, "{} has one row", history.name);
+        }
     }
 
     #[test]
@@ -1008,8 +1228,13 @@ mod tests {
             name: "pc1-other",
             ..POWER_CUTS[0]
         };
+        let unpremised = History {
+            premise: &[HIDDEN, LYING, ACKED_CHANGED, COVERED, PROBED],
+            ..POWER_CUTS[4]
+        };
         let altered = [
             (passing, &PROFILE[4], "ends"),
+            (unpremised, &PROFILE[4], "witnesses no mark"),
             (uncut, &PROFILE[0], "cuts at"),
             (unsealed, &PROFILE[1], "runs under"),
             (renamed, &PROFILE[0], "stands in the row of"),
@@ -1074,7 +1299,7 @@ mod tests {
         cut_hidden(world, now)
     }
 
-    const SPARED: [Step; 17] = replaced(
+    const SPARED: [Step; 18] = replaced(
         replaced(
             PC2_HIDDEN,
             "hide-cache",
@@ -1122,7 +1347,11 @@ mod tests {
         }
     }
 
-    fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    fn relaunch_altered(
+        world: &mut Mixed<'_, '_, '_>,
+        now: u64,
+        [replayed, covered, installed]: [bool; 3],
+    ) -> u64 {
         let layout = warm_state(world).layout;
         let store = warm_state(world).records.clone();
         let bumped = bumped(world);
@@ -1130,15 +1359,31 @@ mod tests {
             let fencing = super::super::covered_successors::fenced_pages(&store, &session)?;
             Some((record, session, fencing))
         });
-        let Some((record, session, fencing)) = fenced else {
+        let Some((mut record, session, fencing)) = fenced else {
             return premised(world, false, RELAUNCHED);
         };
-        let loaded = world.relaunch_warm(now, (&record, layout, session), None);
+        if !replayed {
+            record.ancestry = Ancestry::default();
+        }
+        let coverage = fencing.coverage().filter(|_| covered);
+        let loaded = world.relaunch_warm(now, (&record, layout, session), coverage);
         if premised(world, loaded == MetadataOutcome::Open, LOADED_OPEN) == 0 {
             return 0;
         }
-        let installed = world.scene.owner.install_coverage(fencing).is_ok();
+        let installed = !installed || world.scene.owner.install_coverage(fencing).is_ok();
         premised(world, installed, RELAUNCHED)
+    }
+
+    fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_altered(world, now, [true, false, true])
+    }
+
+    fn relaunch_unfenced(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_altered(world, now, [true, false, false])
+    }
+
+    fn relaunch_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_altered(world, now, [false, true, true])
     }
 
     const UNCOVERED: [Step; 16] = replaced(
@@ -1147,15 +1392,151 @@ mod tests {
         step("relaunch", relaunchable, relaunch_uncovered),
     );
 
+    const UNFENCED: [Step; 16] = replaced(
+        PC1_BLOCK,
+        "relaunch",
+        step("relaunch", relaunchable, relaunch_unfenced),
+    );
+
+    const UNREPLAYED: [Step; 16] = replaced(
+        PC1_BLOCK,
+        "relaunch",
+        step("relaunch", relaunchable, relaunch_unreplayed),
+    );
+
     #[test]
     fn a_reopen_that_restores_the_invalidated_key_fails_through_the_covered_restore_rule() {
         let covered = "a recorded restore of a covered version";
         for root in CONTROL_ROOTS {
+            for script in [&UNCOVERED, &UNFENCED] {
+                assert_eq!(
+                    ended_under(script, "pc1-block", root),
+                    Some(Failure::Violation(Obligation::History, covered)),
+                    "at {root}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reopen_that_replays_no_suffix_fails_through_the_torn_block_rule() {
+        let rule = "a torn delta block did not end its suffix's tail";
+        for root in CONTROL_ROOTS {
             assert_eq!(
-                ended_under(&UNCOVERED, "pc1-block", root),
-                Some(Failure::Violation(Obligation::History, covered)),
+                ended_under(&UNREPLAYED, "pc1-block", root),
+                Some(Failure::Violation(Obligation::Restart, rule)),
                 "at {root}"
             );
+        }
+    }
+
+    fn cut_root_mended(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        cut_root_slot(world, true)
+    }
+
+    const MENDED: [Step; 13] = replaced(
+        PC1_ROOT,
+        "cut-root",
+        step("cut-root", relaunchable, cut_root_mended),
+    );
+
+    #[test]
+    fn a_torn_root_slot_that_reads_a_root_fails_through_the_torn_root_rule() {
+        let rule = "a torn sealed root slot read other than root-invalid";
+        for root in CONTROL_ROOTS {
+            assert_eq!(
+                ended_under(&MENDED, "pc1-root", root),
+                Some(Failure::Violation(Obligation::Restart, rule)),
+                "at {root}"
+            );
+        }
+    }
+
+    fn cut_unit_forged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        cut_unit_stage(world, now, true)
+    }
+
+    const FORGED: [Step; 15] = replaced(
+        PC1_UNIT,
+        "cut-unit",
+        step("cut-unit", pass_ready, cut_unit_forged),
+    );
+
+    #[test]
+    fn a_published_stage_with_a_torn_unit_fails_through_the_torn_checkpoint_rule() {
+        let rule = "a checkpoint with a torn unit was named";
+        for root in CONTROL_ROOTS {
+            assert_eq!(
+                ended_under(&FORGED, "pc1-unit", root),
+                Some(Failure::Violation(Obligation::Restart, rule)),
+                "at {root}"
+            );
+        }
+    }
+
+    fn attach_unreported(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let fields = Fields { vwc: 0, ..HDD_CD02 };
+        attach_over(world, fields, false)
+    }
+
+    fn attach_serviced(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        attach_over(world, HDD_CD02, true)
+    }
+
+    const UNREPORTED: [Step; 2] = replaced(
+        PC3_REPORTED,
+        "attach-reported",
+        step("attach-reported", super::super::always, attach_unreported),
+    );
+
+    const SERVICED: [Step; 2] = replaced(
+        PC3_REPORTED,
+        "attach-reported",
+        step("attach-reported", super::super::always, attach_serviced),
+    );
+
+    #[test]
+    fn an_attach_that_is_not_refused_fails_through_the_reported_cache_rule() {
+        let rule = "an attach over facts that report a cache was not refused VolatileWriteCache";
+        for root in CONTROL_ROOTS {
+            assert_eq!(
+                ended_under(&UNREPORTED, "pc3-cache-reported", root),
+                Some(Failure::Violation(Obligation::Restart, rule)),
+                "at {root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_attach_that_calls_the_driver_fails_through_the_device_command_rule() {
+        let rule = "an attach refused for a reported cache sent a device command";
+        for root in CONTROL_ROOTS {
+            assert_eq!(
+                ended_under(&SERVICED, "pc3-cache-reported", root),
+                Some(Failure::Violation(Obligation::Restart, rule)),
+                "at {root}"
+            );
+        }
+    }
+
+    fn start_second_unnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let session = world.scene.owner.tenure().get();
+        let warm = warm_state(world);
+        warm.possible = PossiblyNamed::new((shard(), session), warm.layout, None);
+        start_second(world, now)
+    }
+
+    const UNNAMED: [Step; 15] = replaced(
+        PC1_UNIT,
+        "start-pass-2",
+        step("start-pass-2", super::super::always, start_second_unnamed),
+    );
+
+    #[test]
+    fn a_second_pass_staged_in_the_named_slot_ends_unsuccessful_before_the_cut() {
+        for root in CONTROL_ROOTS {
+            let failed = ended_under(&UNNAMED, "pc1-unit", root);
+            assert_eq!(failed, Some(Failure::Unsuccessful(OTHER_SLOT)), "at {root}");
         }
     }
 
