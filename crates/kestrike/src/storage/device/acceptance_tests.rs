@@ -821,6 +821,59 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
         atomic_at_boundary,
         "a derived unit of 4,096 bytes was judged"
     );
+
+    let literal: [(u8, u16, u64, SupplyVerdict); 6] = [
+        (10, 0, 1024, SEALED),
+        (10, 1, 2048, SEALED),
+        (10, 2, 3072, SEALED),
+        (10, 3, 4096, ACCEPTED_S2),
+        (11, 0, 2048, SEALED),
+        (11, 1, 4096, ACCEPTED_S2),
+    ];
+    for (lbads, blocks, bytes, local) in literal {
+        let standard = Fields {
+            lbads,
+            awun: blocks,
+            awupf: blocks,
+            ..NVME_CD01
+        };
+        let vendor = Fields {
+            lbads,
+            nsfeat: 0x10,
+            vendor: Some((blocks, blocks, 0)),
+            ..HDD_8061
+        };
+        let sources = [("standard", standard), ("vendor", vendor)];
+        let three_blocks = blocks == 2;
+        for (source, fields) in sources {
+            if three_blocks && source == "standard" {
+                continue;
+            }
+            let facts = facts(fields);
+            for kind in KINDS {
+                let record = record(kind, &facts, true);
+                let name = format!("lbads {lbads}, {source} {blocks} on {kind}: {bytes} bytes");
+                let Observation::Read(reading) = *record.atomic().reading() else {
+                    panic!("{name}: the pages decode");
+                };
+                assert_eq!(reading.sector_size, 1 << lbads, "{name}");
+                let unit = reading
+                    .unit
+                    .map(|(unit, _)| unit * u64::from(reading.sector_size));
+                assert_eq!(unit, Some(bytes), "{name}");
+                let expected = match kind {
+                    DeviceKind::Ebs => ACCEPTED_S2,
+                    DeviceKind::Nvme | DeviceKind::Hdd => local,
+                };
+                assert_eq!(record.verdicts()[1], expected, "{name}");
+                assert_eq!(
+                    record.block_write() == BlockWrite::Sealed,
+                    expected == SEALED,
+                    "{name}"
+                );
+            }
+        }
+    }
 }
 
 /// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
