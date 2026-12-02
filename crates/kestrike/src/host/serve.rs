@@ -54,8 +54,8 @@ use crate::net::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, MetadataOutcome, PhysicalClock, Platform,
-    RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
+    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -212,12 +212,14 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     if owner.readiness().initializing() || waits {
         // `Volume::format` accepts only the `Unformatted` phase, so a refused format ends the bootstrap short of
         // `Live` and an accepted one formats once.
-        let refused = owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
-            && match labeled_format(owner, records.as_deref_mut()) {
-                Ok(()) => false,
-                Err(None) => true,
-                Err(Some(exit)) => return Rising::Short(exit),
-            };
+        let mut refused = false;
+        if owner.volume_metadata_outcome() == MetadataOutcome::Unformatted {
+            match labeled_format(owner, records.as_deref_mut()) {
+                Formatted::Accepted => {}
+                Formatted::Refused => refused = true,
+                Formatted::Held(exit) => return Rising::Short(exit),
+            }
+        }
         if !refused {
             let now = now_us();
             turned = Some(now);
@@ -260,8 +262,12 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         let behind = planted(Plant::CommitBehindLive);
         #[cfg(not(test))]
         let behind = false;
-        if !behind && let Err(exit) = commit_label(owner, records.as_deref_mut()) {
-            return Rising::Short(exit);
+        if !behind {
+            match commit_label(owner, records.as_deref_mut()) {
+                Ok(true) if closed(owner) => return Rising::Initializing,
+                Ok(_) => {}
+                Err(exit) => return Rising::Short(exit),
+            }
         }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
         let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
@@ -296,28 +302,37 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     records: Option<&mut Renewal<'_>>,
-) -> Result<(), Option<Exit>> {
+) -> Formatted {
+    let formatted = |result: Result<(), MetadataOutcome>| match result {
+        Ok(()) => Formatted::Accepted,
+        Err(_) => Formatted::Refused,
+    };
+    if owner.volume_label() == Labeled::Shared {
+        return formatted(owner.format());
+    }
+    let target = owner.tenure().target();
+    let held = Formatted::Held(Exit::Held { recovery: target });
     let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
-        return owner.format().map_err(|_| None);
+        return held;
     };
     let id = match nonce_from(os_entropy) {
         Ok(id) => FormatId(id),
-        Err(error) => return owner.format_from(|_| Err(error)).map_err(|_| None),
+        Err(error) => return formatted(owner.format_from(|_| Err(error))),
     };
-    let target = owner.tenure().target();
-    records
+    if records
         .write_label(target, id, LabelState::Pending)
-        .map_err(|_| Some(Exit::Held { recovery: target }))?;
+        .is_err()
+    {
+        return held;
+    }
     #[cfg(test)]
     if planted(Plant::FormatDrawsItsOwnId) {
-        return owner.format().map_err(|_| None);
+        return formatted(owner.format());
     }
-    owner
-        .format_from(|bytes| {
-            *bytes = id.0;
-            Ok(())
-        })
-        .map_err(|_| None)
+    formatted(owner.format_from(|bytes| {
+        *bytes = id.0;
+        Ok(())
+    }))
 }
 
 /// `commit_label` commits a pending label before `Live` when `owner.volume_format_id()` matches the label's ID.
@@ -326,25 +341,44 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     records: Option<&mut Renewal<'_>>,
-) -> Result<(), Exit> {
-    let Some(records) = records else {
-        return Ok(());
-    };
-    let pending = records
-        .enrolled()
-        .and_then(|read| read.value().label)
-        .filter(|label| label.state == LabelState::Pending);
-    let Some(Label { id, .. }) = pending else {
-        return Ok(());
-    };
+) -> Result<bool, Exit> {
+    let label = owner.volume_label();
     let target = owner.tenure().target();
     let held = Exit::Held { recovery: target };
+    let enrolled = records.and_then(|records| {
+        let label = records.enrolled()?.value().label;
+        Some((records, label))
+    });
+    let (records, id) = match (label, enrolled) {
+        (Labeled::Shared | Labeled::Committed(_), _) => return Ok(false),
+        (
+            _,
+            Some((
+                records,
+                Some(Label {
+                    state: LabelState::Pending,
+                    id,
+                }),
+            )),
+        ) => (records, id),
+        (_, Some((_, Some(Label { id, .. })))) if owner.volume_format_id() == Some(id) => {
+            return Ok(false);
+        }
+        (Labeled::Unlabeled | Labeled::Pending(_), _) => return Err(held),
+    };
     if owner.volume_format_id() != Some(id) {
         return Err(held);
     }
     records
         .write_label(target, id, LabelState::Committed)
+        .map(|_| true)
         .map_err(|_| held)
+}
+
+enum Formatted {
+    Accepted,
+    Refused,
+    Held(Exit),
 }
 
 #[cfg(test)]

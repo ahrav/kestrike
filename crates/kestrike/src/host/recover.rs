@@ -45,7 +45,7 @@ use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_stan
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
@@ -866,21 +866,27 @@ impl Publisher<'_> {
     }
 }
 
-/// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
-/// the restart's lineage arm ([`Restarted::lineage`]).
+/// The flag records whether the sequence used the restart's lineage arm ([`Restarted::lineage`]).
 type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
 
 fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
-    let record = read.value();
-    let label = match (record.reach, record.label) {
-        (Reach::Shared, _) => Labeled::Shared,
-        (_, None) => Labeled::Unlabeled,
-        (_, Some(label)) if label.state == LabelState::Pending => Labeled::Pending(label.id),
-        (_, Some(label)) => Labeled::Committed(label.id),
-    };
-    authority.labeled(label)
+    authority.labeled(labeled(read.value()))
 }
 
+/// The label state an open decides on for `record`: `Shared` for a record of shared reach, else the record's label.
+pub(crate) fn labeled(record: &ShardRecord) -> Labeled {
+    match (record.reach, record.label) {
+        (Reach::Shared, _) => Labeled::Shared,
+        (Reach::Instance | Reach::Attached, None) => Labeled::Unlabeled,
+        (Reach::Instance | Reach::Attached, Some(Label { state, id })) => match state {
+            LabelState::Pending => Labeled::Pending(id),
+            LabelState::Committed => Labeled::Committed(id),
+        },
+    }
+}
+
+/// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
+/// the restart's lineage arm ([`Restarted::lineage`]).
 fn serving(
     inputs: &Inputs,
     clock: Box<dyn ServingClock>,

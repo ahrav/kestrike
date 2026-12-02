@@ -4504,6 +4504,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format_id()
     }
 
+    pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
+        self.volume.label()
+    }
+
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
     ///
     /// # Errors

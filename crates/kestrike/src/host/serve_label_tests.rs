@@ -22,15 +22,19 @@ pub(super) struct Run {
     pub(super) label: Option<Label>,
     pub(super) writes: usize,
     pub(super) readiness: Readiness,
+    pub(super) live_on_commit: bool,
 }
 
-fn labeled(record: &ShardRecord) -> Labeled {
-    match record.label {
-        None => Labeled::Unlabeled,
-        Some(label) if label.state == LabelState::Pending => Labeled::Pending(label.id),
-        Some(label) => Labeled::Committed(label.id),
-    }
+#[derive(Clone, Copy)]
+struct Stepping {
+    enroll: bool,
+    write_latency: u64,
 }
+
+const STEPPED: Stepping = Stepping {
+    enroll: true,
+    write_latency: 0,
+};
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
     Some(Label { state, id })
@@ -42,8 +46,17 @@ pub(super) fn bring_up_over(device: &Media, held: Option<Label>, fail: &[Option<
 
 pub(super) fn bring_up_after(
     device: &Media,
+    held: (Option<Label>, u32),
+    fail: &[Option<Outcome>],
+) -> Run {
+    bring_up_stepped(device, held, fail, STEPPED)
+}
+
+fn bring_up_stepped(
+    device: &Media,
     (held, attempts): (Option<Label>, u32),
     fail: &[Option<Outcome>],
+    stepping: Stepping,
 ) -> Run {
     let world = World::new();
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
@@ -57,10 +70,13 @@ pub(super) fn bring_up_after(
     let read = crate::storage::store_tests::client(&world.store)
         .read::<ShardRecord>(key())
         .expect("the bumped record");
-    tenure.authority = tenure.authority.labeled(labeled(read.value()));
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(read.value()));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(Some(read));
+    renewal.enroll(stepping.enroll.then_some(read));
+    world.timed.write_latency.set(stepping.write_latency);
     world.timed.fail.borrow_mut().extend(fail.iter().copied());
     let storage = storage(1);
     let wire = Wire::new();
@@ -86,8 +102,15 @@ fn rise_to_end(
     renewal: &mut Renewal<'_>,
     world: &World,
 ) -> Run {
+    let committed = || {
+        let label = shard_now(&world.store).1.label;
+        label.is_some_and(|label| label.state == LabelState::Committed)
+    };
+    let mut live_on_commit = false;
     for _ in 0..4_000 {
+        let before = committed();
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        live_on_commit |= !before && committed() && rising == Rising::Live;
         if rising != Rising::Initializing {
             return Run {
                 rising,
@@ -96,6 +119,7 @@ fn rise_to_end(
                 label: shard_now(&world.store).1.label,
                 writes: control.accepted(Operation::Write),
                 readiness: owner.readiness(),
+                live_on_commit,
             };
         }
     }
@@ -224,6 +248,35 @@ fn a_refused_or_unanswered_pending_write_holds_with_no_device_write() {
         let rerun = bring_up_after(&device, (None, 1), &[]);
         enrolled(&rerun);
     }
+}
+
+#[test]
+fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
+    let stepping = Stepping {
+        enroll: false,
+        ..STEPPED
+    };
+    let device = media(MEDIA);
+    let run = unchanged(&device, || {
+        bring_up_stepped(&device, (None, 0), &[], stepping)
+    });
+    assert!(held_short(&run), "{run:?}");
+    assert_eq!(run.label, None, "no label write reaches the store");
+    assert_eq!(run.outcome, MetadataOutcome::Unformatted);
+}
+
+#[test]
+fn a_commit_that_outlasts_the_record_window_reaches_live_only_behind_a_later_naming_read() {
+    let stepping = Stepping {
+        write_latency: 2 * super::DELTA,
+        ..STEPPED
+    };
+    let run = bring_up_stepped(&media(MEDIA), (None, 0), &[], stepping);
+    enrolled(&run);
+    assert!(
+        !run.live_on_commit,
+        "the turn whose commit outlasted the window stays short of Live: {run:?}"
+    );
 }
 
 struct Planted;

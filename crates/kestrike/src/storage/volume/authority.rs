@@ -468,7 +468,6 @@ impl ServingAuthority {
         Self { label, ..self }
     }
 
-    #[cfg(test)]
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
         self.label
     }

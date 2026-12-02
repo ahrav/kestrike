@@ -127,7 +127,10 @@ fn a_sealed_cold_attach_under_a_label_reads_the_longer_layouts_slot_b_before_its
                 (refusals(other_version, Slot::B), 0),
                 "{label:?}, another version {other_version}"
             );
-            assert!(*store.borrow() == before, "{label:?}: the media is unchanged");
+            assert!(
+                *store.borrow() == before,
+                "{label:?}: the media is unchanged"
+            );
         }
     }
 }

@@ -293,6 +293,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.format
     }
 
+    pub(crate) fn label(&self) -> Labeled {
+        self.authority.label()
+    }
+
     /// [`format`](Self::format), drawing the format ID from `fill`.
     pub(crate) fn format_from(
         &mut self,

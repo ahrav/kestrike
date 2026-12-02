@@ -41,6 +41,7 @@ struct Timed {
     clock: Rc<Cell<u64>>,
     outage: Rc<Cell<(u64, u64)>>,
     latency: Rc<Cell<u64>>,
+    write_latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
     fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
@@ -60,6 +61,7 @@ impl Store for Timed {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.clock.set(self.clock.get() + self.write_latency.get());
         match self.fail.borrow_mut().pop_front().flatten() {
             Some(outcome) => outcome,
             None => self.inner.write(key, write),
@@ -128,6 +130,7 @@ impl World {
             clock: Rc::clone(&clock),
             outage: Rc::new(Cell::new((0, 0))),
             latency: Rc::new(Cell::new(0)),
+            write_latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
             fail: Rc::default(),
         };
