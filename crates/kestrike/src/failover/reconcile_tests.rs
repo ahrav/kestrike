@@ -4827,7 +4827,8 @@ fn filled_with_ended(base: &VolumeRecord) -> VolumeRecord {
 /// on the key the attach takes (a next entry number with no key, a next key or a live unenrolled entry's key that a
 /// recorded pair holds), and a full record that sheds a gone entry, where no bound applies. The cases that fail two
 /// checks pin the order: own-entry before live-cap, live-cap before entry-cap, entry-cap before the next key's
-/// bound, and key-taken before pair-cap.
+/// bound, and key-taken before pair-cap for a new attach; for a live unenrolled attach, pair-cap before its key's
+/// bound, taken or absent.
 #[test]
 fn the_closed_cause_follows_the_attach_rule() {
     use crate::failover::bounds::Bounds;
@@ -4918,7 +4919,7 @@ fn the_closed_cause_follows_the_attach_rule() {
         ),
         (
             "a live unenrolled attach whose key another attach's pair holds",
-            unenrolled,
+            unenrolled.clone(),
             y,
             wide(),
             closed,
@@ -4974,7 +4975,7 @@ fn the_closed_cause_follows_the_attach_rule() {
         ),
         (
             "a live unenrolled attach whose entry number has no key",
-            keyless,
+            keyless.clone(),
             y,
             wide(),
             closed,
@@ -5036,6 +5037,22 @@ fn the_closed_cause_follows_the_attach_rule() {
             closed,
             Some(Closed::KeyTaken),
         ),
+        (
+            "pair-cap before a live unenrolled entry's taken key",
+            unenrolled,
+            y,
+            capped(2),
+            closed,
+            Some(Closed::PairCap),
+        ),
+        (
+            "pair-cap before a live unenrolled entry's keyless number",
+            keyless,
+            y,
+            capped(2),
+            closed,
+            Some(Closed::PairCap),
+        ),
     ];
     for (case, volume, candidate, bounds, verdict, cause) in cases {
         assert_eq!(
@@ -5047,6 +5064,49 @@ fn the_closed_cause_follows_the_attach_rule() {
         assert_eq!(Closed::of(&volume, candidate, &bounds), cause, "{case}");
         assert_eq!(Attach::of(&volume, candidate, &bounds), verdict, "{case}");
     }
+}
+
+/// FEASIBLE-SLOT under the caller's pair cap: `Reconciler::reserve` reads the candidate's attach under the bounds
+/// its caller passes. A candidate whose live attach holds a free key and no enrolled pair refuses `Closed`, with no
+/// census or volume write, under bounds whose pair cap the recorded pairs reach, and takes the slot under bounds one
+/// pair wider.
+#[test]
+fn reserve_refuses_a_live_unenrolled_attach_at_a_full_pair_set() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (x, y) = (SPARE + 1, SPARE + 2);
+    let store = standby_world(&[x, y], &[x]);
+    let held = stored_volume(&store, active);
+    assert_eq!(held.pairs.len(), 2, "the owner's pair and x's");
+    assert!(held.live(host(y)).is_some() && held.enrolled(host(y)).is_none());
+    assert_eq!(
+        Attach::of(&held, host(y), &capped(3)),
+        Attach::Live,
+        "y's entry holds a free key"
+    );
+    let reserve = |bounds: &crate::failover::bounds::Bounds| {
+        reconciler(&store).reserve(
+            &gate,
+            &Population { cap: 1 },
+            bounds,
+            ZONE,
+            sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
+            &roomy(host(y)),
+            |_| None,
+            |_| false,
+        )
+    };
+    let before = commits(&store, Key::Volume(active));
+    assert_eq!(
+        reserve(&capped(2)),
+        Err(ReconcileError::Population(PopulationRefusal::Closed)),
+        "two recorded pairs fill N_reg = 2"
+    );
+    assert!(store.0.borrow().current(&Key::Standbys(ZONE)).is_none());
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    let slot = reserve(&capped(3)).unwrap();
+    assert_eq!(slot.host(), host(y), "N_reg = 3 leaves room for y's pair");
 }
 
 /// SLOT-RECLAMATION after a failed replacement attach: the owner's designated standby Y is lost, the slot moves to X,
