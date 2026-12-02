@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -181,7 +181,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   that write failed, or read a record of its own tenure that breaks a successor rule, and
   [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) carries it.
 - **Expected invariant:** whatever the record shows, no session exists from the unknown write; a session comes
-  only from an acknowledged bump of the host's next restart.
+  only from an acknowledged bump of the host's next restart or, for a shard record of single reach at `E = 0`,
+  of its next fresh acquisition.
 - **Timeout:** none.
 - **Deviation:** the record names a third host or a later generation: a later tenure exists. Where the unknown
   end ended the writer's incarnation, the next one reads its role from the records (`classify` in
