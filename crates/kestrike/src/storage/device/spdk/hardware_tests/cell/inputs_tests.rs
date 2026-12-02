@@ -296,9 +296,10 @@ fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_an
 /// The preflight holds the load, steady and restart rows to the judge's limit of one measure and admits the longest saturation at the highest rate, so the usage text states that the saturation's hits meet that limit at the judge.
 #[test]
 fn the_usage_text_states_that_the_saturation_s_hits_meet_the_row_limit_at_the_judge() {
-    let sentence = "The saturation's count of hits depends on the measured throughput, is not checked ahead of the run and falls
-under the judge's limit of 2^25 rows of one measure, so a run whose saturation passes it ends at the judge
-with exit 1 behind all five phases.
+    let sentence = "The saturation's count of hits depends on the measured throughput and is not checked ahead of the run. A run
+that counts more than 2^25 hits in its saturation, the judge's limit of rows of one measure, ends at the judge
+with exit 1 behind all five phases, unless the samples file of all phases would first pass 8 GiB: that run is
+cut at the line that would pass it, with exit 1 and no judge.
 ";
     assert_eq!(super::inputs::USAGE.matches(sentence).count(), 1);
     let above = refused(
@@ -315,8 +316,18 @@ with exit 1 behind all five phases.
     );
     let longest = longest.replacen("\"steady_s\":2", "\"steady_s\":1", 1);
     let longest = longest.replacen("\"restart_span_s\":3", "\"restart_span_s\":1", 1);
-    let read = Workload::parse(longest.as_bytes());
-    assert!(read.is_ok(), "{read:?}");
+    for held in ["\"saturation_s\":86400", "\"requests_per_second\":1000000"] {
+        assert_eq!(longest.matches(held).count(), 1, "{held}");
+    }
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    assert_eq!(refusal(&whole, &[]), None);
+    std::fs::write(scratch.path().join("workload.json"), &longest).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    let over = longest.replacen("\"steady_s\":1", "\"steady_s\":64", 1);
+    std::fs::write(scratch.path().join("workload.json"), over).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert!(refused.ends_with(&limit), "{refused}");
 }
 
 #[test]
