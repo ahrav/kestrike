@@ -52,10 +52,11 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
-    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Session, Storage, TickConfig, Volume,
+    contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -148,10 +149,11 @@ where
     T: Datagrams<'a>,
 {
     let mut tenure = tenure;
-    if let Some(records) = records.as_deref_mut() {
-        records.enroll(tenure.enrolled.take());
-    }
+    let enrolled = tenure.enrolled.take();
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
+    if let Some(records) = records.as_deref_mut() {
+        records.enroll(enrolled.filter(|read| names_the_tenure(read, owner.tenure())));
+    }
     let ended = contain(|| {
         loop {
             match turn_up(gate, &mut owner, records.as_deref_mut(), &mut now_us) {
@@ -373,6 +375,12 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         .write_label((owner.tenure().shard(), target), id, LabelState::Committed)
         .map(|_| true)
         .map_err(|_| held)
+}
+
+fn names_the_tenure(read: &Read<ShardRecord>, tenure: &Session) -> bool {
+    let record = read.value();
+    (record.shard, Target::of(record), record.active)
+        == (tenure.shard(), tenure.target(), tenure.active())
 }
 
 enum Formatted {

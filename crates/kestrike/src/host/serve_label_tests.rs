@@ -293,6 +293,95 @@ fn a_commit_that_outlasts_the_record_window_reaches_live_only_behind_a_later_nam
     );
 }
 
+#[test]
+fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_write() {
+    use crate::failover::records::VolumeId;
+    use crate::host::serve::tests::turns;
+    let other = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    for (case, edit) in [
+        (
+            "another active volume",
+            ShardRecord {
+                active: other,
+                ..shard_now(&World::new().store).1
+            },
+        ),
+        (
+            "another shard",
+            ShardRecord {
+                shard: crate::net::ownership::Shard::new(8).unwrap(),
+                ..shard_now(&World::new().store).1
+            },
+        ),
+    ] {
+        let world = World::new();
+        let device = media(MEDIA);
+        let arena = arena_with(16, 9);
+        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+        let mut tenure: Tenure<'_, _, _> =
+            tenure_over(&world, &arena, disk, &control, own(), false);
+        let (_, named) = shard_now(&world.store);
+        let edited = ShardRecord {
+            attempts: named.attempts,
+            generation: named.generation,
+            owner: named.owner,
+            ..edit
+        };
+        let planted = crate::storage::store_tests::planted(&edited);
+        let key = crate::storage::store::Key::Shard(edited.shard);
+        let read = crate::storage::store_tests::client(&planted)
+            .read::<ShardRecord>(key)
+            .expect("the edited read");
+        tenure.authority = tenure
+            .authority
+            .labeled(crate::host::recover::labeled(&named));
+        tenure.enrolled = Some(read);
+        let commits = world.store.0.borrow().commit_count(&super::key());
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let before = device.borrow().clone();
+        let ended = inline(|| {
+            crate::host::serve::bring_up(
+                &gate,
+                tenure,
+                attachment(&storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                Some(&mut renewal),
+                turns(&control),
+            )
+        });
+        let unbrought = ended.map(drop).expect_err(case);
+        assert!(
+            matches!(unbrought.exit, Exit::Held { .. }),
+            "{case}: {:?}",
+            unbrought.exit
+        );
+        assert_eq!(
+            control.accepted(Operation::Write),
+            0,
+            "{case}: no device write"
+        );
+        assert!(
+            *device.borrow() == before,
+            "{case}: the device is unchanged"
+        );
+        assert_eq!(
+            world.store.0.borrow().commit_count(&super::key()),
+            commits,
+            "{case}: no label write reaches the store"
+        );
+        assert_eq!(shard_now(&world.store).1.label, None, "{case}");
+        drop(unbrought);
+        assert!(renewal.enrolled().is_none(), "{case}: the read is not enrolled");
+    }
+}
+
 struct Planted;
 
 impl Planted {
