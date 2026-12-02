@@ -7,9 +7,9 @@
 use super::checker::check;
 use super::golden::*;
 use super::history::History;
-use super::ids::{CutId, Tenure};
+use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
-use super::outcome::{LoadCause, Outcome};
+use super::outcome::{LoadCause, NoInformation, Outcome};
 use super::ownership::{O3, Step, judge};
 use super::preservation::preserved;
 use super::script::Script;
@@ -230,6 +230,79 @@ fn an_unrecorded_cut_and_a_cold_start_with_no_drop_keep_their_texts() {
         "host loss activated a cut no capture recorded"
     );
     assert_eq!(violated(&retained(Retained::ColdStart)), COLD);
+}
+
+/// `Cold` selects the outcome of `T1_SECOND`'s cold lookup of `K`; `Old` and `Refilled` distinguish the original
+/// publication of `A` from a later publication of the same label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cold {
+    Old,
+    Missed,
+    Fresh,
+    Refilled,
+}
+
+/// Dropping `CUT` makes a cold hit on `(K, A)` a restart violation unless `A` is published again.
+fn cold_tenure(dropped: bool, cold: Cold) -> (History, OpId) {
+    let mut s = Script::new();
+    if cold == Cold::Refilled {
+        let pending = s.begin_publish(K, A, BODY, None);
+        s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    } else {
+        s.publish(K, A, BODY);
+    }
+    if dropped {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    }
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let label = match cold {
+        Cold::Old => Some(A),
+        Cold::Missed => None,
+        Cold::Fresh => {
+            s.publish_replacing(K, B, BODY);
+            Some(B)
+        }
+        Cold::Refilled => {
+            s.publish(K, A, BODY);
+            Some(A)
+        }
+    };
+    let Some(label) = label else {
+        let op = s.lookup(K, MISSING, None);
+        return (s.finish(), op);
+    };
+    let op = s.lookup(K, HIT, Some(label));
+    let payload = bytes(K, label, BODY);
+    s.deliver(op, K, label, BODY, Outcome::Complete, payload);
+    (s.finish(), op)
+}
+
+#[test]
+fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_the_hit() {
+    let (served, hit) = cold_tenure(true, Cold::Old);
+    let Verdict::Violation(failed) = check(&served) else {
+        panic!("{:?}", check(&served));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "a recovery-safe exclusion was revived after restart",
+            hit
+        )
+    );
+    for cold in [Cold::Missed, Cold::Fresh, Cold::Refilled] {
+        let legal = check(&cold_tenure(true, cold).0);
+        assert!(matches!(legal, Verdict::Pass(_)), "{cold:?}: {legal:?}");
+    }
+}
+
+#[test]
+fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
+    let undropped = check(&cold_tenure(false, Cold::Old).0);
+    assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };

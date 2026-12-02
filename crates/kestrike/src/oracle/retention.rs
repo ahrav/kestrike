@@ -58,6 +58,7 @@ use super::action::ActionKind;
 use super::candidates::landings;
 use super::coverage::Cover;
 use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::ledger::REVIVED;
 use super::obligation::Obligation;
 use super::outcome::{Outcome, VisibilityCause};
 use super::row::Row;
@@ -551,24 +552,61 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         .min()
 }
 
-/// `behind_drop` checks the latest activation before `activation` that
-/// names a cut: its tenure dropped that cut ([`dropped_by`]). A recorded
+/// `behind_drop` returns the latest activation before `activation` that
+/// names a cut when its tenure dropped that cut ([`dropped_by`]). A recorded
 /// capture or cut record ends drop-based cold-start admission when its
 /// response ordinal falls strictly between the drop ordinal and
 /// `activation.at`.
-fn behind_drop(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> bool {
+fn behind_drop<'l>(
+    rows: &[&Row],
+    log: &'l ActivationLog,
+    activation: &Activation,
+) -> Option<&'l Activation> {
     let named = (log.activations().iter())
         .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
-        .max_by_key(|earlier| earlier.at);
-    let Some(dropped) = named.and_then(|named| dropped_by(rows, log, named)) else {
-        return false;
-    };
-    !rows.iter().any(|row| {
+        .max_by_key(|earlier| earlier.at)?;
+    let dropped = dropped_by(rows, log, named)?;
+    let ended = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
             && row.records_event()
             && row.responded > Some(dropped)
             && row.responded < Some(activation.at)
-    })
+    });
+    (!ended).then_some(named)
+}
+
+/// `revived` reports `REVIVED` for the first unexplained live hit in
+/// `activation`'s tenure whose acquired key and label are a mapping
+/// `dropped`'s cut captured. A publication of that key and label explains
+/// the hit when it may take hold in a tenure above `dropped`'s and before
+/// the hit.
+fn revived(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    dropped: &Activation,
+) -> Option<Violation> {
+    let captured = captured_in(rows, dropped, dropped.cut?);
+    let tenure = activation.tenure;
+    let hit = rows.iter().find(|hit| {
+        let live = hit.kind == ActionKind::Lookup
+            && hit.outcome == Some(Outcome::Hit)
+            && !hit.evidence.is_recovery();
+        let of_hit = |row: &Row| row.key() == hit.acquired_key() && row.label == hit.label;
+        let explained = |publication: &&Row| {
+            matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
+                && of_hit(publication)
+                && segments(rows, publication, log).is_some_and(|(low, high)| {
+                    high > dropped.tenure
+                        && (low < tenure
+                            || (low == tenure && publication.interval().0 < hit.interval().1))
+                })
+        };
+        live && log.tag(hit) == tenure
+            && captured.iter().any(|entry| of_hit(entry))
+            && !rows.iter().any(|publication| explained(publication))
+    })?;
+    Some(fail(hit.op, REVIVED))
 }
 
 /// The retained set of `activation`: the labelled entries its cut captured
@@ -679,8 +717,10 @@ fn judge_cold_start(
     }) {
         return Ok(());
     }
-    if activation.cut.is_none() && behind_drop(rows, log, activation) {
-        return Ok(());
+    if activation.cut.is_none()
+        && let Some(dropped) = behind_drop(rows, log, activation)
+    {
+        return revived(rows, log, activation, dropped).map_or(Ok(()), Err);
     }
     Err(fail(
         op,
