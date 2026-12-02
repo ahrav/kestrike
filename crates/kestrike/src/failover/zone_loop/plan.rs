@@ -85,7 +85,9 @@
 //!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
 //!   leaves it unadmitted after a charged start took a new start credit, or the in-flight limit does after a charged
 //!   start took its unit: up to one shard for each credit taken, by shard, then the in-flight limit's by shard, and up
-//!   to one shard for each charged start in all. The
+//!   to one shard for each charged start in all. A start the in-flight limit leaves unadmitted whose new attach a
+//!   hold (HOLDS) or the full start window would stop with a unit free is judged by that hold or window: under the
+//!   hold it takes no `CensusFull`, and under the window it counts among the starts the window leaves unadmitted. The
 //!   withheld reservation's tally, start credit and in-flight unit stay counted for the rest of the tick. An entry
 //!   whose record names a standby stays listed, and a tick that counts no fresh start keeps the order above. The
 //!   precedence covers the re-reservations this loop would make on the tick it counts the fresh need; a reservation
@@ -1498,6 +1500,24 @@ impl<'a> Zone<'a> {
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
+        // What stops a start's attach under `key` with `opened` starts in the window, and the start credit the
+        // attach takes once admitted. A live attach meets neither a hold nor the window and takes no credit. A new
+        // attach whose start the window already holds takes no credit either, and the full window does not stop it.
+        let bars = |attach: Attach, key: (Shard, Host, VolumeId), opened: usize| {
+            if attach != Attach::Open {
+                return (None, 0);
+            }
+            let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
+            let full = opened >= config.attach_starts_per_window as usize;
+            let bar = if holds.operator || holds.zone_host {
+                Some(Bar::Hold)
+            } else if !known && full {
+                Some(Bar::Window)
+            } else {
+                None
+            };
+            (bar, usize::from(!known))
+        };
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         #[cfg(test)]
         let fresh = if FRESH_FIRST.get() { fresh } else { usize::MAX };
@@ -1530,18 +1550,12 @@ impl<'a> Zone<'a> {
                     else {
                         continue;
                     };
-                    let opens = attach == Attach::Open;
-                    let key = (shard, host, record.active);
-                    let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
-                    let held = opens && (holds.operator || holds.zone_host);
-                    let paced =
-                        opens && !known && opened >= config.attach_starts_per_window as usize;
-                    if held || paced {
+                    let (bar, credit) = bars(attach, (shard, host, record.active), opened);
+                    if bar.is_some() {
                         continue;
                     }
                     refused += 1;
                     if refused <= places {
-                        let credit = usize::from(opens && !known);
                         opened += credit;
                         credits += credit;
                         self.charge(&mut tally, host, record);
@@ -1559,7 +1573,17 @@ impl<'a> Zone<'a> {
             let standby = charged > 0 && start.need == Need::Standby;
             if reserved >= config.enroll_inflight_max as usize && !exchange {
                 if standby {
-                    skipped.push(at);
+                    // A hold or the full window that would stop this start's new attach with a unit free judges
+                    // it: a start under a hold enters neither list, and one the window stops is the window's.
+                    let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
+                    let bar = (chosen.ok()).and_then(|(host, attach)| {
+                        bars(attach, (shard, host, record.active), opened).0
+                    });
+                    match bar {
+                        Some(Bar::Hold) => {}
+                        Some(Bar::Window) => paced.push(at),
+                        None => skipped.push(at),
+                    }
                 }
                 continue;
             }
@@ -1586,20 +1610,20 @@ impl<'a> Zone<'a> {
                 phase,
                 host,
             };
-            let opens = attach == Attach::Open;
-            if opens && (holds.operator || holds.zone_host) {
-                continue;
-            }
-            if opens {
-                let key = (shard, host, record.active);
-                let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
-                if !known && opened >= config.attach_starts_per_window as usize {
+            let key = (shard, host, record.active);
+            let (bar, credit) = bars(attach, key, opened);
+            match bar {
+                Some(Bar::Hold) => continue,
+                Some(Bar::Window) => {
                     if standby {
                         paced.push(at);
                     }
                     continue;
                 }
-                opened += usize::from(!known);
+                None => {}
+            }
+            if attach == Attach::Open {
+                opened += credit;
                 admitted.push(key);
             }
             if slot.is_none_or(|slot| slot.host != host) {
@@ -1706,7 +1730,8 @@ impl<'a> Zone<'a> {
 /// What [`Zone::admit`] decided: the attach starts it admitted, the `Need::Fresh` starts the census alone refused,
 /// the number of them it charged, each taking an in-flight unit, and the new start credits they took. `skipped` and
 /// `paced` list the queue's `Need::Standby` starts, by their index in the plan's shards, that the in-flight limit and
-/// the start window left unadmitted after a charge.
+/// the start window left unadmitted after a charge. A start past the in-flight limit whose new attach a hold would
+/// stop is in neither list, and one whose new attach the full window would stop is in `paced`.
 struct Admission {
     admitted: Vec<(Shard, Host, VolumeId)>,
     refused: usize,
@@ -1714,6 +1739,14 @@ struct Admission {
     credits: usize,
     skipped: Vec<usize>,
     paced: Vec<usize>,
+}
+
+/// What stops a start's new attach in [`Zone::admit`]: the operator or zone host hold (HOLDS), or the start window
+/// at `attach_starts_per_window`.
+#[derive(Clone, Copy)]
+enum Bar {
+    Hold,
+    Window,
 }
 
 fn reserves(step: &Step) -> bool {
@@ -1946,7 +1979,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     // A standby start that a charged fresh start's start credit or in-flight unit left unadmitted, and whose entry
     // the tick releases, gives its place to the fresh need as a withheld one does, and reads so, ahead of its
     // host-side blocker. A start the window left out would have taken a unit with its credit, so it counts against
-    // the charged units as well.
+    // the charged units as well. `admit` lists no start a hold stops, and lists a start past the in-flight limit that
+    // the full window stops among the window's, so a charged unit marks no start that a hold or the window stops.
     let mut units = charged;
     for (mut yielded, taken) in [(paced, credits), (skipped, charged)] {
         yielded.retain(|&at| {

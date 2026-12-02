@@ -1,14 +1,15 @@
 //! The production storage driver: the SPDK NVMe poll-mode driver on the EBS
 //! controller `kestrike-bind` bound to `vfio-pci`, behind [`Disk`](super::Disk).
 //!
-//! - Attach connects to the address the mappings file records once its driver link resolves to `vfio-pci`, re-identifies
+//! - Once the driver link at the address recorded in the mappings file resolves to `vfio-pci`, attach connects to
+//!   that address with the controller option `disable_read_changed_ns_list_log_page` set, re-identifies
 //!   the controller (serial, model, PCI identity) and namespace (ID, sector
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
 //!   information or a sector size that does not divide 4 KiB, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
-//!   and allocates
+//!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
 //!   boundary, fits SPDK's trackers and request pool.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
@@ -78,6 +79,8 @@ mod limits;
 #[cfg(test)]
 mod limits_tests;
 mod native;
+#[cfg(test)]
+mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]

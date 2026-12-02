@@ -291,8 +291,10 @@ impl Validity {
     /// The named tenure was in a Serving turn at the responder.
     pub const SERVING: u8 = 2;
     /// The responder's last observation in which both the shard-record read and the own volume's read returned a
-    /// value named the tenure as the shard's current one, and no later returned read contradicted it; a read that
-    /// returned no value leaves the bit as it was.
+    /// value named the tenure as the shard's current one, and no later returned read contradicted it. A read that
+    /// returns no value leaves that observation unchanged. On
+    /// [`Basis::Record`](crate::storage::Basis::Record) the claim sets `SERVING` and `LIVE` only while the
+    /// authority admits a read.
     pub const LIVE: u8 = 4;
     /// Every defined bit.
     pub const ALL: u8 = Self::REPORT | Self::SERVING | Self::LIVE;

@@ -898,6 +898,8 @@ ITEM = re.compile(r"  (pure val|pure def|action|def|val|type|var|const) (\w+)")
 # The items a case's instance drops when nothing the case checks names them. Constants, types and variables stay.
 PRUNABLE = ("action", "def", "val", "pure def")
 WORD = re.compile(r"[A-Za-z_]\w*")
+# A string or a comment of the model. A brace inside one is text and opens or closes nothing.
+QUOTED = re.compile(r'"[^"]*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
 
 
 def entries(case):
@@ -915,31 +917,45 @@ def items(text, case_name):
     `(kind, name, lines)` triple that starts at its first doc-comment line and ends before the next item, and the
     line that closes the module. Inside the module each nonblank line is a doc comment or an item's opening line at
     two spaces of indentation, or, after an item's opening line, a line of that item's body: one indented past two
-    spaces or one that starts with `  }`, which closes the body, so no body line follows it. Any other nonblank line
-    raises ValueError, as does a doc comment that no item follows."""
+    spaces or one that starts with `  }`, which closes the body of an item that holds an open brace, so no body line
+    follows it. An item holds an open brace while its opening line and the body lines after it count more `{` than
+    `}`, the braces inside a string or a comment left out. Any other nonblank line raises ValueError, as do a doc
+    comment that no item follows, a line that closes a brace its item does not hold open and an item that ends with
+    a brace open."""
     lines = text.split("\n")
+    bare = QUOTED.sub(lambda quoted: re.sub("[{}]", " ", quoted[0]), text).split("\n")
     last = max(at for at, line in enumerate(lines) if line == "}")
     first = next(at for at, line in enumerate(lines) if line.startswith("module ")) + 1
-    found, block, opened, closed = [], [], None, False
-    for line in lines[first:last]:
+    found, block, opened, closed, depth = [], [], None, False, 0
+    for line, plain in zip(lines[first:last], bare[first:last]):
         level = line.startswith("  ") and not line.startswith("   ")
         doc = level and line.startswith("  ///")
         opening = ITEM.match(line) if level and not doc else None
-        body = line.startswith(("   ", "  }"))
-        if level and not doc and not opening and not body:
+        closing = line.startswith("  }")
+        if level and not doc and not opening and not closing:
             raise ValueError(f"{case_name}: the model holds a module-level line that opens no item: {line!r}")
+        body = depth > 0 if closing else line.startswith("   ")
         if line.strip() and not doc and not opening and not (opened and body and not closed):
             raise ValueError(f"{case_name}: the model holds a line outside every item's body: {line!r}")
         if (doc or opening) and opened:
+            if depth:
+                raise ValueError(f"{case_name}: the model holds an item that ends with a brace open: {opened[1]!r}")
             found.append((*opened, block))
             block, opened = [], None
         block.append(line)
         if opening:
             opened, closed = (opening[1], opening[2]), False
-        elif line.startswith("  }"):
+        for brace in re.findall("[{}]", plain):
+            depth += 1 if brace == "{" else -1
+            if depth < 0:
+                raise ValueError(f"{case_name}: the model holds a line that closes a brace its item does not hold "
+                                 f"open: {line!r}")
+        if closing:
             closed = True
     if not opened:
         raise ValueError(f"{case_name}: the model ends in a doc comment that no item follows")
+    if depth:
+        raise ValueError(f"{case_name}: the model holds an item that ends with a brace open: {opened[1]!r}")
     found.append((*opened, block))
     return lines[:first], found, lines[last:]
 

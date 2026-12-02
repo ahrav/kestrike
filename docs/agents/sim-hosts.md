@@ -1060,8 +1060,8 @@ temporary directory and the document and exit code stand.
 
 ## `watch`
 
-`sim-host watch --bucket NAME --state DIR [--interval SECONDS]` locks
-`watch.lock` in its state directory, runs one cycle, waits `--interval`
+`sim-host watch --bucket NAME --state DIR [--interval SECONDS] [--cache-reserve BYTES]`
+locks `watch.lock` in its state directory, runs one cycle, waits `--interval`
 seconds (1 to 4294967295, default 300), and repeats until SIGTERM or
 SIGINT, which end the wait at once and the cycle at its bucket call in
 flight or before its next root; it then exits 0. It exits 2 when it
@@ -1169,7 +1169,13 @@ removes it. A state filesystem with less free space than that stores no
 entry: each refused entry prints one line, and its root is read from the
 bucket on every cycle. A refusal also removes the entry the root already
 had, which the lookup read as a miss, and its bytes become free space for
-later entries. Each cycle
+later entries. `--cache-reserve BYTES` sets another reserve in place of
+the 2 GiB and 2 bytes, and an entry then needs its bytes and twice that
+many free. The watch's unit passes no `--cache-reserve`, so the watch
+host keeps the default: a smaller reserve leaves the cycle's downloads
+and staged puts less room than their bounds take. The flag exists for
+the host tests, whose cases set a reserve that their own file system
+holds or lacks. Each cycle
 removes the `scratch/` an earlier cycle left and lists `roots/`; once
 the listing succeeds it reads the free space, and with less than the
 reserve free it removes every entry before it creates `scratch/` and
@@ -1790,5 +1796,9 @@ rerun result. Remove `$M` once `corpus-before` is done with and
 drives the `sim-host` binary against fake `campaign`, `aws`, `git` and
 `cargo` binaries, the system `tar`, a directory in place of the bucket, a
 loopback metadata service and a directory tree in place of the cgroup.
+A watch case that counts cache entries or cache reads starts its watch
+with `--cache-reserve 0`, so its result is the same on a host with
+little free space; the case of the reserve's refusal reads the free
+space of its state file system and passes a reserve above it.
 The one-host run of the pinned image and the two-host check are the
 end-to-end checks.

@@ -311,7 +311,21 @@ For the shard of each role, the named host:
    (`fn admit` in `failover/zone_loop/plan.rs`), and the operator hold also withholds an in-flight attach (`plan`,
    same file), so a role whose only candidates need a new attach under such a hold is not proven: wait for the
    hold to clear, by [RB-zone-hold](RB-zone-hold.md) for the operator hold, and read the list again before the
-   retirement edit;
+   retirement edit. The edit itself changes one input of the zone host hold (`zone_host_hold` in
+   `failover/zone_loop/plan.rs`). The hold needs more hosts short of `retired` that read lost or unknown than
+   the zone's largest partition holds, and `Directory::largest_partition` (`failover/zone_loop/directory.rs`)
+   leaves a retired host out. So retiring a host of the zone's one largest partition lowers that count by one,
+   and the hold's other side falls only where the old host itself read lost or unknown. A stopped old host reads
+   `Conflict` while its last report is fresh (item 2), and the hold can then turn true on the first tick after
+   the edit with no verdict changed. On the read right before the edit, take a `status.json` document whose
+   `directory_version` reads the `version` of `{directory_file}`: a document at a lower version formed its
+   verdicts before the file's last edit, a host that edit retired can be missing from its `lost`, and the
+   subtraction below then counts too few bad hosts; wait for the tick at the file's version. On that document
+   take `lost` plus `unknown` under `verdicts` less the number of this zone's hosts that `{directory_file}`
+   lists `retired`, and the largest number of this zone's hosts short of `retired` that share one `partition`,
+   counted with the old host left out. The first at or below the second keeps `holds.zone_host` false after the
+   edit while no other verdict changes. Otherwise the role is not proven: wait until fewer hosts read lost or
+   unknown, and read the list again;
 9. has headroom in a fresh report (`room` in `failover/standbys.rs`; a host with no fresh report has none):
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
    beyond what the host owes. It owes one attach for each role this list has given it: each role this list gives

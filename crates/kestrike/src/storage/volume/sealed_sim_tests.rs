@@ -25,9 +25,11 @@ use super::bootstrap_tests::{
     place, read_starts, run, submitted, tick,
 };
 use super::metadata::{JOURNAL, Target};
-use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes, session, tenure};
+use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
+use super::warm::sim_tests::{
+    PREFIX, predecessor_session as session, storage as suffix_storage, tenure,
+};
 use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -286,7 +288,7 @@ fn reopened(
 fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     let mut write = None;
     for _ in 0..8 {
@@ -1355,7 +1357,7 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
 #[test]
 fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
     use super::super::volume_fixture::Device;
-    use super::suffix_rewrite_tests::LIMITS;
+    use super::warm::sim_tests::SUFFIX_LIMITS as LIMITS;
     use super::warm::sim_tests::layout;
     use crate::failover::records::Suffix;
     let _facts = OneBlock::hold(BlockWrite::Sealed);

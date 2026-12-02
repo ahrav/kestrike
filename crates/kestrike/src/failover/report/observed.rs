@@ -199,8 +199,8 @@ impl RecoveryTimes {
             .find(|transition| transition.to == crate::storage::Readiness::Live);
         let loaded_us = since(report.phase(RecoveryPhase::Initialization).end);
         let live_us = after(loaded_us, since(live.map(|transition| transition.at)));
-        let retained_us = after(loaded_us, start(RecoveryPhase::RetainedReadiness))
-            .filter(|retained| live_us == Some(*retained));
+        let retained_us =
+            start(RecoveryPhase::RetainedReadiness).filter(|retained| live_us == Some(*retained));
         let floor = live_us.or(loaded_us);
         Self {
             loaded_us,

@@ -13,6 +13,7 @@ usage: sim-host run --state DIR --bucket NAME [HOST OPTIONS] [--disk-reserve BYT
        sim-host publish --checkout DIR --state DIR --bucket NAME [--interval SECONDS]
        sim-host report --bucket NAME [--build ID]
        sim-host watch --bucket NAME --state DIR [--interval SECONDS]
+           [--cache-reserve BYTES]
 
 HOST OPTIONS:
   --cgroup DIR            the unit's delegated cgroup, an absolute path
@@ -30,6 +31,10 @@ HOST OPTIONS:
   --interval SECONDS      seconds publish waits after each fetch of main,
                           and watch after each cycle, 1 to 4294967295
                           (default 60 for publish, 300 for watch)
+  --cache-reserve BYTES   free bytes on the watch's state filesystem below
+                          which a cycle removes every cache entry; an
+                          entry is stored only beside twice as many
+                          (default 2147483650, 2 GiB and 2 bytes)
 
 run keeps the host sweeping until SIGTERM or SIGINT, then exits 0 after
 its children stop. Until a stop is requested it starts an upload of its
@@ -91,6 +96,11 @@ pub const DEFAULT_DISK_RESERVE: u64 = 64 << 30;
 pub const DEFAULT_SYSTEM_MEMORY: u64 = 4 << 30;
 pub const DEFAULT_INTERVAL: u64 = 60;
 pub const DEFAULT_WATCH_INTERVAL: u64 = 300;
+/// The free bytes a watch cycle's writes other than its cache entries need
+/// on the state filesystem: `LIST_BOUND + 1` bytes for the largest
+/// download, one byte past the suspect list's bound, and `LIST_BOUND + 1`
+/// bytes for the staged report, event and alert bodies together.
+pub const DEFAULT_CACHE_RESERVE: u64 = 2 * (crate::snapshot::LIST_BOUND + 1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
@@ -127,6 +137,10 @@ pub struct Watch {
     pub bucket: String,
     pub state: PathBuf,
     pub interval: u64,
+    /// The free bytes the state filesystem keeps beside the cache. A cycle
+    /// that starts with fewer removes every cache entry, and an entry is
+    /// stored only while its bytes and twice this many are free.
+    pub cache_reserve: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,7 +199,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             &["--checkout", "--state", "--bucket", "--interval"],
         ),
         "report" => (Kind::Report, &["--bucket", "--build"]),
-        "watch" => (Kind::Watch, &["--bucket", "--state", "--interval"]),
+        "watch" => (
+            Kind::Watch,
+            &["--bucket", "--state", "--interval", "--cache-reserve"],
+        ),
         other => return Err(format!("unknown command {other:?}")),
     };
     let mut values = BTreeMap::new();
@@ -279,6 +296,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             bucket: bucket()?,
             state: path("--state")?,
             interval: interval(DEFAULT_WATCH_INTERVAL)?,
+            cache_reserve: number("--cache-reserve", DEFAULT_CACHE_RESERVE)?,
         })),
         Kind::Report => {
             let build = values.get("--build").map(|build| (*build).to_owned());
@@ -327,6 +345,15 @@ mod tests {
         let publish = exec_start(include_str!("../sim-host-publish.service"));
         assert_eq!(publish[0], "publish");
         assert!(matches!(parse(&publish), Ok(Command::Publish(_))));
+        let Ok(Command::Watch(watch)) =
+            parse(&exec_start(include_str!("../sim-host-watch.service")))
+        else {
+            panic!("the watch unit runs `watch`");
+        };
+        assert_eq!(
+            watch.cache_reserve, DEFAULT_CACHE_RESERVE,
+            "the watch unit keeps the default reserve"
+        );
     }
 
     #[test]
@@ -355,9 +382,20 @@ mod tests {
                 bucket: "sims".into(),
                 state: "/w".into(),
                 interval: 300,
+                cache_reserve: 2_147_483_650,
             })),
-            "the watch waits 300 seconds by default"
+            "the watch waits 300 seconds and keeps 2 GiB and 2 bytes free by default"
         );
+        for reserve in [0, u64::MAX] {
+            let line = format!("watch --bucket sims --state /w --cache-reserve {reserve}");
+            assert!(
+                matches!(
+                    parse(&args(&line)),
+                    Ok(Command::Watch(Watch { cache_reserve, .. })) if cache_reserve == reserve
+                ),
+                "{line}"
+            );
+        }
         let Ok(Command::Publish(publish)) =
             parse(&args("publish --checkout /c --state /s --bucket sims"))
         else {
@@ -403,6 +441,9 @@ mod tests {
             "watch --bucket sims --state /w --interval 0",
             "watch --bucket sims --state /w --interval 4294967296",
             "watch --bucket sims --state /w --checkout /c",
+            "watch --bucket sims --state /w --cache-reserve many",
+            "watch --bucket sims --state /w --cache-reserve 18446744073709551616",
+            "report --bucket sims --cache-reserve 0",
             "watch --bucket sims",
             "watch --state /w",
         ] {

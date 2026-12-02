@@ -638,8 +638,25 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// The authority's report at one serving-clock reading: the two ages, the admission refusal and the withhold
     /// are all judged at that reading, so the report describes one instant and costs one clock reading.
     pub fn authority_report(&self) -> AuthorityReport {
+        self.authority_report_on(self.authority.reading())
+    }
+
+    /// On [`Basis::Record`](super::fence::Basis::Record), the report and read admission use the same clock sample.
+    pub(crate) fn authority_claim(&mut self, token: Token) -> (AuthorityReport, bool) {
+        if self.authority.machine.basis() != Some(super::fence::Basis::Record) {
+            let report = self.authority_report();
+            let admitted = self.admit_authority(Operation::Read, Some(token));
+            return (report, admitted.is_ok());
+        }
+        let faulted = self.authority_deadlines();
+        self.authority_effects();
+        let now = (!faulted).then_some(self.authority.now);
+        let admitted = self.authority.admit_on(Operation::Read, Some(token), now);
+        (self.authority_report_on(now), admitted.is_ok())
+    }
+
+    fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
-        let now = a.reading();
         let basis = a.machine.basis();
         AuthorityReport {
             state: a.machine.state(),
@@ -728,11 +745,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// A clock fault or a Report past its deadline expires the authority window. A closed machine keeps its recorded
     /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
-    /// every earlier Report from the poll, and the deadline detaches the Report's command.
-    pub(crate) fn authority_deadlines(&mut self) {
+    /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
+    /// recorded a clock fault.
+    pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
         let now = a.clock.now_us();
-        if now.is_none_or(|now| now < a.now) {
+        let faulted = now.is_none_or(|now| now < a.now);
+        if faulted {
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
@@ -766,6 +785,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
             a.machine.step(Event::Expire { now: a.now });
         }
+        faulted
     }
 
     pub(super) fn authority_ready(&mut self) {
@@ -1240,8 +1260,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
-        let shared = !naming.single_reach() && self.window_basis() == Some(super::Basis::Record);
-        if !naming.names(self.tenure()) || shared {
+        let a = &self.authority;
+        let renews = a.machine.renews_on_reads();
+        let ahead = renews && naming.sent_at() > a.now;
+        let shared = renews && !naming.single_reach();
+        if ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }

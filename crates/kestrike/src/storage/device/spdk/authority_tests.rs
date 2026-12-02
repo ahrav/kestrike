@@ -47,10 +47,10 @@ fn authority() -> AttachAuthority {
     };
     let pair = own();
     let record = LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
-    AttachAuthority {
+    AttachAuthority::of(
         record,
-        mapped: crate::bind::mappings_tests::sample(None).nvme.unwrap(),
-    }
+        crate::bind::mappings_tests::sample(None).nvme.unwrap(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

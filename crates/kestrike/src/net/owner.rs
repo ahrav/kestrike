@@ -1993,6 +1993,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             for peer in 0..self.peers {
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
             }
+            // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
+            // volume, so a status or an ownership reply built before the next view names that volume alone.
+            if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
+                && self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            {
+                let active = self.volume.tenure().active();
+                self.ownership_view.rebind(active);
+            }
             self.authority_seen = seen;
             if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
                 exit.withdrawn();
@@ -2015,7 +2023,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
     /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
     /// volume. If `own` differs from that volume, the observed cause takes precedence over the fallback
-    /// [`Cause::Attachment`](crate::failover::serving::Cause::Attachment).
+    /// [`Cause::ActivationRecord`](crate::failover::serving::Cause::ActivationRecord), which leaves the flip request
+    /// state unchanged.
     pub fn observe_shard_view(
         &mut self,
         own: crate::failover::records::VolumeId,
@@ -2039,7 +2048,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let observed = self
             .ownership_view
             .observe(session, own, shard, volume, owner, now_us);
-        let unnamed = misbound.then_some(crate::failover::serving::Cause::Attachment);
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::ActivationRecord);
         if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
@@ -3804,22 +3813,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
     fn claim<'v>(
         view: &'v super::owner_view::OwnerView,
-        volume: &Volume<'s, 'a, P, D>,
+        volume: &mut Volume<'s, 'a, P, D>,
         token: crate::failover::serving::Token,
     ) -> super::ownership::OwnershipBody<'v> {
-        let report = volume.authority_report();
-        let admitted = volume
-            .admit_authority(crate::failover::serving::Operation::Read, Some(token))
-            .is_ok();
+        let (report, admitted) = volume.authority_claim(token);
         view.body(token, report, admitted)
     }
     /// With a serving token, returns the validity bits and report age in microseconds that an ownership reply would
     /// carry at call time. Otherwise returns `None`.
     #[cfg(test)]
-    pub(crate) fn ownership_claim(&self) -> Option<(u8, u64)> {
+    pub(crate) fn ownership_claim(&mut self) -> Option<(u8, u64)> {
         let token = self.volume.serving_token()?;
-        let body = Self::claim(&self.ownership_view, &self.volume, token);
+        let body = Self::claim(&self.ownership_view, &mut self.volume, token);
         Some((body.validity.bits(), body.report_age_us))
+    }
+    #[cfg(test)]
+    pub(crate) fn claimed_report(&mut self) -> Option<crate::storage::AuthorityReport> {
+        let token = self.volume.serving_token()?;
+        Some(self.volume.authority_claim(token).0)
     }
     fn queue_ownership(&mut self, at: usize, reply: OwnershipReply) {
         debug_assert!(self.ownership[at].is_none());
@@ -3873,7 +3884,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(_) => return Some(0),
             };
         }
-        let mut body = Self::claim(&self.ownership_view, &self.volume, token);
+        let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
             return Some(0);

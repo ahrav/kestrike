@@ -33,21 +33,18 @@ use super::cache::Cache;
 use super::decide::{self, Alert, Listing};
 use crate::cli::Watch;
 use crate::report::{self, Condition, Document, LISTED, Report, Root};
-use crate::snapshot::LIST_BOUND;
 use crate::store::{Bucket, Error, SHORT};
 use crate::{file, host, hosts, signal};
 
 const ALERTS_BOUND: u64 = 16 << 20;
-/// The free bytes a cycle's other writes need on the state filesystem:
-/// `LIST_BOUND + 1` bytes for the largest download, one byte past the
-/// suspect list's bound, and `LIST_BOUND + 1` bytes for the staged
-/// report, event and alert bodies together. A cycle that starts with
-/// fewer free bytes removes every cache entry.
-const CACHE_RESERVE: u64 = 2 * (LIST_BOUND + 1);
-/// Cache admission requires this many free bytes beyond the entry's size:
-/// [`CACHE_RESERVE`] for the cycle's other writes and [`CACHE_RESERVE`] of
-/// margin above the cycle-start threshold that removes every entry.
-const ENTRY_RESERVE: u64 = 2 * CACHE_RESERVE;
+
+/// The free bytes cache admission requires beyond an entry's size under a
+/// cache reserve of `reserve`: `reserve` for the cycle's other writes and
+/// `reserve` of margin above the cycle-start threshold that removes every
+/// entry.
+fn entry_reserve(reserve: u64) -> u64 {
+    reserve.saturating_mul(2)
+}
 
 enum Failure {
     Start(String),
@@ -64,6 +61,10 @@ struct Watcher {
     bucket: Bucket,
     state: PathBuf,
     cache: Cache,
+    /// The free bytes the cycle's writes other than its cache entries need
+    /// on the state filesystem, the watch's `--cache-reserve`. A cycle
+    /// that starts with fewer removes every cache entry.
+    reserve: u64,
     known: Option<BTreeSet<String>>,
     /// The alert state after the last cycle that decided its writes;
     /// `None` until `alerts.json` is first read.
@@ -149,6 +150,7 @@ pub fn run(options: &Watch) -> u8 {
     let mut watcher = Watcher {
         bucket: Bucket::new(&options.bucket),
         cache: Cache::new(&state),
+        reserve: options.cache_reserve,
         state,
         known: None,
         alerts: None,
@@ -302,11 +304,12 @@ impl Watcher {
         // the missing space and their blocks are back by the reading. The
         // scratch directory is created after the reading, so a filesystem
         // too full to hold a new directory first gets the cache's space.
-        match self.cache.reclaim(&self.state, CACHE_RESERVE) {
+        match self.cache.reclaim(&self.state, self.reserve) {
             Ok(false) => {}
             Ok(true) => eprintln!(
-                "sim-host watch: {} holds fewer than {CACHE_RESERVE} free bytes; every cache entry is removed",
-                self.state.display()
+                "sim-host watch: {} holds fewer than {} free bytes; every cache entry is removed",
+                self.state.display(),
+                self.reserve
             ),
             Err(error) => eprintln!("sim-host watch: {error}"),
         }
@@ -332,7 +335,8 @@ impl Watcher {
                     Condition::Listed,
                 )?;
                 read += 1;
-                if let Err(error) = self.cache.put(campaign, listed, &reading, ENTRY_RESERVE) {
+                let admission = entry_reserve(self.reserve);
+                if let Err(error) = self.cache.put(campaign, listed, &reading, admission) {
                     eprintln!("sim-host watch: {error}");
                 }
                 (reading.observed, reading.raw)

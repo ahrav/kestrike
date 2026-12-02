@@ -332,6 +332,58 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
     );
 }
 
+/// On `Basis::Report` a closed authority leaves the turn's initializing check as it was: while the bootstrap
+/// initializes, a turn returns `Rising::Initializing` under an authority that closed with no cause.
+#[test]
+fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority() {
+    use crate::failover::serving::{Event, State};
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let (disk, control) = host_over(&registry, &media, own());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let tenure = tenure(recovered(Role::Restart, &store, disk, &arena, &clock));
+    let gate = HostGate::qualified();
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+    inline(|| {
+        let mut time = 0;
+        let mut now = || {
+            control.tick(64);
+            time += 100;
+            time
+        };
+        for _ in 0..64 {
+            if owner.authority_state() == State::Recovering {
+                break;
+            }
+            assert_eq!(stepped(&gate, &mut owner, &mut now), Rising::Initializing);
+        }
+        assert_eq!(owner.authority_state(), State::Recovering, "premise");
+        assert_eq!(owner.window_basis(), Some(crate::storage::Basis::Report));
+        assert!(owner.readiness().initializing(), "premise: loading");
+        owner.authority_event(Event::Close, 0);
+        assert_eq!(owner.authority_state(), State::Closed, "premise: closed");
+        let turned = stepped(&gate, &mut owner, &mut now);
+        assert!(
+            owner.readiness().initializing(),
+            "premise: the bootstrap still initializes: {:?}",
+            owner.readiness()
+        );
+        assert_eq!(turned, Rising::Initializing);
+    });
+}
+
 /// `start_up` draws the owner's boot nonce from the operating system, so two starts carry two nonces, and
 /// `start_up_with_nonce` gives the owner the nonce its caller fills.
 #[test]

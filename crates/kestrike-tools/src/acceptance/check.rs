@@ -220,7 +220,8 @@ fn same_names(one: &[&str], other: &[&str]) -> bool {
 ///
 /// `check` returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) for the first rule that fails
 /// over the record and the context. The subject is `judge` where `ctx.kinds` or `ctx.classes`
-/// differ as sets from the verdict names or the class names in [`FRAMES`], respectively, or
+/// differ as sets from the verdict names or the frame classes, the second member of each pair of
+/// [`FRAMES`], respectively, or
 /// `ctx.rows` reads a field outside [`TERMS`] that the frame's comparison cells lack, and
 /// `owner report` where `ctx.open` lacks an item of the owners' legs, phases or recovery; the
 /// refusals of [`check_source`] and [`check_class`] keep their own subjects.

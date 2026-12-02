@@ -39,7 +39,15 @@ struct Told {
     outcome: String,
     version: Option<u64>,
     at_us: Option<u64>,
+    host_time: Option<bool>,
     bytes: Option<String>,
+}
+
+/// `host_time == true` identifies `at_us` as a reading in the host's time namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) at_us: u64,
+    pub(crate) host_time: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,15 +133,16 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
             told.form, told.id
         ));
     }
-    let replied = match (told.outcome.as_str(), told.version, told.at_us, &told.bytes) {
-        ("acked", None, None, None) => Replied::Acked,
-        ("miss", None, None, None) => Replied::Miss,
-        ("refused", None, None, None) => Replied::Refused,
-        ("error", None, None, None) => Replied::Error,
-        ("foreign", None, None, None) => Replied::Foreign,
-        ("hit", Some(version), at_us, Some(bytes)) => Replied::Hit {
+    let stamp = (told.at_us, told.host_time);
+    let replied = match (told.outcome.as_str(), told.version, stamp, &told.bytes) {
+        ("acked", None, (None, None), None) => Replied::Acked,
+        ("miss", None, (None, None), None) => Replied::Miss,
+        ("refused", None, (None, None), None) => Replied::Refused,
+        ("error", None, (None, None), None) => Replied::Error,
+        ("foreign", None, (None, None), None) => Replied::Foreign,
+        ("hit", Some(version), (Some(_), _) | (None, None), Some(bytes)) => Replied::Hit {
             version,
-            at_us,
+            at_us: told.at_us.filter(|_| told.host_time == Some(true)),
             bytes: unhex(bytes).ok_or("the reply's bytes")?,
         },
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
@@ -166,11 +175,11 @@ impl Desk {
         self.flight.is_some()
     }
 
-    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<u64>)>) -> String {
-        let (version, at_us, bytes) = match hit {
-            Some((verified, at_us)) => (
+    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<Stamp>)>) -> String {
+        let (version, stamp, bytes) = match hit {
+            Some((verified, stamp)) => (
                 Some(verified.version),
-                at_us,
+                stamp,
                 Some(super::tools::hex(&verified.bytes)),
             ),
             None => (None, None, None),
@@ -181,7 +190,8 @@ impl Desk {
             session: self.session,
             outcome: outcome.to_owned(),
             version,
-            at_us,
+            at_us: stamp.map(|stamp| stamp.at_us),
+            host_time: stamp.map(|stamp| stamp.host_time),
             bytes,
         };
         let mut line = serde_json::to_string(&told).unwrap_or_default();
@@ -224,12 +234,12 @@ impl Desk {
         &mut self,
         outcome: Outcome,
         verified: Option<Verified>,
-        at_us: Option<u64>,
+        stamp: Option<Stamp>,
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
         match (verified, outcome) {
             (Some(verified), Outcome::Hit | Outcome::Error) => {
-                self.told(id, "hit", Some((verified, at_us)))
+                self.told(id, "hit", Some((verified, stamp)))
             }
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
@@ -285,9 +295,9 @@ impl Server {
         &mut self,
         outcome: Outcome,
         verified: Option<Verified>,
-        at_us: Option<u64>,
+        stamp: Option<Stamp>,
     ) {
-        let reply = self.desk.ended(outcome, verified, at_us);
+        let reply = self.desk.ended(outcome, verified, stamp);
         if self.stream.is_some() {
             self.outbox = reply.into_bytes();
             self.sent = 0;
@@ -376,7 +386,7 @@ fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration
 }
 
 /// Connects a nonblocking socket to `path` and returns it blocking. A full backlog returns `WouldBlock` at once, so the caller's loop bounds the wait for it.
-fn dial(path: &Path) -> std::io::Result<UnixStream> {
+pub(crate) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     let name = path.as_os_str().as_bytes();
@@ -430,6 +440,24 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         largest: usize,
         (clock, span): (C, Duration),
     ) -> Result<Self, String> {
+        Self::dialed(dir, (run, cycle, Some(session)), largest, (clock, span))
+    }
+
+    pub(crate) fn adopt(
+        dir: &Path,
+        (run, cycle): (&str, u64),
+        largest: usize,
+        (clock, span): (C, Duration),
+    ) -> Result<Self, String> {
+        Self::dialed(dir, (run, cycle, None), largest, (clock, span))
+    }
+
+    fn dialed(
+        dir: &Path,
+        (run, cycle, session): (&str, u64, Option<u64>),
+        largest: usize,
+        (clock, span): (C, Duration),
+    ) -> Result<Self, String> {
         let mut clock = clock;
         let span_us = u64::try_from(span.as_micros()).map_err(|_| "the limit overflows")?;
         let end_us = armed(&mut clock, span_us)?;
@@ -456,7 +484,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             stream,
             run: run.to_owned(),
             cycle,
-            session,
+            session: session.unwrap_or(0),
             next: 0,
             pending: None,
             broken: false,
@@ -467,7 +495,12 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             end_us,
         };
         remote.sent(asked_line(u64::MAX, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
-        match remote.line(u64::MAX)?.replied {
+        let probed = remote.unchecked(u64::MAX)?;
+        if session.is_some_and(|session| session != probed.session) {
+            return Err(format!("the reply is of session {}", probed.session));
+        }
+        remote.session = probed.session;
+        match probed.replied {
             Replied::Foreign => Ok(remote),
             other => Err(format!("the owner answered {other:?} to the session check")),
         }
@@ -493,6 +526,14 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
     }
 
     fn line(&mut self, id: u64) -> Result<Reply, String> {
+        let reply = self.unchecked(id)?;
+        if reply.session != self.session {
+            return Err(format!("the reply is of session {}", reply.session));
+        }
+        Ok(reply)
+    }
+
+    fn unchecked(&mut self, id: u64) -> Result<Reply, String> {
         let mut line = Vec::new();
         loop {
             let wait = left(&mut self.clock, self.end_us)?;
@@ -524,11 +565,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
-        let reply = parse_reply(text, id)?;
-        if reply.session != self.session {
-            return Err(format!("the reply is of session {}", reply.session));
-        }
-        Ok(reply)
+        parse_reply(text, id)
     }
 
     fn received(&mut self, id: u64) -> Result<Reply, String> {
@@ -575,7 +612,7 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         }
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let Some((id, op)) = self.pending.take() else {
             return;
         };

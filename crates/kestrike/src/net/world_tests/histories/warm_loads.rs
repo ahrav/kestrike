@@ -185,6 +185,7 @@ const BODY: u64 = 1000;
 
 pub(super) const ADMITTED: &str = "the volume admits the warm layout";
 const KEY_1: &str = "key 1 has a resident slot";
+const FILL_SUBMITTED: &str = "the key's fill submitted every unit";
 const KEY_2: &str = "key 2 published";
 const KEY_3: &str = "key 3 published";
 pub(super) const PASS_STARTED: &str = "a capture pass started";
@@ -400,10 +401,18 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
     mark(world, ADMITTED)
 }
 
+/// Fills `version` of key `n` in one step, which repeats while the storage
+/// refuses the fill. A fill that has not submitted every unit is never
+/// written, and the next step waits on its write, so the step then ends the
+/// run unsuccessful under `FILL_SUBMITTED`.
 fn fill_key(world: &mut Mixed<'_, '_, '_>, n: u8, version: CacheVersion) -> u64 {
     let object = payload(BODY as usize, u64::from(n));
     if !fill_key_with(world, n, version, &object, Label(u64::from(n))) {
         return STAY;
+    }
+    if !fill_submitted(world) {
+        world.first.record(Failure::Unsuccessful(FILL_SUBMITTED));
+        return 0;
     }
     1
 }
@@ -1916,8 +1925,14 @@ mod tests {
 
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
     use super::super::named;
-    use super::super::tests::{ends_as_declared_at, first_failure};
-    use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, WARM_LOADS};
+    use super::super::tests::{
+        ends_as_declared_at, ends_as_it_declares, first_failure, refuse_next,
+    };
+    use super::super::{History, JUDGE, Mixed, Step, always, fill_written, step};
+    use super::{
+        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK, WARM_LOADS,
+        arm_warm, fill_2, publish_2, warm_load,
+    };
 
     /// The roots the seeded tests pin.
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
@@ -1961,6 +1976,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Refuses the device's next submit and runs `fill_2`, whose receive
+    /// takes the whole body and leaves its one segment staged. The run's
+    /// ending judges what the step made of the kept fill.
+    fn fill_2_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        refuse_next(world);
+        fill_2(world, now)
+    }
+
+    /// The warm load's one-step fill ends the run unsuccessful under
+    /// `FILL_SUBMITTED` when a refused submit left its segment staged: the
+    /// next step waits on the fill's write, and nothing offers the kept
+    /// fill an input, so the run would wait to a limit.
+    #[test]
+    fn a_key_fill_that_left_a_segment_staged_ends_the_run_unsuccessful() {
+        const REFUSED: [Step; 4] = [
+            step("arm", always, arm_warm),
+            step("fill-2", always, fill_2_refused),
+            step("publish-2", fill_written, publish_2),
+            JUDGE,
+        ];
+        static FILL_2_OVER_A_STAGED_SEGMENT: History = warm_load(
+            "wl1-fill-2-a-submit-refused",
+            &REFUSED,
+            &[ADMITTED, KEY_2],
+            Expect::Unsuccessful(FILL_SUBMITTED),
+        );
+        ends_as_it_declares(&FILL_2_OVER_A_STAGED_SEGMENT);
     }
 
     /// A clocked relaunch holds the successor storage at its load's
