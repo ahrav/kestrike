@@ -1,0 +1,1073 @@
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::*;
+use crate::acceptance::context_support;
+use crate::hit_gate::Kind;
+use crate::json::{Object, Value};
+use crate::measurement_frame::edits_support::string;
+use crate::measurement_frame::test_support::{items, members};
+use crate::paths::tests::Scratch;
+use crate::readiness::record_support::{self, CONTEXT, admitted_rows};
+use crate::recovery_packages;
+
+const ROWS: &str = include_str!("judges_recorded.json");
+const RELEASE: &str = "3.9.25";
+const SH: &str = "/bin/sh";
+const HIT_GATE: &str = "hit-gate.py";
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    let rows = admitted_rows(ROWS, CONTEXT).unwrap_or_else(|why| panic!("{why}"));
+    match members(rows.get("recorded").expect("the rows file holds recorded")).get("python") {
+        Some(Value::String(release)) if *release == RELEASE => rows,
+        other => panic!("the rows file names another python: {other:?}"),
+    }
+});
+
+fn head(key: &str) -> &'static Value {
+    members(
+        RECORDED
+            .get("recorded")
+            .expect("the rows file holds recorded"),
+    )
+    .get(key)
+    .unwrap_or_else(|| panic!("the rows file's head holds {key}"))
+}
+
+fn rows() -> impl Iterator<Item = &'static Object> {
+    items(RECORDED.get("rows").expect("the rows file holds its rows"))
+        .iter()
+        .map(members)
+}
+
+fn plain(value: &Value) -> &str {
+    string(value).to_str().expect("a recorded text is UTF-8")
+}
+
+fn field<'a>(row: &'a Object, key: &str) -> &'a Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("the row {:?} holds {key}", row.get("name")))
+}
+
+fn name_of(row: &Object) -> &str {
+    plain(field(row, "name"))
+}
+
+fn named(name: &str) -> &'static Object {
+    rows()
+        .find(|row| name_of(row) == name)
+        .unwrap_or_else(|| panic!("a row is named {name}"))
+}
+
+fn of_case(case: &str) -> Vec<&'static Object> {
+    let found: Vec<_> = rows()
+        .filter(|row| plain(field(row, "case")) == case)
+        .collect();
+    assert!(!found.is_empty(), "the case {case} holds rows");
+    found
+}
+
+fn texts<'a>(values: impl IntoIterator<Item = &'a str>) -> Value {
+    Value::Array(
+        values
+            .into_iter()
+            .map(|value| Value::String(Text::from(value)))
+            .collect(),
+    )
+}
+
+fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.insert(key, value);
+    }
+    Value::Object(object)
+}
+
+/// `moved` is `value` with the recorder's scratch root replaced by `to` in every text and key, so a
+/// sentence or a map that names a path of the recorder names the case's path.
+fn moved(value: &Value, to: &Path) -> Value {
+    shifted(value, string(head("root")), &Text::from_os(to.as_os_str()))
+}
+
+fn shifted(value: &Value, from: &Text, to: &Text) -> Value {
+    match value {
+        Value::String(value) => Value::String(value.replace(from, to)),
+        Value::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|value| shifted(value, from, to))
+                .collect(),
+        ),
+        Value::Object(members) => {
+            let mut object = Object::new();
+            for (key, value) in members.iter() {
+                object.insert(key.replace(from, to), shifted(value, from, to));
+            }
+            Value::Object(object)
+        }
+        other => other.clone(),
+    }
+}
+
+/// `committed` holds the parsed hardware manifest in `document` alone, and its digest in the
+/// acceptance context's `manifest_sha256`, the two members the hit gate's adapter reads.
+fn committed(root: &Path) -> Committed {
+    let mut context = record_support::context(root.to_path_buf());
+    for (id, record) in members(head("added")).iter() {
+        context.catalog.insert(id.clone(), record.clone());
+    }
+    let manifest = context
+        .files
+        .iter()
+        .find(|(key, _)| *key == "hardware_profiles_sha256")
+        .and_then(|(_, data)| data.clone())
+        .expect("the context holds the hardware manifest");
+    let document = recovery_packages::parse(&manifest, &Text::from("hardware manifest"))
+        .expect("the hardware manifest parses");
+    let mut acceptance_ctx = context_support::context();
+    acceptance_ctx.manifest_sha256 = python::hexdigest(&manifest);
+    acceptance_ctx.document = Value::Null;
+    Committed {
+        context,
+        acceptance_gates: Vec::new(),
+        document,
+        hit_gate_open: Vec::new(),
+        quint_blocked: Value::Null,
+        end_cases: Vec::new(),
+        acceptance_ctx,
+        log: Value::Null,
+    }
+}
+
+fn unlaned(
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &[Value],
+    _: &Text,
+    _: &Text,
+) -> Result<Vec<Text>, Text> {
+    Err(Text::from("the hardware lane judges no run of these cases"))
+}
+
+const LANE: &Lane<'static> = &unlaned;
+
+fn octal(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("\\{byte:03o}")).collect()
+}
+
+/// `stand_in` is the `sh` text of the launcher the rerun starts: it copies the catalog and the
+/// profiles it was handed beside itself, writes the recorded record at the path of `--record=`, prints
+/// the recorded image line and exits 0, the behavior of the recorder's stand-in child.
+fn stand_in() -> String {
+    let record = octal(plain(head("record")).as_bytes());
+    let image = octal(plain(head("image")).as_bytes());
+    [
+        "for arg do",
+        "  case $arg in",
+        "    --record=*) record=${arg#--record=} ;;",
+        "    --catalog=*) catalog=${arg#--catalog=} ;;",
+        "    --profiles=*) profiles=${arg#--profiles=} ;;",
+        "  esac",
+        "done",
+        "/bin/cat \"$catalog\" > \"$0.catalog\"",
+        "/bin/cat \"$profiles\" > \"$0.profiles\"",
+        &format!("printf '{record}' > \"$record\""),
+        &format!("printf '{image}'"),
+        "exit 0",
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn put(path: &Path, bytes: &[u8]) {
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{} is written: {error}", path.display()));
+}
+
+/// `folder` makes a directory of mode 0700 under any umask.
+fn folder(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(0o700)))
+        .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+}
+
+fn bytes_of_hex(value: &Value) -> Vec<u8> {
+    let hex = plain(value).as_bytes();
+    hex.chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex is ASCII"), 16)
+                .expect("a recorded byte is two hexadecimal digits")
+        })
+        .collect()
+}
+
+fn make(at: &Path, kind: &str, data: &Value) {
+    match kind {
+        "file" => put(at, &bytes_of_hex(data)),
+        "dir" => folder(at),
+        "link" => symlink(plain(data), at)
+            .unwrap_or_else(|error| panic!("{} is linked: {error}", at.display())),
+        "sparse" => {
+            let Value::Integer(size) = data else {
+                panic!("a sparse file's size is an integer, not {data:?}");
+            };
+            let size: u64 = size
+                .to_string()
+                .parse()
+                .expect("a sparse file's size is a u64");
+            File::create_new(at)
+                .and_then(|file| file.set_len(size))
+                .unwrap_or_else(|error| panic!("{} is sized: {error}", at.display()));
+        }
+        "absent" => {}
+        other => panic!("an entry of kind {other}"),
+    }
+}
+
+/// A case's scratch root with the stand-in launcher in it and the adapters' borrowed members.
+struct Bench {
+    root: Scratch,
+    ctx: Committed,
+    owning: Object,
+    command: Vec<OsString>,
+    target: PathBuf,
+    environ: Environ,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let root = Scratch::new("readiness-judges");
+        let launcher = root.0.join("stand-in.sh");
+        put(&launcher, stand_in().as_bytes());
+        Self {
+            ctx: committed(&root.0),
+            owning: members(head("owning")).clone(),
+            command: vec![OsString::from(SH), launcher.into_os_string()],
+            target: root.0.join("target"),
+            environ: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
+            root,
+        }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.root.0.join(name)
+    }
+
+    fn text(&self, name: &str) -> Text {
+        Text::from_os(self.at(name).as_os_str())
+    }
+
+    fn adapters(&self) -> Adapters<'_> {
+        Adapters::new(
+            &self.ctx,
+            LANE,
+            &self.owning,
+            HIT_GATE,
+            &self.command,
+            &self.target,
+            &self.environ,
+        )
+    }
+
+    /// The bytes of the catalog or the profiles the stand-in was last handed, or `None` where no
+    /// stand-in ran.
+    fn handed(&self, what: &str) -> Option<Vec<u8>> {
+        fs::read(self.at(&format!("stand-in.sh.{what}"))).ok()
+    }
+}
+
+fn outcome(found: Result<Value, Refusal>) -> Value {
+    match found {
+        Ok(value) => object([("value", value)]),
+        Err(refusal) if refusal.kind() == Kind::Refused => {
+            object([("refusal", Value::String(refusal.sentence().clone()))])
+        }
+        Err(refusal) => object([("fault", Value::String(refusal.sentence().clone()))]),
+    }
+}
+
+fn sorted(paths: &BTreeSet<PathBuf>) -> Value {
+    let mut paths: Vec<&str> = paths
+        .iter()
+        .map(|path| path.to_str().expect("a case's path is UTF-8"))
+        .collect();
+    paths.sort_unstable();
+    texts(paths)
+}
+
+/// `holds` asserts that `found` is the row's recorded outcome under `root`. A refusal of a row
+/// with `differs` matches through that marker, behind which the script writes its interpreter's or
+/// its system's text and the library its own, and a fault matches the script's raise by kind.
+fn holds(row: &Object, found: &Value, root: &Path) {
+    let name = name_of(row);
+    let expected = moved(field(row, "expected"), root);
+    let (expected, found) = (members(&expected), members(found));
+    if expected.get("fault").is_some() {
+        assert!(
+            found.get("fault").is_some(),
+            "{name}: a fault, not {found:?}"
+        );
+        return;
+    }
+    let Some(Value::String(marker)) = row.get("differs") else {
+        assert_eq!(found, expected, "{name}");
+        return;
+    };
+    let marker = plain(&Value::String(marker.clone())).to_owned();
+    let sentence = |outcome: &Object| {
+        let sentence = plain(
+            outcome
+                .get("refusal")
+                .unwrap_or_else(|| panic!("{name}: a refusal, not {outcome:?}")),
+        )
+        .to_owned();
+        let (lead, reason) = sentence
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("{name}: {sentence} holds {marker}"));
+        assert!(!reason.is_empty(), "{name}: {sentence} gives a reason");
+        (lead.to_owned(), reason.to_owned())
+    };
+    let ((lead, reason), (script_lead, script_reason)) = (sentence(found), sentence(expected));
+    assert_eq!(lead, script_lead, "{name}");
+    if script_reason.ends_with("surrogates not allowed") {
+        assert_eq!(
+            reason, UNENCODED,
+            "{name}: the library's reason for a text with no bytes"
+        );
+    }
+}
+
+fn controlled(row: &Object) {
+    if let Some(control) = row.get("control") {
+        let control = members(field(named(plain(control)), "expected"));
+        assert!(
+            control.get("value").is_some(),
+            "{}: the control reads a value",
+            name_of(row)
+        );
+        assert_ne!(
+            Some(control),
+            row.get("expected").map(members),
+            "{}",
+            name_of(row)
+        );
+    }
+}
+
+fn call(adapters: &mut Adapters<'_>, call: &str, path: &Text) -> Result<Value, Refusal> {
+    match call {
+        "gameday" => adapters.gameday(path),
+        "rehearsal" => adapters.rehearsal(path),
+        "hit_gate" => adapters.hit_gate(path),
+        "rerun" => adapters.rerun(Some(path)),
+        other => panic!("an adapter named {other}"),
+    }
+}
+
+/// `single` sets up the row's `before` entries, then calls the row's adapter on fresh adapters.
+/// Where `relative` is true it passes `file` as given; otherwise it passes `file` under the case's
+/// root, where `make` places it unless its kind is `absent`. It checks the outcome, compares the
+/// contents of `seen`, `opened` and `trees` after the call with the row's recorded values, and
+/// checks `guard_output` for each output named in `guards`.
+fn single(row: &Object) {
+    let bench = Bench::new();
+    let root = &bench.root.0;
+    placed_before(&bench, row);
+    let file = string(field(row, "file"));
+    let path = if field(row, "relative") == &Value::Bool(true) {
+        file.clone()
+    } else {
+        let kind = plain(field(row, "kind"));
+        if kind != "absent" {
+            let name = file.to_os().expect("a placed file's name is bytes");
+            make(&root.join(name), kind, field(row, "data"));
+        }
+        text!(Text::from_os(root.as_os_str()), "/", file)
+    };
+    let mut adapters = bench.adapters();
+    let found = outcome(call(&mut adapters, plain(field(row, "call")), &path));
+    let name = name_of(row);
+    holds(row, &found, root);
+    controlled(row);
+    let seen = Value::Object(adapters.seen().clone());
+    assert_eq!(seen, moved(field(row, "seen"), root), "{name}: seen");
+    let opened = sorted(adapters.opened());
+    assert_eq!(opened, moved(field(row, "opened"), root), "{name}: opened");
+    let trees = sorted(adapters.trees());
+    assert_eq!(trees, moved(field(row, "trees"), root), "{name}: trees");
+    guarded(&bench, &adapters, row);
+}
+
+fn placed_before(bench: &Bench, row: &Object) {
+    for entry in row.get("before").map(items).unwrap_or_default() {
+        let entry = items(entry);
+        make(&bench.at(plain(&entry[0])), plain(&entry[1]), &entry[2]);
+    }
+}
+
+fn guarded(bench: &Bench, adapters: &Adapters<'_>, row: &Object) {
+    for guard in row.get("guards").map(items).unwrap_or_default() {
+        let guard = items(guard);
+        let output = plain(&guard[0]);
+        let found = outcome(guard_output(&bench.text(output), adapters, &[]).map(|()| Value::Null));
+        let expected = moved(&guard[1], &bench.root.0);
+        assert_eq!(found, expected, "{}: --output {output}", name_of(row));
+    }
+}
+
+fn singles(case: &str) {
+    for row in of_case(case) {
+        single(row);
+    }
+}
+
+fn placed(value: &Value, root: &Path) -> Text {
+    string(value).replace(&Text::from("{root}"), &Text::from_os(root.as_os_str()))
+}
+
+/// `scene` builds the recorded scene under a fresh root and judges each `guard_output` row once, on
+/// one set of adapters. Ahead of the first row marked `after the reads` it makes the recorded reads.
+/// It asserts the rows of `case`.
+fn scene(case: &str) {
+    scene_of(case, |row| plain(field(row, "case")) == case);
+}
+
+fn scene_of(label: &str, judged: impl Fn(&Object) -> bool) {
+    let bench = Bench::new();
+    let root = &bench.root.0;
+    for (name, entry) in members(head("scene")).iter() {
+        let entry = items(entry);
+        let name = name.to_str().expect("a scene's name is UTF-8");
+        make(&bench.at(name), plain(&entry[0]), &entry[1]);
+    }
+    let mut adapters = bench.adapters();
+    let (mut read, mut checked) = (false, 0);
+    for row in rows().filter(|row| plain(field(row, "call")) == "guard_output") {
+        if !read && plain(field(row, "state")) == "after the reads" {
+            for step in items(head("reads")) {
+                let step = items(step);
+                adapters.forget();
+                call(&mut adapters, plain(&step[0]), &bench.text(plain(&step[1])))
+                    .unwrap_or_else(|refusal| panic!("the scene's read is refused: {refusal}"));
+            }
+            read = true;
+            let recorded = members(head("scene_read"));
+            let opened = moved(field(recorded, "opened"), root);
+            assert_eq!(
+                sorted(adapters.opened()),
+                opened,
+                "the scene's opened files"
+            );
+            let trees = moved(field(recorded, "trees"), root);
+            assert_eq!(sorted(adapters.trees()), trees, "the scene's trees");
+        }
+        let output = placed(field(row, "output"), root);
+        let named: Vec<PathBuf> = items(field(row, "named"))
+            .iter()
+            .map(|path| PathBuf::from(placed(path, root).to_os().expect("a named path is bytes")))
+            .collect();
+        let found = outcome(guard_output(&output, &adapters, &named).map(|()| Value::Null));
+        if judged(row) {
+            holds(row, &found, root);
+            controlled(row);
+            checked += 1;
+        }
+    }
+    assert!(read && checked > 0, "the scene judges the rows of {label}");
+}
+
+const RUN_RECORD_CASE: &str = "a_run_record_is_parsed_with_its_digest_and_date";
+const TYPED: &str = "a_run_record_with_a_repeated_key_or_a_field_off_its_type_is_refused";
+const REHEARSAL: &str = "a_rehearsal_record_is_hashed_from_its_bytes_whatever_they_hold";
+const HIT: &str = "the_hit_gates_receipt_carries_the_owning_maps_entry_as_its_judge_digest";
+const RESOLVED: &str =
+    "resolved_refuses_a_nul_a_surrogate_and_a_link_loop_beside_paths_that_resolve";
+const RERUN: &str = "the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it";
+const TWICE: &str = "a_tree_named_twice_is_recorded_once";
+const OUTPUT: &str = "an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused";
+const COMMITTED: &str =
+    "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused";
+const SPELLED: &str = "an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence";
+const CASES: [&str; 10] = [
+    RUN_RECORD_CASE,
+    TYPED,
+    REHEARSAL,
+    HIT,
+    RESOLVED,
+    RERUN,
+    TWICE,
+    OUTPUT,
+    COMMITTED,
+    SPELLED,
+];
+
+#[test]
+fn every_row_names_a_case_of_this_file_once_by_its_name() {
+    let mut names = BTreeSet::new();
+    for row in rows() {
+        assert!(
+            names.insert(name_of(row).to_owned()),
+            "{} is named once",
+            name_of(row)
+        );
+        assert!(
+            CASES.contains(&plain(field(row, "case"))),
+            "{}",
+            name_of(row)
+        );
+    }
+    for case in CASES {
+        of_case(case);
+    }
+}
+
+#[test]
+fn the_rows_file_names_the_recorded_context_and_the_modules_it_loaded() {
+    assert_eq!(plain(head("context")), record_support::CONTEXT_FILE);
+    let modules = members(head("modules"));
+    assert!(modules.get("scripts/readiness.py").is_some(), "{modules:?}");
+    assert!(modules.get("scripts/hit-gate.py").is_some(), "{modules:?}");
+    assert!(members(head("owning")).get(HIT_GATE).is_some());
+}
+
+#[test]
+fn a_run_record_is_parsed_with_its_digest_and_date() {
+    singles(RUN_RECORD_CASE);
+}
+
+#[test]
+fn a_run_record_with_a_repeated_key_or_a_field_off_its_type_is_refused() {
+    singles(TYPED);
+}
+
+/// Reading the rehearsal record marks its path as evidence: `guard_output` refuses that path as an
+/// existing entry before the read and as evidence after the read.
+#[test]
+fn a_rehearsal_record_is_hashed_from_its_bytes_whatever_they_hold() {
+    singles(REHEARSAL);
+    let row = named("a rehearsal record");
+    let bench = Bench::new();
+    let path = bench.text("rehearsal.txt");
+    make(&bench.at("rehearsal.txt"), "file", field(row, "data"));
+    let mut adapters = bench.adapters();
+    let read =
+        |adapters: &Adapters<'_>| outcome(guard_output(&path, adapters, &[]).map(|()| Value::Null));
+    let unread = read(&adapters);
+    adapters
+        .rehearsal(&path)
+        .expect("the rehearsal record is hashed");
+    let refused = read(&adapters);
+    assert!(
+        plain(field(members(&unread), "refusal")).ends_with(
+            "names an existing entry: the judge creates its receipt and replaces no file"
+        )
+    );
+    assert!(plain(field(members(&refused), "refusal")).ends_with("names evidence this run read"));
+}
+
+/// `read` records the digest in `seen` before the run record's check refuses the bytes, and a path
+/// that opens no file leaves `seen` empty.
+#[test]
+fn a_refused_input_names_the_digest_of_the_bytes_it_refused() {
+    let row = named("a run record that is a list");
+    single(row);
+    let seen = members(field(row, "seen"));
+    let digest = python::hexdigest(&bytes_of_hex(field(row, "data")));
+    assert_eq!(
+        seen.iter()
+            .map(|(_, digest)| plain(digest))
+            .collect::<Vec<_>>(),
+        [digest.as_str()]
+    );
+    let absent = named("an absent run record");
+    single(absent);
+    assert!(members(field(absent, "seen")).is_empty());
+}
+
+#[test]
+fn the_hit_gates_receipt_carries_the_owning_maps_entry_as_its_judge_digest() {
+    singles(HIT);
+    let bare = named("a bare campaign");
+    let recorded = members(field(members(field(bare, "expected")), "value"));
+    let receipt = members(field(recorded, "receipt"));
+    assert_eq!(
+        receipt.get("judge_sha256"),
+        members(head("owning")).get(HIT_GATE)
+    );
+    let mut bench = Bench::new();
+    make(&bench.at("hit.json"), "file", field(bare, "data"));
+    let path = bench.text("hit.json");
+    let other = Value::String(Text::from("e".repeat(64).as_str()));
+    bench.owning.insert(HIT_GATE, other.clone());
+    let found = bench
+        .adapters()
+        .hit_gate(&path)
+        .expect("the campaign is judged");
+    let mut expected = receipt.clone();
+    expected.insert("judge_sha256", other);
+    assert_eq!(field(members(&found), "receipt"), &Value::Object(expected));
+    bench.owning.remove(HIT_GATE);
+    let mut adapters = bench.adapters();
+    let fault = adapters
+        .hit_gate(&path)
+        .expect_err("an owning map without the hit gate's judge");
+    assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+    assert_eq!(
+        adapters
+            .seen()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+        [path]
+    );
+}
+
+/// `paths::resolve` takes a path with a NUL, and `resolved` refuses it with the reason the system
+/// gives such a path.
+fn resolved_row(row: &Object, root: &Path) {
+    let path = moved(field(row, "path"), root);
+    let found = outcome(
+        resolved(string(&path), plain(field(row, "what")))
+            .map(|path| Value::String(Text::from_os(path.as_os_str()))),
+    );
+    holds(row, &found, root);
+    controlled(row);
+}
+
+#[test]
+fn resolved_refuses_a_nul_a_surrogate_and_a_link_loop_beside_paths_that_resolve() {
+    let bench = Bench::new();
+    let root = &bench.root.0;
+    make(
+        &bench.at("present.json"),
+        "file",
+        &Value::String(Text::from("7b7d")),
+    );
+    symlink(bench.at("present.json"), bench.at("link-to-present")).expect("the link is made");
+    symlink(bench.at("loop"), bench.at("loop")).expect("the loop is made");
+    for row in of_case(RESOLVED) {
+        resolved_row(row, root);
+    }
+    let nul = text!(Text::from_os(root.as_os_str()), "/x\0y");
+    let bytes = nul.to_os().expect("a NUL is a byte");
+    assert!(paths::resolve(Path::new(&bytes)).is_ok());
+    assert!(resolved(&nul, "lane evidence").is_err());
+}
+
+/// The stand-in launcher starts only for the evidence directory and receives the bytes of the
+/// context's game-day catalog and fault-injection profiles that the recorder's stand-in received.
+/// `guard_output` treats the evidence directory as a tree: it refuses an output inside the directory
+/// and admits a sibling.
+#[test]
+fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it() {
+    let handed = members(head("handed"));
+    for row in of_case(RERUN) {
+        let name = name_of(row);
+        let bench = Bench::new();
+        let root = &bench.root.0;
+        let evidence = match field(row, "evidence") {
+            Value::Null => None,
+            evidence => Some(bench.text(plain(evidence))),
+        };
+        if name == "an evidence directory" {
+            folder(&bench.at("evidence"));
+        }
+        placed_before(&bench, row);
+        let mut adapters = bench.adapters();
+        let found = outcome(adapters.rerun(evidence.as_ref()));
+        holds(row, &found, root);
+        controlled(row);
+        assert_eq!(
+            sorted(adapters.trees()),
+            moved(field(row, "trees"), root),
+            "{name}"
+        );
+        guarded(&bench, &adapters, row);
+        let started = field(row, "started") == &Value::Bool(true);
+        assert_eq!(
+            bench.handed("profiles").is_some(),
+            started,
+            "{name}: the stand-in started"
+        );
+        if !started {
+            continue;
+        }
+        let profiles = bench
+            .handed("profiles")
+            .expect("the stand-in copied the profiles");
+        assert_eq!(profiles, plain(field(handed, "profiles")).as_bytes());
+        let catalog = bench
+            .handed("catalog")
+            .expect("the stand-in copied the catalog");
+        assert_eq!(catalog, plain(field(handed, "catalog")).as_bytes());
+        let parsed = recovery_packages::parse(&profiles, &Text::from("profiles"));
+        assert_eq!(parsed.as_ref(), Ok(&bench.ctx.context.fis));
+        if name != "an evidence directory" {
+            continue;
+        }
+        let inside = bench.text("evidence/receipt.json");
+        let refusal = guard_output(&inside, &adapters, &[]).expect_err("an output in the tree");
+        assert!(
+            refusal
+                .sentence()
+                .ends_with(&Text::from("names evidence this run read"))
+        );
+        guard_output(&bench.text("receipt.json"), &adapters, &[]).expect("an output beside it");
+    }
+    let bench = Bench::new();
+    let ctx = &bench.ctx.context;
+    let catalog = ctx.gamedays.clone().unwrap_or(Value::Null);
+    let direct = rerun(
+        &bench.command,
+        &bench.target,
+        None,
+        &catalog,
+        &ctx.fis,
+        &bench.environ,
+    );
+    assert_eq!(bench.adapters().rerun(None), direct);
+}
+
+/// The launcher receives the same catalog bytes as the script's rerun wrote; the case with the
+/// catalog present serves as the control.
+#[test]
+fn an_absent_game_day_catalog_reaches_the_rerun_as_null() {
+    let handed = members(head("handed"));
+    for (absent, expected) in [(false, "catalog"), (true, "catalog_absent")] {
+        let mut bench = Bench::new();
+        if absent {
+            bench.ctx.context.gamedays = None;
+        }
+        folder(&bench.at("evidence"));
+        bench
+            .adapters()
+            .rerun(Some(&bench.text("evidence")))
+            .expect("the rerun runs");
+        let catalog = bench
+            .handed("catalog")
+            .expect("the stand-in copied the catalog");
+        assert_eq!(
+            catalog,
+            plain(field(handed, expected)).as_bytes(),
+            "{expected}"
+        );
+    }
+    assert_eq!(plain(field(handed, "catalog_absent")), "null");
+}
+
+#[test]
+fn the_hit_gates_receipt_names_the_acceptance_contexts_manifest_digest() {
+    let bare = named("a bare campaign");
+    let mut bench = Bench::new();
+    make(&bench.at("hit.json"), "file", field(bare, "data"));
+    let path = bench.text("hit.json");
+    let digest = |bench: &Bench| {
+        let found = bench
+            .adapters()
+            .hit_gate(&path)
+            .expect("the campaign is judged");
+        field(
+            members(field(members(&found), "receipt")),
+            "manifest_sha256",
+        )
+        .clone()
+    };
+    let recorded = digest(&bench);
+    assert_eq!(
+        Value::String(Text::from(
+            bench.ctx.acceptance_ctx.manifest_sha256.as_str()
+        )),
+        recorded
+    );
+    bench.ctx.acceptance_ctx.manifest_sha256 = "f".repeat(64);
+    assert_eq!(
+        digest(&bench),
+        Value::String(Text::from("f".repeat(64).as_str()))
+    );
+}
+
+#[test]
+fn a_file_recorded_as_evidence_is_refused_as_an_output_and_a_refused_path_records_nothing() {
+    let bench = Bench::new();
+    let sizing = bench.text("sizing.json");
+    let mut adapters = bench.adapters();
+    guard_output(&sizing, &adapters, &[]).expect("no file of the run is there");
+    let file = adapters
+        .evidence(&sizing, "acceptance evidence file")
+        .expect("the path resolves");
+    assert_eq!(file, bench.at("sizing.json"));
+    let refusal = guard_output(&sizing, &adapters, &[]).expect_err("the recorded file");
+    assert!(
+        refusal
+            .sentence()
+            .ends_with(&Text::from("names evidence this run read"))
+    );
+    let nul = text!(Text::from_os(bench.root.0.as_os_str()), "/x\0.json");
+    let refused = adapters
+        .evidence(&nul, "acceptance evidence file")
+        .expect_err("a path with a NUL");
+    assert!(
+        refused
+            .sentence()
+            .ends_with(&Text::from("does not resolve: embedded null byte"))
+    );
+    assert_eq!(adapters.opened().len(), 1);
+    assert!(adapters.trees().is_empty());
+}
+
+#[test]
+fn read_returns_the_bytes_it_records_and_tree_the_directory_it_records() {
+    let bench = Bench::new();
+    make(
+        &bench.at("bytes.bin"),
+        "file",
+        &Value::String(Text::from("00ff0a")),
+    );
+    folder(&bench.at("lane"));
+    symlink("lane", bench.at("lane-link")).expect("the link is made");
+    let mut adapters = bench.adapters();
+    let data = adapters
+        .read(&bench.text("bytes.bin"), "a file")
+        .expect("the file is read");
+    assert_eq!(data, [0x00, 0xff, 0x0a]);
+    let digest = Value::String(Text::from(python::hexdigest(&data)));
+    assert_eq!(
+        adapters.seen().get_text(&bench.text("bytes.bin")),
+        Some(&digest)
+    );
+    let tree = adapters
+        .tree(&bench.text("lane-link"))
+        .expect("the tree resolves");
+    assert_eq!(tree, bench.at("lane"));
+    assert_eq!(adapters.trees().iter().collect::<Vec<_>>(), [&tree]);
+}
+
+#[test]
+fn a_tree_named_twice_is_recorded_once() {
+    let row = named("the evidence directory named twice");
+    let bench = Bench::new();
+    let root = &bench.root.0;
+    for name in ["evidence", "evidence-2"] {
+        folder(&bench.at(name));
+    }
+    let mut adapters = bench.adapters();
+    for name in ["evidence", "evidence"] {
+        adapters
+            .rerun(Some(&bench.text(name)))
+            .expect("the rerun runs");
+    }
+    assert_eq!(sorted(adapters.trees()), moved(field(row, "trees"), root));
+    adapters
+        .rerun(Some(&bench.text("evidence-2")))
+        .expect("the rerun runs");
+    assert_eq!(
+        adapters.trees().len(),
+        2,
+        "a second directory is a second tree"
+    );
+}
+
+#[test]
+fn an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused() {
+    scene(OUTPUT);
+}
+
+/// `guard_output` refuses an output path that matches one of the six `PINS` paths under the
+/// context's root, whether or not a file stands there, and admits each with `.other` appended.
+#[test]
+fn an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused() {
+    scene(COMMITTED);
+    let bench = Bench::new();
+    let adapters = bench.adapters();
+    for (_, file, _) in PINS {
+        let pinned = bench.root.0.join(file);
+        let refusal = guard_output(&Text::from_os(pinned.as_os_str()), &adapters, &[])
+            .expect_err("a pinned path");
+        assert!(
+            refusal
+                .sentence()
+                .ends_with(&Text::from("names evidence this run read")),
+            "{file}"
+        );
+        let beside = text!(Text::from_os(pinned.as_os_str()), ".other");
+        guard_output(&beside, &adapters, &[]).unwrap_or_else(|refusal| panic!("{file}: {refusal}"));
+    }
+}
+
+#[test]
+fn a_pinned_path_is_judged_resolved_and_one_behind_a_loop_is_a_fault() {
+    let target = |bench: &Bench| bench.text("elsewhere/measurement/acceptance.json");
+    let plain_root = Bench::new();
+    guard_output(&target(&plain_root), &plain_root.adapters(), &[]).expect("no pin is there");
+    let linked = Bench::new();
+    folder(&linked.at("elsewhere"));
+    symlink("elsewhere", linked.at("verification")).expect("the link is made");
+    let refusal = guard_output(&target(&linked), &linked.adapters(), &[])
+        .expect_err("the pinned path's target");
+    assert!(
+        refusal
+            .sentence()
+            .ends_with(&Text::from("names evidence this run read"))
+    );
+    let receipt = plain_root.text("receipt.json");
+    guard_output(&receipt, &plain_root.adapters(), &[]).expect("no loop is there");
+    let looped = Bench::new();
+    symlink("docs", looped.at("docs")).expect("the loop is made");
+    let fault = guard_output(&looped.text("receipt.json"), &looped.adapters(), &[])
+        .expect_err("a pinned path behind a loop");
+    assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+}
+
+#[test]
+fn forget_leaves_seen_to_the_current_call_and_opened_keeps_each_file_once() {
+    let bench = Bench::new();
+    for name in ["a.txt", "b.txt"] {
+        make(&bench.at(name), "file", &Value::String(Text::from("0a")));
+    }
+    let (a, b) = (bench.text("a.txt"), bench.text("b.txt"));
+    let keys = |adapters: &Adapters<'_>| {
+        adapters
+            .seen()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut adapters = bench.adapters();
+    adapters.rehearsal(&b).expect("b is read");
+    adapters.rehearsal(&a).expect("a is read");
+    assert_eq!(
+        keys(&adapters),
+        [b.clone(), a.clone()],
+        "no forget: both reads stand in the order read"
+    );
+    adapters.forget();
+    adapters.rehearsal(&b).expect("b is read");
+    assert_eq!(keys(&adapters), std::slice::from_ref(&b));
+    adapters.forget();
+    adapters.rehearsal(&a).expect("a is read");
+    assert_eq!(keys(&adapters), [a]);
+    assert_eq!(adapters.opened().len(), 2);
+}
+
+/// Each refusal's row and its control, which changes only the input the refusal's rule reads, run
+/// through the same helper: the row yields the recorded refusal and the control a value.
+#[test]
+fn each_refusal_fires_alone_beside_its_control() {
+    let rows = [
+        ("a path with a NUL", " does not resolve: embedded null byte"),
+        (
+            "a run record that is a list",
+            "the game-day run record is no object",
+        ),
+        (
+            "a run record whose verdict is a list",
+            "the game-day run record's ['verdict'] are not text",
+        ),
+        (
+            "--output 'record.json' named [] after the reads",
+            " names evidence this run read",
+        ),
+        (
+            "--output 'unread.json' named [] after the reads",
+            " names an existing entry: ",
+        ),
+    ];
+    let mut outputs = BTreeSet::new();
+    for (name, sentence) in rows {
+        let row = named(name);
+        let refusal = plain(field(members(field(row, "expected")), "refusal"));
+        assert!(refusal.contains(sentence), "{refusal}");
+        let control = named(plain(field(row, "control")));
+        match plain(field(row, "call")) {
+            "resolved" => {
+                let bench = Bench::new();
+                resolved_row(row, &bench.root.0);
+                resolved_row(control, &bench.root.0);
+            }
+            "gameday" => {
+                single(row);
+                single(control);
+            }
+            _ => {
+                outputs.insert(name_of(row));
+                outputs.insert(name_of(control));
+            }
+        }
+    }
+    scene_of("the guard's refusals", |row| outputs.contains(name_of(row)));
+}
+
+/// `guard_output` compares resolved paths by their bytes: an output spelled with the decoded form of
+/// the escaped bytes of a file read or a tree recorded is evidence, where the recorded rows hold the
+/// script's refusal of an existing entry and its admission of an absent path in the tree.
+#[test]
+fn an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence() {
+    for row in of_case(SPELLED) {
+        let bench = Bench::new();
+        let root = &bench.root.0;
+        let file = string(field(row, "file"));
+        let name = file.to_os().expect("a placed file's name is bytes");
+        make(
+            &root.join(&name),
+            plain(field(row, "kind")),
+            field(row, "data"),
+        );
+        let path = text!(Text::from_os(root.as_os_str()), "/", file);
+        let mut adapters = bench.adapters();
+        let found = outcome(call(&mut adapters, plain(field(row, "call")), &path));
+        holds(row, &found, root);
+        let seen = Value::Object(adapters.seen().clone());
+        assert_eq!(
+            seen,
+            moved(field(row, "seen"), root),
+            "{}: seen",
+            name_of(row)
+        );
+        let bytes = |key: &str| -> Vec<OsString> {
+            items(&moved(field(row, key), root))
+                .iter()
+                .map(|path| string(path).to_os().expect("a recorded path is bytes"))
+                .collect()
+        };
+        let held = |paths: &BTreeSet<PathBuf>| -> Vec<OsString> {
+            paths
+                .iter()
+                .map(|path| path.clone().into_os_string())
+                .collect()
+        };
+        assert_eq!(held(adapters.opened()), bytes("opened"), "{}", name_of(row));
+        assert_eq!(held(adapters.trees()), bytes("trees"), "{}", name_of(row));
+        for guard in items(field(row, "guards")) {
+            let guard = items(guard);
+            let output = text!(Text::from_os(root.as_os_str()), "/", string(&guard[0]));
+            let found = outcome(guard_output(&output, &adapters, &[]).map(|()| Value::Null));
+            let script = moved(&guard[1], root);
+            if output.ends_with(&Text::from("receipt.json")) || output.to_str().is_none() {
+                assert_eq!(found, script, "{}: {output}", name_of(row));
+                continue;
+            }
+            let evidence = text!("--output ", output.repr(), " names evidence this run read");
+            assert_eq!(found, object([("refusal", Value::String(evidence))]));
+            let answer = if plain(field(row, "call")) == "rerun" {
+                object([("value", Value::Null)])
+            } else {
+                let entry = text!(
+                    "--output ",
+                    output.repr(),
+                    " names an existing entry: the judge creates its receipt and replaces no file"
+                );
+                object([("refusal", Value::String(entry))])
+            };
+            assert_eq!(script, answer, "{}: the script's answer", name_of(row));
+        }
+    }
+}

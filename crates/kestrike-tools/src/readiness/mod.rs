@@ -15,6 +15,7 @@ mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
 mod items;
+mod judges;
 mod marks;
 mod pin;
 mod reads;
@@ -50,6 +51,7 @@ pub use inputs::{
     unusable, worst,
 };
 pub use items::{check_item, check_items, check_launch, item_source};
+pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
