@@ -43,8 +43,9 @@
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
 //! 9. Fence every coverage page under the new session ([`Fencing::fenced`]), so the acknowledged invalidations
-//!    precede the tenure's service; the shard record read at step 1, or for the lineage arm its read after
-//!    Report #2, names the checkpoint, cut and ancestry the tenure's warm bootstrap reads ([`WarmSource`]).
+//!    precede the tenure's service. The tenure's warm bootstrap reads the checkpoint, cut and ancestry the shard
+//!    record names ([`WarmSource`]): the record the bump committed, or the record the lineage arm read after
+//!    Report #2.
 //!
 //! Invariants:
 //!
@@ -440,6 +441,7 @@ pub struct Restarted {
     pub(super) lineage: bool,
     /// The number of the attach entry for which the admission's volume reads enroll the own pair.
     pub(super) attach: Option<u32>,
+    /// `fencing` and `warm` derive from the record in `read`.
     pub(super) read: Read<ShardRecord>,
 }
 

@@ -263,6 +263,9 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
     pub(super) enrolled: Option<Read<ShardRecord>>,
+    /// A restart or takeover sets `named` to its [`Restarted::read`]; a fresh acquisition sets `named` to `None`.
+    ///
+    /// [`Restarted::read`]: crate::failover::restart::Restarted::read
     pub(super) named: Option<Read<ShardRecord>>,
 }
 
@@ -890,7 +893,9 @@ impl Publisher<'_> {
 }
 
 /// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
-/// the restart's lineage arm ([`Restarted::lineage`]).
+/// the restart's lineage arm ([`Restarted::lineage`]). `enrolled` is the read a single-reach sequence returned for
+/// the label writes. A restart or a takeover takes `named` from [`Restarted::read`]; a fresh acquisition sets
+/// `named` to `None`.
 struct Taken {
     authority: ServingAuthority,
     fencing: Fencing,
