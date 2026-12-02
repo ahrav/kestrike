@@ -293,7 +293,7 @@ fn one_input_apart(a: &Value, b: &Value) -> bool {
     if short.len() == long.len() {
         let unequal: Vec<(&Value, &Value)> =
             short.iter().zip(long).filter(|(p, q)| p != q).collect();
-        return matches!(unequal.as_slice(), [(p, q)] if items(p)[..2] == items(q)[..2]);
+        return matches!(unequal.as_slice(), [(p, q)] if items(p)[1] == items(q)[1]);
     }
     long.len() == short.len() + 1
         && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(short))
@@ -347,7 +347,7 @@ const ORDERS: [(u64, u64); 37] = [
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 433);
+    assert_eq!(rows().len(), 513);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -382,7 +382,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 37);
+    assert_eq!(faults.len(), 73);
     for row in faults {
         assert_eq!(beside_its_control(row).kind(), Kind::Fault, "{}", name(row));
     }
@@ -421,13 +421,17 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         .iter()
         .filter(|row| member(row, "beside").is_some())
         .collect();
-    assert_eq!(beside.len(), 3);
+    assert_eq!(beside.len(), 68);
     for row in beside {
         let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
         assert!(one_input_apart(row, neighbour), "{}", name(row));
         assert_ne!(expected(row), expected(neighbour), "{}", name(row));
-        let _outcome = checked(row);
         let _outcome = checked(neighbour);
+        if member(row, "control").is_some() {
+            beside_its_control(row);
+        } else {
+            let _outcome = checked(row);
+        }
     }
     let base = row("the base record");
     assert!(!one_input_apart(base, base));
@@ -720,7 +724,7 @@ fn a_text_with_an_unassigned_code_point_is_written_as_it_stands() {
         .iter()
         .filter(|row| member(row, "escaped").is_some())
         .collect();
-    assert_eq!(escaped.len(), 7);
+    assert_eq!(escaped.len(), 11);
     for row in escaped {
         let refusal = checked(row).expect_err("each row refuses");
         assert!(
@@ -752,13 +756,12 @@ fn membership_in_a_text_and_equality_across_types_read_as_the_script_reads_them(
     .expect("a text of exclusions that holds simulation stands for a simulation exclusion");
 }
 
-#[test]
-fn a_source_without_a_colon_reads_the_empty_name() {
+fn kept_rows(behavior: &str, count: usize) {
     let kept: Vec<&Value> = rows()
         .iter()
-        .filter(|row| member(row, "kept").is_some())
+        .filter(|row| matches!(member(row, "kept"), Some(Value::String(kept)) if *kept == behavior))
         .collect();
-    assert_eq!(kept.len(), 2);
+    assert_eq!(kept.len(), count, "{behavior}");
     for passing in kept {
         let _passed = checked(passing).expect("an empty key holds the empty name");
         let beside: Vec<&Value> = rows()
@@ -773,6 +776,21 @@ fn a_source_without_a_colon_reads_the_empty_name() {
             name(beside[0])
         );
     }
+}
+
+#[test]
+fn a_source_without_a_colon_reads_the_empty_name() {
+    let kept = rows().iter().filter(|row| member(row, "kept").is_some());
+    assert_eq!(kept.count(), 4);
+    kept_rows("a source without a colon reads the empty name", 3);
+}
+
+#[test]
+fn a_source_with_nothing_behind_its_colon_reads_the_empty_name() {
+    kept_rows(
+        "a source with nothing behind its colon reads the empty name",
+        1,
+    );
 }
 
 #[test]
