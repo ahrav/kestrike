@@ -136,8 +136,8 @@ use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -145,7 +145,7 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     own_entry_closed, standby_ended,
 };
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
@@ -546,10 +546,10 @@ pub enum Flip {
     Past,
 }
 
-/// The successor tenure of a single-reach shard that [`Reconciler::supersede`] starts: its volume and owner, and the
-/// layout and era of that tenure.
+/// [`Reconciler::supersede`] starts or resumes the designated tenure of a single-reach shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Successor {
+    pub generation: ShardGeneration,
     pub volume: VolumeId,
     pub host: Host,
     pub layout: Layout,
@@ -557,8 +557,9 @@ pub struct Successor {
 }
 
 impl Successor {
+    /// `started` recognizes the designated tenure by its identity and initial record state.
     fn started(&self, record: &ShardRecord) -> bool {
-        let named = (record.active, record.owner, record.attempts) == (self.volume, self.host, 0);
+        let named = self.names(record) && record.attempts == 0;
         let cleared = record.label.is_none()
             && record.binding.is_none()
             && record.checkpoint.is_none()
@@ -566,14 +567,26 @@ impl Successor {
             && record.ancestry.as_slice().is_empty();
         record.reach != Reach::Shared && named && cleared
     }
+
+    fn names(&self, record: &ShardRecord) -> bool {
+        (record.generation, record.active, record.owner)
+            == (self.generation, self.volume, self.host)
+    }
+
+    fn check(&self) -> Result<(), ReconcileError> {
+        self.layout.check_floor().map_err(ReconcileError::Layout)?;
+        (self.era >= MIN_ERA)
+            .then_some(())
+            .ok_or(ReconcileError::Conflict)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Supersession {
     /// The rule retains the tenure the shard record names.
     Retained,
-    /// The shard record names the successor tenure, and [`Reconciler::supersede`] has recorded its volume and
-    /// attach event.
+    /// [`Reconciler::supersede`] has recorded the successor's volume and attach event, and the shard record named
+    /// the successor's generation, volume and owner on a read behind the attach event.
     Started(AttachRecorded),
 }
 
@@ -1692,7 +1705,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
     /// successor volume's record and attach event follow its acknowledgment. After a crash between the write and
-    /// volume creation, a rerun resumes creation if `single_reach` returns `Decision::Retain` and
+    /// volume creation, a rerun resumes creation if `single_reach` returns `Decision::Retain` on its first read and
     /// `successor.started(read.value())` holds.
     ///
     /// # Errors
@@ -1710,11 +1723,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if evidence.owner().is_some_and(|host| host != successor.host) {
             return Err(ReconcileError::Conflict);
         }
+        successor.check()?;
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         match single_reach(read.value(), &evidence) {
-            Decision::Provision(_) => {}
+            Decision::Provision(request) if request.generation == successor.generation => {}
+            Decision::Provision(_) => return Err(ReconcileError::Stale),
             Decision::Hold(_) => return Err(ReconcileError::Exhausted),
-            Decision::Retain => return self.retained(&read, successor),
+            Decision::Retain if successor.started(read.value()) => {
+                return self.create_successor(shard, successor);
+            }
+            Decision::Retain => return Ok(Supersession::Retained),
         }
         match self
             .client
@@ -1728,30 +1746,54 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .supersede(&read, successor.volume, successor.host)
         {
-            Ok(_) => self.create_successor(successor),
+            Ok(_) => self.create_successor(shard, successor),
+            Err(StoreError::Refused(Refusal::Condition)) => self.outrun(shard, &evidence),
+            Err(StoreError::Unknown) => self.settle_successor(&read, &evidence, successor),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// After the successor write loses its version condition, `outrun` reads the winning shard record.
+    fn outrun(
+        &mut self,
+        shard: Shard,
+        evidence: &Evidence,
+    ) -> Result<Supersession, ReconcileError> {
+        let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match single_reach(moved.value(), evidence) {
+            Decision::Retain => Ok(Supersession::Retained),
+            Decision::Provision(_) => Err(ReconcileError::Retry),
+            Decision::Hold(_) => Err(ReconcileError::Exhausted),
+        }
+    }
+
+    /// The successor write's reply is unknown. An acknowledged replace of `read`'s value at `read`'s version moves
+    /// the record past the version the successor write is conditioned on, so that write refuses at a later release.
+    fn settle_successor(
+        &mut self,
+        read: &Read<ShardRecord>,
+        evidence: &Evidence,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        let shard = read.value().shard;
+        match self.client.replace(read, *read.value()) {
+            Ok(_) => Err(ReconcileError::Retry),
             Err(StoreError::Refused(Refusal::Condition)) => {
                 let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-                match single_reach(moved.value(), &evidence) {
-                    Decision::Retain => self.retained(&moved, successor),
-                    Decision::Provision(_) | Decision::Hold(_) => Err(ReconcileError::Retry),
+                match successor.started(moved.value()) {
+                    true => self.create_successor(shard, successor),
+                    false => self.outrun(shard, evidence),
                 }
             }
             Err(error) => Err(error.into()),
         }
     }
 
-    fn retained(
+    fn create_successor(
         &mut self,
-        read: &Read<ShardRecord>,
+        shard: Shard,
         successor: Successor,
     ) -> Result<Supersession, ReconcileError> {
-        match successor.started(read.value()) {
-            true => self.create_successor(successor),
-            false => Ok(Supersession::Retained),
-        }
-    }
-
-    fn create_successor(&mut self, successor: Successor) -> Result<Supersession, ReconcileError> {
         match self.provision(successor.volume, successor.layout) {
             Ok(_) => {}
             Err(ReconcileError::Conflict) => {
@@ -1764,7 +1806,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(error) => return Err(error),
         }
         let attached = self.record_attach(successor.volume, successor.host, successor.era)?;
-        Ok(Supersession::Started(attached))
+        let now = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match successor.names(now.value()) {
+            true => Ok(Supersession::Started(attached)),
+            false => Err(ReconcileError::Stale),
+        }
     }
 
     fn flip_of(
