@@ -535,6 +535,9 @@ fn with_image(sentence: Text, image: Value) -> Value {
 
 fn image_line(printed: &[u8]) -> Option<&str> {
     let digits = printed.strip_prefix(b"sha256 ")?.strip_suffix(b"\n")?;
+    if digits.len() != 64 {
+        return None;
+    }
     let digits = std::str::from_utf8(digits).ok()?;
     is_hex(digits).then_some(digits)
 }
