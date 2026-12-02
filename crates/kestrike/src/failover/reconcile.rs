@@ -724,13 +724,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         era: u32,
     ) -> Result<AttachRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let attach = AttachmentEvent {
-            seq: 0,
-            kind: EventKind::Attach,
-            host,
-            era,
-            instance: None,
-        };
+        let attach = first_attach(host, era);
         let held = read.value();
         match (held.state, held.events.as_slice()) {
             (VolumeState::Fresh, [event]) if *event == attach && provisioned(held) => {
@@ -1770,6 +1764,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// The successor write's reply is unknown. An acknowledged replace of `read`'s value at `read`'s version moves
     /// the record past the version the successor write is conditioned on, so that write refuses at a later release.
+    /// After a rejected or denied replace the successor write can still commit at `read`'s version.
     fn settle_successor(
         &mut self,
         read: &Read<ShardRecord>,
@@ -1786,6 +1781,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     false => outrun(moved.value(), evidence),
                 }
             }
+            Err(StoreError::Refused(_)) => Err(StoreError::Unknown.into()),
             Err(error) => Err(error.into()),
         }
     }
@@ -1822,13 +1818,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(successor.volume))?;
         let held = read.value();
-        let attach = AttachmentEvent {
-            seq: 0,
-            kind: EventKind::Attach,
-            host: successor.host,
-            era: successor.era,
-            instance: None,
-        };
+        let attach = first_attach(successor.host, successor.era);
         let keyed = attachment_key(attach.seq);
         let own = matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
         let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
@@ -2106,6 +2096,16 @@ fn provisioned(held: &VolumeRecord) -> bool {
 
 fn unfenced(held: &VolumeRecord) -> bool {
     held.uncompacted() && held.fence == 0 && origin_intact(held)
+}
+
+fn first_attach(host: Host, era: u32) -> AttachmentEvent {
+    AttachmentEvent {
+        seq: 0,
+        kind: EventKind::Attach,
+        host,
+        era,
+        instance: None,
+    }
 }
 
 /// The caller rereads `moved` after attempting the successor write.

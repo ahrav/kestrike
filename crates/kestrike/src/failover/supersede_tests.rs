@@ -1176,6 +1176,43 @@ fn a_second_call_behind_an_unsettled_unknown_write_commits_its_successor_and_the
     assert_eq!(stored(&store).1, expected(&read, next));
 }
 
+/// Rejecting the write-back preserves the version the parked successor write expects.
+#[test]
+fn a_refused_write_back_behind_an_unknown_successor_write_ends_unknown_and_that_write_can_still_commit()
+ {
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let before = commits(&store);
+    let limit = store.0.borrow().limit;
+    let armed = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        armed.schedule(Arm::Hold);
+        armed.0.borrow_mut().limit = 0;
+    });
+    let next = successor("vol-0c");
+    let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+    assert_eq!(
+        decider.supersede(shard(), ended(b"incarn-7"), next),
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "the successor write ends unknown and its write-back is rejected for its size"
+    );
+    assert_eq!(
+        commits(&store),
+        before,
+        "neither write committed in the call"
+    );
+    store.0.borrow_mut().limit = limit;
+    let released = store.release();
+    assert!(
+        matches!(released.as_slice(), [Outcome::Committed(_)]),
+        "the parked successor write commits at its release: {released:?}"
+    );
+    assert_eq!(stored(&store).1, expected(&read, next));
+    assert!(!volume_held(&store, next.volume));
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert!(matches!(rerun, Ok(Supersession::Started(_))), "{rerun:?}");
+}
+
 #[test]
 fn an_unknown_successor_write_that_committed_completes_its_creation_in_the_call() {
     let (store, ended, before) = unknown(Arm::Timeout { commit: true });

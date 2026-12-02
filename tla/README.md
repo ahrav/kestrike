@@ -812,7 +812,8 @@ resumes with no open is left out: every tenure starts at `Attach`. The
 step's write-back behind a successor write whose reply is unknown
 (`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
 read record back at the read's version, which raises the store's version
-and changes no field, and the model's version moves with `Succeed` alone, so
+and changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
 the model check covers no interleaving of that write with a decider, an
 owner's label write or a parked successor write.
 
