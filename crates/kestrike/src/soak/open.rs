@@ -114,9 +114,6 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<Option<bool>, SoakFailure> {
-    if volume.readiness() != Readiness::Loaded {
-        return Ok(Some(false));
-    }
     if !window_open(volume) {
         return Ok(None);
     }
