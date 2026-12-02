@@ -52,9 +52,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 - **Effect:** READ-ONLY
 - **Precondition:** step G1.
-- **Single reach:** this fresh-host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`).
+  Single reach: this fresh-host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`).
   For a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no
-  standby, spare or replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the
+  standby, spare or replacement, the zone loop plans no replacement step for it, and its device is bound by the
   record's label ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to
   `{escalation_owner}` with the shard row.
 - **Target proof:** the table's row of the alarm.

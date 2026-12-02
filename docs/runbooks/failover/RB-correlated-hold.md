@@ -191,9 +191,9 @@ pending receipt step 2 admits, does not wait for it.
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 4 committed.
-- **Single reach:** this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
   states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
   ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
   with the shard row.
 - **Target proof:** the shard row.
@@ -290,9 +290,9 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
 
 - **Effect:** READ-ONLY
 - **Precondition:** a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.
-- **Single reach:** this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
   states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
   ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
   with the shard row.
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record, and the

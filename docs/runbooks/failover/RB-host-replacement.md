@@ -87,9 +87,9 @@
 
 - **Effect:** REVERSIBLE
 - **Precondition:** step 1.
-- **Single reach:** this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
   states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
   ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
   with the shard row.
 - **Target proof:** the shard records that name the host owner.
@@ -116,9 +116,9 @@
   census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
   procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
-- **Single reach:** this replacement host and wait-for-enrollment step is for a shard of shared reach
+  Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach
   (`Reach::Shared`). For a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop:
-  such a shard has no standby, spare or replacement, each reconciler step for it refuses `SingleReach`, and its
+  such a shard has no standby, spare or replacement, the zone loop plans no replacement step for it, and its
   device is bound by the record's label
   ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
   with the shard row.

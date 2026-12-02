@@ -68,9 +68,9 @@
 - **Precondition:** step 1 on a fresh read. `{directory_lock}` is held from step 1's read of `{directory_file}`
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
-- **Single reach:** this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
   states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
   ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
   with the shard row.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
