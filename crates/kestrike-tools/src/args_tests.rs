@@ -775,3 +775,73 @@ fn a_command_word_selects_its_reader_as_argparse_reads_subparsers() {
     assert_eq!(values.get("--work"), Some(OsStr::new("--")));
     assert_eq!(values.all("--row"), [OsString::from("--")]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_integer_is_read_as_python_3_9_reads_a_text_and_refused_with_the_texts_repr() {
+    use std::os::unix::ffi::OsStrExt;
+
+    use crate::args::{integer, integer_check};
+
+    let most = format!("{}1", "0".repeat(4299));
+    let ones = "1".repeat(4300);
+    let read: [(&str, &str); 14] = [
+        ("4000", "4000"),
+        ("+7", "7"),
+        ("-1", "-1"),
+        ("-0", "0"),
+        (" 42 ", "42"),
+        ("\t9\n", "9"),
+        ("4_000", "4000"),
+        ("007", "7"),
+        ("\u{664}", "4"),
+        (" +\u{664}_000 ", "4000"),
+        ("-\u{665}", "-5"),
+        ("\u{661}", "1"),
+        ("\u{967}", "1"),
+        (&most, "1"),
+    ];
+    for (text, expected) in read {
+        let text = Text::from(text);
+        assert_eq!(
+            integer(&text).map(|value| value.to_string()),
+            Ok(expected.to_owned()),
+            "{text:?}"
+        );
+        assert_eq!(integer_check(&text), Ok(()), "{text:?}");
+    }
+    assert_eq!(
+        integer(&Text::from(ones.as_str())).map(|value| value.to_string()),
+        Ok(ones.clone())
+    );
+    let over = format!("0{most}");
+    let refused: [(&str, &str); 12] = [
+        ("", "''"),
+        ("x", "'x'"),
+        ("1x", "'1x'"),
+        ("--", "'--'"),
+        ("1__0", "'1__0'"),
+        ("_1", "'_1'"),
+        ("1_", "'1_'"),
+        ("+ 1", "'+ 1'"),
+        ("1.0", "'1.0'"),
+        ("\u{378}", "'\u{378}'"),
+        ("\u{16ac1}", "'\u{16ac1}'"),
+        (&over, &format!("'{over}'")),
+    ];
+    for (text, repr) in refused {
+        let text = Text::from(text);
+        let sentence = Err(format!("invalid int value: {repr}"));
+        assert_eq!(
+            integer(&text).map(|value| value.to_string()),
+            sentence,
+            "{text:?}"
+        );
+        assert_eq!(integer_check(&text), sentence.map(drop), "{text:?}");
+    }
+    let bytes = Text::from_os(OsStr::from_bytes(b"1\xff"));
+    assert_eq!(
+        integer(&bytes).map(|value| value.to_string()),
+        Err("invalid int value: '1\\udcff'".to_owned())
+    );
+}

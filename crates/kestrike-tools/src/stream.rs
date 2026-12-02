@@ -1,10 +1,11 @@
-//! [`emit`] writes a tool's text to a standard stream so that every failed write reaches the caller, and
+//! [`emit`] writes a tool's text to a stream's own descriptor: it retries `EINTR`, discards the rest of
+//! the text if the descriptor is closed, and returns every other write error. `Unbuffered::write`
+//! follows the same error policy for a slice of bytes.
 //! [`writable`] waits until a stream can take a write while its caller's signal record is read.
 //! [`catch_file_size_signal`] lets a writer receive `EFBIG` when the soft file size limit keeps a write
 //! from transferring any byte.
 
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::Duration;
 
@@ -84,12 +85,72 @@ pub fn writable<E>(
     }
 }
 
-/// `emit` writes `text` to a duplicate of `stream`, so a write error such as `EBADF` on a descriptor opened
-/// read-only reaches the caller. If duplication returns `EBADF`, `emit` discards `text` and returns `Ok(())`.
+/// `emit` writes every byte of `text` to `stream` with `write(2)` on that descriptor alone, so the
+/// process's descriptor table and its record locks on the stream's file stay as they are. If `stream`
+/// is closed, `emit` discards `text` and returns `Ok(())`.
+///
+/// # Errors
+///
+/// `emit` returns `WriteZero` if a write returns zero while bytes remain. On an open `stream`, `emit`
+/// retries `EINTR` and returns other write errors, including `EBADF` on a descriptor opened for reading
+/// or as a path. A write error can leave a prefix written.
 pub fn emit(stream: BorrowedFd<'_>, text: &str) -> io::Result<()> {
-    match stream.try_clone_to_owned() {
-        Ok(owned) => File::from(owned).write_all(text.as_bytes()),
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(()),
-        Err(error) => Err(error),
+    put(stream, text.as_bytes())
+}
+
+/// `Unbuffered::write` returns the full slice length when it writes every byte or discards the
+/// remaining bytes because the descriptor is closed. A write error can leave a prefix written.
+/// `flush` returns `Ok(())`, since `write` holds no byte back.
+#[cfg(target_os = "linux")]
+pub(crate) struct Unbuffered<'fd>(pub(crate) BorrowedFd<'fd>);
+
+#[cfg(target_os = "linux")]
+impl io::Write for Unbuffered<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        put(self.0, bytes).map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
+
+/// `put` uses `write(2)` to send `bytes` to `stream`. It continues after a short write and retries on
+/// `EINTR`. If `write` returns zero while bytes remain, `put` returns `io::ErrorKind::WriteZero`. On
+/// `EBADF`, `put` calls `fcntl` once with `F_GETFD`. If `fcntl` also reports `EBADF`, `put` treats
+/// `stream` as closed, discards the remaining bytes, and returns `Ok(())`. In all other cases except
+/// `EINTR`, `put` returns the original `write` error.
+fn put(stream: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        // SAFETY: `rest` is an initialized slice that outlives the call, and the count is its length.
+        let wrote = unsafe { libc::write(stream.as_raw_fd(), rest.as_ptr().cast(), rest.len()) };
+        if let Ok(count) = usize::try_from(wrote) {
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            rest = &rest[count..];
+            continue;
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::EBADF) => {
+                // SAFETY: `fcntl` with `F_GETFD` takes a descriptor and touches no memory of the caller.
+                let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFD) };
+                let closed =
+                    flags < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+                return if closed { Ok(()) } else { Err(error) };
+            }
+            _ => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

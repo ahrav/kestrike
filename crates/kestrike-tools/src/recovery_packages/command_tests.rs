@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, Standard, USAGE, command, duplicated,
-    exit, lane,
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, USAGE, Unbuffered, command, exit, lane,
+    run,
 };
 use crate::hit_gate::READ_LIMIT;
 use crate::hit_gate::run_support::as_object as members;
@@ -905,8 +905,8 @@ fn a_stream_opened_for_reading_exits_120() {
         command(
             &top(),
             &args,
-            &mut Standard(out.as_fd()),
-            &mut Standard(err.as_fd()),
+            &mut Unbuffered(out.as_fd()),
+            &mut Unbuffered(err.as_fd()),
         )
     };
     let (out, err) = (opened(&out_path, false), opened(&err_path, true));
@@ -929,27 +929,98 @@ fn a_stream_opened_for_reading_exits_120() {
     );
 }
 
+const ROLE: &str = "KESTRIKE_RECOVERY_COMMAND_ROLE";
+const ROLE_FILTER: &str = "recovery_packages::command::tests::role_of_the_closed_streams";
+
 #[test]
 fn a_closed_stream_takes_every_byte() {
-    let closed = Err(io::Error::from_raw_os_error(libc::EBADF));
-    assert_eq!(
-        duplicated(closed, b"text").expect("a closed stream takes the bytes"),
-        4
-    );
-    let failed = duplicated(Err(io::Error::from_raw_os_error(libc::EMFILE)), b"text");
-    assert_eq!(
-        failed.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::EMFILE))
-    );
     let scratch = Scratch::new("recovery-command");
-    let path = scratch.0.join("out");
-    let file = opened(&path, true);
-    let duplicate = file.as_fd().try_clone_to_owned();
-    assert_eq!(
-        duplicated(duplicate, b"text").expect("the file takes the bytes"),
-        4
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &scratch.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    assert_eq!(fs::read(&path).expect("reads"), b"text");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "closed 0 0 2"
+    );
+}
+
+#[test]
+fn role_of_the_closed_streams() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(scratch) = std::env::var_os(ROLE) else {
+        return;
+    };
+    // SAFETY: `close` takes no pointer, and this process runs this case alone on one test thread, so
+    // no other thread writes to descriptors 1 and 2 while `run` does.
+    let closed = unsafe { (libc::close(1), libc::close(2)) };
+    let state = if closed == (0, 0) { "closed" } else { "open" };
+    let help = run(&top(), &[OsString::from("--help")]);
+    let check = run(&top(), &[OsString::from("check")]);
+    let usage = run(&top(), &[]);
+    fs::write(
+        Path::new(&scratch).join("result"),
+        format!("{state} {help} {check} {usage}"),
+    )
+    .expect("the result is written");
+}
+
+/// A directory opens for reading alone, so a write to a stream on it returns `EBADF`: the command exits
+/// 120 if it writes to the directory descriptor. If it writes only to the other stream, `check` returns
+/// 0 and an empty argument list returns 2. `judge` with `--output` writes the receipt to its path and
+/// returns the receipt's exit with both streams on the directory.
+#[test]
+fn a_written_stream_on_a_directory_exits_120() {
+    let scratch = Scratch::new("recovery-command");
+    let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
+    create(&out_path, b"");
+    create(&err_path, b"");
+    let directory = File::open(&scratch.0).expect("the directory opens for reading");
+    let run = |args: &[&str], out: &File, err: &File| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        command(
+            &top(),
+            &args,
+            &mut Unbuffered(out.as_fd()),
+            &mut Unbuffered(err.as_fd()),
+        )
+    };
+    let (out, err) = (opened(&out_path, true), opened(&err_path, true));
+    assert_eq!(run(&["check"], &directory, &err), 120);
+    let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
+    assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);
+    assert_eq!(run(&[], &out, &directory), 120);
+    assert_eq!(fs::read(&out_path).expect("reads"), b"");
+    assert_eq!(run(&["check"], &out, &directory), 0);
+    assert_eq!(
+        fs::read_to_string(&out_path).expect("reads"),
+        Ran::of(row(&format!("{CARRIED}/2"))).out
+    );
+    assert_eq!(run(&[], &directory, &err), 2);
+    let usage = fs::read_to_string(&err_path).expect("reads");
+    assert!(usage[line.len()..].starts_with(USAGE), "{usage}");
+    let row = row(&format!("{CARRIED}/0"));
+    let inputs = Inputs::of(row);
+    let exit = inputs.ran(
+        row,
+        &mut Unbuffered(directory.as_fd()),
+        &mut Unbuffered(directory.as_fd()),
+    );
+    assert_eq!(inputs.outcome(exit, b"", b""), Ran::of(row));
+    assert!(has_receipt(&Ran::of(row)));
 }
 
 #[test]
