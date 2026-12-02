@@ -531,6 +531,7 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
+    ordinals(dir, "tenure").map_err(unread)?;
     if last > 0 {
         started(dir, last, base)?;
         if end_status(dir, last)? == Some(0) {

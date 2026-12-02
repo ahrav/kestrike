@@ -809,7 +809,16 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
 
 #[test]
 fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_exits_1() {
-    for name in ["", "cell-open.03", "cell-open.0", "cell-end.2"] {
+    let names = [
+        "",
+        "cell-open.03",
+        "cell-open.0",
+        "cell-end.2",
+        "cell-tenure.03",
+        "cell-tenure.0",
+        "cell-tenure.1",
+    ];
+    for name in names {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         let line = super::record::identity(&base, "vol-held", "nvme1n1");
@@ -819,7 +828,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
         let end = end_record(1, Ended::Clean);
         state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
-        if name == "cell-end.2" {
+        if ["cell-end.2", "cell-tenure.1"].contains(&name) {
             std::fs::create_dir(dir.join(name)).unwrap();
         } else if !name.is_empty() {
             std::fs::write(dir.join(name), "no record\n").unwrap();

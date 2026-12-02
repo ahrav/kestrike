@@ -278,16 +278,26 @@ fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_
         &start_record(&base, last, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
-    for name in ["cell-open.03", "cell-open.0"] {
+    for name in [
+        "cell-open.03",
+        "cell-open.0",
+        "cell-tenure.03",
+        "cell-tenure.0",
+    ] {
         std::fs::write(dir.join(name), "no record\n").unwrap();
         let refused = stop_exit(dir, &base, false).unwrap_err();
         assert!(refused.contains("InvalidData"), "{name}: {refused}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
-    std::fs::create_dir(dir.join("cell-open.2")).unwrap();
-    let refused = stop_exit(dir, &base, false).unwrap_err();
-    assert!(refused.contains("InvalidData"), "a directory: {refused}");
-    std::fs::remove_dir(dir.join("cell-open.2")).unwrap();
+    for name in ["cell-open.2", "cell-tenure.1"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            refused.contains("InvalidData"),
+            "a directory {name}: {refused}"
+        );
+        std::fs::remove_dir(dir.join(name)).unwrap();
+    }
     publish(
         dir,
         "open",
