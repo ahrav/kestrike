@@ -15,10 +15,12 @@ mod inputs;
 pub(crate) mod inputs_support;
 mod items;
 mod marks;
+mod pin;
 mod reads;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
+mod rerun;
 mod scan;
 mod sections;
 mod sources;
@@ -49,6 +51,7 @@ pub use items::{check_item, check_items, check_launch, item_source};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
+pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
@@ -62,6 +65,7 @@ pub use record::{
     check_pins, dated, distinct_texts, filled, is_name, is_requirement, is_slug, need, need_index,
     pin_digests, runbook_slug, same_person,
 };
+pub use rerun::{ended, judged_record, rerun};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
