@@ -519,7 +519,16 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
             "the file that fio writes under --output in fio --filename='DEVICE' --size=BYTES \
-             --output-format=json --output='FILE' 'JOBFILE' where",
+             --output-format=json --output='FILE' './JOBFILE' where BYTES is sizes.volume_gib * \
+             2^30 in decimal digits and JOBFILE is the path of the file that holds the fio-job \
+             text. That path stands with ./ ahead of it, or as an absolute path without the ./, \
+             so that fio reads no option and no standard input in it.",
+            "DEVICE is the word fio takes as its file name, and it names one path: a colon of \
+             the path is written with a backslash right before it, which fio takes out, so a \
+             path that itself holds a backslash right before a colon cannot be named. The word \
+             holds no colon without that backslash, no ';', '#' or control byte, no white space \
+             at either end, and is not '-'; measure-judge fio refuses an output that names \
+             another. It checks that one name alone and no identity of the device behind it.",
             "The quotes are a shell's single quotes: fio receives each quoted word byte for byte, \
              a backslash of DEVICE included, and a word that holds a single quote takes another \
              quoting of the shell's.",
@@ -572,6 +581,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
             assert!(flat.contains(sentence), "{sentence}: {text}");
         }
+        let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' \
+                       './JOBFILE'";
+        let whole = |line: &str| line.strip_prefix("  ") == Some(command);
+        assert!(text.lines().any(whole), "one line holds {command}: {text}");
     }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
     assert!(run.stdout.is_empty());

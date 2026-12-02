@@ -796,17 +796,22 @@ fn a_usage_fault_exits_2_with_no_output() {
     }
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' \
-                   'JOBFILE'";
+                   './JOBFILE'";
     let device = format!(
         "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
          fio truncates the file it is given under --output. \
          fio runs the job file on DEVICE as {command} where BYTES is sizes.volume_gib * \
          2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
-         the fio-job text. The quotes are a shell's single quotes: fio receives each quoted word \
+         the path of the file that holds the fio-job text. That path stands with ./ ahead of \
+         it, or as an absolute path without the ./, so that fio reads no option and no standard \
+         input in it. The quotes are a shell's single quotes: fio receives each quoted word \
          byte for byte, a backslash of DEVICE included, and a word that holds a single quote \
-         takes another quoting of the shell's. DEVICE is one path: no colon unless a backslash \
-         stands right before it, no ';', '#' or control byte, no white space at either end, and \
-         not '-'; measure-judge fio refuses an output that names another. It checks that one \
+         takes another quoting of the shell's. DEVICE is the word fio takes as its file name, \
+         and it names one path: a colon of the path is written with a backslash right before \
+         it, which fio takes out, so a path that itself holds a backslash right before a colon \
+         cannot be named. The word holds no colon without that backslash, no ';', '#' or \
+         control byte, no white space at either end, and is not '-'; measure-judge fio refuses \
+         an output that names another. It checks that one \
          name alone and no identity of the device behind it. DEVICE is a block device or an \
          existing regular file: the job file makes no file at an absent path, and the prefill \
          extends a regular file that is shorter than the span. \
@@ -817,7 +822,7 @@ fn a_usage_fault_exits_2_with_no_output() {
          the job file prevents that."
     );
     assert!(joined.contains(&device), "{text}");
-    let whole = |line: &str| line.split_whitespace().eq(command.split_whitespace());
+    let whole = |line: &str| line.strip_prefix("  ") == Some(command);
     assert!(text.lines().any(whole), "one line holds {command}: {text}");
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);
