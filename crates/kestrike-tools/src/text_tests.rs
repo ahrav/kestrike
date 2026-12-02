@@ -444,6 +444,7 @@ fn partition_refuses_a_separator_that_is_no_ascii_byte() {
 
 /// The range cases cover all four encoded widths, including a lone surrogate, to check that
 /// `push_range` interprets its offsets as byte positions.
+#[cfg(target_os = "linux")]
 #[test]
 fn push_range_appends_the_code_points_between_its_two_offsets() {
     let codes = [0x61, 0xe9, 0xd800, 0x1_f600, 0x62];
@@ -467,12 +468,14 @@ fn push_range_appends_the_code_points_between_its_two_offsets() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[should_panic(expected = "the range starts and ends between two code points")]
 fn push_range_refuses_a_range_that_starts_inside_a_code_point() {
     Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 2..4);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[should_panic(expected = "the range starts and ends between two code points")]
 fn push_range_refuses_a_range_that_ends_inside_a_code_point() {

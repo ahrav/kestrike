@@ -1407,7 +1407,8 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
 }
 
 /// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
-/// last range is longer than any allocation, so the allocator itself refuses its reservation.
+/// last range is `usize::MAX` bytes long, above a reservation's capacity limit, so `copied` returns
+/// `Kind::Fault` before calling the allocator.
 #[test]
 fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];

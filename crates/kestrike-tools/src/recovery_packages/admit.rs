@@ -168,9 +168,10 @@ fn observed(
 /// `lines` returns the line of each name of [`WITNESS`] and then of `injection`'s label, from the
 /// [complete lines](complete_lines) of `stdout` and `stderr` and the receipt's case `entry`. A line's
 /// position is its index among the complete lines of `stderr`. An `entry` without `observed` holds no
-/// event. `lines` walks each stream once and keeps a count and one byte range for each name, so the
-/// storage of that walk stays the same whatever the count of lines or of matches; it copies the text
-/// behind the prefix of each name's one line of `stderr` once that name's stream checks pass.
+/// event. `lines` searches each stream backward once for its last line feed and then walks that
+/// stream's lines once, keeping a count and one byte range for each name, so the storage of that
+/// walk stays the same whatever the count of lines or of matches; it copies the text behind the
+/// prefix of each name's one line of `stderr` once that name's stream checks pass.
 ///
 /// # Errors
 ///
