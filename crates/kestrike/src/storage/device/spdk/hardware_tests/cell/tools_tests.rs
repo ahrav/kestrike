@@ -156,14 +156,59 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
     assert_eq!(held, [reader]);
 }
 
+const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
+const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
+
+/// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails, and the owner's cleanup signals the child's number, which another process can hold by then.
+fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+    assert_eq!(children_awaited(), Ok(()));
+    assert!(!ignored(libc::SIGCHLD));
+    crate::exact_child::run(id, Duration::from_secs(60), body);
+}
+
+/// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` ignored.
+fn launcher_s_signals() -> io::Result<()> {
+    // SAFETY: `SIG_IGN` installs no handler; the call changes the disposition of `SIGCHLD` alone, in the forked child.
+    match unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } {
+        libc::SIG_ERR => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
+#[test]
+fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
+    use std::os::unix::process::CommandExt;
+    assert_eq!(children_awaited(), Ok(()));
+    for id in [SIGNALLED, AWAITED, LIMITED] {
+        let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
+        launched
+            .args(["--exact", id, "--test-threads=1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, and a read of `errno` where that fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
+        unsafe { launched.pre_exec(launcher_s_signals) };
+        let quiet = super::binding::spawn_quiet();
+        let child = launched.spawn();
+        drop(quiet);
+        let run = child.and_then(|child| child.wait_with_output()).unwrap();
+        let printed = String::from_utf8_lossy(&run.stdout);
+        let passed =
+            run.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(passed, "{id}: {:?}\n{printed}\n{said}", run.status);
+    }
+}
+
 extern "C" fn noted(_signal: libc::c_int) {}
 
 // The case runs in a fresh child of the test executable that runs only this case, since a signal's handler is the process's.
 #[test]
 fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit",
-        Duration::from_secs(60),
+    in_a_child_this_process_reaps(
+        SIGNALLED,
         a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit,
     );
 }
@@ -225,9 +270,8 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
 #[test]
 fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits",
-        Duration::from_secs(60),
+    in_a_child_this_process_reaps(
+        AWAITED,
         a_child_keeps_its_number_until_the_wait_behind_the_default_disposition,
     );
 }
@@ -868,9 +912,8 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
 // The case runs in a fresh child of the test executable that runs only this case, since the file size limit and the disposition of `SIGXFSZ` are the process's.
 #[test]
 fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal",
-        Duration::from_secs(60),
+    in_a_child_this_process_reaps(
+        LIMITED,
         the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit,
     );
 }
