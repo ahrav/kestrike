@@ -14,6 +14,7 @@ const CONTROL: &str = "exact_child_tests::a_control_child";
 const SCENARIO: &str = "KESTRIKE_EXACT_CHILD_SCENARIO";
 const LOCKS: &str = "KESTRIKE_EXACT_CHILD_LOCKS";
 const DEADLINE: Duration = Duration::from_secs(60);
+const STALL: Duration = Duration::from_millis(200);
 /// Gives a control child 30 seconds beyond the `DEADLINE` of its own wait.
 const OUTER: Duration = Duration::from_secs(90);
 /// `STRAY` bounds a stalled control child's lifetime if its parent is killed.
@@ -86,7 +87,9 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 /// the failed poll of a released child the supervisor's count of `SIGKILL`
 /// attempts reads zero. After each of the other two failed waits it reads
 /// one, the kill of the running child, so a drop after a failed wait adds
-/// none.
+/// none. The case asserts the release after `finish` has polled the child,
+/// so a release that misses the deadline drops a supervisor that has
+/// already waited for its child.
 fn signals_behind_a_failed_wait() {
     // SAFETY: `SIG_IGN` selects the kernel's ignore disposition for
     // `SIGCHLD`. It holds for this process, which runs only this case, and
@@ -97,20 +100,21 @@ fn signals_behind_a_failed_wait() {
     let child = control("pass");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    while !reaped(pid) {
-        assert!(
-            Instant::now() < until,
-            "the kernel kept child {pid} past {DEADLINE:?}"
-        );
+    let released = loop {
+        let gone = reaped(pid);
+        let in_time = Instant::now() < until;
+        if gone || !in_time {
+            break gone && in_time;
+        }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
     let (polled, poll) = attempts(|| child.finish(until));
+    assert!(released, "the kernel kept child {pid} past {DEADLINE:?}");
     let killed = stalling(until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
     let stalled = stalling(until);
-    let (stalled, deadline) =
-        attempts(|| stalled.finish(Instant::now() + Duration::from_millis(200)));
+    let (stalled, deadline) = attempts(|| stalled.finish(Instant::now() + STALL));
     // SAFETY: the successful first `signal` call returned `previous` as the
     // prior `SIGCHLD` handler or disposition.
     let restored = unsafe { libc::signal(libc::SIGCHLD, previous) };
@@ -147,10 +151,16 @@ fn attempts<T>(run: impl FnOnce() -> T) -> (std::thread::Result<T>, u64) {
     (result, exact_child::signals_sent().saturating_sub(before))
 }
 
+/// On a report mismatch, `stalling` calls `finish` before panicking so
+/// `Drop` runs after the wait attempt.
 fn stalling(until: Instant) -> ExactChild {
     let mut child = control("stall");
-    assert_eq!(child.next_report(until), Some(entered(CONTROL)));
-    assert_eq!(child.next_report(until).as_deref(), Some("stalling"));
+    let reports = [child.next_report(until), child.next_report(until)];
+    if reports != [Some(entered(CONTROL)), Some("stalling".into())] {
+        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(Instant::now() + STALL)))
+            .map_err(|payload| panic_text(&*payload).to_owned());
+        panic!("a stall child reported {reports:?} and ended {end:?}");
+    }
     child
 }
 
