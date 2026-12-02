@@ -2983,8 +2983,9 @@ fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
 
 /// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves `gets` GETs of the whole object, one after the other, each retired once it ended. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command. Returns what each GET showed and the object on the device, after the owner closed, drained and shut down.
 ///
-/// Each test serves its GETs from one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+/// `publish_sequence` seals every extent under `SESSION`, the session of the first fixture authority a thread draws, so the thread's session sequence restarts before the volume attaches.
 fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
+    let _sessions = crate::storage::restart_sessions();
     let sequence = matches!(
         read,
         KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey | KeyRead::FirstExtentAllocation
