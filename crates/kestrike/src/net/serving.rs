@@ -58,7 +58,7 @@ const _: () = {
     let _ = <Serving as AmbiguousIfSync<_>>::item;
 };
 
-fn only(signal: libc::c_int) -> libc::sigset_t {
+pub(super) fn only(signal: libc::c_int) -> libc::sigset_t {
     // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
     // extends by `signal`; an invalid `signal` leaves the set empty.
     unsafe {

@@ -76,14 +76,11 @@ fn thread_blocks(signal: libc::c_int) -> bool {
 }
 
 fn mask_one(how: libc::c_int, signal: libc::c_int) {
-    // SAFETY: `set` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and a null old
-    // mask is valid.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        assert_eq!(libc::pthread_sigmask(how, &set, std::ptr::null_mut()), 0);
-    }
+    // SAFETY: `only` returns an initialized set, and a null old mask is valid.
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(how, &super::serving::only(signal), std::ptr::null_mut()) },
+        0
+    );
 }
 
 /// A start that must be refused: its panic's message, with any `Serving` it built dropped.

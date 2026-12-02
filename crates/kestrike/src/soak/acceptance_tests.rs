@@ -557,7 +557,16 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
 fn every_thread_blocks_sigterm() -> bool {
     let bit = 1u64 << (libc::SIGTERM - 1);
     std::fs::read_dir("/proc/self/task").unwrap().all(|task| {
-        let status = std::fs::read_to_string(task.unwrap().path().join("status")).unwrap();
+        let status = match std::fs::read_to_string(task.unwrap().path().join("status")) {
+            Ok(status) => status,
+            Err(gone)
+                if gone.kind() == std::io::ErrorKind::NotFound
+                    || gone.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return true;
+            }
+            Err(error) => panic!("a thread's status: {error}"),
+        };
         let mask = status
             .lines()
             .find_map(|line| line.strip_prefix("SigBlk:"))
