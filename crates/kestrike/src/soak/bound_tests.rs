@@ -1081,7 +1081,7 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
         "attach: {}",
         SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
     );
-    let mut open = |setup: &mut Setup| {
+    let open = |setup: &mut Setup| {
         simulated(setup, |setup| {
             store_opened(&host, &mut setup.lock, Some(limits))
                 .map(|(_, _, opened, claim)| (opened.read.value().attempts, claim))
@@ -1098,6 +1098,10 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     let before = store_files(&second.state);
     let again = open(&mut second).map(|(attempts, _)| attempts);
     assert_eq!(again, Err(held));
-    assert_eq!(store_files(&second.state), before, "the shard record's bytes");
+    assert_eq!(
+        store_files(&second.state),
+        before,
+        "the shard record's bytes"
+    );
     drop(claim);
 }

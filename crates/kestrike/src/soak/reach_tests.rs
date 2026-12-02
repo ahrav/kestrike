@@ -1264,6 +1264,7 @@ fn begin_replay_ahead_of_loaded_writes_no_label() {
 
 #[test]
 fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
+    let mut refused_paused = Vec::new();
     for n in 1..=16 {
         let (state, mut lock) = scratch(&format!("reach-submit-closed-{n}"));
         let device = media(MEDIA);
@@ -1280,20 +1281,32 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
                 .position(Option::is_some)
                 .unwrap() as u8;
             let planted = NoRead::planted();
+            let admitted = scene.soak.next_id;
             STEP_AT.set(Some((n, WINDOW)));
             let _ = scene.soak.read(key);
-            STEP_AT.set(None);
+            let reached = STEP_AT.take().is_none();
             assert_eq!(
                 scene.soak.failure(),
                 None,
                 "reading {n} past the window's end"
             );
+            if reached && scene.soak.next_id == admitted {
+                refused_paused.push(n);
+                assert!(
+                    scene.soak.paused(),
+                    "reading {n}: the refusal is the pause's"
+                );
+            }
             drop(planted);
         });
         let _ = run;
         drop(lock);
         remove(&state);
     }
+    assert!(
+        refused_paused.contains(&2),
+        "reading 2 meets the window's end at the read's first command: {refused_paused:?}"
+    );
 }
 
 #[test]
@@ -1403,4 +1416,159 @@ fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_t
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
+}
+
+/// The returned `ReadOp` identifies the read admitted before the window closed.
+fn a_read_behind_a_renewed_closure(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    withdraw: bool,
+) -> crate::storage::ReadOp {
+    let published = |soak: &SimSoak<'_, '_>| {
+        soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+    };
+    assert!(scene.until(2000, published), "premise: a published key");
+    let key = scene
+        .soak
+        .published
+        .iter()
+        .position(Option::is_some)
+        .unwrap() as u8;
+    let admitted = scene.soak.next_id;
+    let _ = scene.soak.read(key);
+    assert!(
+        scene.soak.next_id > admitted,
+        "premise: the read is admitted"
+    );
+    let read = scene.soak.reads.last().unwrap();
+    let (op, closures) = (read.op, read.closures);
+    scene.now.set(WINDOW);
+    assert!(scene.soak.paused(), "the window closes");
+    assert_eq!(scene.soak.closures, closures + 1);
+    assert_eq!(
+        super::open::read_step(&mut scene.soak.volume, scene.records),
+        Ok(super::open::Step::Renewed)
+    );
+    assert!(!scene.soak.paused(), "the next due read renews the window");
+    if withdraw {
+        scene
+            .soak
+            .volume
+            .authority_event(crate::failover::serving::Event::Withdraw(Cause::Flipped));
+        assert_eq!(
+            scene.soak.volume.authority_withdrawal(),
+            Some(Cause::Flipped)
+        );
+    }
+    op
+}
+
+#[test]
+fn a_withdrawal_outside_a_due_read_behind_a_renewed_closure_fails_the_run_withdrawn() {
+    let (state, mut lock) = scratch("reach-withdrawn-behind-closure");
+    let device = media(MEDIA);
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Flipped,
+    });
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_read_behind_a_renewed_closure(scene, true);
+        scene.step();
+        assert_eq!(scene.soak.failure(), withdrawn);
+    })
+    .unwrap();
+    assert_eq!(run.failure, withdrawn, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdrawal_stands() {
+    use crate::storage::ReadStatus;
+    for withdraw in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-quiesced-behind-closure-{withdraw}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let op = a_read_behind_a_renewed_closure(scene, withdraw);
+            scene.soak.done(op, ReadStatus::Quiesced);
+            let failure = scene.soak.failure();
+            assert_eq!(
+                matches!(
+                    failure,
+                    Some(SoakFailure::Read {
+                        status: ReadStatus::Quiesced,
+                        ..
+                    })
+                ),
+                withdraw,
+                "withdrawn {withdraw}: {failure:?}"
+            );
+            assert!(withdraw || failure.is_none(), "{failure:?}");
+        });
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
+fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() {
+    let published = |soak: &SimSoak<'_, '_>| {
+        soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+    };
+    let (state, mut lock) = scratch("reach-storage-closed-in-pause");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert!(scene.until(2000, published), "premise: a published key");
+        let key = scene
+            .soak
+            .published
+            .iter()
+            .position(Option::is_some)
+            .unwrap() as u8;
+        scene.now.set(WINDOW);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        scene.soak.storage.close();
+        let _ = scene.soak.read(key);
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Lookup { .. })),
+            "{:?}",
+            scene.soak.failure()
+        );
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+    let (state, mut lock) = scratch("reach-storage-closed-fill");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert!(scene.until(2000, published), "premise: a published key");
+        let fresh: Vec<u8> = (0..=u8::MAX)
+            .filter(|n| {
+                scene
+                    .soak
+                    .published
+                    .get(usize::from(*n))
+                    .is_some_and(Option::is_none)
+            })
+            .collect();
+        for n in fresh {
+            if scene.soak.filling.is_some() {
+                break;
+            }
+            let _ = scene.soak.fill(n);
+        }
+        let key = scene
+            .soak
+            .filling
+            .as_ref()
+            .expect("premise: a fill in progress")
+            .key;
+        scene.now.set(WINDOW);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        scene.soak.storage.close();
+        scene.soak.advance();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
 }

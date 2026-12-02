@@ -795,7 +795,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
                     ) => {}
-                    Err(ReceiveError::Closed) if filling.paused || self.paused() => {
+                    Err(ReceiveError::Closed) if !self.storage.is_closed() && self.paused() => {
                         self.filling = Some(filling);
                         self.pause();
                         return;
@@ -811,7 +811,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.filling = Some(filling);
             return;
         }
-        let (n, len, paused) = (filling.key, filling.bytes.len(), filling.paused);
+        let (n, len) = (filling.key, filling.bytes.len());
         match filling
             .fill
             .publish(&mut self.volume, u64::MAX, TRIES, &mut budget())
@@ -834,7 +834,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
-            Err(FillPublishError::Closed) if paused || self.paused() => self.aborted_fill = true,
+            Err(FillPublishError::Closed) if !self.storage.is_closed() && self.paused() => {
+                self.aborted_fill = true;
+            }
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -919,7 +921,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         ..
                     }),
                 ) => {}
-                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed) if self.paused() => {}
+                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed)
+                    if !self.storage.is_closed() && self.paused() => {}
                 refusal => self.fail(SoakFailure::Refused { key: n, refusal }),
             },
         }
@@ -1044,7 +1047,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if PLANT_NO_READ.get() {
             return false;
         }
-        match open::read_step(&mut self.volume, records) {
+        let step = open::read_step(&mut self.volume, records);
+        if let (Ok(_), Some(cause)) = (&step, self.volume.authority_withdrawal()) {
+            self.fail(SoakFailure::Withdrawn { cause });
+            return true;
+        }
+        match step {
             Ok(open::Step::Idle) => false,
             Ok(open::Step::Renewed) => {
                 self.closed_reads = 0;
@@ -1217,7 +1225,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
             ReadStatus::Cancelled => {}
-            ReadStatus::Quiesced if self.paused() || read.closures != self.closures => {}
+            ReadStatus::Quiesced
+                if self.volume.authority_withdrawal().is_none()
+                    && (self.paused() || read.closures != self.closures) => {}
             status => self.fail(SoakFailure::Read { key, status }),
         }
         self.settled += 1;
