@@ -884,7 +884,13 @@ fn the_differing_rows_hold_another_outcome_than_the_script_s() {
         .iter()
         .filter(|row| row.value.get("differs").is_some())
         .collect();
-    assert_eq!(differing.len(), 2);
+    assert_eq!(
+        differing.iter().map(|row| row.name).collect::<Vec<_>>(),
+        [
+            "an unqualified preservation whose obligation is a list of an unassigned code point",
+            "gate suffix-damage lifted over an obligation that is a list of an unassigned code point",
+        ]
+    );
     for row in &differing {
         assert_ne!(
             row.value.get("differs"),
