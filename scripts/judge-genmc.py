@@ -770,21 +770,19 @@ def transcription_drift(declared, read):
     return drift
 
 
-LONE_RETURN = re.compile(r"\r(?!\n)")
-
-
 def read_source(path):
     """The text of the declared file `path` with each carriage return and line feed pair as one line feed. A file
-    that holds a carriage return with no line feed behind it is refused with `path` and the line of the first
-    one, counted by line feeds: the compiler ends a line comment at a line feed alone, so the text between such
-    a carriage return and the next line feed belongs to the comment."""
+    that holds a carriage return with no line feed behind it is refused as a tool failure that names `path` and
+    the line of the first one, counted from 1 by line feeds. Inside a line comment the compiler reads such a
+    carriage return as text of the comment, which ends at a line feed alone, so a reading that ends a line at
+    it takes the rest of the comment as code."""
     with open(ROOT / path, encoding="utf-8", newline="") as source:
-        text = source.read()
-    lone = LONE_RETURN.search(text)
-    if lone:
-        line = text.count("\n", 0, lone.start()) + 1
+        text = source.read().replace("\r\n", "\n")
+    lone = text.find("\r")
+    if lone >= 0:
+        line = text.count("\n", 0, lone) + 1
         raise Refusal(TOOL_FAILURE, f"{path}:{line}: a carriage return with no line feed behind it")
-    return text.replace("\r\n", "\n")
+    return text
 
 
 def check_transcription(expected):
