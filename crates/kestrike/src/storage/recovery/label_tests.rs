@@ -136,6 +136,8 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), invalid(), above(OWN), None),
         (Committed(OWN), UNREADABLE, below(OWN), None),
         (Committed(OWN), below(OWN), UNREADABLE, None),
+        (Committed(OWN), below(OWN), layout(), None),
+        (Committed(OWN), foreign(), below(OWN), None),
         (
             Committed(OWN),
             below(OTHER),
