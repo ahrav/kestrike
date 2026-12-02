@@ -64,6 +64,26 @@ fn run_witnessed(
     Ok(first)
 }
 
+fn ended_witnessed(
+    name: &'static str,
+    (script, witnesses): (&'static [Step], &'static [&'static str]),
+    expect: Expect,
+    root: u64,
+) -> (Terminal, Option<Failure>) {
+    PLANTED.with(|planted| planted.set(false));
+    let built = history(name, script, witnesses, JUDGED, expect);
+    let built = control(warm(relaunching(built, 1)), &[]);
+    ended(Box::leak(Box::new(built)), root)
+}
+
+fn completed(outcome: Ending) -> Terminal {
+    Terminal::Complete {
+        outcome,
+        fired: 3,
+        required: 3,
+    }
+}
+
 fn plant_once(world: &mut Mixed<'_, '_, '_>, change: impl FnOnce(&mut Mixed<'_, '_, '_>) -> bool) {
     if !PLANTED.with(Cell::get) && change(world) {
         PLANTED.with(|planted| planted.set(true));
@@ -777,8 +797,9 @@ fn an_open_probe_ends_unsuccessful_under_the_refusal_witness() {
     let witnesses: &'static [&'static str] = witnesses.leak();
     let expect = Expect::Unsuccessful(STALE_REFUSED);
     for root in ROOTS {
-        let first = run_witnessed("open-probe", (&WL6_SAME, witnesses), expect, &[], 1, root);
-        assert_eq!(first, Ok(expect.failure()), "at {root}");
+        let ended = ended_witnessed("open-probe", (&WL6_SAME, witnesses), expect, root);
+        assert_eq!(ended.1, expect.failure(), "at {root}");
+        assert_eq!(ended.0, completed(Ending::Unsuccessful), "at {root}");
     }
 }
 
@@ -818,9 +839,10 @@ fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
     let expect = Expect::Violation(Obligation::History, UNNAMED);
     for root in ROOTS {
         let witnessed = (&NEXT_OPENED[..], WL6_REFUSED_WITNESSES);
-        let first = run_witnessed("next-opened", witnessed, expect, &[], 1, root);
+        let ended = ended_witnessed("next-opened", witnessed, expect, root);
         assert!(PLANTED.with(Cell::get), "next-opened at {root}");
-        assert_eq!(first, Ok(expect.failure()), "next-opened at {root}");
+        assert_eq!(ended.1, expect.failure(), "next-opened at {root}");
+        assert_eq!(ended.0, completed(Ending::Violation), "at {root}");
     }
 }
 
@@ -851,8 +873,9 @@ fn a_probe_refused_by_the_entry_cap_ends_unsuccessful_under_probed() {
     let expect = Expect::Unsuccessful(PROBED);
     for root in ROOTS {
         let witnessed = (&PROBE_CAPPED[..], WL6_SAME_WITNESSES);
-        let first = run_witnessed("probe-capped", witnessed, expect, &[], 1, root);
+        let ended = ended_witnessed("probe-capped", witnessed, expect, root);
         assert!(PLANTED.with(Cell::get), "probe-capped at {root}");
-        assert_eq!(first, Ok(expect.failure()), "probe-capped at {root}");
+        assert_eq!(ended.1, expect.failure(), "probe-capped at {root}");
+        assert_eq!(ended.0, completed(Ending::Unsuccessful), "at {root}");
     }
 }
