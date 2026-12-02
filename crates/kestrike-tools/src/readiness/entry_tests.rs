@@ -325,6 +325,8 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
             let planted = planted.expect("a row of check_entry runs over a tree");
             laid(&planted.root, row);
             let mut sources = sourced(&planted.root, &planted.tools, planted.tools.python.clone());
+            assert_eq!(sources.python(), planted.tools.python.as_os_str());
+            assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
             entries_ran(row, &planted.root, &mut sources)
         }
         other => panic!("{}: the function {other}", row.name),
@@ -373,6 +375,13 @@ fn holds(row: &Row, got: &Ran) {
         }
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
+            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
+                assert!(
+                    refusal.sentence().contains(&Text::from(key)),
+                    "{}: {refusal:?} names {key}",
+                    row.name
+                );
+            }
         }
         (key, got) => panic!("{}: {got:?} where the outcome is {key} {value:?}", row.name),
     }
@@ -394,6 +403,15 @@ fn checked(rows: &[&Row]) {
         .then(planted);
     for row in rows {
         holds(row, &ran(row, planted.as_ref()));
+    }
+    if let Some(planted) = planted {
+        let logged = starts(&planted.tools.log);
+        assert!(
+            logged
+                .iter()
+                .all(|start| ["python", "cargo", "lister"].contains(&start.as_str())),
+            "{logged:?}"
+        );
     }
 }
 
@@ -441,6 +459,13 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     holds(row, &entries_ran(row, &planted.root, &mut elsewhere));
     assert_eq!(starts(&other_log), ["python"]);
     assert_eq!(starts(&planted.tools.log), logged);
+    let placed = named(&rows, "a tail two sources share is refused");
+    laid(&planted.root, placed);
+    holds(placed, &entries_ran(placed, &planted.root, &mut sources));
+    let placing = starts(&planted.tools.log);
+    for tool in ["cargo", "lister"] {
+        assert!(placing.iter().any(|start| start == tool), "{placing:?}");
+    }
 }
 
 #[test]
@@ -469,7 +494,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 630);
+    assert_eq!(rows.len(), 685);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 2);
 }
 
@@ -477,7 +502,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 89);
+    assert_eq!(held.len(), 144);
     checked(&held);
 }
 
@@ -492,6 +517,29 @@ fn wrapped(object: Option<&Object>) -> Option<Value> {
     object.map(|object| Value::Object(object.clone()))
 }
 
+/// `differing` counts the leaves in which `left` and `right` differ: the members of two objects by
+/// key and the items of two lists of one length, a missing member counting as one leaf.
+fn differing(left: Option<&Value>, right: Option<&Value>) -> usize {
+    match (left, right) {
+        (Some(Value::Object(left)), Some(Value::Object(right))) => {
+            let keys: BTreeSet<&Text> = left
+                .iter()
+                .chain(right.iter())
+                .map(|(key, _)| key)
+                .collect();
+            keys.into_iter()
+                .map(|key| differing(left.get_text(key), right.get_text(key)))
+                .sum()
+        }
+        (Some(Value::Array(left)), Some(Value::Array(right))) if left.len() == right.len() => left
+            .iter()
+            .zip(right)
+            .map(|(left, right)| differing(Some(left), Some(right)))
+            .sum(),
+        (left, right) => usize::from(!same(left, right)),
+    }
+}
+
 /// The outcome of a pair holds the calls of the README and of the sections list beside the result, so
 /// a control that differs in its calls alone differs in its outcome.
 #[test]
@@ -502,23 +550,19 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         let Some(pair) = row.pair else { continue };
         let control = named(&rows, pair);
         assert_eq!(row.used, control.used, "{}", row.name);
-        let keys: BTreeSet<&Text> = row
-            .args
-            .iter()
-            .chain(control.args.iter())
-            .map(|(key, _)| key)
-            .collect();
-        let arguments = keys
-            .into_iter()
-            .filter(|key| !same(row.args.get_text(key), control.args.get_text(key)))
-            .count();
-        let files = !same(wrapped(row.files).as_ref(), wrapped(control.files).as_ref());
-        assert_eq!(
-            arguments + usize::from(files),
-            1,
-            "{} against {pair}",
-            row.name
+        let arguments = differing(
+            wrapped(Some(row.args)).as_ref(),
+            wrapped(Some(control.args)).as_ref(),
         );
+        let files = differing(
+            wrapped(row.files)
+                .as_ref()
+                .or(Some(&Value::Object(Object::new()))),
+            wrapped(control.files)
+                .as_ref()
+                .or(Some(&Value::Object(Object::new()))),
+        );
+        assert_eq!(arguments + files, 1, "{} against {pair}", row.name);
         let (key, value) = expected(row);
         let (other_key, other_value) = expected(control);
         let calls = !same(wrapped(row.calls).as_ref(), wrapped(control.calls).as_ref());
@@ -529,7 +573,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 70);
+    assert_eq!(paired, 90);
 }
 
 /// Each rule site's words, with the row that breaks that rule alone, in the order the checks run.
@@ -668,6 +712,183 @@ fn each_rule_fires_alone_in_a_row_beside_its_control() {
         let control = named(&rows, row.pair.expect("a site's row names its control"));
         assert_eq!(sentence(control), None, "{name}: {}", control.name);
         held.extend([row, control]);
+    }
+    checked(&held);
+}
+
+/// Each tuple gives the earlier and later rules' refusal fragments, in that order, and the suffix of
+/// the row that breaks both.
+const ORDER: [(&str, &str, &str); 31] = [
+    (
+        "an entry is not",
+        "is no slug",
+        "an extra key ahead of an id that is no slug",
+    ),
+    (
+        "is no slug",
+        "names no file",
+        "an id that is no slug ahead of no file",
+    ),
+    (
+        "which is no file under",
+        "kind is neither procedure nor investigation",
+        "a file outside the runbooks ahead of a kind of neither",
+    ),
+    (
+        "kind is neither procedure nor investigation",
+        "route guide: a file",
+        "a kind of neither ahead of a kind against a guide's name",
+    ),
+    (
+        "route guide: a file",
+        "status is none of",
+        "a kind against the file's name ahead of a status outside the three",
+    ),
+    (
+        "status is none of",
+        "actions are no",
+        "a status outside the three ahead of actions that are no list",
+    ),
+    (
+        "actions are no",
+        "cites a Rust source this check cannot place",
+        "actions that are no list ahead of an unplaced source",
+    ),
+    (
+        "is DRAFT with the sha256",
+        "cites a Rust source this check cannot place",
+        "an action's refusal ahead of an unplaced source",
+    ),
+    (
+        "cites a Rust source this check cannot place",
+        "which git does not track",
+        "an unplaced source ahead of an untracked link",
+    ),
+    (
+        "which git does not track",
+        "on a line this check does not read in full",
+        "an untracked link ahead of a line read in part",
+    ),
+    (
+        "on a line this check does not read in full",
+        "each of which names more than one production source",
+        "a line read in part ahead of a shared tail",
+    ),
+    (
+        "each of which names more than one production source",
+        "which no action of its entry anchors",
+        "a shared tail ahead of a loose citation",
+    ),
+    (
+        "which no action of its entry anchors",
+        "alarms are no list of alarm ids",
+        "a loose citation ahead of alarms that are no list",
+    ),
+    (
+        "alarms are no list of alarm ids",
+        "names unknown alarms",
+        "alarms that are no list ahead of an unknown alarm",
+    ),
+    (
+        "names unknown alarms",
+        "but the alarm catalog rows that link it are",
+        "an unknown alarm ahead of alarms the rows differ from",
+    ),
+    (
+        "but the alarm catalog rows that link it are",
+        "verified_sha256 is neither null nor a SHA-256",
+        "alarms the rows differ from ahead of a verified digest of 63 digits",
+    ),
+    (
+        "verified_sha256 is neither null nor a SHA-256",
+        "verified_revision is neither null nor a commit",
+        "a verified digest of 63 digits ahead of a revision that is no commit",
+    ),
+    (
+        "verified_revision is neither null nor a commit",
+        "rungs are no distinct list of",
+        "a revision that is no commit ahead of a rung outside the three",
+    ),
+    (
+        "rungs are no distinct list of",
+        "paths and limitations are no lists of text",
+        "a rung outside the three ahead of paths that are no list",
+    ),
+    (
+        "paths and limitations are no lists of text",
+        "rehearsal is neither null nor",
+        "paths that are no list ahead of a rehearsal that is no object",
+    ),
+    (
+        "rehearsal is neither null nor",
+        "rehearsal record_sha256 is no SHA-256",
+        "a rehearsal of another shape ahead of a record digest of 63 digits",
+    ),
+    (
+        "rehearsal record_sha256 is no SHA-256",
+        "rehearsal names no executor and author handle",
+        "a record digest of 63 digits ahead of a blank executor",
+    ),
+    (
+        "rehearsal names no executor and author handle",
+        "rehearsal date is no YYYY-MM-DD calendar date",
+        "a blank executor ahead of a date of no calendar form",
+    ),
+    (
+        "rehearsal date is no YYYY-MM-DD calendar date",
+        "rehearsal result is none of",
+        "a date of no calendar form ahead of a result outside the four",
+    ),
+    (
+        "rehearsal result is none of",
+        "was rehearsed by its author",
+        "a result outside the four ahead of a rehearsal its author executed",
+    ),
+    (
+        "was rehearsed by its author",
+        "are no anchors of",
+        "a rehearsal its author executed ahead of a path that is no anchor",
+    ),
+    (
+        "are no anchors of",
+        "without a MET rehearsal",
+        "a path that is no anchor ahead of no MET rehearsal",
+    ),
+    (
+        "without a MET rehearsal",
+        "reads VERIFIED with limitations",
+        "no MET rehearsal ahead of limitations",
+    ),
+    (
+        "reads VERIFIED with limitations",
+        "without the tabletop rung",
+        "limitations ahead of no tabletop rung",
+    ),
+    (
+        "without the tabletop rung",
+        "but its rehearsal names no path of",
+        "no tabletop rung ahead of no path",
+    ),
+    (
+        "but its rehearsal names no path of",
+        "without a verified digest and revision",
+        "no path ahead of no revision",
+    ),
+];
+
+#[test]
+fn of_two_broken_rules_the_one_the_script_runs_first_refuses() {
+    let rows = rows();
+    let mut held = Vec::new();
+    for (ahead, behind, suffix) in ORDER {
+        let row = named(&rows, &format!("the rule ahead fires first: {suffix}"));
+        let ("refused", value) = expected(row) else {
+            panic!("{} is refused", row.name);
+        };
+        let refusal = word(Some(value), row.name);
+        assert!(refusal.contains(ahead), "{}: {ahead}", row.name);
+        assert!(!refusal.contains(behind), "{}: {behind}", row.name);
+        held.push(row);
     }
     checked(&held);
 }

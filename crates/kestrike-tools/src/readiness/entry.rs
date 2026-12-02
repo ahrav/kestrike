@@ -45,6 +45,12 @@ fn member<'e>(entry: &'e Object, key: &str) -> Result<&'e Value, Refusal> {
         .ok_or_else(|| Refusal::fault(text!("the runbook index entry holds no ", key)))
 }
 
+fn field<'e>(rehearsal: &'e Object, key: &str) -> Result<&'e Value, Refusal> {
+    rehearsal
+        .get(key)
+        .ok_or_else(|| Refusal::fault(text!("the rehearsal holds no ", key)))
+}
+
 fn among(value: &Value, items: &[&str]) -> bool {
     items
         .iter()
@@ -110,8 +116,9 @@ fn holds(value: &Value, item: &str) -> Option<bool> {
 ///
 /// `check_rehearsal` returns [`Refusal::refused`] under the runbook index for the first rule broken,
 /// and [`Refusal::fault`] for a missing member it reads, for `paths` that [`python::iterated`] cannot
-/// iterate or that hold a member other than a text, for `rungs` of a number, a boolean or null, and
-/// for a status other than `DRAFT` and the two verified ones once the paths pass.
+/// iterate or that hold a list or an object, for unknown paths of two kinds that Python cannot order,
+/// for `rungs` of a number, a boolean or null, and for a status other than `DRAFT` and the two
+/// verified ones once the paths pass.
 pub fn check_rehearsal(
     name: &Text,
     entry: &Object,
@@ -134,33 +141,14 @@ pub fn check_rehearsal(
         rehearsed(name, rehearsal)?;
     }
     let paths = member(entry, "paths")?;
-    let Some(named) = python::iterated(paths) else {
-        return Err(Refusal::fault(text!(
-            "runbook ",
-            name,
-            " paths are no list"
-        )));
-    };
-    let mut unknown = BTreeSet::new();
-    for path in named.iter() {
-        let Value::String(path) = path else {
-            return Err(Refusal::fault(text!(
-                "runbook ",
-                name,
-                " holds a path that is no text"
-            )));
-        };
-        if !path.to_str().is_some_and(|path| defined.contains(path)) {
-            unknown.insert(path);
-        }
-    }
+    let unknown = unanchored(name, paths, defined)?;
     let file = python::str_of(member(entry, "file")?);
     need_index(unknown.is_empty(), || {
         text!(
             "runbook ",
             name,
             " paths ",
-            listed(&unknown),
+            python::repr(&Value::Array(unknown)),
             " are no anchors of ",
             &file
         )
@@ -168,22 +156,59 @@ pub fn check_rehearsal(
     if matches!(status, Value::String(status) if *status == "DRAFT") {
         return Ok(());
     }
-    verified(name, entry, status, rehearsal, &file)
+    verified_status(name, entry, status, rehearsal, &file)
+}
+
+/// `unanchored` returns the distinct members of `paths` that are no text of `defined`, in Python's
+/// order: members that [`python::equal`] holds equal count once, as the first of them.
+fn unanchored(
+    name: &Text,
+    paths: &Value,
+    defined: &BTreeSet<String>,
+) -> Result<Vec<Value>, Refusal> {
+    let fault = |rest: &str| Refusal::fault(text!("runbook ", name, " paths ", rest));
+    let named = python::iterated(paths).ok_or_else(|| fault("are no iterable"))?;
+    let mut unknown: Vec<Value> = Vec::new();
+    for path in named.iter() {
+        if matches!(path, Value::Array(_) | Value::Object(_)) {
+            return Err(fault("hold a member that has no hash"));
+        }
+        let known = matches!(path, Value::String(path) if path.to_str().is_some_and(|path| defined.contains(path)));
+        if !known && !unknown.iter().any(|held| python::equal(held, path)) {
+            unknown.push(path.clone());
+        }
+    }
+    let mut ordered = true;
+    unknown.sort_by(
+        |left, right| match (python::less(left, right), python::less(right, left)) {
+            (Some(true), _) => std::cmp::Ordering::Less,
+            (Some(false), Some(true)) => std::cmp::Ordering::Greater,
+            (Some(false), Some(false)) => std::cmp::Ordering::Equal,
+            _ => {
+                ordered = false;
+                std::cmp::Ordering::Equal
+            }
+        },
+    );
+    if !ordered {
+        return Err(fault("hold members that Python cannot order"));
+    }
+    Ok(unknown)
 }
 
 fn rehearsed(name: &Text, rehearsal: &Object) -> Result<(), Refusal> {
     let refusing = |rest: &str| text!("runbook ", name, rest);
-    need_index(digest(member(rehearsal, "record_sha256")?), || {
+    need_index(digest(field(rehearsal, "record_sha256")?), || {
         refusing(" rehearsal record_sha256 is no SHA-256")
     })?;
-    let (executor, author) = (member(rehearsal, "executor")?, member(rehearsal, "author")?);
+    let (executor, author) = (field(rehearsal, "executor")?, field(rehearsal, "author")?);
     need_index(filled(executor) && filled(author), || {
         refusing(" rehearsal names no executor and author handle")
     })?;
-    need_index(dated(member(rehearsal, "date")?), || {
+    need_index(dated(field(rehearsal, "date")?), || {
         refusing(" rehearsal date is no YYYY-MM-DD calendar date")
     })?;
-    need_index(among(member(rehearsal, "result")?, &RESULTS), || {
+    need_index(among(field(rehearsal, "result")?, &RESULTS), || {
         text!(
             "runbook ",
             name,
@@ -201,7 +226,7 @@ fn rehearsed(name: &Text, rehearsal: &Object) -> Result<(), Refusal> {
     })
 }
 
-fn verified(
+fn verified_status(
     name: &Text,
     entry: &Object,
     status: &Value,
@@ -271,9 +296,9 @@ fn verified(
 /// digest and whose runbook links a README anchor, once for [`cited_sections`] and once more for its
 /// reason or for [`bound_sources`], and calls `sections` only behind that second call where every
 /// linked anchor resolves. The caller keeps each function's result for one check and hands both the
-/// `seen` and `sources` of that check. `sources` reads the repository: the actions' anchors and the
-/// runbook's citations can start Git, Cargo, the lister and the Python command on the conditions
-/// [`check_action`] and [`cited_sources`] state.
+/// `seen` and `sources` of that check, whose root is `root`. `sources` reads the repository: the
+/// actions' anchors and the runbook's citations can start Git, Cargo, the lister and the Python
+/// command on the conditions [`check_action`] and [`cited_sources`] state.
 ///
 /// # Errors
 ///
@@ -295,21 +320,25 @@ pub fn check_entry(
     seen: &mut Seen,
     sources: &mut Sources,
 ) -> Result<(Option<Text>, String), Refusal> {
-    let keys = listed(ENTRY_KEYS);
     let entry = match entry {
         Value::Object(entry) if keyed(entry, &ENTRY_KEYS) => entry,
-        _ => return Err(refused(text!("an entry is not ", keys))),
+        _ => return Err(refused(text!("an entry is not ", listed(ENTRY_KEYS)))),
     };
     let id = member(entry, "id")?;
-    need_index(runbook_slug(id), || {
-        text!("runbook id ", python::repr(id), " is no slug")
-    })?;
-    let (Value::String(name), path) = (id, member(entry, "file")?) else {
-        return Err(Refusal::fault(Text::from("a runbook slug is a text")));
+    let name = match id {
+        Value::String(name) if runbook_slug(id) => name,
+        _ => {
+            return Err(refused(text!(
+                "runbook id ",
+                python::repr(id),
+                " is no slug"
+            )));
+        }
     };
-    need_index(filled(path), || text!("runbook ", name, " names no file"))?;
-    let Value::String(path) = path else {
-        return Err(Refusal::fault(Text::from("a filled file is a text")));
+    let file = member(entry, "file")?;
+    let path = match file {
+        Value::String(path) if filled(file) => path,
+        _ => return Err(refused(text!("runbook ", name, " names no file"))),
     };
     let (data, content) = runbook_file(name, path, root, INPUT_LIMIT)?;
     let defined = anchors(&content);
@@ -498,7 +527,20 @@ fn acted(
             ))),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (loose, citations) = cited_sources(content, &anchored, &folder(name, path)?, sources)?;
+    cited(name, content, &anchored, path, sources)?;
+    Ok(stale)
+}
+
+/// `cited` holds the sources that `content`, the runbook at `path`, cites to the anchors `anchored`
+/// of its entry's actions.
+fn cited(
+    name: &Text,
+    content: &str,
+    anchored: &[Text],
+    path: &Text,
+    sources: &mut Sources,
+) -> Result<(), Refusal> {
+    let (loose, citations) = cited_sources(content, anchored, &folder(name, path)?, sources)?;
     let runbook = |rest: Text| text!("runbook ", name, rest);
     need_index(citations.unplaced.is_empty(), || {
         runbook(text!(
@@ -537,8 +579,7 @@ fn acted(
             ", which no action of its entry anchors: a runbook anchors one declaration of each ",
             "production source file it cites by path"
         ))
-    })?;
-    Ok(stale)
+    })
 }
 
 fn texts(value: &Value) -> Option<Vec<&Text>> {
