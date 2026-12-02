@@ -16,6 +16,8 @@ use super::owner::FORM;
 pub(crate) const SOCKET: &str = "owner.sock";
 const MAX_REQUEST: usize = 1024;
 const WAIT: Duration = Duration::from_millis(20);
+/// The capacity of [`Remote`]'s receive buffer, in bytes.
+pub(super) const BLOCK: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -489,7 +491,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             pending: None,
             broken: false,
             max_reply: largest.saturating_mul(2).saturating_add(MAX_REQUEST),
-            block: vec![0u8; 65536],
+            block: vec![0u8; BLOCK],
             clock,
             span_us,
             end_us,
@@ -506,7 +508,30 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
     }
 
+    /// `queued` returns `None` when the read would block and `Some(0)` at EOF. A `Some(1)` result means `queued` consumed one byte and the caller must end the exchange.
+    fn queued(&mut self) -> Result<Option<usize>, String> {
+        self.stream.set_nonblocking(true).map_err(broken)?;
+        let read = loop {
+            match self.stream.read(&mut self.block[..1]) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                read => break read,
+            }
+        };
+        self.stream.set_nonblocking(false).map_err(broken)?;
+        match read {
+            Ok(read) => Ok(Some(read)),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(broken(error)),
+        }
+    }
+
+    /// Every reply follows its request, so input queued before a request is written is an unsolicited reply. `sent` fails ahead of its first byte on such input and at EOF.
     fn sent(&mut self, line: &[u8]) -> Result<(), String> {
+        match self.queued()? {
+            None => {}
+            Some(0) => return Err("the channel ended".to_owned()),
+            Some(_) => return Err("the channel holds a reply no request asked for".to_owned()),
+        }
         let mut at = 0;
         while at < line.len() {
             let wait = left(&mut self.clock, self.end_us)?;
@@ -562,6 +587,9 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
                 Some(_) => return Err("the reply holds more than one line".to_owned()),
                 None => {}
             }
+        }
+        if self.queued()?.is_some_and(|read| read > 0) {
+            return Err("the reply holds more than one line".to_owned());
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
