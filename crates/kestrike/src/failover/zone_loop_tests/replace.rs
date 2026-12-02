@@ -240,6 +240,9 @@ fn a_crash_at_every_replacement_effect_with_a_second_loop_flips_once() {
             if result.is_ok() && !(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty()) {
                 result = Err(format!("{:?} {:?}", cell.breaks, cell.fixture.world.breaks));
             }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
+            }
             if let Err(why) = result {
                 failures.push(format!(
                     "effect {at} under {arm:?}, survives {survives}: {why}"
@@ -724,7 +727,7 @@ fn two_loops_replacing_one_shard_flip_it_once() {
         cell.tick();
     }
     replaced_once(&cell, &lost, false).unwrap();
-    assert!(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty());
+    cell.clean();
 }
 
 /// Every phase of the tick feeds the status's events, the enrollment and attach steps and the
