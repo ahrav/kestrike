@@ -71,7 +71,7 @@ use super::session::RekeyError;
 use super::upload::UploadOutcome;
 use crate::oracle::Label;
 
-mod boundary;
+pub(crate) mod boundary;
 
 pub(crate) mod branch;
 
