@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -310,7 +310,11 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   acts on no volume, so it needs the shard alone.
 - **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
   with its `phase`, or `ReplacementHeld` (go to step 1). A shard of single reach goes from `LossUnconfirmed` to
-  `Protected`, or `Initial` at `E = 0`: escalate as [a volume lost alone](#a-volume-lost-alone) says.
+  `Protected`, or `Initial` at `E = 0`, behind a confirmed loss, which the decision retains, and behind a volume
+  that reads healthy again, and the row does not tell the two apart. List the zone's volumes again as step 1
+  does: with a volume still in state `error`, escalate as [a volume lost alone](#a-volume-lost-alone) says; with
+  none, and the status checks of the zone's volumes reading `ok`, record that the volume returned, and the page
+  ends by [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series).
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
