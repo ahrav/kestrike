@@ -60,8 +60,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Label, Layout, Lineage, Reach, Record,
-    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Label, Layout, Lineage, NamedCheckpoint,
+    Reach, Record, ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -69,6 +69,7 @@ use crate::failover::restart::{
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
 use crate::net::ownership::Shard;
+use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
@@ -239,6 +240,7 @@ fn possible(record: &ShardRecord, layout: &Layout) -> bool {
         named.slot < layout.slots
             && named.capture != 0
             && (1..=layout.slot_units).contains(&named.units)
+            && addressable(&named, layout)
             && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)
@@ -246,6 +248,19 @@ fn possible(record: &ShardRecord, layout: &Layout) -> bool {
 }
 
 /// A page-cap refusal stops the record step before the bump.
+fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
+    let unit = crate::storage::IO_UNIT as u64;
+    let fits = |units: u64| {
+        units
+            .checked_mul(unit)
+            .is_some_and(|end| end.checked_add(READ_LEN).is_some())
+    };
+    let end = layout
+        .prefix_unit(named.slot, 0)
+        .and_then(|first| first.checked_add(u64::from(named.units)));
+    layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
+}
+
 fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
     Fencing::page_bytes(record)
         .map(drop)

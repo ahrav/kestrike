@@ -1174,6 +1174,43 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
 }
 
 #[test]
+fn a_restart_over_a_layout_whose_units_no_device_byte_range_holds_refuses_before_its_connect() {
+    use crate::net::ownership::session_of;
+    let base = single(restart_fixture::shard_record(3), instance());
+    let named = ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            session: session_of(base.generation.get() as u32, 2),
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    let unit = crate::storage::IO_UNIT as u64;
+    let volume = |units: u64| {
+        let fixture = restart_fixture::volume_record();
+        VolumeRecord {
+            layout: crate::failover::records::Layout {
+                units,
+                ..fixture.layout
+            },
+            ..fixture
+        }
+    };
+    let last = (u64::MAX - crate::storage::checkpoint::READ_LEN) / unit;
+    let check = refused_before_device(named, volume(last + 1));
+    assert_eq!(
+        check,
+        SingleReachCheck::Named,
+        "one unit past the last layout whose end leaves a read window inside u64"
+    );
+    let store = created(named, |shared| restart_fixture::store(shared, volume(last)));
+    let mut script = restart_script();
+    let (restarted, _) = restarted(&store, &mut script).expect("the last such layout reaches FB");
+    assert_eq!(shard_now(&store).attempts, 4, "the bump ran");
+    assert!(restarted.warm().is_some());
+}
+
+#[test]
 fn a_restart_over_a_named_checkpoint_of_capture_zero_refuses_before_its_connect() {
     use crate::net::ownership::session_of;
     let base = single(restart_fixture::shard_record(3), instance());
