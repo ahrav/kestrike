@@ -890,6 +890,9 @@ fn ended_by_id(pid: libc::pid_t) {
         let mut status: libc::c_int = 0;
         // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
         let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        if waited == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
         assert_eq!(waited, pid, "waitpid: {}", io::Error::last_os_error());
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
             return;
