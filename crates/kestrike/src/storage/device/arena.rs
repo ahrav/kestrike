@@ -170,10 +170,10 @@ pub struct ArenaBacking<'a> {
     arena: PhantomData<&'a ()>,
 }
 
-/// A device registration's claim on the arena, from [`BufferArena::hold_registration`].
+/// A device registration's claim on the arena, from `BufferArena::hold_registration`.
 ///
 /// The hold borrows the arena, so release does not compile while it lives,
-/// and it counts against release at run time until [`end`](Self::end) runs.
+/// and it counts against release at run time until `end` runs.
 /// Dropping or forgetting a hold without ending it keeps the arena
 /// unreleasable: a registration whose undo was never proven retains the
 /// backing for the life of the process.

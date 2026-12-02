@@ -6,9 +6,12 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use super::read_manifest_closing;
+use crate::fixtures::close;
 use crate::hardware_lane::shape::Fault;
 use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
 use crate::heap;
@@ -408,6 +411,30 @@ fn an_absent_path_and_a_directory_give_the_system_error() {
             panic!("{} gives a system error", path.display())
         };
         assert_eq!(error.raw_os_error(), Some(code), "{}", path.display());
+    }
+}
+
+/// The directory opens, but reading it fails.
+#[test]
+fn a_failed_close_gives_its_system_error_in_place_of_the_read_s_outcome() {
+    let closing = |fails: bool| {
+        let injected = fails.then(|| io::Error::from_raw_os_error(libc::EIO));
+        move |file: fs::File| close(file).and(injected.map_or(Ok(()), Err))
+    };
+    let scratch = Scratch::new("hardware-lane");
+    let file = written(&scratch, "minimal.json", MINIMAL);
+    let read = read_manifest_closing(&file, closing(false));
+    assert_eq!(read.unwrap(), Object::new());
+    for (path, fails, code) in [
+        (&file, true, libc::EIO),
+        (&scratch.0, false, libc::EISDIR),
+        (&scratch.0, true, libc::EIO),
+    ] {
+        let row = format!("{}, a failing close: {fails}", path.display());
+        let Err(Error::System(error)) = read_manifest_closing(path, closing(fails)) else {
+            panic!("a system error: {row}")
+        };
+        assert_eq!(error.raw_os_error(), Some(code), "{row}");
     }
 }
 
