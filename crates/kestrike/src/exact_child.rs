@@ -10,10 +10,9 @@
 //! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline
 //! and attempts to kill and reap a child still running at it. Dropping an
 //! unsettled [`ExactChild`] attempts to kill and reap the child, including
-//! during panic unwinding.
-//! Credit comes only from a child that exits after completing its one
-//! test, and
-//! the parent's own test result is the credited one. A signal that ends the
+//! during panic unwinding. Credit comes only from a child that exits after
+//! completing its one test, and the parent's own test result is the
+//! credited one. A signal that ends the
 //! parent without unwinding skips this cleanup, and the child can outlive
 //! the parent.
 //!
