@@ -1,4 +1,4 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -254,7 +255,7 @@ pub(crate) enum Output {
     Ended,
 }
 
-/// `piped` is a pipe whose reader is non-blocking: a read that finds no byte behind a positive `poll` returns `WouldBlock` and never sleeps. The writer's end keeps its own flags.
+/// `piped` sets the reader's non-blocking flag and preserves the writer's flags. After `poll` reports readiness, a read from an empty pipe returns `WouldBlock` while a writer remains open and returns EOF after the last writer closes. A writer can hold the pipe lock across a stalled copy, so `read_apart` isolates the lock wait on the reading thread.
 pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
     let (pipe, out) = io::pipe()?;
     // SAFETY: `pipe` holds its descriptor open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process. `PipeReader` has no call that sets them.
@@ -271,7 +272,7 @@ pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
 }
 
 /// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout and for a `poll` that a signal interrupted.
-fn readable(pipe: &PipeReader) -> io::Result<bool> {
+pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: pipe.as_raw_fd(),
         events: libc::POLLIN,
@@ -286,7 +287,7 @@ fn readable(pipe: &PipeReader) -> io::Result<bool> {
     }
 }
 
-/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end, it sleeps for `POLL` and returns `Ended`.
+/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end it returns `Ended` at once, so its caller reads the clock with no wait behind that end.
 pub(crate) fn drained(
     pipe: &mut PipeReader,
     stage: &mut File,
@@ -305,10 +306,7 @@ pub(crate) fn drained(
         read => read?,
     };
     match read {
-        0 => {
-            std::thread::sleep(POLL);
-            Ok(Output::Ended)
-        }
+        0 => Ok(Output::Ended),
         read if read as u64 > *left => Ok(Output::Over),
         read => {
             stage.write_all(&block[..read])?;
@@ -322,7 +320,7 @@ fn over(name: &str, budget: u64) -> String {
     format!("{name}: printed more than {budget} bytes")
 }
 
-/// `turn` gives a wait error precedence over an output error, and both take precedence over `timely`. The capture ends at the pipe's end: while `timely` holds, an `Ended` turn returns the exit code of a child that has exited or reports its signal termination, and every other turn requests another one, a `Quiet` turn behind the child's exit included, since a process that inherited the pipe may still write. A turn that is not `timely` names what stood unfinished: the child, or the output of a child that has exited.
+/// `turn` rules on one turn of the capture, in this order. A wait error is returned first, an `Over` output's budget error second and an output error third; each of the three is returned whether or not the turn is `timely`. A `timely` turn that read the pipe's end and the child's exit ends the capture: it returns the exit code, or an error for a child that a signal ended. Every other `timely` turn requests another one. That includes a `Quiet` or `Staged` turn behind the child's exit, since a process that inherited the pipe may still write, and a turn at the pipe's end that read the child as running. A turn that is not `timely` names what it read at the limit: a child still running, a child that exited while the turn read no end of its output, or a child that exited with its output at its end.
 pub(crate) fn turn(
     (name, budget): (&str, u64),
     output: io::Result<Output>,
@@ -339,14 +337,17 @@ pub(crate) fn turn(
         (Ok(_), Ok(_)) if timely => Ok(None),
         (Ok(Output::Ended), Ok(Some(_))) => Err(format!("{name}: ended at or past the limit")),
         (Ok(_), Ok(Some(_))) => Err(format!(
-            "{name}: exited with its output open at or past the limit"
+            "{name}: exited with the end of its output unread at or past the limit"
         )),
         (Ok(_), Ok(None)) => Err(format!("{name}: unfinished at the limit")),
     }
 }
 
+/// The capture uses `Watched` to check the tool child's status and send a kill request. After the child's output reaches EOF, `pause` waits `POLL` between status checks.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+
+    fn pause(&mut self);
 
     fn kill(&mut self) -> io::Result<()>;
 
@@ -358,6 +359,10 @@ impl Watched for Child {
         Child::try_wait(self)
     }
 
+    fn pause(&mut self) {
+        std::thread::sleep(POLL);
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         Child::kill(self)
     }
@@ -367,27 +372,84 @@ impl Watched for Child {
     }
 }
 
+/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, and adds no pause of its own among the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it. A capture that ends in an error with the child last read as running ends that child through `stopped`. A child whose last reading was its exit or a failed wait receives no kill and no further wait.
 pub(crate) fn watched(
     named: (&str, u64),
     child: &mut dyn Watched,
     mut output: impl FnMut() -> io::Result<Output>,
     mut timely: impl FnMut() -> bool,
 ) -> Result<i32, String> {
-    let (seen, held) = loop {
+    let (seen, running) = loop {
         let waited = child.try_wait();
-        let held = waited.is_ok();
-        if let Some(seen) = turn(named, output(), waited, timely()).transpose() {
-            break (seen, held);
+        let running = matches!(waited, Ok(None));
+        let output = output();
+        let ended = matches!(output, Ok(Output::Ended));
+        if let Some(seen) = turn(named, output, waited, timely()).transpose() {
+            break (seen, running);
+        }
+        if ended {
+            child.pause();
         }
     };
-    if seen.is_err() && held {
-        let _ = child.kill();
-        let _ = child.wait();
+    match seen {
+        Err(error) if running => Err(stopped(error, child)),
+        seen => seen,
     }
-    seen
 }
 
-/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
+/// `read_apart` runs `read` on a separate thread. The reading thread waits for the caller to receive each result before calling `read` again. A `POLL` timeout yields `Output::Quiet`, so the caller can check the deadline, kill `child`, and return while `read` remains blocked. The reading thread exits after a result of `Ended`, `Over` or an error, or when its send finds that the caller has returned.
+pub(crate) fn read_apart(
+    named: (&str, u64),
+    child: &mut dyn Watched,
+    mut read: impl FnMut() -> io::Result<Output> + Send + 'static,
+    timely: impl FnMut() -> bool,
+) -> Result<i32, String> {
+    let (turns, heard) = mpsc::sync_channel(0);
+    let reading = move || {
+        loop {
+            let output = read();
+            let last = !matches!(output, Ok(Output::Quiet | Output::Staged));
+            if turns.send(output).is_err() || last {
+                break;
+            }
+        }
+    };
+    let mut started = std::thread::Builder::new().spawn(reading).map(drop);
+    let mut ended = false;
+    let output = || {
+        std::mem::replace(&mut started, Ok(()))?;
+        if ended {
+            return Ok(Output::Ended);
+        }
+        match heard.recv_timeout(POLL) {
+            Ok(output) => {
+                ended = matches!(output, Ok(Output::Ended));
+                output
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(Output::Quiet),
+            Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    };
+    watched(named, child, output, timely)
+}
+
+/// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
+fn stopped(error: String, child: &mut dyn Watched) -> String {
+    let Err(refused) = child.kill() else {
+        return match child.wait() {
+            Ok(_) => error,
+            Err(lost) => format!("{error}; its wait behind the kill: {:?}", lost.kind()),
+        };
+    };
+    let left = match child.try_wait() {
+        Ok(Some(_)) => "it has exited since".to_owned(),
+        Ok(None) => "it still runs".to_owned(),
+        Err(lost) => format!("its wait: {:?}", lost.kind()),
+    };
+    format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
+}
+
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted. `Err` names a refused kill or a failed wait, and a child whose kill was refused can outlive the call.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -407,7 +469,7 @@ pub(crate) fn tool(
     Ok((code, text))
 }
 
-/// `captured` returns the child's exit code and a file positioned at the start of the child's standard output.
+/// The reading thread owns the pipe reader and a cloned descriptor for the unlinked staging file. It stages at most `budget` bytes. On success, `captured` returns the child's exit code and the file positioned at the start of standard output. Success requires `Output::Ended`, so staging finishes before the caller receives the file.
 fn captured(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -432,6 +494,7 @@ fn captured(
         .open(&staged)
         .map_err(failed)?;
     fs::remove_file(&staged).map_err(failed)?;
+    let mut staging = stage.try_clone().map_err(failed)?;
     let ended = piped().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(tools.path())
@@ -444,10 +507,10 @@ fn captured(
         let mut child =
             spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         let mut left = budget;
-        watched(
+        read_apart(
             (name, budget),
             &mut child,
-            || drained(&mut pipe, &mut stage, &mut left),
+            move || drained(&mut pipe, &mut staging, &mut left),
             || clock().is_some_and(|now| now < limit_us),
         )
     });

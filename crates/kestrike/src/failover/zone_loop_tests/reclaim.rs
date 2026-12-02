@@ -941,13 +941,13 @@ fn a_crash_at_every_reclaim_effect_with_a_second_loop_releases_the_entry_once() 
         let lost = cell.shard(1).standby.unwrap();
         let commits = cell.store().0.borrow().commit_count(&Key::Shard(shard(1)));
         cell.lose(lost.get());
-        cell.faults.borrow_mut().effects = 0;
+        cell.faults.borrow_mut().sites.clear();
         (cell, lost, commits)
     };
     let (mut baseline, lost, commits) = prepared(&bounds);
     baseline.run_until(200, |cell| settled(cell, lost));
     reclaim_converged(&baseline, lost, commits).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 6, "{effects} effects");
     let arms = [
         crate::storage::store::sim::Arm::Pass,
@@ -2643,7 +2643,7 @@ fn a_named_standby_whose_new_attach_does_not_land_returns_its_inflight_unit_at_t
     );
     assert_eq!(cell.shard(1).standby, Some(standby));
     assert_eq!(slot_host(&cell), standby);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    clean(&cell);
 }
 
 #[test]
@@ -3275,5 +3275,5 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     assert_eq!(slot_host(&cell), standby);
     let (survey, _) = cell.tick();
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    cell.clean();
 }

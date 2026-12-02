@@ -280,7 +280,7 @@ impl LogPage {
 /// unreturned lease. A detached driver frees its staging and any log-page
 /// request when dropped.
 pub struct SpdkDisk<'l, N: Native = Spdk> {
-    authority: Option<AttachAuthority>,
+    authority: Option<crate::failover::record::LocalRecord>,
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     qpair: NonNull<sys::spdk_nvme_qpair>,
@@ -447,19 +447,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let authority = lock
             .prepare_authority(host, metadata)
             .map_err(SpdkAttachError::Authority)?;
-        let mut disk = Self::connect_locked(
+        Self::connect_admitted(
             host,
             lock,
             registration,
             config,
-            (
-                Some(authority.pair()),
-                Checked::Volume(&authority.record.binding().volume),
-            ),
+            authority,
             reservation_limits,
-        )?;
-        disk.install_authority(authority);
-        Ok(disk)
+        )
     }
 
     /// The restart path connects using the caller-supplied `record`, which must have passed the restart sequence's
@@ -472,36 +467,133 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         record: crate::failover::record::LocalRecord,
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
+        Self::restart_reaching(
+            host,
+            lock,
+            registration,
+            config,
+            (record, None),
+            reservation_limits,
+        )
+    }
+
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
+    /// `reach_of` classifies the mapped device entry as another reach, it returns `AdmissionError::Binding` before
+    /// the device lock and the native connect.
+    pub fn attach_single_restart(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, reach, built): (
+            crate::failover::record::LocalRecord,
+            crate::failover::records::Reach,
+            &NvmeBinding,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        if reach == crate::failover::records::Reach::Shared {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        let held = (record, Some((reach, built)));
+        Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
+    }
+
+    pub(crate) fn attach_single_fresh(
+        host: &Host,
+        lock: &'l OwnerLock,
+        metadata: &dyn crate::bind::Metadata,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        if !config.is_valid() {
+            return Err(SpdkAttachError::Config);
+        }
+        let entry = admitted.mapped();
+        single_entry(entry, reach)?;
+        let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if current.nvme.as_ref() != Some(entry) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        if address_held(lock) {
+            return Err(SpdkAttachError::AlreadyAttached);
+        }
+        let reread = lock
+            .prepare_authority(host, metadata)
+            .map_err(SpdkAttachError::Authority)?;
+        if !reread.matches(&admitted) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        Self::connect_admitted(
+            host,
+            lock,
+            registration,
+            config,
+            admitted,
+            reservation_limits,
+        )
+    }
+
+    fn restart_reaching(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, single): (
+            crate::failover::record::LocalRecord,
+            Option<(crate::failover::records::Reach, &NvmeBinding)>,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let (instance, boot) = host
-            .instance_and_boot()
-            .ok_or(SpdkAttachError::Authority(AdmissionError::Instance))?;
-        let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-        let binding = record.binding();
-        let mapped = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
-        if mappings.check_current(&instance, &boot).is_err()
-            || binding.instance != instance
-            || mapped != Some(binding.volume.as_str())
-        {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        let authority = lock
+            .restart_authority(host, record)
+            .map_err(|_| SpdkAttachError::Mappings)?
+            .map_err(SpdkAttachError::Authority)?;
+        if let Some((reach, built)) = single {
+            if authority.mapped() != built {
+                return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+            }
+            single_entry(built, reach)?;
         }
+        #[cfg(test)]
+        if let Some(step) = BETWEEN_RESTART_READS.take() {
+            step();
+        }
+        Self::connect_admitted(
+            host,
+            lock,
+            registration,
+            config,
+            authority,
+            reservation_limits,
+        )
+    }
+
+    fn connect_admitted(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        authority: AttachAuthority,
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
         let mut disk = Self::connect_locked(
             host,
             lock,
             registration,
             config,
-            (
-                Some(record.pair()),
-                Checked::Volume(&record.binding().volume),
-            ),
+            Checked::Mapped(&authority),
             reservation_limits,
         )?;
-        disk.install_authority(AttachAuthority { record });
+        disk.install_authority(authority.into_record());
         Ok(disk)
     }
 
@@ -523,8 +615,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        Self::connect_locked(host, lock, registration, config, (None, read), limits)
-            .map(Inspected::new)
+        Self::connect_locked(host, lock, registration, config, read, limits).map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -536,17 +627,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        let held = (Some(own), Checked::Nothing);
+        let held = Checked::Unchecked(own);
         Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`.
+    /// `connect_locked` connects the controller that the locked mappings file records. With
+    /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
+    /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
+    /// before taking the device lock or connecting, so the check and the connect use one device entry.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, checked): (Option<Pair>, Checked<'_>),
+        checked: Checked<'_>,
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -570,8 +664,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if let Checked::Volume(volume) = checked
-            && volume != binding.volume
+        if let Checked::Mapped(admitted) = checked
+            && admitted.mapped() != binding
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
@@ -592,6 +686,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
+        let own = checked.own();
         let sent = sent(binding.kind, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
@@ -636,11 +731,36 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
+pub(super) fn single_entry(
+    mapped: &NvmeBinding,
+    reach: crate::failover::records::Reach,
+) -> Result<(), SpdkAttachError> {
+    let single = reach != crate::failover::records::Reach::Shared
+        && crate::storage::device::reach_of(mapped.kind, mapped.pci) == reach
+        && crate::storage::device::attaches_kind(mapped.kind);
+    if !single {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `attach_restart` runs the test step once after `restart_authority` reads the mappings and before
+    /// `connect_locked` rereads them.
+    pub(super) static BETWEEN_RESTART_READS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
 #[derive(Clone, Copy)]
 enum Checked<'a> {
-    /// An attach supplies its local record's volume.
-    Volume(&'a str),
+    /// An attach supplies its authority: the pair it connects under and the mapped device entry that its admission
+    /// checked.
+    Mapped(&'a AttachAuthority),
     /// An inspection supplies the instance, the boot and the NVMe binding it read.
     Read {
         instance: &'a str,
@@ -648,7 +768,18 @@ enum Checked<'a> {
         nvme: &'a NvmeBinding,
     },
     #[cfg(test)]
-    Nothing,
+    Unchecked(Pair),
+}
+
+impl Checked<'_> {
+    fn own(self) -> Option<Pair> {
+        match self {
+            Self::Mapped(authority) => Some(authority.pair()),
+            Self::Read { .. } => None,
+            #[cfg(test)]
+            Self::Unchecked(own) => Some(own),
+        }
+    }
 }
 
 /// What configuring a connected controller produced.
@@ -669,9 +800,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// Configures the connected controller and returns the running driver
-    /// holding a lease from `registration`. A refusal detaches the controller
-    /// and frees its address; when the detach fails, the address stays
-    /// marked attached and `registration` keeps a lease that never returns.
+    /// holding a lease from `registration`. On refusal, `configured` attempts
+    /// to detach the controller; a detach that returns zero removes its
+    /// address from the attached set.
+    ///
+    /// `registration` counts the controller from entry to `configured`,
+    /// before `configure` runs. On success the lease moves into the driver,
+    /// and the count ends when the registration accepts the driver's stop
+    /// proof. On refusal, a rollback detach that returns zero removes the
+    /// address and returns the entry's lease, which restores the previous
+    /// count. If the rollback's detach returns a nonzero value, the address
+    /// stays marked attached and the lease stays counted permanently. An
+    /// unwind out of `configure` or out of the rollback's detach leaves the
+    /// lease counted, so the registration refuses to undo while the
+    /// controller may still be attached.
     ///
     /// # Safety
     ///
@@ -696,6 +838,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
+        let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
         // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
         // returns with its command completed.
@@ -716,20 +859,24 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 // is the Get Features completion into `request`, which stays allocated through the detach.
                 if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
                     attached().remove(&expected.address);
+                    if let Err(error) = registration.device_stopped(lease.stopped()) {
+                        unreachable!(
+                            "the entry's lease names the registration it was taken from: {error:?}"
+                        );
+                    }
                     // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                     drop(unsafe { Box::from_raw(request.as_ptr()) });
                 } else {
-                    // The controller stays attached in the environment's memory with no driver to stop it. Its
-                    // lease is dropped unreturned, so the registration never undoes and the environment, which
-                    // finalizes only once no DPDK memory user is live, never finishes.
-                    let _kept = registration.device_attached();
+                    // The controller may still be attached. Only an accepted stop proof ends the count, and the
+                    // lease drops here, so `registration` keeps the entry's lease counted permanently and refuses
+                    // undo.
+                    drop(lease);
                 }
                 return Err(error);
             }
         };
         // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
-        let lease = registration.device_attached();
         let ready = registration.readiness();
         Ok(Self {
             authority: None,
@@ -1131,10 +1278,10 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
     }
 
-    /// Takes `authority` as this attach's and closes the medium gate until a gate pass for the own pair.
-    fn install_authority(&mut self, authority: AttachAuthority) {
-        self.own = Some(authority.pair());
-        self.authority = Some(authority);
+    /// Takes `record` as this attach's and closes the medium gate until a gate pass for the own pair.
+    fn install_authority(&mut self, record: crate::failover::record::LocalRecord) {
+        self.own = Some(record.pair());
+        self.authority = Some(record);
         self.medium_withheld = true;
     }
 
@@ -1145,7 +1292,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {
-        self.install_authority(authority);
+        self.install_authority(authority.into_record());
     }
 
     #[cfg(test)]
@@ -1166,7 +1313,9 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Returns the attachment pair persisted before connect.
     #[cfg(test)]
     pub(crate) fn authority_pair(&self) -> Option<Pair> {
-        self.authority.as_ref().map(AttachAuthority::pair)
+        self.authority
+            .as_ref()
+            .map(crate::failover::record::LocalRecord::pair)
     }
 
     /// A handle through which any thread asks this driver for the EBS statistics page and reads the latest reading.
@@ -1622,9 +1771,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
+        let pci = self.acceptance.identity().pci;
+        let reach = crate::storage::device::reach_of(self.acceptance.kind(), pci);
         self.own
             .filter(|_| single && self.device.is_some() && self.reach_ready())
-            .map(crate::storage::SingleReach::stated)
+            .map(|own| crate::storage::SingleReach::stated(own, reach))
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that
