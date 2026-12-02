@@ -589,7 +589,7 @@ fn word(text: &str) -> Value {
 #[test]
 fn every_row_gives_the_script_s_outcome() {
     let planted = planted();
-    assert_eq!(rows().len(), 108);
+    assert_eq!(rows().len(), 113);
     assert_eq!(
         rows()
             .iter()
@@ -1147,11 +1147,41 @@ fn each_new_row_gives_another_outcome_than_its_control() {
             Err(refusal) => format!("{:?} {}", refusal.kind(), refusal.sentence()),
         };
         let mine = replayed(each, &planted);
-        let theirs = replayed(row(string(control).to_str().expect("a name")), &planted);
+        let control = row(string(control).to_str().expect("a name"));
+        let theirs = replayed(control, &planted);
         assert_ne!(line(&mine[0]), line(&theirs[0]), "{:?}", each.get("name"));
+        let (mine, theirs) = (arguments(each), arguments(control));
+        let differing: Vec<&Text> = mine
+            .iter()
+            .filter(|(key, value)| theirs.get_text(key).map(json::line) != Some(json::line(value)))
+            .map(|(key, _)| key)
+            .collect();
+        let derived = |key: &Text| *key == "results" || *key == "again";
+        let others: Vec<&&Text> = differing.iter().filter(|key| !derived(key)).collect();
+        let pinned = matches!(others.as_slice(), [one, other] if ***one == "record" && ***other == "context.files");
+        let alone = others.len() == 1 || pinned || (others.is_empty() && !differing.is_empty());
+        assert!(
+            alone,
+            "{:?} differs from its control in {differing:?}",
+            each.get("name")
+        );
         controlled += 1;
     }
-    assert_eq!(controlled, 48);
+    assert_eq!(controlled, 52);
+}
+
+/// `arguments` gives the members of a row's first judgment that its control can share: the
+/// arguments, the results, the runbook files, the tables and the owning judges' two reads. A
+/// refusal ahead of a call leaves that call's result and the second read unrecorded, and a pinned
+/// file changes with its pin in the record.
+fn arguments(row: &Object) -> Object {
+    let judgment = members(&items(row.get("judgments").expect("judgments"))[0]);
+    let mut found = full(judgment, None);
+    found.remove("receipt");
+    for key in ["docs", "tables", "owning", "again"] {
+        found.insert(key, judgment.get(key).cloned().unwrap_or(Value::Null));
+    }
+    found
 }
 
 #[test]
@@ -1164,8 +1194,12 @@ fn the_second_read_refuses_the_receipt_where_it_differs_from_the_first() {
             "['hardware-lane.py']",
         ),
         (
-            "a second read with two digests changed",
+            "a second read with three digests changed",
             "['acceptance.py', 'hardware-lane.py', 'select-tests.py']",
+        ),
+        (
+            "a second read with two digests changed out of the first read's order",
+            "['hardware-lane.py', 'hit-gate.py']",
         ),
         ("a second read with a further name", "[]"),
     ] {
@@ -1205,10 +1239,6 @@ const GD2_ITEMS: [&str; 2] = [
 const HOLDING: [(&str, u64); 2] = [("re-enrollment-drain", 100), ("origin-load", 2)];
 const SEAL: &str = "injection/collected.json";
 
-fn parse_value(text: &str) -> Value {
-    json::parse(text).expect("JSON")
-}
-
 fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
     match value {
         Value::Object(object) => object
@@ -1223,13 +1253,18 @@ fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
 struct Admission {
     planted: Planted,
     scratch: crate::paths::tests::Scratch,
+    evidence: std::cell::RefCell<Vec<crate::paths::tests::Scratch>>,
 }
 
 impl Admission {
     fn new() -> Self {
         let planted = planted();
         let scratch = crate::paths::tests::Scratch::under(&planted.scratch.0, "admission");
-        Self { planted, scratch }
+        Self {
+            planted,
+            scratch,
+            evidence: std::cell::RefCell::new(Vec::new()),
+        }
     }
 
     fn context(holding: bool) -> Object {
@@ -1259,12 +1294,11 @@ impl Admission {
     fn evidence(&self, edit: Option<&dyn Fn(&Path)>) -> std::path::PathBuf {
         let directory = crate::paths::tests::Scratch::under(&self.scratch.0, "evidence");
         let path = directory.0.clone();
-        std::mem::forget(directory);
+        self.evidence.borrow_mut().push(directory);
         crate::gameday::test_support::Fixture::held().write(&path);
         if let Some(edit) = edit {
             edit(&path);
-            let mut seal =
-                parse_value(&fs::read_to_string(path.join(SEAL)).expect("the seal reads"));
+            let mut seal = parsed(&fs::read_to_string(path.join(SEAL)).expect("the seal reads"));
             let files = members(at(&seal, &["files"])).clone();
             let mut digests = Object::new();
             for (rel, _) in files.iter() {
@@ -1419,7 +1453,7 @@ fn the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun() {
         r#"{{"seal_sha256": "{}", "run_status": "COMPLETED", "verdict": "HELD"}}"#,
         collected_digest()
     );
-    assert_eq!(at(&shown, &["rerun"]), &parse_value(&rerun));
+    assert_eq!(at(&shown, &["rerun"]), &parsed(&rerun));
     let (items, _, _) = admission.admitted(Some(&held), &kept, None, false, None);
     assert_eq!(grades(&items), texts_of(&["FAILED"]));
 }
@@ -1430,7 +1464,7 @@ fn origin_row_dropped(directory: &Path) {
     let rows: Vec<&str> = text.split_inclusive('\n').collect();
     fs::write(&origin, rows[..rows.len() - 1].concat()).expect("the origin log is written");
     let path = directory.join("coverage.json");
-    let mut coverage = parse_value(&fs::read_to_string(&path).expect("the coverage reads"));
+    let mut coverage = parsed(&fs::read_to_string(&path).expect("the coverage reads"));
     let lines = member_mut(member_mut(&mut coverage, "origin.jsonl"), "lines");
     let Value::Integer(count) = lines else {
         panic!("a count of lines");
@@ -1640,4 +1674,69 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
         named(&held)
     );
     assert_eq!(at(&shown, &["rerun", "refused"]), &word(&refused));
+}
+
+#[test]
+fn a_rerun_marked_as_the_mirror_reproduces_the_stated_record() {
+    let judgment = members(&items(row(PASSING_ROW).get("judgments").expect("judgments"))[0]);
+    let full = full(judgment, None);
+    let mut results = members(full.get("results").expect("results")).clone();
+    let mut mirror = Object::new();
+    mirror.insert("mirror", Value::Bool(true));
+    results.insert("ev-GD-2", Value::Object(mirror));
+    let got = ran(judgment, &full, &planted(), &mut StandIn::new(results));
+    outcome_holds(PASSING_ROW, &got.outcome, judgment, &full);
+    let rerun = at(
+        got.outcome.as_ref().expect("a receipt"),
+        &["evidence", "gamedays", "GD-2", "rerun"],
+    );
+    assert_eq!(at(rerun, &["seal_sha256"]), &word(&"d".repeat(64)));
+}
+
+const FAULTS: [(&str, &str); 7] = [
+    (
+        "a game-day result that is no object",
+        "the game-day judge's result for GD-1 is no object",
+    ),
+    (
+        "a game-day result whose record is no object",
+        "the run record is no object",
+    ),
+    (
+        "a rerun result that is no object",
+        "the rerun's result is no object",
+    ),
+    (
+        "an acceptance result that is no object",
+        "the evidence is no object",
+    ),
+    (
+        "a lane result that is no object",
+        "the lane entry is no object: ['x']",
+    ),
+    (
+        "a second read without a name",
+        "the second read names no owning judge 'hit-gate.py'",
+    ),
+    (
+        "a lane result that is a text where no item reads the lane",
+        "the evidence is no object",
+    ),
+];
+
+#[test]
+fn each_fault_row_faults_with_the_library_s_sentence_for_its_step() {
+    let planted = planted();
+    let mut got = Vec::new();
+    for (name, _) in FAULTS {
+        let outcomes = replayed(row(name), &planted);
+        let fault = outcomes[0].as_ref().expect_err("a fault");
+        assert_eq!(fault.kind(), Kind::Fault, "{name}");
+        got.push((name, fault.sentence().to_string()));
+    }
+    let expected: Vec<_> = FAULTS
+        .iter()
+        .map(|(name, sentence)| (*name, (*sentence).to_owned()))
+        .collect();
+    assert_eq!(got, expected);
 }

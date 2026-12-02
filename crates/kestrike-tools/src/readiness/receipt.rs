@@ -84,6 +84,16 @@ fn list<'a>(value: &'a Value, holder: &str) -> Result<&'a [Value], Refusal> {
     }
 }
 
+fn listed<'a>(inputs: &'a Object, key: &str) -> Result<&'a [Value], Refusal> {
+    inputs.get(key).map_or(Ok(&[]), |value| list(value, key))
+}
+
+fn mapped<'a>(inputs: &'a Object, key: &str) -> Result<Vec<&'a (Text, Value)>, Refusal> {
+    inputs.get(key).map_or(Ok(Vec::new()), |value| {
+        Ok(object(value, key)?.iter().collect())
+    })
+}
+
 /// Every call of a judge goes through `called`, so [`Judges::forget`] runs ahead of each call and
 /// the `read` of a failed call holds the digests of that call's reads alone.
 fn called(
@@ -116,10 +126,7 @@ fn called(
 /// # Errors
 ///
 /// A fault for evidence that reads as true and is no object.
-pub fn evidence_identity(
-    v: &Value,
-    shown: Option<&Shown>,
-) -> Result<Value, Refusal> {
+pub fn evidence_identity(v: &Value, shown: Option<&Shown>) -> Result<Value, Refusal> {
     if !python::truthy(v) {
         return Ok(Value::Null);
     }
@@ -188,15 +195,6 @@ fn path_or_value(
     Ok(called(judges, |judges| call(judges, path)))
 }
 
-fn same_map(one: &Object, other: &Object) -> bool {
-    one.len() == other.len()
-        && one.iter().all(|(name, value)| {
-            other
-                .get_text(name)
-                .is_some_and(|found| python::equal(value, found))
-        })
-}
-
 fn changed_names(owning: &Object, again: &Object) -> Result<Vec<Text>, Refusal> {
     let mut names = Vec::new();
     for (name, digest) in owning.iter() {
@@ -229,16 +227,19 @@ fn index_ids(entries: &[Value]) -> Result<std::collections::BTreeSet<Text>, Refu
     Ok(ids)
 }
 
+struct JudgedLane {
+    job: Value,
+    module: Value,
+    lane: Value,
+}
+
 fn lanes(
     inputs: &Object,
     revision: &Text,
     judges: &mut dyn Judges,
-) -> Result<Vec<(Value, Value, Value)>, Refusal> {
+) -> Result<Vec<JudgedLane>, Refusal> {
     let mut judged = Vec::new();
-    for lane in list(
-        inputs.get("lanes").unwrap_or(&Value::Array(Vec::new())),
-        "lanes",
-    )? {
+    for lane in listed(inputs, "lanes")? {
         let job = subscript(lane, "job", "a lane")?;
         let module = subscript(lane, "module", "a lane")?;
         let evidence = word(subscript(lane, "evidence", "a lane")?, "a lane's evidence")?;
@@ -250,17 +251,18 @@ fn lanes(
         let value = called(judges, |judges| {
             judges.lane(job_text, module_text, evidence, revision)
         });
-        judged.push((job.clone(), module.clone(), value));
+        judged.push(JudgedLane {
+            job: job.clone(),
+            module: module.clone(),
+            lane: value,
+        });
     }
     Ok(judged)
 }
 
 fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal> {
     let mut judged = Object::new();
-    for entry in list(
-        inputs.get("gamedays").unwrap_or(&Value::Array(Vec::new())),
-        "gamedays",
-    )? {
+    for entry in listed(inputs, "gamedays")? {
         let id = word(subscript(entry, "id", "a game-day entry")?, "a game-day id")?;
         let path = word(
             subscript(entry, "record", "a game-day entry")?,
@@ -331,16 +333,14 @@ pub fn judge(
         judges.hit_gate(path)
     })?;
     let mut fis = Object::new();
-    let no_profiles = Value::Object(Object::new());
-    for (profile, files) in object(inputs.get("fis").unwrap_or(&no_profiles), "fis")?.iter() {
+    for (profile, files) in mapped(inputs, "fis")? {
         let value = called(judges, |judges| judges.fis(profile, files, revision));
         fis.insert(profile.clone(), value);
     }
     let gamedays = gamedays(inputs, judges)?;
     let packages = member(&report, "gamedays", "the report")?.clone();
     let mut runbooks = Object::new();
-    let no_runbooks = Value::Object(Object::new());
-    for (name, path) in object(inputs.get("runbooks").unwrap_or(&no_runbooks), "runbooks")?.iter() {
+    for (name, path) in mapped(inputs, "runbooks")? {
         let path = word(path, "a rehearsal record path")?;
         runbooks.insert(
             name.clone(),
@@ -349,10 +349,7 @@ pub fn judge(
     }
     let open = object(member(&report, "open", "the report")?, "the report's open")?;
     let mut reviews = Object::new();
-    for review in list(
-        inputs.get("reviews").unwrap_or(&Value::Array(Vec::new())),
-        "reviews",
-    )? {
+    for review in listed(inputs, "reviews")? {
         let item = word(subscript(review, "item", "a review")?, "a review's item")?;
         reviews.insert(item.clone(), review.clone());
     }
@@ -383,6 +380,7 @@ pub fn judge(
         inputs,
         ctx,
         report: &report,
+        open,
         entries: &entries,
         ev: &ev,
         lanes: &lanes,
@@ -391,11 +389,11 @@ pub fn judge(
     receipt(&judged, record_sha256, inputs_sha256, caller)
 }
 
-fn lane_entry((job, module, lane): &(Value, Value, Value)) -> Value {
+fn lane_entry(judged: &JudgedLane) -> Value {
     let mut entry = Object::new();
-    entry.insert("job", job.clone());
-    entry.insert("module", module.clone());
-    entry.insert("lane", lane.clone());
+    entry.insert("job", judged.job.clone());
+    entry.insert("module", judged.module.clone());
+    entry.insert("lane", judged.lane.clone());
     Value::Object(entry)
 }
 
@@ -404,9 +402,10 @@ struct Judged<'a> {
     inputs: &'a Object,
     ctx: &'a Committed,
     report: &'a Object,
+    open: &'a Object,
     entries: &'a [Value],
     ev: &'a Object,
-    lanes: &'a [(Value, Value, Value)],
+    lanes: &'a [JudgedLane],
     revision: &'a Text,
 }
 
@@ -487,11 +486,7 @@ fn receipt(
 ) -> Result<Object, Refusal> {
     let (record, inputs, ev, revision) = (judged.record, judged.inputs, judged.ev, judged.revision);
     let items = items(judged, caller.confirms)?;
-    let no_exceptions = Value::Array(Vec::new());
-    let exceptions = list(
-        inputs.get("exceptions").unwrap_or(&no_exceptions),
-        "exceptions",
-    )?;
+    let exceptions = listed(inputs, "exceptions")?;
     let date = inputs.get("date").unwrap_or(&Value::Null);
     let today = match date {
         Value::Null => None,
@@ -499,17 +494,13 @@ fn receipt(
     };
     let exceptions = register(exceptions, record, &items, today)?;
     let (recommended, reasons) = verdict(record, &items, &exceptions)?;
-    let open = object(
-        member(judged.report, "open", "the report")?,
-        "the report's open",
-    )?;
     let mut gates = Object::new();
     for name in list(
         member(judged.report, "gates", "the report")?,
         "the report's gates",
     )? {
         let name = word(name, "a gate's name")?;
-        let reasons = open.get_text(name).cloned();
+        let reasons = judged.open.get_text(name).cloned();
         gates.insert(
             name.clone(),
             reasons.unwrap_or_else(|| Value::Array(Vec::new())),
@@ -517,9 +508,11 @@ fn receipt(
     }
     let contradicted = lift_contradictions(record, &items, ev, revision)?;
     let packages = packages(judged)?;
+    // An owning judge's changed digest takes precedence over errors from `evidence`, `domains`,
+    // `class_cells` and `valid_until`.
     let owning = (caller.again)()?;
-    if !same_map(&owning, caller.owning) {
-        let names = changed_names(caller.owning, &owning)?;
+    let names = changed_names(caller.owning, &owning)?;
+    if owning.len() != caller.owning.len() || !names.is_empty() {
         let names = Value::Array(names.into_iter().map(Value::String).collect());
         return Err(Refusal::refused(text!(
             "owning judges ",
@@ -589,9 +582,12 @@ fn evidence(judged: &Judged<'_>, packages: Object) -> Result<Object, Refusal> {
         evidence_identity(acceptance, Some(&acceptance_shown))?,
     );
     let mut lanes = Object::new();
-    for (job, module, lane) in judged.lanes {
-        let key = json::line(&Value::Array(vec![job.clone(), module.clone()]));
-        lanes.insert(key, evidence_identity(lane, Some(&lane_shown))?);
+    for judged in judged.lanes {
+        let pair = Value::Array(vec![judged.job.clone(), judged.module.clone()]);
+        lanes.insert(
+            json::line(&pair),
+            evidence_identity(&judged.lane, Some(&lane_shown))?,
+        );
     }
     evidence.insert("lanes", Value::Object(lanes));
     let hit_gate = member(ev, "hit_gate", "the evidence")?;
