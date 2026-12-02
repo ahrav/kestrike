@@ -12,9 +12,9 @@ use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, commanded,
     custody_exit, custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
-    outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
-    ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stated, stop_as, stop_run,
-    stopped, taken, unit_env, within_state, yielded,
+    outside_state, patterned, peer, prelaunch, refused_cleared, released_by, remote, ruled,
+    ruled_by, settle_of, settle_step, settled_by, start_as, stop_as, stop_run, stopped, taken,
+    unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -319,6 +319,25 @@ fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
     assert_eq!(answering(dir), Ok(false), "a socket no owner listens on");
 }
 
+#[test]
+fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _queued = UnixStream::connect(scratch.path().join(SOCKET)).unwrap();
+    let dir = scratch.path().to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(answering(&dir));
+    });
+    let probed = told.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(probed, Ok(Ok(true)));
+    drop(listener);
+}
+
 fn euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
@@ -598,9 +617,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let vars = vars(&state);
-    let var = |name: &str| vars.get(name).cloned();
     let before = tree(scratch.path());
-    assert_eq!(stated(&var).map(drop), Err(ROOTED_WHY.to_owned()));
     let _quiet = super::binding::spawn_quiet();
     let executable = std::env::current_exe().unwrap();
     for name in ["start", "owner", "fill", "check", "stop"] {
@@ -705,7 +722,9 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     let manifest = Record::sample().manifest();
     let bound = super::measure::bind(&device, &manifest, &binder, lock, limit, &base);
     assert!(bound.is_err(), "the fake host shows no volume");
-    let unasked = || -> bool { panic!("a bind that moved nothing asks no release") };
+    let unasked = |_: Option<&super::binding::Recorded>| -> bool {
+        panic!("a bind that moved nothing asks no release")
+    };
     assert_eq!(prelaunch(bound, || Ok(()), unasked), Some(1));
     for name in ["cell-record", "cell-samples"] {
         let kept = std::fs::read(dir.join(name)).unwrap();
@@ -717,7 +736,7 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let state = scratch.path().join("missing/../state");
-    let refused = prepared_by(&base(&state), euid()).unwrap_err();
+    let refused = ruled_by(&base(&state), euid()).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
@@ -726,17 +745,25 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
 #[test]
 fn a_start_that_cannot_launch_hands_a_moved_volume_back() {
     let refused = |standing| Err::<(), _>(("bind: refused".to_owned(), standing));
+    let (wrote, _) = (Record::sample().standing(super::binding::Check::Current)).unwrap();
+    let misbound = Standing::Misbound(Box::new(wrote.clone()));
     for (bound, custody, exit, released) in [
-        (Ok(()), Ok(()), None, false),
-        (Ok(()), Err("cell-unstopped: Other"), Some(1), true),
-        (refused(Standing::Unrestored), Ok(()), Some(1), true),
-        (refused(Standing::Published), Ok(()), Some(1), false),
-        (refused(Standing::None), Ok(()), Some(1), false),
+        (Ok(()), Ok(()), None, None),
+        (Ok(()), Err("cell-unstopped: Other"), Some(1), Some(None)),
+        (refused(Standing::Unrestored), Ok(()), Some(1), Some(None)),
+        (
+            refused(misbound),
+            Ok(()),
+            Some(1),
+            Some(Some(wrote.clone())),
+        ),
+        (refused(Standing::Published), Ok(()), Some(1), None),
+        (refused(Standing::None), Ok(()), Some(1), None),
     ] {
-        let mut asked = false;
+        let mut asked = None;
         let custody = || custody.map_err(str::to_owned);
-        let got = prelaunch(bound.clone(), custody, || {
-            asked = true;
+        let got = prelaunch(bound.clone(), custody, |wrote| {
+            asked = Some(wrote.cloned());
             true
         });
         assert_eq!((got, asked), (exit, released), "{bound:?}");
@@ -1263,6 +1290,20 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         let why = refused(run.clone());
         assert!(why.contains("outside /run"), "{why}");
     }
+    let alias = run.join(format!("cell-alias-{}", std::process::id()));
+    match std::os::unix::fs::symlink(scratch.path(), &alias) {
+        Ok(()) => {
+            let through = ruled_by(&base(&alias.join("state")), euid());
+            std::fs::remove_file(&alias).unwrap();
+            let why = through.unwrap_err();
+            assert!(why.contains("outside /run"), "a link under /run: {why}");
+        }
+        Err(error) => eprintln!(
+            "skipped: a link under /run to a directory outside it, for {} takes none: {:?}",
+            run.display(),
+            error.kind()
+        ),
+    }
 }
 const OWN: u64 = (3 << 32) + 2;
 
@@ -1599,6 +1640,10 @@ fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_
         let mut cell = Cell::new(Opened::Warm);
         succeeding(&mut cell, header, fills);
         let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
+        for written in [LEDGER, "cell-pattern"] {
+            assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
+        }
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
         assert!(!cell.dir().join(LEDGER).exists(), "{header:?}");
@@ -1610,6 +1655,21 @@ fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "{out}");
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
+}
+
+#[test]
+fn check_over_a_local_ledger_line_off_the_pattern_exits_1_with_no_request_and_no_output() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (_, mut book) = Book::open(cell.dir(), &cell.exercise.header())
+        .unwrap()
+        .unwrap();
+    book.append(Op::Invalidate, 0, 1, OWN).unwrap();
+    drop(book);
+    let asked = mem.asked;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (1, "", asked));
 }
 
 /// `peer` validates the ledger against the open record's run and cycle. It reads through the final line feed even when the ledger exceeds `state::TEXT_LIMIT`, and names `KESTRIKE_CELL_PEER_OPEN` for an absent open record.

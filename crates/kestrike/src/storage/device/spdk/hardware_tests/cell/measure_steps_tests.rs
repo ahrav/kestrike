@@ -2039,7 +2039,7 @@ fn a_refused_bind_reports_the_mappings_file_that_stands_and_releases_none_of_the
     std::fs::create_dir(mappings_path(&state)).unwrap();
     assert_eq!(stood(&current), Standing::Unread);
 
-    let text = |standing| handed_back(standing, |_| panic!("a release ran")).unwrap_err();
+    let text = |standing| handed_back::<String>(standing, |_| panic!("a release ran")).unwrap_err();
     assert_eq!(text(Standing::None), "no bind stood");
     let stale = "a mappings file of another boot stands";
     assert_eq!(text(Standing::Stale), stale);

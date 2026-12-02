@@ -509,10 +509,10 @@ pub(crate) fn stood(binder: &Binder) -> Standing {
     }
 }
 
-pub(crate) fn handed_back(
+pub(crate) fn handed_back<T>(
     standing: Standing,
-    release: impl FnOnce(Option<&Recorded>) -> Released,
-) -> Released {
+    release: impl FnOnce(Option<&Recorded>) -> Result<T, String>,
+) -> Result<T, String> {
     match standing {
         Standing::None => Err("no bind stood".to_owned()),
         Standing::Stale => Err("a mappings file of another boot stands".to_owned()),

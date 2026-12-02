@@ -10,7 +10,7 @@ use super::exercise::{end_status, last_start, opening, ordinals, record_name, st
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::rules::Opening;
-use super::tools::{Clock, Watched};
+use super::tools::{Clock, Watched, stopped};
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
@@ -318,9 +318,8 @@ pub(crate) fn reaped(
 ) -> Result<ExitStatus, Ran> {
     loop {
         if let Err(error) = between() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Ran::Unknown(format!("{name}: {:?}", error.kind())));
+            let unread = format!("{name}: {:?}", error.kind());
+            return Err(Ran::Unknown(stopped(unread, child)));
         }
         let observed = child.try_wait();
         match waited(observed, inside(clock(), limit_us)) {
@@ -330,9 +329,8 @@ pub(crate) fn reaped(
                 return Err(Ran::Unknown(format!("{name}: ended at or past the limit")));
             }
             Waited::Unfinished => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Ran::Unknown(format!("{name}: unfinished at the limit")));
+                let late = format!("{name}: unfinished at the limit");
+                return Err(Ran::Unknown(stopped(late, child)));
             }
             Waited::Failed(kind) => {
                 return Err(Ran::Unknown(format!("{name}: its wait: {kind:?}")));
@@ -341,7 +339,6 @@ pub(crate) fn reaped(
     }
 }
 
-/// `ran` kills and reaps the child on `Waited::Unfinished`.
 pub(crate) fn ran(
     name: &str,
     mut command: Command,
