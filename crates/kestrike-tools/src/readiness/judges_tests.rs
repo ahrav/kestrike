@@ -796,6 +796,35 @@ fn the_hit_gates_receipt_names_the_acceptance_contexts_manifest_digest() {
 }
 
 #[test]
+fn a_file_recorded_as_evidence_is_refused_as_an_output_and_a_refused_path_records_nothing() {
+    let bench = Bench::new();
+    let sizing = bench.text("sizing.json");
+    let mut adapters = bench.adapters();
+    guard_output(&sizing, &adapters, &[]).expect("no file of the run is there");
+    let file = adapters
+        .evidence(&sizing, "acceptance evidence file")
+        .expect("the path resolves");
+    assert_eq!(file, bench.at("sizing.json"));
+    let refusal = guard_output(&sizing, &adapters, &[]).expect_err("the recorded file");
+    assert!(
+        refusal
+            .sentence()
+            .ends_with(&Text::from("names evidence this run read"))
+    );
+    let nul = text!(Text::from_os(bench.root.0.as_os_str()), "/x\0.json");
+    let refused = adapters
+        .evidence(&nul, "acceptance evidence file")
+        .expect_err("a path with a NUL");
+    assert!(
+        refused
+            .sentence()
+            .ends_with(&Text::from("does not resolve: embedded null byte"))
+    );
+    assert_eq!(adapters.opened().len(), 1);
+    assert!(adapters.trees().is_empty());
+}
+
+#[test]
 fn read_returns_the_bytes_it_records_and_tree_the_directory_it_records() {
     let bench = Bench::new();
     make(

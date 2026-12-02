@@ -193,6 +193,18 @@ impl<'a> Adapters<'a> {
         Ok(root)
     }
 
+    /// `evidence` records in `opened` the path of a file another judge reads, as [`resolved`] gives
+    /// it under the subject `what`, so [`guard_output`] refuses an output at that file.
+    ///
+    /// # Errors
+    ///
+    /// If [`resolved`] fails, `evidence` returns its refusal and leaves `opened` unchanged.
+    pub fn evidence(&mut self, path: &Text, what: &str) -> Result<PathBuf, Refusal> {
+        let file = resolved(path, what)?;
+        self.opened.insert(file.clone());
+        Ok(file)
+    }
+
     /// `hit_gate` reads the campaign file `path`, parses it and returns `{receipt, identity}`: the hit
     /// gate's receipt of the campaign under the context's manifest and catalog, whose `judge_sha256`
     /// is the entry of `owning` under the hit gate judge's name, and `identity` with
