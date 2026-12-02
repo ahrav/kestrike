@@ -209,30 +209,40 @@ impl Cycle {
         peer: Option<(&Opening, &Ledger)>,
         plant: impl FnOnce(&mut dyn Call) -> Box<dyn Call + '_>,
     ) -> (Opening, Result<Value, String>) {
-        let pattern = self.pattern.clone();
-        self.tenure(rig, End::Clean, |call| {
-            let dir = self.dir();
-            let last = last_start(dir).unwrap();
-            let (noted, _) = opening(dir, last, &self.base).unwrap().unwrap();
-            let start = started(dir, last, &self.base).unwrap();
-            let scene = Scene {
-                pattern: &pattern,
-                open: &noted,
-                clean: clean(dir, last, &noted, &self.base).unwrap(),
-                event,
-                peer,
-                start_us: start_reading(&start, Some(BOOT), true),
-            };
-            let (ledger, mut book) = self.ledger();
-            let clock = Rc::clone(&self.clock);
-            let mut now = move || Some(clock.get() + CHECK_US);
-            match call.map(plant) {
-                Some(mut planted) => {
-                    check(&scene, (ledger, &mut book), Some(&mut *planted), &mut now)
-                }
-                None => check(&scene, (ledger, &mut book), None, &mut now),
-            }
+        self.tenure(rig, End::Clean, |call| match call.map(plant) {
+            Some(mut planted) => self.judged(event, peer, Some(&mut *planted)),
+            None => self.judged(event, peer, None),
         })
+    }
+
+    /// `check_here` reuses `call` so two `Event::Plain` checks can share a tenure.
+    fn check_here(&self, call: &mut dyn Call) -> Result<Value, String> {
+        self.judged(Event::Plain, None, Some(call))
+    }
+
+    fn judged(
+        &self,
+        event: Event,
+        peer: Option<(&Opening, &Ledger)>,
+        call: Option<&mut dyn Call>,
+    ) -> Result<Value, String> {
+        let pattern = self.pattern.clone();
+        let dir = self.dir();
+        let last = last_start(dir).unwrap();
+        let (noted, _) = opening(dir, last, &self.base).unwrap().unwrap();
+        let start = started(dir, last, &self.base).unwrap();
+        let scene = Scene {
+            pattern: &pattern,
+            open: &noted,
+            clean: clean(dir, last, &noted, &self.base).unwrap(),
+            event,
+            peer,
+            start_us: start_reading(&start, Some(BOOT), true),
+        };
+        let (ledger, mut book) = self.ledger();
+        let clock = Rc::clone(&self.clock);
+        let mut now = move || Some(clock.get() + CHECK_US);
+        check(&scene, (ledger, &mut book), call, &mut now)
     }
 }
 
@@ -1077,6 +1087,15 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A span is printed where check and each reading it subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
         "A kernel with no time namespaces counts as the host's",
+        "its path with /owner.sock fits a Unix socket address, 107 bytes at most",
+        "for its sizes and weights: a regular file of 1 MiB at most",
+        "check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT",
+        "the last start's owner has ended or its end record is unreadable",
+        "behind a refused open, the socket's probe fails or an owner listens and the connect fails",
+        "no owner answers within the limit, the channel ends or a wait reaches the limit",
+        "acknowledges a read or answers a refill with anything but an acknowledgment",
+        "the ledger's lines are not the pattern's; a ledger append fails",
+        "or standard output refuses RESULT or CLOCK",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
@@ -1578,11 +1597,15 @@ fn a_hit_behind_an_unadmitted_cold_open_gives_null_times_and_no_refill() {
 
 #[test]
 fn a_lost_first_fill_or_a_lost_second_version_is_unjudged() {
-    struct Cut<'c>(&'c mut dyn Call, usize);
+    struct Cut<'c>(&'c mut dyn Call, usize, Option<Replied>);
     impl Call for Cut<'_> {
         fn call(&mut self, request: Request) -> Result<Reply, String> {
             let reply = self.0.call(request)?;
-            self.1 = self.1.checked_sub(1).ok_or("the channel ended")?;
+            let Some(left) = self.1.checked_sub(1) else {
+                self.2 = Some(reply.replied);
+                return Err("the channel ended".to_owned());
+            };
+            self.1 = left;
             Ok(reply)
         }
     }
@@ -1594,19 +1617,112 @@ fn a_lost_first_fill_or_a_lost_second_version_is_unjudged() {
     for lost in [0, second] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
-        let (_, cut) = cycle.tenure(&mut rig, End::Clean, |call| {
-            let mut cut = Cut(call.unwrap(), lost);
-            fill(&mut cut, cycle.dir(), &header(&cycle.base), &pattern)
+        let (_, (cut, dropped)) = cycle.tenure(&mut rig, End::Clean, |call| {
+            let mut cut = Cut(call.unwrap(), lost, None);
+            let filled = fill(&mut cut, cycle.dir(), &header(&cycle.base), &pattern);
+            (filled, cut.2)
         });
         assert_eq!(cut, Err("the channel ended".to_owned()));
+        assert_eq!(dropped, Some(Replied::Acked), "lost act {lost}");
         let (ledger, book) = cycle.ledger();
         drop(book);
         assert_eq!(ledger.lines.len(), lost);
-        let key = pattern.acts()[lost].key;
+        let (op, key, version) = (
+            pattern.acts()[lost].op,
+            pattern.acts()[lost].key,
+            pattern.acts()[lost].version,
+        );
+        assert_eq!(op, Op::Fill);
         assert_eq!(unjudged(&pattern, &ledger), Some(key));
-        let (_, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+        let seen = Rc::new(Cell::new(None));
+        let read = Rc::clone(&seen);
+        let (_, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |request: &Request, reply: &mut Reply| {
+                    if let (Op::Get, true, Replied::Hit { version, .. }) =
+                        (request.op, request.key == key, &reply.replied)
+                    {
+                        read.set(Some(*version));
+                    }
+                },
+            })
+        });
+        assert_eq!(
+            seen.get(),
+            Some(version),
+            "lost act {lost}: the owner applied it"
+        );
         assert!(verdict(&result).0, "lost act {lost}: {result:?}");
     }
+}
+
+struct LostRefill<'c>(&'c mut dyn Call, usize, Option<(u64, Replied)>);
+
+impl Call for LostRefill<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.0.call(request)?;
+        if request.op == Op::Fill && self.2.is_none() {
+            match self.1.checked_sub(1) {
+                Some(left) => self.1 = left,
+                None => {
+                    self.2 = Some((request.key, reply.replied));
+                    return Err("the channel ended".to_owned());
+                }
+            }
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_refill_whose_acknowledgment_is_lost_is_read_by_a_later_check_of_the_same_owner_and_passes() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let (_, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
+    state::remove(cycle.dir(), state::OWNER).unwrap();
+    let before = cycle.ledger().0;
+    let refilled = (0..KEYS)
+        .filter(|&key| filled(&before, key).is_some())
+        .count();
+    assert!(refilled > 2);
+    let seen = Rc::new(Cell::new(None));
+    let (cold, (first, dropped, between, second)) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let call = call.unwrap();
+        let mut cut = LostRefill(call, 1, None);
+        let first = cycle.check_here(&mut cut);
+        let LostRefill(call, _, dropped) = cut;
+        let between = cycle.ledger().0.lines.len();
+        let (key, _) = dropped.clone().unwrap();
+        let read = Rc::clone(&seen);
+        let mut planted = Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| {
+                if let (Op::Get, true, Replied::Hit { version, .. }) =
+                    (request.op, request.key == key, &reply.replied)
+                {
+                    read.set(Some(*version));
+                }
+            },
+        };
+        let second = cycle.check_here(&mut planted);
+        (first, dropped, between, second)
+    });
+    assert_eq!((cold.open, cold.owner_file), (Opened::Cold, false));
+    assert_eq!(first, Err("the channel ended".to_owned()));
+    let (key, replied) = dropped.unwrap();
+    assert_eq!(replied, Replied::Acked);
+    assert_eq!(between, before.lines.len() + 1);
+    assert_eq!(seen.get(), filled(&before, key));
+    let value = second.unwrap();
+    assert_eq!(value["ok"].as_bool(), Some(true), "{value}");
+    let ledger = cycle.ledger().0;
+    assert_eq!(ledger.lines.len(), before.lines.len() + refilled - 1);
+    assert!(
+        (ledger.lines[before.lines.len()..].iter()).all(|line| line.key != key),
+        "the lost refill's key is read, not refilled again"
+    );
 }
 
 /// `loaded` enforces the 1 MiB workload limit even when `base.bytes` is 1 GiB. It also rejects a writerless FIFO.
